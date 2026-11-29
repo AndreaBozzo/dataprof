@@ -87,6 +87,11 @@
 //! where the baseline had values. A diagnostic is a warning, never a fourth
 //! verdict, and does not move the verdict.
 //!
+//! [`QualityPolicy::forbid_value_changes`] checks named columns against their
+//! baseline fingerprints. It detects accidental value changes, including
+//! changes in multiplicity or null counts. A producer can craft rows to
+//! evade this check. Missing or incomparable fingerprints leave it unevaluated.
+//!
 //! Rules about the column set decide on whether a column is there.
 //! [`QualityPolicy::require_columns`] names columns the report must have;
 //! [`QualityPolicy::forbid_removed_columns`] requires every baseline column,
@@ -213,7 +218,7 @@ use crate::profile_report::{
 };
 use crate::report_delta::{
     ColumnChange, ColumnSide, ConfigurationComparison, RecordedHints, ReportDelta, ReportPair,
-    ReportSide, SchemaChange, ScoreChange, Sides,
+    ReportSide, SchemaChange, ScoreChange, Sides, fingerprint_definition,
 };
 
 /// Scores and percentages in a report live on a 0..=100 scale, and so do the
@@ -510,6 +515,8 @@ pub enum CheckCode {
     /// A column's null count may rise at most the threshold's number of nulls
     /// above the baseline's.
     MaxNullCountIncrease,
+    /// The canonical values of a named column must match the baseline.
+    ForbidValueChanges,
     /// A column's distinct count may fall at most the threshold's percentage
     /// of the baseline's, unless its distinct share of non-null values held.
     MaxDistinctDrop,
@@ -543,6 +550,7 @@ impl fmt::Display for CheckCode {
             Self::MaxRowCountGrowth => write!(f, "max_row_count_growth"),
             Self::MaxNullPercentageIncrease => write!(f, "max_null_percentage_increase"),
             Self::MaxNullCountIncrease => write!(f, "max_null_count_increase"),
+            Self::ForbidValueChanges => write!(f, "forbid_value_changes"),
             Self::MaxDistinctDrop => write!(f, "max_distinct_drop"),
             Self::RequireColumn => write!(f, "require_column"),
             Self::ForbidRemovedColumn => write!(f, "forbid_removed_column"),
@@ -636,6 +644,8 @@ pub enum Expectation {
     Present,
     /// The column must be one the baseline profiled. No number is compared.
     InBaseline,
+    /// The column's fingerprint must equal the baseline's.
+    Unchanged,
 }
 
 impl fmt::Display for Expectation {
@@ -654,6 +664,7 @@ impl fmt::Display for Expectation {
             }
             Self::Present => write!(f, "present"),
             Self::InBaseline => write!(f, "in the baseline"),
+            Self::Unchanged => write!(f, "unchanged from the baseline"),
         }
     }
 }
@@ -714,6 +725,16 @@ pub enum NotEvaluated {
     DefinitionNotComparable {
         /// The `metric_semantics` key.
         definition: String,
+    },
+    /// At least one side has no fingerprint for the column.
+    #[non_exhaustive]
+    FingerprintUnavailable {
+        /// Why the baseline has no fingerprint, when it has none.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        baseline_cause: Option<&'static str>,
+        /// Why the current report has no fingerprint, when it has none.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        current_cause: Option<&'static str>,
     },
     /// A setting that moves the score on unchanged data differs between the
     /// two reports.
@@ -798,8 +819,7 @@ pub struct Check {
     pub finding: Option<FindingCode>,
     /// The constraint applied.
     pub expected: Expectation,
-    /// The value read from the report. Absent when nothing was read: every
-    /// unevaluated check, and every `require_metric` check.
+    /// The numeric value read from the report, when the check reports one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub observed: Option<MetricValue>,
     /// What the requirement is a statement about.
@@ -1120,6 +1140,7 @@ pub struct QualityPolicy {
     max_null_percentage_increase_any: Option<f64>,
     max_null_count_increase: BTreeMap<String, usize>,
     max_null_count_increase_any: Option<usize>,
+    forbid_value_changes: BTreeSet<String>,
     max_distinct_drop: BTreeMap<String, f64>,
     max_distinct_drop_any: Option<f64>,
     max_row_count_drop: Option<f64>,
@@ -1464,6 +1485,18 @@ impl QualityPolicy {
         self
     }
 
+    /// Require the canonical values of each named column to match its
+    /// baseline fingerprint. Names are literal. Requires a baseline.
+    pub fn forbid_value_changes<I, S>(mut self, columns: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.forbid_value_changes
+            .extend(columns.into_iter().map(Into::into));
+        self
+    }
+
     /// Require every column the report profiled to be one the baseline
     /// profiled: a closed schema. Under [`PolicyScope::FullSource`], a report
     /// whose profiled columns may not be all of its source's also gets one
@@ -1605,6 +1638,7 @@ impl QualityPolicy {
             || self.max_null_percentage_increase_any.is_some()
             || !self.max_null_count_increase.is_empty()
             || self.max_null_count_increase_any.is_some()
+            || !self.forbid_value_changes.is_empty()
             || !self.max_distinct_drop.is_empty()
             || self.max_distinct_drop_any.is_some()
             || self.max_row_count_drop.is_some()
@@ -1746,6 +1780,14 @@ impl QualityPolicy {
                 },
             );
         }
+        for column in &self.forbid_value_changes {
+            record(
+                CheckCode::ForbidValueChanges,
+                Some(column),
+                None,
+                Expectation::Unchanged,
+            );
+        }
         for (column, percent) in &self.max_distinct_drop {
             record(
                 CheckCode::MaxDistinctDrop,
@@ -1832,6 +1874,7 @@ impl QualityPolicy {
         }
         checks.extend(self.null_increase_checks(&delta));
         checks.extend(self.null_count_increase_checks(&delta, baseline, &current));
+        checks.extend(self.fingerprint_checks(&delta, &sides));
         checks.extend(self.distinct_drop_checks(&delta, baseline, &current));
         // Collected once, so a rule over every column does not rescan the
         // other side's columns for each one.
@@ -1881,6 +1924,84 @@ impl QualityPolicy {
             generator: report.generator.clone(),
             source_identity: report.source_identity.clone(),
         })
+    }
+
+    fn fingerprint_checks(&self, delta: &ReportDelta, sides: &Sides<&ReportSide>) -> Vec<Check> {
+        if self.forbid_value_changes.is_empty() {
+            return Vec::new();
+        }
+        let baseline = columns_by_name(sides.a);
+        let current = columns_by_name(sides.b);
+        let changes: HashMap<_, _> = delta
+            .columns
+            .iter()
+            .map(|column| (column.name.as_str(), column.fingerprint_changed))
+            .collect();
+        let definition_a = fingerprint_definition(delta.metric_semantics.a.as_ref());
+        let definition_b = fingerprint_definition(delta.metric_semantics.b.as_ref());
+        let definition_gap = || NotEvaluated::DefinitionNotComparable {
+            definition: "column_fingerprint".to_string(),
+        };
+        self.forbid_value_changes
+            .iter()
+            .map(|column| {
+                let name = column.as_str();
+                let mut check = Check {
+                    code: CheckCode::ForbidValueChanges,
+                    column: Some(column.clone()),
+                    dimension: None,
+                    finding: None,
+                    findings: Vec::new(),
+                    key: None,
+                    expected: Expectation::Unchanged,
+                    observed: None,
+                    scope: self.scope,
+                    evidence: delta.reports.b.evidence,
+                    bounds: None,
+                    baseline: Some(BaselineReading {
+                        observed: None,
+                        evidence: delta.reports.a.evidence,
+                        change: None,
+                        bounds: None,
+                    }),
+                    status: CheckStatus::Passed,
+                    message: String::new(),
+                };
+                let reason = match (baseline.get(name), current.get(name)) {
+                    (_, None) => NotEvaluated::ColumnNotProfiled,
+                    (None, Some(_)) => NotEvaluated::NotInBaseline,
+                    (Some(a), Some(b)) => {
+                        if definition_a.zip(definition_b).is_some_and(|(a, b)| a != b) {
+                            definition_gap()
+                        } else if a.fingerprint.is_none() || b.fingerprint.is_none() {
+                            NotEvaluated::FingerprintUnavailable {
+                                baseline_cause: a
+                                    .fingerprint
+                                    .is_none()
+                                    .then(|| sides.a.fingerprint_absence(a)),
+                                current_cause: b
+                                    .fingerprint
+                                    .is_none()
+                                    .then(|| sides.b.fingerprint_absence(b)),
+                            }
+                        } else if let Some(Some(changed)) = changes.get(name) {
+                            if *changed {
+                                check.status = CheckStatus::Failed;
+                                check.message =
+                                    "this column's fingerprint differs from the baseline".into();
+                            } else {
+                                check.message =
+                                    "this column's fingerprint matches the baseline".into();
+                            }
+                            return check;
+                        } else {
+                            definition_gap()
+                        }
+                    }
+                };
+                not_evaluated_change(check, reason, "this column's fingerprint")
+            })
+            .collect()
     }
 
     /// The requirements about the report alone, in their fixed order.
@@ -4242,6 +4363,17 @@ fn not_evaluated_change(mut check: Check, reason: NotEvaluated, subject: &str) -
             "a measurement definition {subject} depends on is not recorded identically in both \
              reports"
         ),
+        NotEvaluated::FingerprintUnavailable {
+            baseline_cause,
+            current_cause,
+        } => match (baseline_cause, current_cause) {
+            (Some(a), Some(b)) => format!(
+                "the baseline fingerprint is unavailable because {a}. The current fingerprint is unavailable because {b}"
+            ),
+            (Some(a), None) => format!("the baseline fingerprint is unavailable because {a}"),
+            (None, Some(b)) => format!("the current fingerprint is unavailable because {b}"),
+            (None, None) => "a fingerprint is unavailable".into(),
+        },
         NotEvaluated::SettingChanged { .. } => format!(
             "a setting that moves {subject} on unchanged data differs between the two reports"
         ),

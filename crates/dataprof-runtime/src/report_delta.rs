@@ -69,8 +69,8 @@ use std::collections::{BTreeMap, HashSet};
 use dataprof_core::serde_helpers::rounded_2;
 use dataprof_core::{
     ColumnStats, DataSource, DataType, FileFormat, MetricPack, NativeType, QualityDimension,
-    QualityScoreWeights, Quartiles, SemanticHintBinding, SemanticHintKind, TypeHomogeneity,
-    ValueFacts,
+    QualityScoreWeights, Quartiles, SemanticHintBinding, SemanticHintKind, SlashDateOrder,
+    TypeHomogeneity, ValueFacts,
 };
 use dataprof_metrics::{
     AccuracyMetrics, CompletenessMetrics, ConsistencyMetrics, PrecisionMetrics, QualityAssessment,
@@ -82,8 +82,8 @@ use serde::ser::{SerializeMap, Serializer};
 use dataprof_metrics::analysis::metrics::is_likely_date_column;
 
 use crate::profile_report::{
-    AnalysisSettings, ColumnSelection, MetricSemantics, PatternLocale, ProfileReport,
-    ReportGenerator, SourceIdentity, TemporalPair,
+    AnalysisSettings, ColumnFingerprintAlgorithm, ColumnSelection, MetricSemantics, PatternLocale,
+    ProfileReport, ReportGenerator, SourceIdentity, TemporalPair,
 };
 use crate::quality_gate::{
     Evidence, EvidenceGap, Provenance, overall_left_open, sampled_component_evidence,
@@ -253,6 +253,16 @@ pub struct ColumnChange {
     pub native_type_a: Option<NativeType>,
     /// The type `b`'s source declared, under the same rules.
     pub native_type_b: Option<NativeType>,
+    /// Whether the canonical column values differ, ignoring row order.
+    /// `None` unless both sides record fingerprints under the same definition.
+    /// Detects accidental change. A producer can evade it with crafted rows.
+    pub fingerprint_changed: Option<bool>,
+}
+
+pub(crate) fn fingerprint_definition(
+    semantics: Option<&MetricSemantics>,
+) -> Option<ColumnFingerprintAlgorithm> {
+    semantics?.column_fingerprint
 }
 
 fn serialize_type_name<S: Serializer>(
@@ -515,6 +525,10 @@ impl ReportDelta {
             .filter(|column| !a_names.contains(column.name.as_str()))
             .map(|column| column.name.clone())
             .collect();
+        let fingerprint_definition_a = fingerprint_definition(a.metric_semantics.as_ref());
+        let fingerprint_definition_b = fingerprint_definition(b.metric_semantics.as_ref());
+        let fingerprints_comparable = fingerprint_definition_a.is_some()
+            && fingerprint_definition_a == fingerprint_definition_b;
         let columns = a
             .columns
             .iter()
@@ -534,6 +548,13 @@ impl ReportDelta {
                     data_type_b: side_b.and_then(ColumnSide::established_type),
                     native_type_a: side_a.and_then(|column| column.native_type.clone()),
                     native_type_b: side_b.and_then(|column| column.native_type.clone()),
+                    fingerprint_changed: fingerprints_comparable
+                        .then(|| {
+                            let a = side_a?.fingerprint.as_ref()?;
+                            let b = side_b?.fingerprint.as_ref()?;
+                            Some(a != b)
+                        })
+                        .flatten(),
                 }
             })
             .collect();
@@ -651,6 +672,7 @@ pub struct ReportSide {
     /// when the side recorded none: nothing was sampled, or it predates them.
     score_bounds: Option<ScoreBounds>,
     columns: Vec<ColumnSide>,
+    unterminated_quote: bool,
     metric_semantics: Option<MetricSemantics>,
     score_weights: Option<QualityScoreWeights>,
     semantic_hints: Option<RecordedHints>,
@@ -717,6 +739,8 @@ pub(crate) struct ColumnSide {
     pub(crate) counts: Option<(usize, usize)>,
     /// The type the source declared, `None` when it recorded none.
     pub(crate) native_type: Option<NativeType>,
+    pub(crate) fingerprint: Option<String>,
+    mixed_slash_order: bool,
     /// Distinct values among the non-null values read, `None` when the side
     /// did not count them or did not record the count.
     pub(crate) unique_count: Option<usize>,
@@ -741,6 +765,18 @@ pub(crate) struct ColumnSide {
 const SPACED_DATETIME_MIN_LENGTH: usize = 20;
 
 impl ColumnSide {
+    /// The cause, when a field the report records decides it. Other causes
+    /// are not recorded, so they are not guessed from the declared type.
+    fn fingerprint_absence(&self) -> &'static str {
+        if self.mixed_slash_order {
+            "the column has mixed slash-date order (day-first and month-first)"
+        } else if self.data_type == Some(DataType::Nested) {
+            "the column contains nested values"
+        } else {
+            "the report did not record why the fingerprint is absent"
+        }
+    }
+
     /// The inferred type, when the side read a value for the column that is
     /// not null. The quality gate holds the same condition before it calls a
     /// type a change.
@@ -882,6 +918,19 @@ fn at_precision(value: Option<f64>) -> Option<f64> {
 }
 
 impl ReportSide {
+    pub(crate) fn fingerprint_absence(&self, column: &ColumnSide) -> &'static str {
+        match self.reference.evidence.gap() {
+            Some(EvidenceGap::Truncated) => "the read stopped before the source was exhausted",
+            Some(EvidenceGap::Sampled) => "the read sampled rows",
+            Some(EvidenceGap::RecordsSkipped) => "the read skipped records after errors",
+            _ if self.unterminated_quote => "the CSV ended inside an open quote",
+            _ if fingerprint_definition(self.metric_semantics.as_ref()).is_none() => {
+                "the report did not record the fingerprint definition"
+            }
+            _ => column.fingerprint_absence(),
+        }
+    }
+
     /// Read a profiled or loaded report.
     pub fn from_report(report: &ProfileReport) -> Self {
         let scan = scan_evidence(&report.execution);
@@ -953,6 +1002,12 @@ impl ReportSide {
                     data_type: Some(column.data_type.clone()),
                     counts: Some((column.total_count, column.null_count)),
                     native_type: column.native_type.clone(),
+                    fingerprint: column.fingerprint.clone(),
+                    mixed_slash_order: matches!(
+                        &column.stats,
+                        ColumnStats::DateTime(stats)
+                            if stats.slash_date_order == Some(SlashDateOrder::Mixed)
+                    ),
                     unique_count: column.unique_count,
                     unique_count_is_approximate: column.unique_count_is_approximate,
                     quartiles_differ: match &column.stats {
@@ -968,6 +1023,7 @@ impl ReportSide {
                     forms: column.type_homogeneity,
                 }
             })),
+            unterminated_quote: report.execution.unterminated_quote == Some(true),
             metric_semantics: report.metric_semantics.clone(),
             // The weights behind the score this build reports: recorded, or
             // the defaults, which did not change from 0.10 (when weights
@@ -1375,6 +1431,10 @@ impl ReportSide {
                     data_type: column.data_type.as_deref().and_then(DataType::from_name),
                     counts: column.total_count.zip(column.null_count),
                     native_type: column.native_type,
+                    fingerprint: column.fingerprint,
+                    // The flat summary keeps no date statistics, so it does
+                    // not record the slash-date order.
+                    mixed_slash_order: false,
                     unique_count: column.unique_count,
                     unique_count_is_approximate: column.unique_count_is_approximate,
                     quartiles_differ: column.stats.as_ref().is_some_and(summary_quartiles_differ),
@@ -1382,6 +1442,7 @@ impl ReportSide {
                     forms: column.type_homogeneity.as_ref().and_then(summary_forms),
                 }
             })),
+            unterminated_quote: execution.unterminated_quote == Some(true),
             // A 0.12 summary, the first to record `metric_semantics`, omitted
             // only default weights; earlier ones could drop custom weights too.
             score_weights: quality.and_then(|quality| {
@@ -1605,6 +1666,7 @@ struct SummaryExecution {
     truncation_reason: Option<String>,
     sampling_applied: Option<bool>,
     error_count: Option<usize>,
+    unterminated_quote: Option<bool>,
 }
 
 #[derive(serde::Deserialize)]
@@ -1620,6 +1682,11 @@ struct SummaryColumn {
     /// Absent before 0.14, and for a column whose source declared no type.
     #[serde(default)]
     native_type: Option<NativeType>,
+    #[serde(
+        default,
+        deserialize_with = "dataprof_core::serde_helpers::deserialize_column_fingerprint"
+    )]
+    fingerprint: Option<String>,
     #[serde(default)]
     unique_count: Option<usize>,
     /// Absent, or null, where the writer did not record whether

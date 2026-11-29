@@ -45,6 +45,7 @@ _POLICY_DEFAULTS: dict[str, Any] = {
     "max_dimension_score_drops": None,
     "max_null_percentage_increase": None,
     "max_null_count_increase": None,
+    "forbid_value_changes": None,
     "max_distinct_drop": None,
     "max_row_count_drop": None,
     "max_row_count_growth": None,
@@ -529,6 +530,13 @@ def _parser(argv: list[str] | None = None) -> _CheckArgumentParser:
         ),
     )
     parser.add_argument(
+        "--forbid-value-change",
+        dest="forbid_value_changes",
+        action="append",
+        metavar="COLUMN",
+        help="require a column's canonical values to match the baseline; repeatable",
+    )
+    parser.add_argument(
         "--forbid-removed-columns",
         action="store_const",
         const=True,
@@ -626,7 +634,7 @@ def _policy(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError(
             f"policy file {args.policy}: require_metrics must be a JSON array of names"
         )
-    for key in ("require_columns", "forbid_findings"):
+    for key in ("require_columns", "forbid_findings", "forbid_value_changes"):
         names = policy[key]
         if names is not None and (
             not isinstance(names, list) or not all(isinstance(name, str) for name in names)

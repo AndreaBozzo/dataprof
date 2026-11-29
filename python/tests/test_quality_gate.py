@@ -313,6 +313,7 @@ def test_check_is_evaluated_by_the_runtime_gate(report):
             "max_null_percentage_increase_any": None,
             "max_null_count_increase": [],
             "max_null_count_increase_any": None,
+            "forbid_value_changes": [],
             "max_distinct_drop": [],
             "max_distinct_drop_any": None,
             "max_row_count_drop": None,
