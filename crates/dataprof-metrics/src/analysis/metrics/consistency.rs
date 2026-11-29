@@ -30,9 +30,6 @@ pub(crate) struct ConsistencyMetrics {
     pub format_violations: usize,
     pub encoding_issues: usize,
     pub values_checked: usize,
-    /// Checked values that did not conform to their column's type or
-    /// dominant form: the count behind `data_type_consistency`.
-    pub inconsistent_values: usize,
 }
 
 /// Whether `value` can match one of [`DATE_FORMAT_REGEXES`]: ten characters,
@@ -106,13 +103,10 @@ impl ConsistencyCalculator {
             encoding_issues += tally.encoding_issues();
         }
 
-        let (data_type_consistency, inconsistent_values) = if total_values == 0 {
-            (100.0, 0)
+        let data_type_consistency = if total_values == 0 {
+            100.0
         } else {
-            (
-                (consistent_values as f64 / total_values as f64) * 100.0,
-                total_values - consistent_values,
-            )
+            (consistent_values as f64 / total_values as f64) * 100.0
         };
 
         ConsistencyMetrics {
@@ -120,7 +114,6 @@ impl ConsistencyCalculator {
             format_violations,
             encoding_issues,
             values_checked: total_values,
-            inconsistent_values,
         }
     }
 
@@ -129,7 +122,7 @@ impl ConsistencyCalculator {
         data: &HashMap<String, Vec<String>>,
         column_profiles: &[ColumnProfile],
     ) -> Result<ConsistencyMetrics, DataProfilerError> {
-        let (data_type_consistency, values_checked, inconsistent_values) =
+        let (data_type_consistency, values_checked) =
             Self::calculate_type_consistency(data, column_profiles)?;
         // A nested column's values are a serialisation of it, so none of these
         // checks may read them (#637). The report assembler already empties
@@ -149,16 +142,15 @@ impl ConsistencyCalculator {
             format_violations,
             encoding_issues,
             values_checked,
-            inconsistent_values,
         })
     }
 
-    /// Calculate data type consistency percentage, the number of non-null
-    /// values checked, and how many of them were inconsistent.
+    /// Calculate data type consistency percentage and the number of non-null
+    /// values checked.
     fn calculate_type_consistency(
         data: &HashMap<String, Vec<String>>,
         column_profiles: &[ColumnProfile],
-    ) -> Result<(f64, usize, usize), DataProfilerError> {
+    ) -> Result<(f64, usize), DataProfilerError> {
         let mut total_values = 0;
         let mut consistent_values = 0;
 
@@ -240,12 +232,11 @@ impl ConsistencyCalculator {
         }
 
         if total_values == 0 {
-            Ok((100.0, 0, 0))
+            Ok((100.0, 0))
         } else {
             Ok((
                 (consistent_values as f64 / total_values as f64) * 100.0,
                 total_values,
-                total_values - consistent_values,
             ))
         }
     }
@@ -859,10 +850,6 @@ mod tests {
         let from_tallies = ConsistencyCalculator::calculate_from_tallies(&tallies, &profiles);
 
         assert_eq!(from_tallies.values_checked, from_sample.values_checked);
-        assert_eq!(
-            from_tallies.inconsistent_values,
-            from_sample.inconsistent_values
-        );
         assert_eq!(
             from_tallies.format_violations,
             from_sample.format_violations

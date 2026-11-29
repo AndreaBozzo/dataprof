@@ -17,6 +17,15 @@ pub(crate) struct ValidityMetrics {
 pub(crate) struct ValidityCalculator;
 
 impl ValidityCalculator {
+    /// Whether `profile` carries a confidently detected semantic pattern that
+    /// validity checks against.
+    pub(crate) fn has_dominant_pattern(profile: &ColumnProfile) -> bool {
+        profile
+            .patterns
+            .as_ref()
+            .is_some_and(|patterns| patterns.iter().any(|pattern| pattern.confidence >= 0.5))
+    }
+
     pub fn calculate(
         data: &HashMap<String, Vec<String>>,
         column_profiles: &[ColumnProfile],

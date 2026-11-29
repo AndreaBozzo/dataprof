@@ -89,7 +89,10 @@ def test_nested_columns_are_named_on_every_path(tmp_path):
 
 def test_the_sampled_route_takes_the_mixed_branch(tmp_path):
     report = _routes(tmp_path)["async jsonl sampled"]
-    assert report.quality_sampled_dimensions, "the reservoir route must sample quality"
+    confidence = json.loads(report.to_json())["quality"]["confidence"]
+    assert isinstance(confidence, dict) and "Mixed" in confidence, (
+        f"the reservoir route must take the Mixed branch, got {confidence!r}"
+    )
 
 
 def test_a_source_without_nested_columns_records_an_empty_list(tmp_path):

@@ -978,16 +978,22 @@ impl ScoreInterval {
 /// scores were partly computed over a retained sample of those rows.
 ///
 /// The intervals cover the scores a scan of every value gives, and all of
-/// them hold at once with probability at least `confidence_level`. The
-/// outlier fences such a scan draws from the source's quartiles are covered
-/// too (#1304): the accuracy interval spans every fence the source's
-/// quartiles may give, and is `None` when the sample cannot tell whether the
-/// scan tests a column at all. The sample still fixes the other checks: a
-/// column's type, dominant form and decimal scale, and detected pattern. When the scan
-/// read the whole source, that is the whole source's score, which is the
-/// only case a quality gate decides on them. Intervals
-/// are rounded outward to two decimals, so a saved one still contains what
-/// the computed one did.
+/// them hold at once with probability at least `confidence_level`. Only
+/// dimensions that remain sampled carry an interval in `dimension_scores`:
+/// the outlier component of accuracy, validity over columns with a dominant
+/// semantic pattern, approximate uniqueness past the distinct-count limit,
+/// and the timeliness wide-table start/end pair fallback. The outlier fences
+/// a full scan draws from the source's quartiles are covered too (#1304):
+/// the accuracy interval spans every fence the source's quartiles may give,
+/// and is `None` when the sample cannot tell whether the scan tests a column
+/// at all. Validity fixes each column's detected pattern from the sample.
+/// Consistency, precision, accuracy range/sign rules, completeness and
+/// (outside that fallback) timeliness are computed over every value read and
+/// carry `None` in `dimension_scores` while contributing their exact point
+/// scores to `overall_score`. When the scan read the whole source, the
+/// intervals bound the whole source's score, which is the only case a
+/// quality gate decides on them. Intervals are rounded outward to two
+/// decimals, so a saved one still contains what the computed one did.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[non_exhaustive]
 pub struct ScoreBounds {
@@ -997,13 +1003,11 @@ pub struct ScoreBounds {
     /// when a sampled dimension behind it has no bound, or when one of
     /// `open_dimensions` carries a positive weight.
     pub overall_score: Option<ScoreInterval>,
-    /// Interval per dimension, keyed like `QualityScores::dimension_scores`.
-    /// An exactly computed dimension's interval is its score. `None` for a
-    /// dimension that was not assessed, or a sampled one with no bound: a
-    /// duplicate scan over a sample, or an estimated count with no recorded
-    /// floor. Start/end ordering is compared only between date columns whose
-    /// samples hold the same rows, so a pair where either column has nulls is
-    /// not compared.
+    /// Interval per sampled dimension, keyed like
+    /// `QualityScores::dimension_scores`. `None` for an exact dimension, a
+    /// dimension that was not assessed, or a sampled one with no bound (such
+    /// as a duplicate scan over a sample or an estimated count with no
+    /// recorded floor).
     pub dimension_scores: std::collections::BTreeMap<String, Option<ScoreInterval>>,
     /// Dimensions the sample left unassessed that a scan of every value may
     /// assess, keyed like `dimension_scores` (#1304). Such a dimension would
@@ -1373,9 +1377,9 @@ impl QualityAssessment {
             MetricConfidence::Mixed {
                 sampled_dimensions, ..
             } => Some(sampled_dimensions.clone()),
-            // One sample produced everything, so every component carrying
-            // signal came out of it.
-            MetricConfidence::Approximate { .. } => Some(self.metrics.signal_components()),
+            // One sample produced everything, so every assessed component came
+            // out of it.
+            MetricConfidence::Approximate { .. } => Some(self.metrics.recorded_signal_components()),
             MetricConfidence::Unrecorded => None,
         }
     }
@@ -1425,7 +1429,12 @@ impl QualityAssessment {
             return Vec::new();
         };
         self.metrics
-            .unlisted_components(exact_dimensions, sampled_dimensions)
+            .recorded_signal_components()
+            .into_iter()
+            .filter(|label| {
+                !exact_dimensions.contains(label) && !sampled_dimensions.contains(label)
+            })
+            .collect()
     }
 }
 
@@ -1467,6 +1476,11 @@ impl QualityMetrics {
     /// The components carrying signal that neither recorded list names: the
     /// rule [`QualityAssessment::unlisted_components`] applies to a full
     /// document, for any reader that has the two lists (#749, #1027).
+    ///
+    /// It reads which dimensions are present, not their counts, so it expects
+    /// metrics rebuilt from a document, which keeps only assessed dimensions.
+    /// Live metrics can hold an unassessed dimension; use
+    /// [`QualityAssessment::unlisted_components`] for those.
     pub fn unlisted_components(&self, exact: &[String], sampled: &[String]) -> Vec<String> {
         self.signal_components()
             .into_iter()

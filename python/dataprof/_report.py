@@ -315,21 +315,24 @@ class ProfileReport:
 
         A dict with ``confidence_level``, ``overall_score`` and
         ``dimension_scores``. Each interval is ``{"lower": ..., "upper": ...}``
-        on the 0-100 scale, or ``None`` for a score with no bound: a duplicate
-        scan over a sample, or an estimated count with no recorded floor, and
-        an overall score that weighs one of them. Start/end ordering is
-        compared only between date columns whose samples hold the same rows,
-        so a pair where either column has nulls is not compared.
+        on the 0-100 scale, or ``None`` for an exact dimension, an unassessed
+        dimension, or a sampled dimension with no bound (a duplicate scan over
+        a sample, an estimated count with no recorded floor, or an undecided
+        outlier quartile boundary).
 
-        The sample fixes each sampled check: a column's detected pattern and
-        outlier fences. The intervals cover the scores those same checks give
-        over every scanned value, and all of them hold at once with probability
-        ``confidence_level``. An exact score's interval is the score itself.
+        Only dimensions that remain sampled carry an interval in
+        ``dimension_scores``: the outlier component of accuracy (covering the
+        quartiles a full scan would draw), validity over columns with a
+        dominant semantic pattern, approximate uniqueness past the exact
+        distinct-count limit, and the timeliness wide-table start/end pair
+        fallback. Exact dimensions contribute their point scores to
+        ``overall_score`` and carry ``None`` in ``dimension_scores``. All
+        intervals hold at once with probability ``confidence_level``.
 
-        ``None`` when every score is exact, when there is no assessment, or
-        when the report was loaded from a document that does not record
-        bounds. A ``full_source`` quality gate decides a sampled score on this
-        interval.
+        ``None`` when every assessed score is exact, when there is no
+        assessment, or when the report was loaded from a document that does
+        not record bounds. A ``full_source`` quality gate decides a sampled
+        score on this interval.
         """
         bounds = self._report.quality_score_bounds
         return None if bounds is None else _copy.deepcopy(dict(bounds))

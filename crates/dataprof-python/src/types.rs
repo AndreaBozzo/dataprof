@@ -1252,11 +1252,13 @@ impl PyProfileReport {
     ///
     /// A dict with ``confidence_level``, ``overall_score`` and
     /// ``dimension_scores``; each interval is a dict with ``lower`` and
-    /// ``upper`` on the 0-100 scale, or None for a score with no bound. The
-    /// sample fixes each check (a column's type, dominant form, pattern,
-    /// decimal scale and outlier fences); the intervals cover what those same
-    /// checks give over every scanned value, and hold at once with
-    /// probability ``confidence_level``.
+    /// ``upper`` on the 0-100 scale, or None for an exact dimension, an
+    /// unassessed dimension, or a sampled dimension with no bound. Only
+    /// dimensions that remain sampled carry an interval (the outlier
+    /// component of accuracy, validity over patterned columns, approximate
+    /// uniqueness past its exact limit, and the timeliness wide-table pair
+    /// fallback). The intervals cover what a full scan gives and hold at once
+    /// with probability ``confidence_level``.
     ///
     /// None when every score is exact, when there is no assessment, or when
     /// the report was loaded from a document that does not record bounds.
@@ -1450,6 +1452,7 @@ impl PyProfileReport {
                     ValueFacts::EveryValueConsistencyPrecisionAccuracyRulesTimeliness => {
                         "every_value_consistency_precision_accuracy_rules_timeliness"
                     }
+                    ValueFacts::EveryValueSampledBounds => "every_value_sampled_bounds",
                 },
             )?;
         }

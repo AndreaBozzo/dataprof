@@ -1290,6 +1290,41 @@ impl ReportSide {
                 .any(|column| column.data_type == Some(DataType::Date))
     }
 
+    /// Whether `value_facts` step 5 (shrunk `score_bounds` and assessed-only
+    /// provenance lists) may change the intervals or sampled provenance of
+    /// `dimension` (or the overall score for `None`) on this side (#788
+    /// step 5).
+    ///
+    /// A side recording `every_value_sampled_bounds` already uses step 5.
+    /// Compared with step 4, step 5 removes non-patterned columns from
+    /// validity's share and moves unassessed/small validity out of
+    /// `sampled_dimensions`, which changes validity's bounds and the shared
+    /// union-bound error budget (`accuracy`, `timeliness`, and the overall
+    /// score) whenever the older side sampled validity.
+    pub(crate) fn may_move_score_bounds(&self, dimension: Option<QualityDimension>) -> bool {
+        let shrunk = self
+            .metric_semantics
+            .as_ref()
+            .and_then(|semantics| semantics.value_facts)
+            .is_some_and(ValueFacts::has_shrunk_score_bounds);
+        if shrunk {
+            return false;
+        }
+        if !matches!(
+            dimension,
+            None | Some(
+                QualityDimension::Validity
+                    | QualityDimension::Accuracy
+                    | QualityDimension::Timeliness
+            )
+        ) {
+            return false;
+        }
+        !self
+            .sample_evidence(Some(QualityDimension::Validity))
+            .is_complete()
+    }
+
     /// Which columns the side profiled, or `None` when it did not record it.
     pub(crate) fn column_selection(&self) -> Option<&ColumnSelection> {
         self.column_selection.as_ref()

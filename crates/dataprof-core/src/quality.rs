@@ -237,8 +237,9 @@ pub enum DateForms {
 
 /// Which values column types, `type_homogeneity`, `locale_number_count`,
 /// `zero_padded_count`, consistency, precision, accuracy rules, timeliness and
-/// value-driven semantic-hint bindings are counted over, as recorded in a
-/// report's metric semantics (#788).
+/// value-driven semantic-hint bindings are counted over, and which dimensions
+/// carry `score_bounds` intervals, as recorded in a report's metric semantics
+/// (#788).
 ///
 /// Through 0.14 the engines that retain a bounded sample of each column (files,
 /// Arrow and the streaming readers) typed a text column, classified its values,
@@ -255,7 +256,11 @@ pub enum DateForms {
 /// non-null value read on every engine. Step 4
 /// (`every_value_consistency_precision_accuracy_rules_timeliness`) also counts
 /// timeliness (per-column dates and row-aligned start/end pairs) over every
-/// value read using the same date reading as the date statistics.
+/// value read using the same date reading as the date statistics. Step 5
+/// (`every_value_sampled_bounds`) shrinks `score_bounds` to dimensions that
+/// remain sampled, omits intervals for exact dimensions, excludes non-patterned
+/// columns from validity bounds, and lists only assessed components in
+/// `exact_dimensions` and `sampled_dimensions`.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
 )]
@@ -283,6 +288,13 @@ pub enum ValueFacts {
     /// semantic-hint bindings and timeliness (using the same date reading as
     /// the date statistics, with row-aligned start/end pairs), on every engine.
     EveryValueConsistencyPrecisionAccuracyRulesTimeliness,
+    /// Step 5 (#788): every non-null value read for type inference,
+    /// `type_homogeneity`, `locale_number_count`, `zero_padded_count`,
+    /// consistency, precision, accuracy range/sign rules, value-driven
+    /// semantic-hint bindings and timeliness (except the wide-table start/end
+    /// pair cap fallback), with `score_bounds` restricted to dimensions that
+    /// remain sampled and provenance lists restricted to assessed components.
+    EveryValueSampledBounds,
 }
 
 impl ValueFacts {
@@ -296,6 +308,7 @@ impl ValueFacts {
                 | Self::EveryValueConsistencyPrecision
                 | Self::EveryValueConsistencyPrecisionAccuracyRules
                 | Self::EveryValueConsistencyPrecisionAccuracyRulesTimeliness
+                | Self::EveryValueSampledBounds
         )
     }
 
@@ -307,6 +320,7 @@ impl ValueFacts {
             Self::EveryValueConsistencyPrecision
                 | Self::EveryValueConsistencyPrecisionAccuracyRules
                 | Self::EveryValueConsistencyPrecisionAccuracyRulesTimeliness
+                | Self::EveryValueSampledBounds
         )
     }
 
@@ -317,6 +331,7 @@ impl ValueFacts {
             self,
             Self::EveryValueConsistencyPrecisionAccuracyRules
                 | Self::EveryValueConsistencyPrecisionAccuracyRulesTimeliness
+                | Self::EveryValueSampledBounds
         )
     }
 
@@ -327,7 +342,14 @@ impl ValueFacts {
         matches!(
             self,
             Self::EveryValueConsistencyPrecisionAccuracyRulesTimeliness
+                | Self::EveryValueSampledBounds
         )
+    }
+
+    /// Whether this definition shrinks `score_bounds` and provenance lists to
+    /// dimensions that remain sampled (step 5 and later).
+    pub fn has_shrunk_score_bounds(self) -> bool {
+        matches!(self, Self::EveryValueSampledBounds)
     }
 }
 

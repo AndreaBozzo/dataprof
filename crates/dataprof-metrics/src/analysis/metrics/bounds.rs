@@ -1,34 +1,36 @@
 //! Confidence bounds on quality scores computed over a retained sample.
 //!
 //! A streaming run keeps a uniform reservoir sample of each column's
-//! non-null values, and the sampled dimensions are computed from it. The
-//! score a sample gives is not the score of the whole source, so a decision
-//! about the whole source needs to know how far apart the two can be.
+//! non-null values, and the dimensions that cannot be exact in one pass are
+//! computed from it: the outlier component of accuracy, validity over
+//! columns with a dominant semantic pattern, and the wide-table timeliness
+//! start/end pair fallback. Consistency, precision, accuracy range/sign
+//! rules, completeness and (outside that fallback) timeliness are computed
+//! over every value read, so they carry no interval in `dimension_scores`
+//! while contributing their exact point scores to the overall interval.
 //!
-//! Every sampled dimension score is `100 - 100 * sum(share)` over one or more
-//! shares, each a count of failing values over a count of checked values,
-//! summed over columns. Most checks are fixed by the sample: a column's type,
-//! its dominant lexical form and decimal scale and its detected pattern come
-//! from the values retained, and the bounds cover the share of *all* the
-//! source's values that fail those same checks. Outlier fences are the
+//! Every sampled share-based dimension score is `100 - 100 * sum(share)` over
+//! one or more shares, each a count of failing values over a count of checked
+//! values, summed over the columns the check reads. Validity fixes each
+//! column's detected pattern from the sample, and the bounds cover the share
+//! of *all* the source's values that fail that check. Outlier fences are the
 //! exception (#1304): a scan of every value draws them from the source's
 //! quartiles, so the bounds first bound those quartiles by two values of the
 //! sample each, then the outlier share between the widest and the narrowest
 //! fences that allows (see [`fence_span`]).
 //!
-//! For each column, the failing and checked values per sampled value are
-//! means of bounded variables over a simple random sample drawn without
-//! replacement from the column's non-null values. The Chernoff bound in its
-//! Kullback-Leibler form (Hoeffding 1963, Theorem 1) holds for such means,
-//! and it holds for sampling without replacement too (ibid., Theorem 4).
-//! Every mean gets a two-sided interval at a share of the error budget, so
-//! every interval in one report holds at once with probability at least
-//! [`SCORE_BOUNDS_CONFIDENCE`] (a union bound). A column whose sample holds
-//! every one of its values contributes its counts exactly.
+//! For each sampled column the check reads, the failing and checked values
+//! per sampled value are means of bounded variables over a simple random
+//! sample drawn without replacement from the column's non-null values. The
+//! Chernoff bound in its Kullback-Leibler form (Hoeffding 1963, Theorem 1)
+//! holds for such means, and it holds for sampling without replacement too
+//! (ibid., Theorem 4). Every bounded mean gets a two-sided interval at a
+//! share of the error budget, so every interval in one report holds at once
+//! with probability at least [`SCORE_BOUNDS_CONFIDENCE`] (a union bound). A
+//! column whose sample holds every one of its values contributes its counts
+//! exactly.
 
 use super::accuracy::{AccuracyCalculator, quartiles_coincide, sorted_numbers};
-use super::consistency::ConsistencyCalculator;
-use super::precision::PrecisionCalculator;
 use super::timeliness::TimelinessCalculator;
 use super::validity::ValidityCalculator;
 use crate::core::config::IsoQualityConfig;
@@ -257,6 +259,13 @@ pub(crate) fn score_bounds(
     let accuracy_may_join =
         accuracy_open && dimension_weight(metrics, QualityDimension::Accuracy) > 0.0;
 
+    let has_sampled_assessed = shares
+        .keys()
+        .any(|dimension| metrics.dimension_score(*dimension).is_some());
+    if !has_sampled_assessed && !accuracy_open {
+        return Ok(None);
+    }
+
     let mut raw: HashMap<QualityDimension, Option<(f64, f64)>> = HashMap::new();
     for dimension in QualityDimension::all() {
         let Some(score) = metrics.dimension_score(dimension) else {
@@ -314,9 +323,9 @@ pub(crate) fn score_bounds(
         QualityDimension::all()
             .into_iter()
             .map(|dimension| {
-                let interval = raw
-                    .get(&dimension)
-                    .copied()
+                let interval = shares
+                    .contains_key(&dimension)
+                    .then(|| raw.get(&dimension).copied().flatten())
                     .flatten()
                     .map(|(lower, upper)| outward(lower, upper));
                 (dimension.to_string(), interval)
@@ -631,11 +640,11 @@ fn collect_shares(
     let wants = |dimension: QualityDimension| wanted.contains(&dimension);
     let positive_columns = &semantic_hints.positive_columns;
     let accuracy = AccuracyCalculator::new(thresholds);
-    let (mut types, mut formats, mut encodings) = (Vec::new(), Vec::new(), Vec::new());
     let (mut outliers, mut violations) = (Vec::new(), Vec::new());
     let (mut stale, mut date_failures) = (Vec::new(), Vec::new());
-    let (mut invalid, mut imprecise) = (Vec::new(), Vec::new());
+    let mut invalid = Vec::new();
     let mut fence_columns = Vec::new();
+    let mut sampled_ruled_column = false;
 
     for (index, profile) in column_profiles.iter().enumerate() {
         let Some(values) = data.get(&profile.name) else {
@@ -661,31 +670,14 @@ fn collect_shares(
         };
         let single = HashMap::from([(profile.name.clone(), values.clone())]);
 
-        if wants(QualityDimension::Consistency) {
-            let metrics = ConsistencyCalculator::calculate(&single, column_profiles)?;
-            types.push(counts(
-                metrics.inconsistent_values,
-                metrics.values_checked,
-                1,
-            ));
-            // A value adds at most one format violation: the mixed-date rule
-            // only counts whole-value dates (digits, `-` and `/`), and the
-            // decimal rule only values holding `.` or `,`, so no value is
-            // counted by both (#869).
-            formats.push(counts(metrics.format_violations, metrics.values_checked, 1));
-            encodings.push(counts(metrics.encoding_issues, metrics.values_checked, 1));
-        }
         if wants(QualityDimension::Accuracy) {
-            let metrics = accuracy.calculate_with_positive_columns(
-                &single,
-                column_profiles,
-                positive_columns,
-            )?;
+            let (column_outliers, outlier_values_checked) =
+                accuracy.count_outliers(&single, column_profiles)?;
             // A column with too few numbers for an outlier test in the sample,
             // or whose sample quartiles coincide, was not tested, so it adds
             // nothing to the outlier share.
-            let slot = (metrics.outlier_values_checked > 0).then(|| {
-                outliers.push(counts(metrics.outliers, metrics.outlier_values_checked, 1));
+            let slot = (outlier_values_checked > 0).then(|| {
+                outliers.push(counts(column_outliers, outlier_values_checked, 1));
                 outliers.len() - 1
             });
             // A full scan draws the fences from the source's quartiles, which
@@ -699,20 +691,15 @@ fn collect_shares(
                     slot,
                 });
             }
-            // A column under no range or sign rule has no units in the rule
-            // share; one under a rule fails a value at most once (#1005). A
-            // ruled column takes part even when its sample held no number,
-            // since the values outside the sample may hold some — unless exact
-            // full-stream rule counters were supplied (#788 step 3), in which
-            // case the exact totals are added once below.
+            // Every profiling route supplies exact full-stream accuracy rule
+            // tallies (#788 step 3). A direct calculator caller that omits
+            // tallies while sampling a ruled column leaves accuracy unbounded
+            // rather than keeping a separate sampled rule estimator.
             if !exact_accuracy_rules
+                && sampled < population
                 && AccuracyCalculator::is_ruled(&profile.name, positive_columns)
             {
-                violations.push(counts(
-                    metrics.rule_violating_values,
-                    metrics.rule_values_checked,
-                    1,
-                ));
+                sampled_ruled_column = true;
             }
         }
         if wants(QualityDimension::Timeliness) && temporal_columns.contains(&profile.name) {
@@ -725,22 +712,14 @@ fn collect_shares(
                 1,
             ));
         }
-        if wants(QualityDimension::Validity) {
+        if wants(QualityDimension::Validity) && ValidityCalculator::has_dominant_pattern(profile) {
             let metrics = ValidityCalculator::calculate(&single, column_profiles);
             invalid.push(counts(metrics.invalid_values, metrics.values_checked, 1));
-        }
-        if wants(QualityDimension::Precision) {
-            let metrics = PrecisionCalculator::calculate(&single, column_profiles);
-            imprecise.push(counts(
-                metrics.inconsistent_precision_values,
-                metrics.numeric_values_checked,
-                1,
-            ));
         }
     }
 
     if wants(QualityDimension::Accuracy)
-        && exact_accuracy_rules
+        && !sampled_ruled_column
         && let Some(acc) = quality_metrics.accuracy.as_ref()
         && acc.rule_values_checked > 0
     {
@@ -775,19 +754,15 @@ fn collect_shares(
     }
     let mut dimension_shares = HashMap::from([
         (
-            QualityDimension::Consistency,
-            bounded(vec![types, formats, encodings]),
-        ),
-        (
             QualityDimension::Accuracy,
             Some(DimensionShares {
+                bounded: !sampled_ruled_column,
                 fence_columns,
                 ..DimensionShares::new(vec![outliers, violations])
             }),
         ),
         (QualityDimension::Timeliness, Some(timeliness_shares)),
         (QualityDimension::Validity, bounded(vec![invalid])),
-        (QualityDimension::Precision, bounded(vec![imprecise])),
     ]);
     Ok(wanted
         .iter()
@@ -1214,23 +1189,101 @@ mod tests {
         (data, profiles)
     }
 
+    fn tallies_for(
+        data: &HashMap<String, Vec<String>>,
+    ) -> HashMap<String, crate::analysis::inference::LexicalTally> {
+        data.iter()
+            .map(|(name, values)| {
+                (
+                    name.clone(),
+                    crate::analysis::inference::LexicalTally::from_values(values),
+                )
+            })
+            .collect()
+    }
+
+    fn bifurcated_with_tallies(
+        data: &HashMap<String, Vec<String>>,
+        profiles: &[ColumnProfile],
+    ) -> super::super::BifurcatedResult {
+        MetricsCalculator::new()
+            .with_lexical_tallies(Some(tallies_for(data)))
+            .calculate_bifurcated_metrics_with_hints(
+                data,
+                profiles,
+                None,
+                &SemanticHints::default(),
+                None,
+            )
+            .unwrap()
+    }
+
+    fn emails_with_invalid(len: usize, invalid: usize) -> Vec<String> {
+        (0..len)
+            .map(|index| {
+                if index < invalid {
+                    format!("not-an-email-{index}")
+                } else {
+                    format!("user{index}@example.com")
+                }
+            })
+            .collect()
+    }
+
+    fn email_profile(name: &str, total: usize, nulls: usize, sample: &[String]) -> ColumnProfile {
+        let matched = sample.iter().filter(|value| value.contains('@')).count();
+        let non_null = sample.len().max(1);
+        let mut p = profile(name, DataType::String, total, nulls);
+        p.patterns = Some(vec![Pattern {
+            name: "Email".to_string(),
+            regex: String::new(),
+            match_count: matched,
+            match_percentage: matched as f64 / non_null as f64 * 100.0,
+            category: PatternCategory::Contact,
+            confidence: 0.9,
+        }]);
+        p
+    }
+
     #[test]
-    fn a_sample_holding_every_value_bounds_each_score_to_itself() {
-        // With nothing unseen, an interval can only be its score rounded
-        // outward. This pins the shares to the score formulas: a share left
-        // out, or one counted differently, moves the interval off the score.
+    fn a_sample_holding_every_value_bounds_each_sampled_score_to_itself_and_omits_exact_ones() {
+        // With nothing unseen, a sampled dimension's interval can only be its
+        // score rounded outward, while exact dimensions carry `None` in
+        // `dimension_scores` and still contribute their exact scores to
+        // `overall_score`.
         let (data, profiles) = every_dimension();
-        let result = bifurcated(&data, &profiles);
+        let result = bifurcated_with_tallies(&data, &profiles);
+        let thresholds = IsoQualityConfig::default();
+        let timeliness = TimelinessCalculator::new(&thresholds, None);
+        let temporal = vec!["created".to_string()];
+        let sampled = vec![
+            "accuracy".to_string(),
+            "timeliness".to_string(),
+            "validity".to_string(),
+            "duplicate_rows".to_string(),
+        ];
+        let bounded = score_bounds(
+            &thresholds,
+            &timeliness,
+            &data,
+            &profiles,
+            &SemanticHints::default(),
+            &temporal,
+            &result.metrics,
+            &sampled,
+            None,
+            true,
+        )
+        .unwrap()
+        .unwrap();
         // Nothing was left out of any sample, so the pooled scores stand.
-        assert!(result.estimated_scores.is_none());
-        let bounds = result.score_bounds.unwrap();
+        assert!(bounded.estimates.is_none());
+        let bounds = bounded.bounds;
 
         for dimension in [
-            QualityDimension::Consistency,
             QualityDimension::Accuracy,
             QualityDimension::Timeliness,
             QualityDimension::Validity,
-            QualityDimension::Precision,
         ] {
             let score = result
                 .metrics
@@ -1243,6 +1296,17 @@ mod tests {
                 "{dimension}: score {score} against {bound:?}"
             );
         }
+        // Exact dimensions carry no interval in `dimension_scores`.
+        for exact_dim in [
+            QualityDimension::Completeness,
+            QualityDimension::Consistency,
+            QualityDimension::Precision,
+        ] {
+            assert!(
+                bounds.dimension_scores[&exact_dim.to_string()].is_none(),
+                "{exact_dim} is exact and must not carry an interval"
+            );
+        }
         // The duplicate scan over a sample is not bounded, so neither is an
         // overall score that weighs it.
         assert!(bounds.dimension_scores["uniqueness"].is_none());
@@ -1250,7 +1314,8 @@ mod tests {
 
         let mut thresholds = IsoQualityConfig::default();
         thresholds.score_weights.uniqueness = 0.0;
-        let result = MetricsCalculator::with_thresholds(thresholds)
+        let result = MetricsCalculator::with_thresholds(thresholds.clone())
+            .with_lexical_tallies(Some(tallies_for(&data)))
             .calculate_bifurcated_metrics_with_hints(
                 &data,
                 &profiles,
@@ -1259,8 +1324,30 @@ mod tests {
                 None,
             )
             .unwrap();
+        let timeliness = TimelinessCalculator::new(&thresholds, None);
+        let sampled = vec![
+            "accuracy".to_string(),
+            "timeliness".to_string(),
+            "validity".to_string(),
+        ];
         let overall = result.metrics.overall_score().unwrap();
-        let bound = result.score_bounds.unwrap().overall_score.unwrap();
+        let bound = score_bounds(
+            &thresholds,
+            &timeliness,
+            &data,
+            &profiles,
+            &SemanticHints::default(),
+            &temporal,
+            &result.metrics,
+            &sampled,
+            None,
+            true,
+        )
+        .unwrap()
+        .unwrap()
+        .bounds
+        .overall_score
+        .unwrap();
         assert!(
             contains(bound, overall) && is_point(bound),
             "{overall} against {bound:?}"
@@ -1268,23 +1355,29 @@ mod tests {
     }
 
     #[test]
-    fn the_full_source_score_lies_within_the_bounds_of_its_samples() {
-        let source = integers_with_junk(20_000, 600);
-        let profiles = vec![profile("code", DataType::Integer, 20_000, 0)];
-        let full = HashMap::from([("code".to_string(), source.clone())]);
-        let exact = score(&full, &profiles, QualityDimension::Consistency);
+    fn the_full_source_validity_score_lies_within_the_bounds_of_its_samples() {
+        let source = emails_with_invalid(20_000, 600);
+        let full_profiles = vec![email_profile("email", 20_000, 0, &source)];
+        let full = HashMap::from([("email".to_string(), source.clone())]);
+        let exact = bifurcated_with_tallies(&full, &full_profiles)
+            .metrics
+            .dimension_score(QualityDimension::Validity)
+            .unwrap();
 
         for seed in 0..25 {
-            let retained = HashMap::from([("code".to_string(), sample(&source, 2_000, seed))]);
-            let bound = interval(
-                &bounds_for(&retained, &profiles),
-                QualityDimension::Consistency,
-            );
+            let drawn = sample(&source, 2_000, seed);
+            let profiles = vec![email_profile("email", 20_000, 0, &drawn)];
+            let retained = HashMap::from([("email".to_string(), drawn)]);
+            let bounds = bifurcated_with_tallies(&retained, &profiles)
+                .score_bounds
+                .expect("validity is sampled");
+            let bound = interval(&bounds, QualityDimension::Validity);
             assert!(
                 contains(bound, exact),
                 "seed {seed}: {exact} outside {bound:?}"
             );
             assert!(bound.upper - bound.lower < 5.0, "seed {seed}: {bound:?}");
+            assert!(bounds.dimension_scores["consistency"].is_none());
         }
     }
 
@@ -1430,6 +1523,7 @@ mod tests {
                 ..IsoQualityConfig::default()
             };
             let result = MetricsCalculator::with_thresholds(thresholds)
+                .with_lexical_tallies(Some(tallies_for(&retained)))
                 .calculate_bifurcated_metrics_with_hints(
                     &retained,
                     &profiles,
@@ -1510,66 +1604,75 @@ mod tests {
     }
 
     #[test]
-    fn mixed_date_formats_keep_the_full_source_score_within_the_bounds_of_its_samples() {
-        // One value in six is a slash date in an ISO column. The format count
-        // read only the first 50 values, so it reported a fraction of the
-        // minority, and an interval built on all checked values sat above the
-        // source score (#873).
-        let source: Vec<String> = (0..20_000)
-            .map(|index| {
-                if index % 6 == 0 {
-                    format!("{:02}/03/2024", 1 + index % 28)
-                } else {
-                    format!("2024-03-{:02}", 1 + index % 28)
-                }
-            })
-            .collect();
-        let minority = source.iter().filter(|value| value.contains('/')).count();
-        let exact = 100.0 - 100.0 * minority as f64 / source.len() as f64;
-        let profiles = vec![profile("order_date", DataType::Date, 20_000, 0)];
-        let full = HashMap::from([("order_date".to_string(), source.clone())]);
-        let scored = score(&full, &profiles, QualityDimension::Consistency);
-        assert!((scored - exact).abs() < 1e-9, "{scored} against {exact}");
+    fn non_patterned_columns_do_not_widen_validity_bounds_or_spend_error_budget() {
+        let emails = emails_with_invalid(20_000, 400);
+        let email_sample = sample(&emails, 2_000, 13);
+        let email_only_data = HashMap::from([("email".to_string(), email_sample.clone())]);
+        let email_only_profiles = vec![email_profile("email", 20_000, 0, &email_sample)];
+        let alone = interval(
+            &bifurcated_with_tallies(&email_only_data, &email_only_profiles)
+                .score_bounds
+                .expect("validity sampled"),
+            QualityDimension::Validity,
+        );
 
-        for seed in 0..25 {
-            let retained =
-                HashMap::from([("order_date".to_string(), sample(&source, 2_000, seed))]);
-            let bound = interval(
-                &bounds_for(&retained, &profiles),
-                QualityDimension::Consistency,
+        let mut with_extras_data = email_only_data;
+        let mut with_extras_profiles = email_only_profiles;
+        for index in 0..8 {
+            let name = format!("note_{index}");
+            with_extras_data.insert(
+                name.clone(),
+                strings((0..2_000).map(|row| format!("plain text {row}"))),
             );
-            assert!(
-                contains(bound, exact),
-                "seed {seed}: {exact} outside {bound:?}"
-            );
+            with_extras_profiles.push(profile(&name, DataType::String, 20_000, 0));
         }
+        let with_extras = interval(
+            &bifurcated_with_tallies(&with_extras_data, &with_extras_profiles)
+                .score_bounds
+                .expect("validity sampled"),
+            QualityDimension::Validity,
+        );
+        assert_eq!(with_extras, alone);
     }
 
     #[test]
     fn columns_count_by_their_size_in_the_source_not_in_the_sample() {
-        // `dense` fills its reservoir from 20,000 values; `sparse` has 1,000
-        // non-null values, all retained. The sample holds as many of each, so
-        // its pooled score gives the sparse column's failures twenty times
-        // their weight in the source.
-        let dense = integers_with_junk(20_000, 0);
-        let sparse = integers_with_junk(1_000, 500);
-        let profiles = vec![
-            profile("dense", DataType::Integer, 20_000, 0),
-            profile("sparse", DataType::Integer, 20_000, 19_000),
+        // `dense` fills its reservoir from 20,000 email values; `sparse` has
+        // 1,000 non-null email values, all retained, half invalid. The sample
+        // holds as many of each, so its pooled validity score gives the sparse
+        // column's failures twenty times their weight in the source (#1293).
+        let dense = emails_with_invalid(20_000, 0);
+        let sparse = emails_with_invalid(1_000, 500);
+        let full_profiles = vec![
+            email_profile("dense", 20_000, 0, &dense),
+            email_profile("sparse", 20_000, 19_000, &sparse),
         ];
         let full = HashMap::from([
             ("dense".to_string(), dense.clone()),
             ("sparse".to_string(), sparse.clone()),
         ]);
-        let exact = score(&full, &profiles, QualityDimension::Consistency);
+        let exact = bifurcated_with_tallies(&full, &full_profiles)
+            .metrics
+            .dimension_score(QualityDimension::Validity)
+            .unwrap();
+
+        let dense_sample = sample(&dense, 1_000, 7);
+        let retained_profiles = vec![
+            email_profile("dense", 20_000, 0, &dense_sample),
+            email_profile("sparse", 20_000, 19_000, &sparse),
+        ];
         let retained = HashMap::from([
-            ("dense".to_string(), sample(&dense, 1_000, 7)),
+            ("dense".to_string(), dense_sample),
             ("sparse".to_string(), sparse),
         ]);
-        let sampled = score(&retained, &profiles, QualityDimension::Consistency);
+        let result = bifurcated_with_tallies(&retained, &retained_profiles);
+        let sampled = result
+            .metrics
+            .dimension_score(QualityDimension::Validity)
+            .unwrap();
         let bound = interval(
-            &bounds_for(&retained, &profiles),
-            QualityDimension::Consistency,
+            result.score_bounds.as_ref().expect("validity sampled"),
+            QualityDimension::Validity,
         );
 
         assert!((sampled - 75.0).abs() < 1e-9, "{sampled}");
@@ -1578,11 +1681,11 @@ mod tests {
 
         // The reported score weighs each column by its size in the source
         // (#1293): 500 failures over 21,000 values, the dense sample clean.
-        let reported = bifurcated(&retained, &profiles)
+        let reported = result
             .estimated_scores
             .expect("a column was sampled")
-            .dimension_scores["consistency"]
-            .expect("consistency assessed");
+            .dimension_scores["validity"]
+            .expect("validity assessed");
         assert!(contains(bound, reported), "{reported} outside {bound:?}");
         assert!(
             (reported - (100.0 - 100.0 * 500.0 / 21_000.0)).abs() < 1e-9,
@@ -1684,26 +1787,28 @@ mod tests {
     }
 
     #[test]
-    fn an_exact_dimension_keeps_its_score_beside_a_sampled_one() {
-        let source = integers_with_junk(20_000, 600);
-        let retained = HashMap::from([("code".to_string(), sample(&source, 2_000, 3))]);
-        let profiles = vec![profile("code", DataType::Integer, 20_100, 100)];
-        let result = bifurcated(&retained, &profiles);
+    fn an_exact_dimension_carries_no_interval_beside_a_sampled_one() {
+        let emails = emails_with_invalid(20_000, 600);
+        let drawn = sample(&emails, 2_000, 3);
+        let profiles = vec![email_profile("email", 20_100, 100, &drawn)];
+        let retained = HashMap::from([("email".to_string(), drawn)]);
+        let result = bifurcated_with_tallies(&retained, &profiles);
         let bounds = result.score_bounds.unwrap();
 
-        let completeness = result
-            .metrics
-            .dimension_score(QualityDimension::Completeness)
+        assert!(bounds.dimension_scores["completeness"].is_none());
+        assert!(bounds.dimension_scores["consistency"].is_none());
+        let validity = interval(&bounds, QualityDimension::Validity);
+        assert!(validity.upper - validity.lower > 0.5, "{validity:?}");
+        let overall = bounds.overall_score.expect("overall score is bounded");
+        let reported_overall = result
+            .estimated_scores
+            .as_ref()
+            .and_then(|scores| scores.overall_score)
+            .or_else(|| result.metrics.overall_score())
             .unwrap();
-        let bound = interval(&bounds, QualityDimension::Completeness);
         assert!(
-            contains(bound, completeness) && is_point(bound),
-            "{bound:?}"
-        );
-        let consistency = interval(&bounds, QualityDimension::Consistency);
-        assert!(
-            consistency.upper - consistency.lower > 0.5,
-            "{consistency:?}"
+            contains(overall, reported_overall),
+            "{reported_overall} outside {overall:?}"
         );
     }
 
@@ -1809,12 +1914,14 @@ mod tests {
             profile("start_date", DataType::Date, 20_000, 500),
             profile("end_date", DataType::Date, 20_000, 0),
         ];
-        let timeliness = bifurcated(&retained, &profiles).metrics.timeliness.unwrap();
+        let result = bifurcated_with_tallies(&retained, &profiles);
+        let timeliness = result.metrics.timeliness.unwrap();
         assert_eq!(timeliness.temporal_pairs_checked, 0);
         assert_eq!(timeliness.temporal_violations, 0);
 
-        let bounds = bounds_for(&retained, &profiles);
+        let bounds = result.score_bounds.expect("timeliness sampled");
         assert!(bounds.dimension_scores["timeliness"].is_some());
+        assert!(bounds.dimension_scores["consistency"].is_none());
         assert!(bounds.overall_score.is_some());
     }
 
@@ -1981,27 +2088,29 @@ mod tests {
     }
 
     #[test]
-    fn mixed_date_formats_are_bounded_alike_whatever_the_column_name() {
-        // The format count no longer depends on the name (#869), so neither may
-        // its bound: a value adds at most one format violation in any column.
-        let values = strings((0..300).map(|index| {
-            let day = index % 28 + 1;
-            if index % 5 == 0 {
-                format!("{day:02}/01/2024")
-            } else {
-                format!("2024-01-{day:02}")
-            }
-        }));
-        let consistency = |name: &str| {
-            let data = HashMap::from([(name.to_string(), values.clone())]);
-            let profiles = [profile(name, DataType::Date, 3_000, 0)];
-            interval(&bounds_for(&data, &profiles), QualityDimension::Consistency)
-        };
-        let english = consistency("order_date");
-        assert!(english.lower < 100.0, "the mixture is counted: {english:?}");
-        for name in ["data_ordine", "bestelldatum", "fecha_pedido"] {
-            assert_eq!(consistency(name), english, "{name}");
-        }
+    fn direct_callers_without_tallies_leave_consistency_precision_and_sampled_rules_unbounded() {
+        let data = HashMap::from([
+            (
+                "discount_percent".to_string(),
+                strings((0..10_000).map(|index| format!("n/a-{index}"))),
+            ),
+            ("reading".to_string(), strings(1..=20)),
+            (
+                "amount".to_string(),
+                strings((0..2_000).map(|index| format!("{}.{:02}", index % 50, index % 99))),
+            ),
+        ]);
+        let profiles = vec![
+            profile("discount_percent", DataType::String, 20_000, 0),
+            profile("reading", DataType::Integer, 20_000, 19_980),
+            profile("amount", DataType::Float, 20_000, 0),
+        ];
+        let result = bifurcated(&data, &profiles);
+        let bounds = result.score_bounds.expect("sampled without tallies");
+        assert!(bounds.dimension_scores["consistency"].is_none());
+        assert!(bounds.dimension_scores["precision"].is_none());
+        assert!(bounds.dimension_scores["accuracy"].is_none());
+        assert!(bounds.overall_score.is_none());
     }
 
     #[test]
@@ -2034,26 +2143,49 @@ mod tests {
     }
 
     #[test]
-    fn a_ruled_column_whose_sample_holds_no_number_still_bounds_the_rule_share() {
-        // `discount_percent` holds 20,000 values; its sample of 10,000 is all
-        // text, but the unseen half may be numbers above 100. The only numbers
-        // seen are 20 clean ones in an unruled column, read in full. Leaving
-        // the ruled column out would bound accuracy to exactly 100, while the
-        // whole source may score 0 (#1048).
+    fn a_ruled_column_with_exact_tallies_combines_exact_rules_with_sampled_outliers() {
+        let mut full_discount = strings((0..10_000).map(|index| format!("n/a-{index}")));
+        full_discount.extend(strings((0..10_000).map(|_| "150")));
         let data = HashMap::from([
             (
                 "discount_percent".to_string(),
-                strings((0..10_000).map(|index| format!("n/a-{index}"))),
+                full_discount[..10_000].to_vec(),
             ),
-            // Spread, so the outlier test runs on them (#1304).
             ("reading".to_string(), strings(1..=20)),
         ]);
         let profiles = vec![
             profile("discount_percent", DataType::String, 20_000, 0),
             profile("reading", DataType::Integer, 20_000, 19_980),
         ];
-        assert_eq!(score(&data, &profiles, QualityDimension::Accuracy), 100.0);
-        let accuracy = interval(&bounds_for(&data, &profiles), QualityDimension::Accuracy);
-        assert!(contains(accuracy, 0.0), "{accuracy:?}");
+        let tallies = HashMap::from([
+            (
+                "discount_percent".to_string(),
+                crate::analysis::inference::LexicalTally::from_values(&full_discount),
+            ),
+            (
+                "reading".to_string(),
+                crate::analysis::inference::LexicalTally::from_values(&data["reading"]),
+            ),
+        ]);
+        let result = MetricsCalculator::new()
+            .with_lexical_tallies(Some(tallies))
+            .calculate_bifurcated_metrics_with_hints(
+                &data,
+                &profiles,
+                None,
+                &SemanticHints::default(),
+                None,
+            )
+            .unwrap();
+        // Every value in `reading` was retained (20 <= 10,000) and rules came
+        // from full-stream tallies, so accuracy is exact (score 0.0) and has
+        // no bounds at all.
+        assert_eq!(
+            result.metrics.dimension_score(QualityDimension::Accuracy),
+            Some(0.0)
+        );
+        assert!(result.exact_dimensions.contains(&"accuracy".to_string()));
+        assert!(!result.sampled_dimensions.contains(&"accuracy".to_string()));
+        assert!(result.score_bounds.is_none());
     }
 }
