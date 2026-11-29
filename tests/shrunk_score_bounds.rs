@@ -503,9 +503,13 @@ fn quality_only_parquet_union_bound_split_matches_csv_and_omits_validity() {
     let pq_f_bounds = pq_f.score_bounds().expect("accuracy + validity bounded");
     assert!(pq_f_bounds.dimension_scores["validity"].is_some());
     let acc_full = pq_f_bounds.dimension_scores["accuracy"].expect("accuracy interval");
+    // Strictly wider on one end: equal intervals would also pass a split that
+    // left validity out of the budget count.
     assert!(
-        acc_quality_only.lower >= acc_full.lower && acc_quality_only.upper <= acc_full.upper,
-        "quality-only {acc_quality_only:?} should be at least as tight as full {acc_full:?}"
+        acc_quality_only.lower >= acc_full.lower
+            && acc_quality_only.upper <= acc_full.upper
+            && (acc_quality_only.lower > acc_full.lower || acc_quality_only.upper < acc_full.upper),
+        "quality-only {acc_quality_only:?} should be tighter than full {acc_full:?}"
     );
 
     // Same analysis options across routes: quality-only Parquet and

@@ -1476,6 +1476,11 @@ impl QualityMetrics {
     /// The components carrying signal that neither recorded list names: the
     /// rule [`QualityAssessment::unlisted_components`] applies to a full
     /// document, for any reader that has the two lists (#749, #1027).
+    ///
+    /// It reads which dimensions are present, not their counts, so it expects
+    /// metrics rebuilt from a document, which keeps only assessed dimensions.
+    /// Live metrics can hold an unassessed dimension; use
+    /// [`QualityAssessment::unlisted_components`] for those.
     pub fn unlisted_components(&self, exact: &[String], sampled: &[String]) -> Vec<String> {
         self.signal_components()
             .into_iter()

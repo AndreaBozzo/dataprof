@@ -992,7 +992,14 @@ impl MetricsCalculator {
         metrics: &QualityMetrics,
     ) -> Vec<String> {
         let mut components = Vec::new();
-        if metrics.accuracy.is_some() && self.outliers_past_sample(data, column_profiles) {
+        // Coinciding quartiles over every value leave accuracy unassessed for
+        // good, so only an assessed accuracy reads the fences of a sample.
+        if metrics
+            .accuracy
+            .as_ref()
+            .is_some_and(AccuracyMetrics::is_assessed)
+            && self.outliers_past_sample(data, column_profiles)
+        {
             components.push("accuracy".to_string());
         }
         if metrics

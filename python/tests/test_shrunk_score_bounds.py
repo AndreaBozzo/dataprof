@@ -190,6 +190,20 @@ def test_40k_sample_dependent_components_listed_alike_on_every_route(
     assert not wrong, f"{lists['csv_auto']} on csv_auto, but {wrong}"
 
 
+def test_40k_identical_numbers_leave_accuracy_unlisted_on_every_route(
+    tmp_path: Path,
+) -> None:
+    """Coinciding quartiles leave accuracy unassessed once a full scan agrees, so
+    no route lists it as sampled, including those that hold every value."""
+    columns: dict[str, list[str | None]] = {"v": ["7"] * ROWS}
+    wrong = {}
+    for name, run in _routes(tmp_path, columns, reference_date=REFERENCE).items():
+        summary = run().to_dict()["quality"]
+        if "accuracy" in (summary.get("sampled_dimensions") or []):
+            wrong[name] = summary.get("sampled_dimensions")
+    assert not wrong, f"accuracy listed as sampled on {wrong}"
+
+
 def test_40k_sampled_routes_agree_on_bounds_and_omit_exact_dimension_intervals(
     tmp_path: Path,
 ) -> None:
