@@ -22,7 +22,10 @@ use arrow::datatypes::{Field, Schema};
 use arrow::record_batch::RecordBatch;
 #[cfg(feature = "parquet")]
 use dataprof::NativeType;
-use dataprof::{DiagnosticCode, ProfileReport, Profiler, QualityPolicy, ReportDelta, ReportSide};
+use dataprof::{
+    CheckCode, CheckStatus, DiagnosticCode, PolicyError, PolicyScope, ProfileReport, Profiler,
+    QualityPolicy, ReportDelta, ReportSide, StopCondition,
+};
 #[cfg(feature = "parquet")]
 use parquet::arrow::ArrowWriter;
 use serde_json::{Value, json};
@@ -59,6 +62,127 @@ fn routes(a: &ProfileReport, b: &ProfileReport) -> Vec<(&'static str, Value)> {
         ("report/summary", delta(native(a), flat(b))),
         ("summary/report", delta(flat(a), native(b))),
     ]
+}
+
+#[test]
+fn compare_fingerprint_values_across_report_forms() {
+    let a = profile_csv("stable,changed,gone\n1.50,a,x\n2.00,b,y\n", None);
+    let b = profile_csv("stable,changed,new\n2,b,y\n1.5,c,x\n", None);
+    for (route, delta) in routes(&a, &b) {
+        for (column, expected) in [
+            ("stable", json!(false)),
+            ("changed", json!(true)),
+            ("gone", Value::Null),
+            ("new", Value::Null),
+        ] {
+            let entry = &delta["columns"][column];
+            assert_eq!(
+                entry.get("fingerprint_changed"),
+                Some(&expected),
+                "{route}, {column}"
+            );
+        }
+    }
+}
+
+#[test]
+fn fingerprint_comparison_requires_the_recorded_definition() {
+    let baseline = profile_csv("v\na\nb\n", None);
+    let current = profile_csv("v\na\nc\n", None);
+    let policy = QualityPolicy::new().forbid_value_changes(["v"]);
+    let summary: Value = serde_json::from_str(&baseline.summary_json().unwrap()).unwrap();
+    for definition in [None, Some("fingerprint_v2"), Some("xxh3_128_sum_v1")] {
+        let mut document = summary.clone();
+        let semantics = document["metric_semantics"].as_object_mut().unwrap();
+        semantics.remove("text_length_unit");
+        if let Some(name) = definition {
+            semantics.insert("column_fingerprint".into(), json!(name));
+        } else {
+            semantics.remove("column_fingerprint");
+        }
+        let baseline = ReportSide::from_summary_json(&document.to_string()).unwrap();
+        let delta = ReportDelta::between_sides(&baseline, &ReportSide::from_report(&current));
+        let comparable = definition == Some("xxh3_128_sum_v1");
+        assert_eq!(
+            delta.columns[0].fingerprint_changed,
+            comparable.then_some(true)
+        );
+        let result = policy.evaluate_against(&current, &baseline).unwrap();
+        let check = serde_json::to_value(&result.checks[0]).unwrap();
+        if comparable {
+            assert_eq!(check["status"], "failed");
+        } else {
+            assert_eq!(check["reason"], "definition_not_comparable");
+            assert_eq!(check["definition"], "column_fingerprint");
+        }
+    }
+}
+
+#[test]
+fn fingerprint_policy_is_baseline_only() {
+    let a = profile_csv("stable,changed,gone\n1.50,a,x\n2.00,b,y\n", None);
+    let b = profile_csv("stable,changed,new\n2,b,y\n1.5,c,x\n", None);
+    let policy = QualityPolicy::new().forbid_value_changes(["stable", "changed", "gone", "new"]);
+    assert!(matches!(
+        policy.evaluate(&b),
+        Err(PolicyError::BaselineRequired)
+    ));
+    let first = policy.evaluate_first_run(&b).unwrap();
+    assert_eq!(first.checks.len(), 4);
+    assert!(
+        first
+            .checks
+            .iter()
+            .all(|check| check.status == CheckStatus::NotApplicable)
+    );
+    let result = policy
+        .evaluate_against(&b, &ReportSide::from_report(&a))
+        .unwrap();
+    let document = serde_json::to_value(&result).unwrap();
+    assert_eq!(document["verdict"], "fail");
+    assert_eq!(document["checks"][2]["reason"], "not_in_baseline");
+    assert_eq!(document["checks"][1]["reason"], "column_not_profiled");
+    assert_eq!(result.checks[0].status, CheckStatus::Failed);
+    assert_eq!(result.checks[3].status, CheckStatus::Passed);
+    assert!(
+        result
+            .checks
+            .iter()
+            .all(|check| check.code == CheckCode::ForbidValueChanges)
+    );
+    assert!(
+        QualityPolicy::new()
+            .min_rows(1)
+            .evaluate_against(&b, &ReportSide::from_report(&a))
+            .unwrap()
+            .checks
+            .iter()
+            .all(|check| check.code != CheckCode::ForbidValueChanges)
+    );
+}
+
+#[test]
+fn fingerprint_unavailable_on_partial_read_in_either_scope() {
+    let file = csv("v\n1\n2\n3\n");
+    let baseline = Profiler::new().analyze_file(file.path()).unwrap();
+    let current = Profiler::new()
+        .stop_when(StopCondition::MaxRows(1))
+        .analyze_file(file.path())
+        .unwrap();
+    for scope in [PolicyScope::FullSource, PolicyScope::Observed] {
+        let result = QualityPolicy::new()
+            .scope(scope)
+            .forbid_value_changes(["v"])
+            .evaluate_against(&current, &ReportSide::from_report(&baseline))
+            .unwrap();
+        let document = serde_json::to_value(&result).unwrap();
+        assert_eq!(document["verdict"], "inconclusive");
+        assert_eq!(document["checks"][0]["reason"], "fingerprint_unavailable");
+        assert_eq!(
+            document["checks"][0]["current_cause"],
+            "the read stopped before the source was exhausted"
+        );
+    }
 }
 
 /// Every (route, column, key) whose value is not the expected one, so one

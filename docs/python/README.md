@@ -1050,6 +1050,7 @@ if not result.passed:
 | `max_dimension_score_drops` | `dict[str, float]` | The same per ISO 25012 dimension |
 | `max_null_percentage_increase` | `dict[str, float] \| float` | How many points a column's null percentage may rise above the baseline's, 0--100. `"*"` covers every other column both reports profiled |
 | `max_null_count_increase` | `dict[str, int] \| int` | How many nulls a column may gain over the baseline's, decided on the exact `null_count` of both sides (0.14.1+). Same shape as `max_null_percentage_increase` |
+| `forbid_value_changes` | `list[str]` | Columns whose canonical values must match the baseline |
 | `max_distinct_drop` | `dict[str, float] \| float` | How far a column's distinct count may fall, in percent (0--100) of the baseline's count; fails only when its distinct share of non-null values fell as far (0.14+). Same shape as `max_null_percentage_increase` |
 | `max_row_count_drop` | `float` | How far the row count may fall, in percent (0--100) of the baseline's `rows_processed` (0.14+) |
 | `max_row_count_growth` | `float` | How far the row count may grow, in percent of the baseline's, 0 or more (0.14+) |
@@ -1499,6 +1500,26 @@ count, and `expected` is `{"comparison": "relative_change_at_least", "value":
 loaded from a flat `to_dict()` summary; what it did not record reads as
 unrecorded.
 
+**Unchanged column values.** Use
+`report.check(baseline=baseline, forbid_value_changes=["country_code"])` for
+columns whose value counts must stay the same, including nulls. Names are
+literal. The rule works with a live baseline, a saved report, or a flat
+summary containing the fingerprint and its definition. Equal fingerprints
+pass and different fingerprints under the same definition fail. The rule
+ignores row order and equivalent decimal scales. It detects accidental
+changes. A producer can craft rows to evade it.
+
+As with `max_null_count_increase`, a missing current column is
+`column_not_profiled` and a missing baseline column is `not_in_baseline`.
+An unavailable fingerprint leaves the check `not_evaluated`, even under
+`scope="observed"`. The check names the affected side and describes the
+cause when the report records enough information. Incomplete reads, mixed
+slash-date order, decimals outside the exact range, nested values, database
+binary columns and types without a fingerprint encoding can all leave the
+fingerprint absent. Incompatible definitions give `definition_not_comparable`.
+The gate is `inconclusive` if no other check fails. On a first run with
+`allow_missing_baseline=True`, the rule is `not_applicable`.
+
 **Rules about the column set (0.13+).** `require_columns` names columns the
 report must have, and needs no baseline. With a baseline,
 `forbid_removed_columns=True` requires every baseline column and
@@ -1887,6 +1908,7 @@ skipped).
 | `--max-row-growth PERCENT` | `max_row_count_growth` |
 | `--forbid-removed-columns` | `forbid_removed_columns` |
 | `--forbid-added-columns` | `forbid_added_columns` |
+| `--forbid-value-change COLUMN` (repeatable) | `forbid_value_changes` |
 | `--timeliness-clock fixed\|rolling` | `timeliness_clock` |
 
 A rule about change without `--baseline` is a policy error (exit `3`). The
@@ -1959,7 +1981,8 @@ delta["quality_score"]                  # {"a": 91.2, "b": 88.75, "abs": -2.45, 
 delta["dimensions"]["completeness"]     # the same shape, for each of the seven dimensions
 delta["columns"]["email"]               # {"null_pct_a": 1.0, "null_pct_b": 4.5, "null_pct_delta": 3.5,
                                         #  "data_type_a": "string", "data_type_b": "string",
-                                        #  "native_type_a": None, "native_type_b": None}
+                                        #  "native_type_a": None, "native_type_b": None,
+                                        #  "fingerprint_changed": True}
 delta["schema"]                         # {"added": [...], "removed": [...], "common": [...]}
 delta["metric_semantics"]["comparable"] # True, False, or None when either side predates the record
 delta["reports"]["b"]                   # {"id", "timestamp", "source", "rows_processed", "evidence",
@@ -1982,6 +2005,12 @@ delta["reports"]["same_build"]          # True, False, or None when it cannot te
   (`native_type` on the column), kept for an all-null column too, and `None`
   where the source declared none. A Parquet column that moved from
   `decimal128(12, 2)` to `double` shows there while both sides read `float`.
+- **Value fingerprints.** `fingerprint_changed` is `True` when the fingerprints
+  differ, `False` when they match and `None` when either is absent or the reports
+  lack an identical `metric_semantics.column_fingerprint` definition. This
+  field detects accidental changes to canonical values and their multiplicities,
+  including nulls. Reordering rows or changing only a decimal's written scale
+  leaves it `False`. A producer can craft rows to evade this check.
 - **Evidence.** Each score carries the coverage behind it on both sides, with
   the reasons `check()` uses (`truncated`, `sampled`, `records_skipped`,
   `quality_sampled`, `coverage_unrecorded`). A change between an exact

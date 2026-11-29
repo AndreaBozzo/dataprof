@@ -423,7 +423,6 @@ _METRIC_SEMANTICS = {
         "every_value_consistency_precision_accuracy_rules",
         "every_value_consistency_precision_accuracy_rules_timeliness",
     ),
-    "column_fingerprint": ("xxh3_128_sum_v1",),
 }
 
 
@@ -667,6 +666,14 @@ def _read_metric_semantics(document: dict[str, Any]) -> dict[str, str] | None:
                 f"{', '.join(allowed)}, got {value!r}."
             )
         read[name] = value
+    if "column_fingerprint" in semantics:
+        algorithm = semantics["column_fingerprint"]
+        if not isinstance(algorithm, str):
+            raise ValueError(
+                "from_dict(): 'metric_semantics.column_fingerprint' must be a string, "
+                f"got {algorithm!r}."
+            )
+        read["column_fingerprint"] = algorithm
     return read
 
 

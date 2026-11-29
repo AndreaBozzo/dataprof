@@ -1453,7 +1453,7 @@ impl PyProfileReport {
                 },
             )?;
         }
-        if let Some(algorithm) = semantics.column_fingerprint {
+        if let Some(algorithm) = &semantics.column_fingerprint {
             dict.set_item("column_fingerprint", algorithm.as_str())?;
         }
         Ok(Some(dict))
@@ -1703,6 +1703,7 @@ impl PyProfileReport {
         max_null_percentage_increase_any = None,
         max_null_count_increase = Vec::new(),
         max_null_count_increase_any = None,
+        forbid_value_changes = Vec::new(),
         max_distinct_drop = Vec::new(),
         max_distinct_drop_any = None,
         max_row_count_drop = None,
@@ -1739,6 +1740,7 @@ impl PyProfileReport {
         max_null_percentage_increase_any: Option<f64>,
         max_null_count_increase: Vec<(String, usize)>,
         max_null_count_increase_any: Option<usize>,
+        forbid_value_changes: Vec<String>,
         max_distinct_drop: Vec<(String, f64)>,
         max_distinct_drop_any: Option<f64>,
         max_row_count_drop: Option<f64>,
@@ -1812,6 +1814,7 @@ impl PyProfileReport {
         if let Some(nulls) = max_null_count_increase_any {
             policy = policy.max_null_count_increase_any(nulls);
         }
+        policy = policy.forbid_value_changes(forbid_value_changes);
         for (column, percent) in max_distinct_drop {
             policy = policy.max_distinct_drop(column, percent);
         }

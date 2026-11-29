@@ -895,6 +895,7 @@ class ProfileReport:
         max_dimension_score_drops: _Mapping[str, float] | None = None,
         max_null_percentage_increase: _Mapping[str, float] | float | None = None,
         max_null_count_increase: _Mapping[str, int] | int | None = None,
+        forbid_value_changes: _Sequence[str] | None = None,
         max_distinct_drop: _Mapping[str, float] | float | None = None,
         max_row_count_drop: float | None = None,
         max_row_count_growth: float | None = None,
@@ -1059,6 +1060,9 @@ class ProfileReport:
                 file published twice. The mirror of ``max_row_count_drop``:
                 an incomplete scan of this report still decides a failure,
                 and an incomplete baseline a pass.
+            forbid_value_changes: Literal column names whose canonical values
+                must match the baseline. The check needs comparable fingerprints
+                from complete reads on both sides. It detects accidental changes.
             require_columns: Columns this report must have; needs no baseline.
                 One check per name, in name order.
             forbid_removed_columns: Require every column the baseline profiled
@@ -1159,6 +1163,7 @@ class ProfileReport:
                 max_dimension_score_drops=max_dimension_score_drops,
                 max_null_percentage_increase=max_null_percentage_increase,
                 max_null_count_increase=max_null_count_increase,
+                forbid_value_changes=forbid_value_changes,
                 max_distinct_drop=max_distinct_drop,
                 max_row_count_drop=max_row_count_drop,
                 max_row_count_growth=max_row_count_growth,
@@ -1520,6 +1525,11 @@ class ProfileReport:
           ``column_type_changed``; and ``native_type_a`` and
           ``native_type_b``, the type the source declared (see
           :attr:`ColumnProfile.native_type`), ``None`` where it declared none.
+          ``fingerprint_changed`` is a boolean when both sides record a
+          fingerprint under the same ``metric_semantics.column_fingerprint``
+          definition, and ``None`` otherwise. It detects accidental value
+          changes, including changes in multiplicity, and ignores row order
+          and equivalent decimal scales. A producer can evade it with crafted rows.
         - ``schema``: column names ``added`` / ``removed`` / ``common``.
         - ``metric_semantics``: each side's :attr:`metric_semantics` and
           ``comparable``: ``True`` when both record every definition this

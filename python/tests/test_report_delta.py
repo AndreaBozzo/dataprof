@@ -53,6 +53,7 @@ def test_the_shape_is_the_frozen_contract():
         "data_type_b": "integer",
         "native_type_a": None,
         "native_type_b": None,
+        "fingerprint_changed": True,
     }
     assert set(delta["metric_semantics"]) == {"a", "b", "comparable"}
     assert list(delta["configuration"]) == [

@@ -194,6 +194,38 @@ def test_column_fingerprints_match_across_routes(engine, tmp_path):
     assert actual["all_null"] == f"{(0xA6CD5E9392000F6AC44BDFF4074EECDB * 5) % (1 << 128):032x}"
 
 
+@pytest.mark.parametrize("engine", ENGINES)
+def test_fingerprint_comparison_and_gate_match_across_routes(engine, tmp_path):
+    report = build_report(engine, tmp_path)
+    reordered = {name: values[::-1] for name, values in COLUMNS.items()}
+    changed = {**reordered, "amt": [3.0, *reordered["amt"][1:]]}
+    for columns, different in ((reordered, False), (changed, True)):
+        baseline = dataprof.profile(columns)
+        delta = baseline.compare(report)
+        assert {name: entry["fingerprint_changed"] for name, entry in delta["columns"].items()} == {
+            name: different and name == "amt" for name in COLUMNS
+        }
+        gate = report.check(baseline=baseline, forbid_value_changes=list(COLUMNS))
+        assert gate.verdict == ("fail" if different else "pass")
+        assert {check.column for check in gate.violations} == ({"amt"} if different else set())
+
+
+def test_fingerprint_comparison_and_gate_ignore_decimal_scale(tmp_path):
+    csv_path = tmp_path / "values.csv"
+    csv_path.write_bytes(b"v\n1.50\n1\n1.50\nNULL\n")
+    baseline = dataprof.profile(csv_path, engine="columnar")
+    for b, different in [
+        (dataprof.profile(b'[{"v":null},{"v":1.5},{"v":1.00},{"v":1.5}]', format="json"), False),
+        (dataprof.profile({"v": [1, Decimal("1.5000"), None, Decimal("1.5")]}), False),
+        (dataprof.profile(b'[{"v":null},{"v":1.6},{"v":1.00},{"v":1.5}]', format="json"), True),
+        (dataprof.profile({"v": [1, Decimal("1.5000"), None, Decimal("1.6")]}), True),
+    ]:
+        assert baseline.compare(b)["columns"]["v"]["fingerprint_changed"] is different
+        assert b.check(baseline=baseline, forbid_value_changes=["v"]).verdict == (
+            "fail" if different else "pass"
+        )
+
+
 def test_column_fingerprint_uses_values_multiplicity_and_numeric_scale(tmp_path):
     pa = pytest.importorskip("pyarrow")
     pq = pytest.importorskip("pyarrow.parquet")
