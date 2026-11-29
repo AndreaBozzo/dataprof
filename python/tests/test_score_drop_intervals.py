@@ -116,7 +116,10 @@ def test_a_sampled_score_drop_is_decided_on_both_sides_intervals(tmp_path: Path)
 
 def test_the_result_carries_the_intervals_a_drop_was_decided_on(tmp_path: Path):
     sampled = _file(50, tmp_path)
-    exact = dp.profile(_csv(50), format="csv")
+    # Past the reservoir every route lists the outlier and pattern components as
+    # sampled (#1422), so the exact side stays under it.
+    head = _csv(50).splitlines()[:5_001]
+    exact = dp.profile(b"\n".join(head) + b"\n", format="csv")
     assert exact.quality_score_bounds is None
     wrong = []
     for case, report, baseline, current_bounds, baseline_bounds in [

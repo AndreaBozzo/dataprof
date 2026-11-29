@@ -498,7 +498,7 @@ impl ReportAssembler {
                 let confidence = self
                     .confidence
                     .clone()
-                    .unwrap_or_else(|| self.uniform_confidence(&metrics, data));
+                    .unwrap_or_else(|| self.uniform_confidence(&calculator, &metrics, data));
                 // An estimated component is bounded as the bifurcated path
                 // bounds it, so the scores it reaches still decide (#1292).
                 let bounds = match &confidence {
@@ -544,12 +544,17 @@ impl ReportAssembler {
     /// Declaring the assessment exact then let the gate read an estimated
     /// duplicate count as a witnessed failure; the estimated component is
     /// listed as sampled instead, as the streaming path lists it.
+    ///
+    /// The outlier fences and the pattern checks are listed as sampled past
+    /// the column sample too, although this path read every value, so the
+    /// record matches the streaming route's for the same data (#1422).
     fn uniform_confidence(
         &self,
+        calculator: &MetricsCalculator,
         metrics: &dataprof_metrics::QualityMetrics,
         data: &HashMap<String, Vec<String>>,
     ) -> MetricConfidence {
-        let mut estimated = Vec::new();
+        let mut estimated = calculator.sample_dependent_components(data, &self.columns, metrics);
         if let Some(uniqueness) = metrics.uniqueness.as_ref() {
             if uniqueness.rows_checked > 0 && uniqueness.duplicate_rows_approximate {
                 estimated.push("duplicate_rows".to_string());

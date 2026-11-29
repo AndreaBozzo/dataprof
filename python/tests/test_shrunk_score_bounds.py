@@ -171,6 +171,25 @@ def test_40k_parity_across_every_python_route_with_no_outlier_or_validity_work(
     assert not wrong, "\n".join(wrong)
 
 
+def test_40k_sample_dependent_components_listed_alike_on_every_route(
+    tmp_path: Path,
+) -> None:
+    """Past the column sample, the outlier fences and the pattern checks are
+    listed as sampled on every route, including those that hold every value
+    (bytes, Python containers), so compare() and the gate read one record (#1422)."""
+    columns: dict[str, list[str | None]] = {
+        "amount": [str(i % 997) for i in range(ROWS)],
+        "email": ["not an email" if i % 10 == 0 else f"user{i}@example.com" for i in range(ROWS)],
+    }
+    lists: dict[str, tuple[Any, Any]] = {}
+    for name, run in _routes(tmp_path, columns, reference_date=REFERENCE).items():
+        summary = run().to_dict()["quality"]
+        lists[name] = (summary.get("exact_dimensions"), summary.get("sampled_dimensions"))
+    assert lists["csv_auto"][1] == ["accuracy", "validity"]
+    wrong = {name: got for name, got in lists.items() if got != lists["csv_auto"]}
+    assert not wrong, f"{lists['csv_auto']} on csv_auto, but {wrong}"
+
+
 def test_40k_sampled_routes_agree_on_bounds_and_omit_exact_dimension_intervals(
     tmp_path: Path,
 ) -> None:

@@ -1219,7 +1219,10 @@ start/end pair cap fallback), and exact uniqueness counts cover every scanned
 row on every route; the outlier component of accuracy and pattern-based
 validity are still computed over a uniform sample of up to 10,000 values per
 column, so on any larger source with outlier-eligible numeric columns or
-patterned columns those scores are estimates. Each column weighs as many values
+patterned columns those scores are estimates. A route that holds every value
+(CSV bytes, Python containers) lists the same two components as sampled past
+10,000 values, so its record matches a streaming route for the same data; its
+interval then closes on the score. Each column weighs as many values
 as it holds in the source, not as many as its sample kept, so a sampled score
 lies within its own interval (`metric_semantics.sampled_score_estimator`). The
 report bounds them: `report.quality_score_bounds` gives an interval per sampled

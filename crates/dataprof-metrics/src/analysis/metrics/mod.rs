@@ -774,18 +774,7 @@ impl MetricsCalculator {
             // exact where a streaming route calls them sampled, for the same
             // data. A route that kept fewer values than the column holds (a
             // reservoir shrunk under memory pressure) is sampled too.
-            let has_sampled_outlier_column = column_profiles.iter().any(|profile| {
-                let sampled = data.get(&profile.name).map_or(0, Vec::len);
-                let non_null = profile.total_count.saturating_sub(profile.null_count);
-                let population = if sampled <= non_null {
-                    non_null
-                } else {
-                    profile.total_count.max(sampled)
-                };
-                let past_sample =
-                    non_null > dataprof_core::COLUMN_SAMPLE_CAPACITY || sampled < population;
-                past_sample && accuracy_calculator.may_test_source(profile, population)
-            });
+            let has_sampled_outlier_column = self.outliers_past_sample(data, column_profiles);
             let outliers_sampled = self.lexical_tallies.is_none() || has_sampled_outlier_column;
             let metrics = AccuracyMetrics {
                 outlier_ratio: a.outlier_ratio,
@@ -880,21 +869,7 @@ impl MetricsCalculator {
                 // Decide validity sampling from each checked column's non-null
                 // count against the column sample capacity, matching accuracy
                 // so every route agrees on exact vs sampled provenance (#1422).
-                let validity_sampled = column_profiles.iter().any(|profile| {
-                    if !ValidityCalculator::has_dominant_pattern(profile) {
-                        return false;
-                    }
-                    let sampled = data.get(&profile.name).map_or(0, Vec::len);
-                    let non_null = profile.total_count.saturating_sub(profile.null_count);
-                    let population = if sampled <= non_null {
-                        non_null
-                    } else {
-                        profile.total_count.max(sampled)
-                    };
-                    non_null > 0
-                        && (non_null > dataprof_core::COLUMN_SAMPLE_CAPACITY
-                            || sampled < population)
-                });
+                let validity_sampled = Self::validity_past_sample(data, column_profiles);
                 if validity_sampled {
                     sampled_dimensions.push("validity".to_string());
                 } else {
@@ -1003,6 +978,66 @@ impl MetricsCalculator {
     /// retaining every row loses no decision the estimator bounds can make.
     /// `(None, None)` when nothing is sampled.
     #[allow(clippy::type_complexity)]
+    /// The components that read the retained sample rather than a counter:
+    /// the outlier fences of accuracy and the pattern checks of validity.
+    ///
+    /// Each is listed once a column it reads holds more non-null values than
+    /// the column sample, decided from that count, so a route that happens to
+    /// hold every value (bytes, Python containers) lists the same components
+    /// as a streaming route for the same data (#1422).
+    pub fn sample_dependent_components(
+        &self,
+        data: &HashMap<String, Vec<String>>,
+        column_profiles: &[ColumnProfile],
+        metrics: &QualityMetrics,
+    ) -> Vec<String> {
+        let mut components = Vec::new();
+        if metrics.accuracy.is_some() && self.outliers_past_sample(data, column_profiles) {
+            components.push("accuracy".to_string());
+        }
+        if metrics
+            .validity
+            .as_ref()
+            .is_some_and(ValidityMetrics::is_assessed)
+            && Self::validity_past_sample(data, column_profiles)
+        {
+            components.push("validity".to_string());
+        }
+        components
+    }
+
+    /// Whether a numeric column the outlier test may read reaches past the
+    /// column sample, or kept fewer values than it holds.
+    fn outliers_past_sample(
+        &self,
+        data: &HashMap<String, Vec<String>>,
+        column_profiles: &[ColumnProfile],
+    ) -> bool {
+        let accuracy_calculator = AccuracyCalculator::new(&self.thresholds);
+        column_profiles.iter().any(|profile| {
+            let (non_null, sampled, population) = sample_coverage(data, profile);
+            let past_sample =
+                non_null > dataprof_core::COLUMN_SAMPLE_CAPACITY || sampled < population;
+            past_sample && accuracy_calculator.may_test_source(profile, population)
+        })
+    }
+
+    /// Whether a column with a dominant pattern reaches past the column
+    /// sample, or kept fewer values than it holds.
+    fn validity_past_sample(
+        data: &HashMap<String, Vec<String>>,
+        column_profiles: &[ColumnProfile],
+    ) -> bool {
+        column_profiles.iter().any(|profile| {
+            if !ValidityCalculator::has_dominant_pattern(profile) {
+                return false;
+            }
+            let (non_null, sampled, population) = sample_coverage(data, profile);
+            non_null > 0
+                && (non_null > dataprof_core::COLUMN_SAMPLE_CAPACITY || sampled < population)
+        })
+    }
+
     pub fn score_bounds_for(
         &self,
         data: &HashMap<String, Vec<String>>,
@@ -1076,6 +1111,22 @@ pub struct BifurcatedResult {
     /// as many values as the column holds, not as many as its sample kept
     /// (#1293). `None` when no sample left a column out.
     pub estimated_scores: Option<crate::quality::QualityScores>,
+}
+
+/// A column's non-null count, the values the sample kept for it, and the
+/// population those values stand for.
+fn sample_coverage(
+    data: &HashMap<String, Vec<String>>,
+    profile: &ColumnProfile,
+) -> (usize, usize, usize) {
+    let sampled = data.get(&profile.name).map_or(0, Vec::len);
+    let non_null = profile.total_count.saturating_sub(profile.null_count);
+    let population = if sampled <= non_null {
+        non_null
+    } else {
+        profile.total_count.max(sampled)
+    };
+    (non_null, sampled, population)
 }
 
 #[cfg(test)]
