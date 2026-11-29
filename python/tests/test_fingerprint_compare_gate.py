@@ -8,7 +8,7 @@ from dataprof.check import __main__ as entrypoint
 
 
 @pytest.mark.parametrize("form", ["flat", "canonical"])
-@pytest.mark.parametrize("definition", ["missing", "different", "same"])
+@pytest.mark.parametrize("definition", ["missing", "same"])
 def test_fingerprint_definition_controls_comparison_and_gate(form, definition):
     baseline = dp.profile({"v": [1, 2]})
     today = dp.profile({"v": [1, 3]})
@@ -18,8 +18,6 @@ def test_fingerprint_definition_controls_comparison_and_gate(form, definition):
     del semantics["text_length_unit"]
     if definition == "missing":
         del semantics["column_fingerprint"]
-    elif definition == "different":
-        semantics["column_fingerprint"] = "future_fingerprint_v2"
 
     restored = dp.ProfileReport.from_json(json.dumps(document))
     assert restored.metric_semantics == semantics
@@ -47,7 +45,7 @@ def test_fingerprint_definition_controls_comparison_and_gate(form, definition):
     [
         ([1, 2], {"max_rows": 1}, "stopped before the source was exhausted"),
         (["12/31/2024", "31/12/2024"], {}, "mixed slash-date order"),
-        (["1234567890123456789012345678901234567891"], {}, "decimal outside the exact range"),
+        (["1234567890123456789012345678901234567891"], {}, "did not record why"),
         ([[1], None], {}, "nested values"),
     ],
 )
@@ -55,9 +53,12 @@ def test_fingerprint_unavailability_names_the_side_and_cause(values, options, de
     complete = dp.profile({"v": [1, 2]})
     unavailable = dp.profile({"v": values}, **options)
     assert unavailable["v"].fingerprint is None
-    for side, a, b in [
-        ("current", complete, unavailable),
-        ("baseline", dp.ProfileReport.from_dict(unavailable.to_dict()), complete),
+    # The flat summary keeps no date statistics, so it cannot name a mixed order.
+    flat_description = "did not record why" if "slash" in description else description
+    for side, a, b, expected in [
+        ("current", complete, unavailable, description),
+        ("baseline", dp.ProfileReport.from_json(unavailable.to_json()), complete, description),
+        ("baseline", dp.ProfileReport.from_dict(unavailable.to_dict()), complete, flat_description),
     ]:
         assert a.compare(b)["columns"]["v"]["fingerprint_changed"] is None
         for scope in ("observed", "full_source"):
@@ -66,7 +67,7 @@ def test_fingerprint_unavailability_names_the_side_and_cause(values, options, de
             check = gate.unevaluated[0]
             assert check.reason is not None
             assert check.reason["reason"] == "fingerprint_unavailable"
-            assert description in check.reason[f"{side}_cause"]
+            assert expected in check.reason[f"{side}_cause"]
 
 
 def test_fingerprint_absent_in_older_summary():
@@ -84,7 +85,16 @@ def test_fingerprint_absent_in_older_summary():
     }
 
 
-def test_fingerprint_unavailability_identifies_database_binary_declaration():
+@pytest.mark.parametrize("form", ["flat", "canonical"])
+def test_unknown_fingerprint_definition_fails_to_load(form):
+    report = dp.profile({"v": [1, 2]})
+    document = report.to_dict() if form == "flat" else json.loads(report.to_json())
+    document["metric_semantics"]["column_fingerprint"] = "future_fingerprint_v2"
+    with pytest.raises(ValueError):
+        dp.ProfileReport.from_json(json.dumps(document))
+
+
+def test_fingerprint_unavailability_does_not_guess_from_the_declared_type():
     report = dp.profile({"v": [None]})
     summary = report.to_dict()
     column = summary["columns"][0]
@@ -95,7 +105,7 @@ def test_fingerprint_unavailability_identifies_database_binary_declaration():
     assert gate.verdict == "inconclusive"
     assert gate.unevaluated[0].reason == {
         "reason": "fingerprint_unavailable",
-        "baseline_cause": "the database binary column was read as null placeholders",
+        "baseline_cause": "the report did not record why the fingerprint is absent",
     }
 
 

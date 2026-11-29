@@ -140,18 +140,14 @@
       "type": "object"
     },
     "ColumnFingerprintAlgorithm": {
-      "anyOf": [
+      "description": "Algorithm used for a column's canonical value fingerprint.",
+      "oneOf": [
         {
           "const": "xxh3_128_sum_v1",
           "description": "XXH3-128 per canonical cell, summed modulo 2^128.",
           "type": "string"
-        },
-        {
-          "description": "A definition recorded by another build.",
-          "type": "string"
         }
-      ],
-      "description": "Algorithm used for a column's canonical value fingerprint."
+      ]
     },
     "ColumnProfile": {
       "description": "Profiling statistics for a single column.",

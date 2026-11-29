@@ -1453,7 +1453,7 @@ impl PyProfileReport {
                 },
             )?;
         }
-        if let Some(algorithm) = &semantics.column_fingerprint {
+        if let Some(algorithm) = semantics.column_fingerprint {
             dict.set_item("column_fingerprint", algorithm.as_str())?;
         }
         Ok(Some(dict))

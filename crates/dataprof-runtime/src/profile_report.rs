@@ -68,23 +68,18 @@ pub enum QualityAnalysisStatus {
 
 /// Algorithm used for a column's canonical value fingerprint.
 #[derive(
-    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
 )]
-#[non_exhaustive]
 pub enum ColumnFingerprintAlgorithm {
     /// XXH3-128 per canonical cell, summed modulo 2^128.
     #[serde(rename = "xxh3_128_sum_v1")]
     Xxh3_128SumV1,
-    /// A definition recorded by another build.
-    #[serde(untagged)]
-    Unknown(String),
 }
 
 impl ColumnFingerprintAlgorithm {
-    pub fn as_str(&self) -> &str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Xxh3_128SumV1 => "xxh3_128_sum_v1",
-            Self::Unknown(name) => name,
         }
     }
 }

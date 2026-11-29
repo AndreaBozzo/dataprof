@@ -91,7 +91,10 @@ fn fingerprint_comparison_requires_the_recorded_definition() {
     let current = profile_csv("v\na\nc\n", None);
     let policy = QualityPolicy::new().forbid_value_changes(["v"]);
     let summary: Value = serde_json::from_str(&baseline.summary_json().unwrap()).unwrap();
-    for definition in [None, Some("fingerprint_v2"), Some("xxh3_128_sum_v1")] {
+    let mut future = summary.clone();
+    future["metric_semantics"]["column_fingerprint"] = json!("fingerprint_v2");
+    assert!(ReportSide::from_summary_json(&future.to_string()).is_err());
+    for definition in [None, Some("xxh3_128_sum_v1")] {
         let mut document = summary.clone();
         let semantics = document["metric_semantics"].as_object_mut().unwrap();
         semantics.remove("text_length_unit");

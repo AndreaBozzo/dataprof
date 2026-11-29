@@ -82,8 +82,8 @@ use serde::ser::{SerializeMap, Serializer};
 use dataprof_metrics::analysis::metrics::is_likely_date_column;
 
 use crate::profile_report::{
-    AnalysisSettings, ColumnSelection, MetricSemantics, PatternLocale, ProfileReport,
-    ReportGenerator, SourceIdentity, TemporalPair,
+    AnalysisSettings, ColumnFingerprintAlgorithm, ColumnSelection, MetricSemantics, PatternLocale,
+    ProfileReport, ReportGenerator, SourceIdentity, TemporalPair,
 };
 use crate::quality_gate::{
     Evidence, EvidenceGap, Provenance, overall_left_open, sampled_component_evidence,
@@ -259,11 +259,10 @@ pub struct ColumnChange {
     pub fingerprint_changed: Option<bool>,
 }
 
-pub(crate) fn fingerprint_definition(semantics: Option<&MetricSemantics>) -> Option<&str> {
-    semantics?
-        .column_fingerprint
-        .as_ref()
-        .map(|algorithm| algorithm.as_str())
+pub(crate) fn fingerprint_definition(
+    semantics: Option<&MetricSemantics>,
+) -> Option<ColumnFingerprintAlgorithm> {
+    semantics?.column_fingerprint
 }
 
 fn serialize_type_name<S: Serializer>(
@@ -766,29 +765,15 @@ pub(crate) struct ColumnSide {
 const SPACED_DATETIME_MIN_LENGTH: usize = 20;
 
 impl ColumnSide {
-    /// Reasons the report can identify without reading the source again.
+    /// The cause, when a field the report records decides it. Other causes
+    /// are not recorded, so they are not guessed from the declared type.
     fn fingerprint_absence(&self) -> &'static str {
         if self.mixed_slash_order {
             "the column has mixed slash-date order (day-first and month-first)"
         } else if self.data_type == Some(DataType::Nested) {
             "the column contains nested values"
-        } else if self.native_type.as_ref().is_some_and(|native| {
-            matches!(
-                (native.system.as_str(), native.name.as_str()),
-                (NativeType::POSTGRESQL, "BYTEA")
-                    | (
-                        NativeType::MYSQL,
-                        "BLOB" | "TINYBLOB" | "MEDIUMBLOB" | "LONGBLOB" | "BINARY" | "VARBINARY"
-                    )
-            )
-        }) {
-            "the database binary column was read as null placeholders"
         } else {
-            concat!(
-                "the report did not record a fingerprint or its cause. Possible causes include ",
-                "mixed slash-date order, a decimal outside the exact range, nested values, ",
-                "a database binary column, or a type without a fingerprint encoding"
-            )
+            "the report did not record why the fingerprint is absent"
         }
     }
 
@@ -1447,12 +1432,9 @@ impl ReportSide {
                     counts: column.total_count.zip(column.null_count),
                     native_type: column.native_type,
                     fingerprint: column.fingerprint,
-                    mixed_slash_order: column.stats.as_ref().is_some_and(|stats| {
-                        stats
-                            .get("slash_date_order")
-                            .and_then(serde_json::Value::as_str)
-                            == Some("mixed")
-                    }),
+                    // The flat summary keeps no date statistics, so it does
+                    // not record the slash-date order.
+                    mixed_slash_order: false,
                     unique_count: column.unique_count,
                     unique_count_is_approximate: column.unique_count_is_approximate,
                     quartiles_differ: column.stats.as_ref().is_some_and(summary_quartiles_differ),

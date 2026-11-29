@@ -614,10 +614,8 @@ before dataprof recorded it: its definitions are **unknown**, not the current
 ones, and loading and saving it keeps the object absent rather than stamping the
 reader's definitions on it. An explicit `null`, for the object or for a
 definition inside it, is malformed: it fails to load in both dialects and the
-schema rejects it. A later build may add definitions. Readers ignore unknown
-keys and reject unknown values for known keys, with one exception. Readers
-preserve any string recorded for `column_fingerprint` so they can compare the
-definitions of two reports.
+schema rejects it. Definition names this build does not know are ignored, so a later
+release can add one; a value this build does not know fails to load.
 
 Python's `compare()` reports both sides and `comparable`: `True` when both
 record every definition this release knows, with the same values, and `None`
@@ -1568,7 +1566,7 @@ not `required`, so stored v1 reports remain valid.
 
 ## v1 additive change: column `fingerprint`
 
-Both report forms produced by this build record `metric_semantics.column_fingerprint` as
+Both report forms record `metric_semantics.column_fingerprint` as
 `xxh3_128_sum_v1`. A column's `fingerprint` is a 32-character lowercase hex
 string. It sums the XXH3-128 hashes of canonical cells modulo 2^128. The sum
 includes each occurrence, including nulls, and is independent of row order.
