@@ -764,3 +764,39 @@ def test_pre_step_4_baseline_with_timeliness_is_definition_not_comparable(
     assert _find(result, "max_dimension_score_drop", "completeness").status == "passed"
     if value_facts == "every_value_consistency_precision_accuracy_rules":
         assert _find(result, "max_dimension_score_drop", "consistency").status == "passed"
+
+
+def test_pre_step_5_baseline_with_sampled_scores_is_definition_not_comparable(tmp_path: Path):
+    path = tmp_path / "sampled_bounds.csv"
+    rows = ["amount,email,note\n"]
+    rows += [
+        f"{10_000 + row if row % 100 == 0 else 10 + (row % 50)},"
+        f"{'bad' if row % 50 == 0 else f'u{row}@example.com'},note_{row}\n"
+        for row in range(12_000)
+    ]
+    path.write_text("".join(rows), encoding="utf-8")
+    report = dp.profile(str(path))
+    baseline = report.to_dict()
+    baseline["metric_semantics"]["value_facts"] = (
+        "every_value_consistency_precision_accuracy_rules_timeliness"
+    )
+    baseline["quality"]["dimension_scores"]["accuracy"] = 100.0
+    baseline["quality"]["dimension_scores"]["validity"] = 100.0
+    baseline["quality"]["overall_score"] = 100.0
+
+    result = report.check(
+        baseline=dp.ProfileReport.from_dict(baseline),
+        max_quality_score_drop=0,
+        max_dimension_score_drops={
+            "accuracy": 0,
+            "validity": 0,
+            "completeness": 0,
+            "consistency": 0,
+        },
+    )
+    unevaluated = {"reason": "definition_not_comparable", "definition": "value_facts"}
+    assert _find(result, "max_quality_score_drop").reason == unevaluated
+    assert _find(result, "max_dimension_score_drop", "accuracy").reason == unevaluated
+    assert _find(result, "max_dimension_score_drop", "validity").reason == unevaluated
+    assert _find(result, "max_dimension_score_drop", "completeness").status == "passed"
+    assert _find(result, "max_dimension_score_drop", "consistency").status == "passed"

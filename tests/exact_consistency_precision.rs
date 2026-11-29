@@ -278,7 +278,7 @@ fn every_route_counts_consistency_and_precision_over_every_value() {
     for (label, report) in &reports {
         let doc: Value = serde_json::to_value(report).unwrap();
         let semantics = report.metric_semantics.as_ref().and_then(|s| s.value_facts);
-        if semantics != Some(ValueFacts::EveryValueConsistencyPrecisionAccuracyRulesTimeliness) {
+        if semantics != Some(ValueFacts::EveryValueSampledBounds) {
             wrong.push(format!("[{label}] value_facts={semantics:?}"));
         }
 
@@ -347,18 +347,15 @@ fn every_route_counts_consistency_and_precision_over_every_value() {
             ));
         }
 
-        // Exact dimensions carry no estimate width: outward 2dp rounding around
-        // the exact score leaves width <= 0.01 (identical to completeness).
+        // Exact dimensions carry no interval in `score_bounds.dimension_scores`
+        // (#788 step 5).
         if let Some(bounds) = q.get("score_bounds").and_then(Value::as_object) {
             let dim_bounds = &bounds["dimension_scores"];
-            for (dim, score) in [("consistency", cons_score), ("precision", prec_score)] {
+            for dim in ["consistency", "precision"] {
                 let interval = &dim_bounds[dim];
-                let lower = interval["lower"].as_f64().unwrap();
-                let upper = interval["upper"].as_f64().unwrap();
-                let s = score.as_f64().unwrap();
-                if lower > s || s > upper || (upper - lower) > 0.01 + 1e-9 {
+                if !interval.is_null() {
                     wrong.push(format!(
-                        "[{label}] score_bounds.{dim}={interval} not an exact 2dp interval for {score}"
+                        "[{label}] score_bounds.{dim}={interval} expected null for exact dimension"
                     ));
                 }
             }

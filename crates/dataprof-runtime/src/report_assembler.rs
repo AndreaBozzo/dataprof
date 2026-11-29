@@ -290,10 +290,7 @@ impl ReportAssembler {
         // timeliness read the retained sample: record the definition that
         // actually ran.
         if let Some(semantics) = report.metric_semantics.as_mut()
-            && semantics.value_facts
-                == Some(
-                    dataprof_core::ValueFacts::EveryValueConsistencyPrecisionAccuracyRulesTimeliness,
-                )
+            && semantics.value_facts == Some(dataprof_core::ValueFacts::EveryValueSampledBounds)
         {
             if !lexical_tallied {
                 semantics.value_facts = Some(dataprof_core::ValueFacts::EveryValue);
@@ -584,10 +581,14 @@ impl ReportAssembler {
     }
 
     fn mixed_confidence(&self, result: &BifurcatedResult) -> MetricConfidence {
-        MetricConfidence::Mixed {
-            exact_dimensions: result.exact_dimensions.clone(),
-            sampled_dimensions: result.sampled_dimensions.clone(),
-            sample_size: result.sample_size,
+        if !self.execution.sampling_applied && result.sampled_dimensions.is_empty() {
+            MetricConfidence::Exact
+        } else {
+            MetricConfidence::Mixed {
+                exact_dimensions: result.exact_dimensions.clone(),
+                sampled_dimensions: result.sampled_dimensions.clone(),
+                sample_size: result.sample_size,
+            }
         }
     }
 }
@@ -823,8 +824,27 @@ mod tests {
     fn test_streaming_produces_mixed_confidence() {
         let mut data = HashMap::new();
         data.insert("col".to_string(), vec!["a".to_string(), "b".to_string()]);
+        let col = dataprof_core::ColumnProfile {
+            name: "col".to_string(),
+            data_type: DataType::String,
+            null_count: 0,
+            total_count: 1000,
+            unique_count: None,
+            unique_count_is_approximate: None,
+            fingerprint: None,
+            unique_count_lower_bound: None,
+            invalid_count: None,
+            type_homogeneity: None,
+            locale_number_count: None,
+            zero_padded_count: None,
+            pattern_values_checked: None,
+            native_type: None,
+            stats: ColumnStats::None,
+            patterns: None,
+        };
 
         let report = ReportAssembler::new(test_source(), ExecutionMetadata::new(1000, 1, 50))
+            .columns(vec![col])
             .with_quality_data(data)
             .build();
 
@@ -841,9 +861,12 @@ mod tests {
                 // carries no signal and must not be claimed as exact.
                 assert!(!exact_dimensions.contains(&"key_uniqueness".to_string()));
                 assert!(sampled_dimensions.contains(&"consistency".to_string()));
-                assert!(sampled_dimensions.contains(&"accuracy".to_string()));
-                assert!(sampled_dimensions.contains(&"timeliness".to_string()));
-                assert!(sampled_dimensions.contains(&"duplicate_rows".to_string()));
+                // Unassessed dimensions (no numeric, date, patterned, or
+                // row-aligned duplicate scan) are listed in neither list.
+                assert!(!sampled_dimensions.contains(&"duplicate_rows".to_string()));
+                assert!(!sampled_dimensions.contains(&"accuracy".to_string()));
+                assert!(!sampled_dimensions.contains(&"timeliness".to_string()));
+                assert!(!sampled_dimensions.contains(&"validity".to_string()));
                 assert_eq!(*sample_size, 2);
             }
             other => panic!("Expected Mixed confidence, got {:?}", other),
@@ -986,21 +1009,18 @@ mod tests {
             .build();
 
         let quality = report.quality.expect("quality assessment");
-        let uniqueness = quality.metrics.uniqueness.expect("uniqueness metrics");
+        let uniqueness = quality
+            .metrics
+            .uniqueness
+            .as_ref()
+            .expect("uniqueness metrics");
         assert_eq!(uniqueness.duplicate_rows, 25);
         assert_eq!(uniqueness.rows_checked, 1000);
         assert!(!uniqueness.duplicate_rows_approximate);
-        match quality.confidence {
-            MetricConfidence::Mixed {
-                exact_dimensions,
-                sampled_dimensions,
-                ..
-            } => {
-                assert!(exact_dimensions.contains(&"duplicate_rows".to_string()));
-                assert!(!sampled_dimensions.contains(&"duplicate_rows".to_string()));
-            }
-            other => panic!("Expected Mixed confidence, got {other:?}"),
-        }
+        let exact = quality.exact_dimensions().unwrap_or_default();
+        let sampled = quality.sampled_dimensions().unwrap_or_default();
+        assert!(exact.contains(&"duplicate_rows".to_string()));
+        assert!(!sampled.contains(&"duplicate_rows".to_string()));
     }
 
     #[test]
@@ -1137,18 +1157,12 @@ mod tests {
         assert_eq!(acc.rule_values_checked, 1);
         assert_eq!(acc.rule_violating_values, 1);
         assert_eq!(acc.negative_values_in_positive, 1);
-        // No numeric column is outlier-eligible, so accuracy is exact.
-        match &quality.confidence {
-            MetricConfidence::Mixed {
-                exact_dimensions,
-                sampled_dimensions,
-                ..
-            } => {
-                assert!(exact_dimensions.contains(&"accuracy".to_string()));
-                assert!(!sampled_dimensions.contains(&"accuracy".to_string()));
-            }
-            other => panic!("Expected Mixed confidence, got {other:?}"),
-        }
+        // No numeric column is outlier-eligible, so every assessed dimension
+        // (including accuracy) is exact.
+        let exact = quality.exact_dimensions().unwrap_or_default();
+        let sampled = quality.sampled_dimensions().unwrap_or_default();
+        assert!(exact.contains(&"accuracy".to_string()));
+        assert!(!sampled.contains(&"accuracy".to_string()));
 
         // Truncated execution downgrades tally-derived hint binding exactness.
         let truncated = ReportAssembler::new(

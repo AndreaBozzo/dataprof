@@ -1482,7 +1482,7 @@ or predate `key_values_checked` retain their recorded `key_uniqueness` value.
 
 | field | values | meaning |
 | --- | --- | --- |
-| `value_facts` | `"every_value"`, `"every_value_consistency_precision"`, `"every_value_consistency_precision_accuracy_rules"`, `"every_value_consistency_precision_accuracy_rules_timeliness"` | which values a column's `data_type`, `type_homogeneity`, `locale_number_count`, `zero_padded_count`, consistency, precision, accuracy rules, timeliness and value-driven semantic-hint bindings are counted over, and how many zero-padded numbers make digit codes |
+| `value_facts` | `"every_value"`, `"every_value_consistency_precision"`, `"every_value_consistency_precision_accuracy_rules"`, `"every_value_consistency_precision_accuracy_rules_timeliness"`, `"every_value_sampled_bounds"` | which values a column's `data_type`, `type_homogeneity`, `locale_number_count`, `zero_padded_count`, consistency, precision, accuracy rules, timeliness and value-driven semantic-hint bindings are counted over, how many zero-padded numbers make digit codes, and which dimensions carry `score_bounds` intervals |
 
 The file, Arrow and streaming engines keep at most 10,000 values of each
 column. Through 0.14 they typed a column read as text, classified its values,
@@ -1493,30 +1493,36 @@ numbers, dates or booleans at a type threshold, typed the column otherwise by
 input route, and minority type, format, encoding, decimal-scale, accuracy rule
 or timeliness violations outside the sample went unseen. Each engine now counts
 the lexical, consistency, precision, accuracy rule, hint-binding and timeliness
-facts of every non-null value it reads
-(`"every_value_consistency_precision_accuracy_rules_timeliness"`), using the
-same date reading for timeliness as the date statistics and comparing start/end
-pairs row by row over every scanned row (#787, #1305). Thus `data_type`,
-`type_homogeneity`, `locale_number_count`, `zero_padded_count`, `consistency`,
-`precision`, accuracy rule counts (`rule_values_checked`,
+facts of every non-null value it reads (`"every_value_sampled_bounds"`), using
+the same date reading for timeliness as the date statistics and comparing
+start/end pairs row by row over every scanned row (#787, #1305). Thus
+`data_type`, `type_homogeneity`, `locale_number_count`, `zero_padded_count`,
+`consistency`, `precision`, accuracy rule counts (`rule_values_checked`,
 `rule_violating_values`, `range_violations`, `negative_values_in_positive`,
 `numeric_values_checked`), value-driven `semantic_hint_bindings` and
-`timeliness` cover every value read on every route; `consistency`, `precision`
-and `timeliness` appear in `exact_dimensions` rather than `sampled_dimensions`,
-and `accuracy` leaves `sampled_dimensions` whenever no outlier-eligible numeric
-column is sampled. One exception: when a selected start/end pair or temporal
-column has no full-read count (a table with more than 256 unrelated `start*` by
-`end*` name combinations, where an unrelated pair is not followed row by row),
-timeliness reads the retained sample and stays in `sampled_dimensions`. Read
-`exact_dimensions` and `sampled_dimensions`, not `value_facts`, to learn which
-dimensions a report counted over every value. Reports written by step 1 recorded `"every_value"` (types
-and lexical forms exact; consistency, precision, accuracy rules and timeliness
-sampled); reports written by step 2 recorded
-`"every_value_consistency_precision"` (consistency and precision also exact);
-reports written by step 3 recorded
-`"every_value_consistency_precision_accuracy_rules"` (accuracy rules and hint
-bindings also exact; timeliness still sampled). Patterns, accuracy outlier
-fences and validity still read the sample.
+`timeliness` cover every value read on every route. `exact_dimensions` and
+`sampled_dimensions` list only assessed components (plus unassessed `accuracy`
+when a sampled numeric column leaves its quartile spread open). `score_bounds`
+carries intervals only for dimensions that remain sampled (the outlier
+component of `accuracy`, `validity` over columns with a dominant semantic
+pattern, approximate `uniqueness` past its exact limit, and the wide-table
+`timeliness` pair fallback); exact dimensions carry `null` in
+`score_bounds.dimension_scores`, non-patterned columns are excluded from
+validity bounds, and a fully read source with no sampled assessed dimension
+omits `score_bounds`. One timeliness exception remains: when a selected
+start/end pair or temporal column has no full-read count (a table with more
+than 256 unrelated `start*` by `end*` name combinations, where an unrelated
+pair is not followed row by row), timeliness reads the retained sample and
+stays in `sampled_dimensions`. Read `exact_dimensions` and
+`sampled_dimensions`, not `value_facts`, to learn which dimensions a report
+counted over every value. Reports written by earlier steps recorded
+`"every_value"` (step 1: types and lexical forms exact),
+`"every_value_consistency_precision"` (step 2: consistency and precision also
+exact), `"every_value_consistency_precision_accuracy_rules"` (step 3: accuracy
+rules and hint bindings also exact), and
+`"every_value_consistency_precision_accuracy_rules_timeliness"` (step 4:
+timeliness also exact, before `score_bounds` shrank in step 5). Patterns,
+accuracy outlier fences and validity still read the sample.
 
 Counted over every value, one stray zero-padded number would retype a column
 of quantities on every route, where before only a sample that held it did.
@@ -1539,12 +1545,18 @@ zero-padded value), a `string` column named for dates that holds numbers
 records no type, counts or classification. Against a report recording no `value_facts` or recording step 1's
 `"every_value"`, the gate also leaves the consistency, precision and overall
 score rules `definition_not_comparable` whenever consistency or precision was
-computed over a retained sample rather than every value read. Against a report
-recording no `value_facts`, step 1's `"every_value"`, or step 2's
-`"every_value_consistency_precision"`, the gate leaves the accuracy and overall
-score rules `definition_not_comparable` whenever accuracy was computed over a
-retained sample rather than every value read. Regenerate the baseline with the
-current release to have those rules decided again. With the record, `forbid_findings` decides
+computed over a retained sample rather than every value read. Against a report recording no `value_facts`, step 1's `"every_value"`, or step
+2's `"every_value_consistency_precision"`, the gate leaves the accuracy and
+overall score rules `definition_not_comparable` whenever accuracy was computed
+over a retained sample rather than every value read. Against a report recording
+no `value_facts` or steps 1–3, it leaves timeliness and overall score rules
+`definition_not_comparable` whenever timeliness was assessed or a date column
+or temporal hint may be present. Against a report written before step 5's
+`"every_value_sampled_bounds"`, it leaves score rules over `validity`,
+`accuracy`, `timeliness` or the overall score `definition_not_comparable`
+whenever the older side sampled validity (which changes validity's bounds and
+the shared union-bound error budget). Regenerate the baseline with the current release to have
+those rules decided again. With the record, `forbid_findings` decides
 `mixed_types` and `locale_numbers` on a scan that read every row, however
 large the source; `sensitive_pattern` reads the column's
 `pattern_values_checked` (below). The field is additive and not `required`, so stored v1 reports remain

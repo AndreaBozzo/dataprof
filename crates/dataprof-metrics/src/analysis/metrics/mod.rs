@@ -560,16 +560,18 @@ impl MetricsCalculator {
 
     /// Calculate quality metrics with bifurcated computation for streaming.
     ///
-    /// **Phase A (exact from global counters)**: Completeness metrics are computed
-    /// from `ColumnProfile` stats (`null_count`, `total_count`) which are exact
-    /// even for infinite streams. Key uniqueness already uses `ColumnProfile`.
+    /// **Phase A (exact over every value read)**: Completeness, consistency,
+    /// precision, accuracy range/sign rules, timeliness (outside the
+    /// wide-table start/end pair cap fallback), and uniqueness within its
+    /// exact distinct-count limit are computed from full-stream counters.
     ///
-    /// **Phase B (sampled)**: Consistency, Accuracy, and Timeliness are computed
-    /// from the bounded reservoir sample. Duplicate rows use a full-stream row
-    /// tracker when supplied; otherwise they fall back to an aligned sample.
+    /// **Phase B (sampled)**: The outlier component of accuracy, validity over
+    /// columns with a dominant semantic pattern, approximate uniqueness past
+    /// the distinct-count limit, and the timeliness wide-table pair fallback
+    /// read the bounded reservoir or estimator state and carry `score_bounds`.
     ///
     /// Returns a [`BifurcatedResult`] containing the metrics plus provenance
-    /// for which dimensions are exact vs sampled.
+    /// for which assessed components are exact vs sampled.
     pub fn calculate_bifurcated_metrics(
         &self,
         data: &HashMap<String, Vec<String>>,
@@ -627,13 +629,16 @@ impl MetricsCalculator {
             let c = CompletenessCalculator::new(&self.thresholds)
                 .with_row_completeness(self.row_completeness)
                 .calculate_from_profiles(column_profiles)?;
-            exact_dimensions.push("completeness".to_string());
-            Some(CompletenessMetrics {
+            let metrics = CompletenessMetrics {
                 missing_values_ratio: c.missing_values_ratio,
                 complete_records_ratio: c.complete_records_ratio,
                 null_columns: c.null_columns,
                 total_cells: c.total_cells,
-            })
+            };
+            if metrics.is_assessed() {
+                exact_dimensions.push("completeness".to_string());
+            }
+            Some(metrics)
         } else {
             None
         };
@@ -641,12 +646,13 @@ impl MetricsCalculator {
         // Consistency: exact from full-stream lexical tallies when supplied
         // (#788 step 2), otherwise sampled from reservoir data.
         let consistency = if Self::is_requested(requested, QualityDimension::Consistency) {
-            let c = if let Some(tallies) = self.lexical_tallies.as_ref() {
-                exact_dimensions.push("consistency".to_string());
-                ConsistencyCalculator::calculate_from_tallies(tallies, column_profiles)
+            let (c, exact) = if let Some(tallies) = self.lexical_tallies.as_ref() {
+                (
+                    ConsistencyCalculator::calculate_from_tallies(tallies, column_profiles),
+                    true,
+                )
             } else {
-                sampled_dimensions.push("consistency".to_string());
-                if !data.is_empty() {
+                let c = if !data.is_empty() {
                     ConsistencyCalculator::calculate(data, column_profiles)?
                 } else {
                     consistency::ConsistencyMetrics {
@@ -654,16 +660,24 @@ impl MetricsCalculator {
                         format_violations: 0,
                         encoding_issues: 0,
                         values_checked: 0,
-                        inconsistent_values: 0,
                     }
-                }
+                };
+                (c, false)
             };
-            Some(ConsistencyMetrics {
+            let metrics = ConsistencyMetrics {
                 data_type_consistency: c.data_type_consistency,
                 format_violations: c.format_violations,
                 encoding_issues: c.encoding_issues,
                 values_checked: c.values_checked,
-            })
+            };
+            if metrics.is_assessed() {
+                if exact {
+                    exact_dimensions.push("consistency".to_string());
+                } else {
+                    sampled_dimensions.push("consistency".to_string());
+                }
+            }
+            Some(metrics)
         } else {
             None
         };
@@ -748,7 +762,6 @@ impl MetricsCalculator {
                     numeric_values_checked: 0,
                     rule_values_checked: 0,
                     rule_violating_values: 0,
-                    outliers: 0,
                     outlier_values_checked: 0,
                 }
             };
@@ -761,25 +774,20 @@ impl MetricsCalculator {
             // exact where a streaming route calls them sampled, for the same
             // data. A route that kept fewer values than the column holds (a
             // reservoir shrunk under memory pressure) is sampled too.
-            let outliers_sampled = self.lexical_tallies.is_none()
-                || column_profiles.iter().any(|profile| {
-                    let sampled = data.get(&profile.name).map_or(0, Vec::len);
-                    let non_null = profile.total_count.saturating_sub(profile.null_count);
-                    let population = if sampled <= non_null {
-                        non_null
-                    } else {
-                        profile.total_count.max(sampled)
-                    };
-                    let past_sample =
-                        non_null > dataprof_core::COLUMN_SAMPLE_CAPACITY || sampled < population;
-                    past_sample && accuracy_calculator.may_test_source(profile, population)
-                });
-            if outliers_sampled {
-                sampled_dimensions.push("accuracy".to_string());
-            } else {
-                exact_dimensions.push("accuracy".to_string());
-            }
-            Some(AccuracyMetrics {
+            let has_sampled_outlier_column = column_profiles.iter().any(|profile| {
+                let sampled = data.get(&profile.name).map_or(0, Vec::len);
+                let non_null = profile.total_count.saturating_sub(profile.null_count);
+                let population = if sampled <= non_null {
+                    non_null
+                } else {
+                    profile.total_count.max(sampled)
+                };
+                let past_sample =
+                    non_null > dataprof_core::COLUMN_SAMPLE_CAPACITY || sampled < population;
+                past_sample && accuracy_calculator.may_test_source(profile, population)
+            });
+            let outliers_sampled = self.lexical_tallies.is_none() || has_sampled_outlier_column;
+            let metrics = AccuracyMetrics {
                 outlier_ratio: a.outlier_ratio,
                 outlier_values_checked: Some(a.outlier_values_checked),
                 range_violations: a.range_violations,
@@ -787,7 +795,19 @@ impl MetricsCalculator {
                 numeric_values_checked: a.numeric_values_checked,
                 rule_values_checked: a.rule_values_checked,
                 rule_violating_values: a.rule_violating_values,
-            })
+            };
+            if metrics.is_assessed() {
+                if outliers_sampled {
+                    sampled_dimensions.push("accuracy".to_string());
+                } else {
+                    exact_dimensions.push("accuracy".to_string());
+                }
+            } else if has_sampled_outlier_column {
+                // Sample quartiles coincided so accuracy was unassessed in the
+                // sample, yet a full scan may spread and assess it (#1304).
+                sampled_dimensions.push("accuracy".to_string());
+            }
+            Some(metrics)
         } else {
             None
         };
@@ -802,12 +822,10 @@ impl MetricsCalculator {
             } else {
                 None
             };
-            let t = if let Some(exact) = exact {
-                exact_dimensions.push("timeliness".to_string());
-                exact
+            let (t, is_exact) = if let Some(exact) = exact {
+                (exact, true)
             } else {
-                sampled_dimensions.push("timeliness".to_string());
-                if !data.is_empty() {
+                let t = if !data.is_empty() {
                     timeliness_calculator.calculate(
                         data,
                         &temporal_columns,
@@ -827,9 +845,10 @@ impl MetricsCalculator {
                         temporal_column_pairs: 0,
                         compared_pairs: Vec::new(),
                     }
-                }
+                };
+                (t, false)
             };
-            Some(TimelinessMetrics {
+            let metrics = TimelinessMetrics {
                 future_dates_count: t.future_dates_count,
                 stale_data_ratio: t.stale_data_ratio,
                 temporal_violations: t.temporal_violations,
@@ -837,36 +856,78 @@ impl MetricsCalculator {
                 date_values_checked: t.date_values_checked,
                 temporal_pairs_checked: t.temporal_pairs_checked,
                 clock: Some(timeliness_calculator.clock()),
-            })
+            };
+            if metrics.is_assessed() {
+                if is_exact {
+                    exact_dimensions.push("timeliness".to_string());
+                } else {
+                    sampled_dimensions.push("timeliness".to_string());
+                }
+            }
+            Some(metrics)
         } else {
             None
         };
 
         let validity = if Self::is_requested(requested, QualityDimension::Validity) {
             let validity = ValidityCalculator::calculate(data, column_profiles);
-            sampled_dimensions.push("validity".to_string());
-            Some(ValidityMetrics {
+            let metrics = ValidityMetrics {
                 valid_values_ratio: validity.valid_values_ratio,
                 invalid_values: validity.invalid_values,
                 values_checked: validity.values_checked,
-            })
+            };
+            if metrics.is_assessed() {
+                // Decide validity sampling from each checked column's non-null
+                // count against the column sample capacity, matching accuracy
+                // so every route agrees on exact vs sampled provenance (#1422).
+                let validity_sampled = column_profiles.iter().any(|profile| {
+                    if !ValidityCalculator::has_dominant_pattern(profile) {
+                        return false;
+                    }
+                    let sampled = data.get(&profile.name).map_or(0, Vec::len);
+                    let non_null = profile.total_count.saturating_sub(profile.null_count);
+                    let population = if sampled <= non_null {
+                        non_null
+                    } else {
+                        profile.total_count.max(sampled)
+                    };
+                    non_null > 0
+                        && (non_null > dataprof_core::COLUMN_SAMPLE_CAPACITY
+                            || sampled < population)
+                });
+                if validity_sampled {
+                    sampled_dimensions.push("validity".to_string());
+                } else {
+                    exact_dimensions.push("validity".to_string());
+                }
+            }
+            Some(metrics)
         } else {
             None
         };
 
         let precision = if Self::is_requested(requested, QualityDimension::Precision) {
-            let precision = if let Some(tallies) = self.lexical_tallies.as_ref() {
-                exact_dimensions.push("precision".to_string());
-                PrecisionCalculator::calculate_from_tallies(tallies, column_profiles)
+            let (precision, exact) = if let Some(tallies) = self.lexical_tallies.as_ref() {
+                (
+                    PrecisionCalculator::calculate_from_tallies(tallies, column_profiles),
+                    true,
+                )
             } else {
-                sampled_dimensions.push("precision".to_string());
-                PrecisionCalculator::calculate(data, column_profiles)
+                (PrecisionCalculator::calculate(data, column_profiles), false)
             };
-            Some(PrecisionMetrics {
+            let metrics = PrecisionMetrics {
                 decimal_places_consistency: precision.decimal_places_consistency,
                 inconsistent_precision_values: precision.inconsistent_precision_values,
                 numeric_values_checked: precision.numeric_values_checked,
-            })
+            };
+            if metrics.is_assessed() {
+                if exact {
+                    exact_dimensions.push("precision".to_string());
+                } else {
+                    sampled_dimensions.push("precision".to_string());
+                }
+            }
+            Some(metrics)
         } else {
             None
         };
@@ -908,6 +969,22 @@ impl MetricsCalculator {
             Some(scores) => (Some(scores.bounds), scores.estimates),
             None => (None, None),
         };
+        // If accuracy was unassessed in the sample and the quartile bounds
+        // settled that the full source leaves it untested too (not open), drop
+        // it from `sampled_dimensions` so an unassessed settled dimension does
+        // not linger in provenance.
+        if metrics
+            .dimension_score(QualityDimension::Accuracy)
+            .is_none()
+            && !score_bounds.as_ref().is_some_and(|bounds| {
+                bounds
+                    .open_dimensions
+                    .iter()
+                    .any(|dimension| dimension == "accuracy")
+            })
+        {
+            sampled_dimensions.retain(|dimension| dimension != "accuracy");
+        }
 
         Ok(BifurcatedResult {
             metrics,
@@ -985,9 +1062,9 @@ impl MetricsCalculator {
 pub struct BifurcatedResult {
     /// The computed quality metrics
     pub metrics: QualityMetrics,
-    /// Dimensions computed from exact global counters (e.g., "completeness", "key_uniqueness")
+    /// Dimensions computed from exact full-stream counters (e.g., "completeness", "consistency", "key_uniqueness")
     pub exact_dimensions: Vec<String>,
-    /// Dimensions computed from the bounded reservoir sample (e.g., "consistency", "accuracy")
+    /// Dimensions computed from the bounded reservoir sample or estimator (e.g., "accuracy", "validity")
     pub sampled_dimensions: Vec<String>,
     /// Number of sample rows used for Phase B dimensions
     pub sample_size: usize,

@@ -1548,3 +1548,70 @@ fn a_pre_step_4_baseline_with_timeliness_is_definition_not_comparable() {
         }
     }
 }
+
+#[test]
+fn a_pre_step_5_baseline_with_sampled_scores_is_definition_not_comparable() {
+    // A saved step-4 baseline (`every_value_consistency_precision_accuracy_rules_timeliness`)
+    // that sampled accuracy and validity (with `score_bounds`) must read
+    // `definition_not_comparable` against step 5 (`every_value_sampled_bounds`),
+    // never `failed`, while exact dimensions (`completeness`, `consistency`)
+    // still decide.
+    let csv_text: String = std::iter::once("amount,email,note\n".to_string())
+        .chain((0..12_000).map(|row| {
+            let amount = if row % 100 == 0 {
+                10_000 + row
+            } else {
+                10 + (row % 50)
+            };
+            let email = if row % 50 == 0 {
+                "bad".to_string()
+            } else {
+                format!("u{row}@example.com")
+            };
+            format!("{amount},{email},note_{row}\n")
+        }))
+        .collect();
+    let file = csv(&csv_text);
+    let report = Profiler::new().analyze_file(file.path()).unwrap();
+    let summary: Value = serde_json::from_str(&report.summary_json().unwrap()).unwrap();
+
+    let mut baseline = summary.clone();
+    baseline["metric_semantics"]["value_facts"] =
+        json!("every_value_consistency_precision_accuracy_rules_timeliness");
+    baseline["quality"]["dimension_scores"]["accuracy"] = json!(100.0);
+    baseline["quality"]["dimension_scores"]["validity"] = json!(100.0);
+    baseline["quality"]["overall_score"] = json!(100.0);
+
+    let side = ReportSide::from_summary_json(&baseline.to_string()).unwrap();
+    let result = QualityPolicy::new()
+        .max_quality_score_drop(0.0)
+        .max_dimension_score_drop(QualityDimension::Accuracy, 0.0)
+        .max_dimension_score_drop(QualityDimension::Validity, 0.0)
+        .max_dimension_score_drop(QualityDimension::Completeness, 0.0)
+        .max_dimension_score_drop(QualityDimension::Consistency, 0.0)
+        .evaluate_against(&report, &side)
+        .unwrap();
+
+    for (code, subject) in [
+        (CheckCode::MaxQualityScoreDrop, None),
+        (CheckCode::MaxDimensionScoreDrop, Some("accuracy")),
+        (CheckCode::MaxDimensionScoreDrop, Some("validity")),
+    ] {
+        let c = check(&result, code, subject);
+        assert!(
+            matches!(
+                reason(c),
+                Some(NotEvaluated::DefinitionNotComparable { definition, .. })
+                    if definition == "value_facts"
+            ),
+            "{code:?} {subject:?}: {c:#?}"
+        );
+    }
+    for exact_dim in ["completeness", "consistency"] {
+        assert_eq!(
+            check(&result, CheckCode::MaxDimensionScoreDrop, Some(exact_dim)).status,
+            CheckStatus::Passed,
+            "exact {exact_dim} should still decide"
+        );
+    }
+}

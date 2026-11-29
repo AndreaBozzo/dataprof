@@ -252,14 +252,12 @@ def test_exact_duplicate_bounds_use_container_aware_counts():
 
     assert _uniqueness(report)["duplicate_rows"] == 20_000 - 14
     assert _uniqueness(report)["duplicate_rows_approximate"] is False
-    assert quality["score_bounds"]["dimension_scores"]["uniqueness"] == {
-        "lower": 0.07,
-        "upper": 0.07,
-    }
-    confidence = quality["confidence"]["Mixed"]
-    assert "duplicate_rows" in confidence["exact_dimensions"]
-    assert "consistency" in confidence["exact_dimensions"]
-    assert confidence["sampled_dimensions"] == ["validity"]
+    assert quality["scores"]["dimension_scores"]["uniqueness"] == 0.07
+    assert "score_bounds" not in quality
+    assert quality["confidence"] == "Exact"
+    assert "duplicate_rows" in report.to_dict()["quality"]["exact_dimensions"]
+    assert "consistency" in report.to_dict()["quality"]["exact_dimensions"]
+    assert report.quality_sampled_dimensions == []
 
 
 def test_arrow_compatible_containers_keep_native_types_without_fallback_markers():

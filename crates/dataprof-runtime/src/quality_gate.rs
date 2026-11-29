@@ -4430,8 +4430,9 @@ enum Definition {
     /// Which text forms read as dates, behind the consistency and timeliness
     /// scores.
     DateForms,
-    /// Which values a column is typed from, behind every score whose checks
-    /// follow the type: consistency, accuracy, precision and timeliness.
+    /// Which values a column is typed and scored from, and which dimensions
+    /// carry `score_bounds` intervals (#788): consistency, accuracy,
+    /// precision, timeliness and validity.
     ValueFacts,
 }
 
@@ -4468,6 +4469,7 @@ impl Definition {
                     || facts.sampled_consistency_precision
                     || facts.sampled_accuracy_rules
                     || facts.timeliness_changed
+                    || facts.shrunk_score_bounds
             }
             Self::NullTokens
             | Self::PatternMatchCount
@@ -4539,6 +4541,10 @@ struct RunFacts {
     /// `value_facts: every_value_consistency_precision_accuracy_rules_timeliness`
     /// (#788 step 4).
     timeliness_changed: bool,
+    /// `score_bounds` or sampled provenance may have included exact dimensions,
+    /// unassessed components, or non-patterned validity columns on a side
+    /// written before `value_facts: every_value_sampled_bounds` (#788 step 5).
+    shrunk_score_bounds: bool,
 }
 
 impl RunFacts {
@@ -4561,6 +4567,8 @@ impl RunFacts {
                 || sides.b.may_sample_accuracy_rules(dimension),
             timeliness_changed: sides.a.may_move_timeliness(dimension)
                 || sides.b.may_move_timeliness(dimension),
+            shrunk_score_bounds: sides.a.may_move_score_bounds(dimension)
+                || sides.b.may_move_score_bounds(dimension),
         }
     }
 }
@@ -4587,6 +4595,7 @@ fn score_definitions(dimension: Option<QualityDimension>) -> &'static [Definitio
             Definition::NullTokens,
             Definition::PatternMatchCount,
             Definition::SampledScoreEstimator,
+            Definition::ValueFacts,
         ],
         Some(QualityDimension::Accuracy) => &[
             Definition::NullTokens,
@@ -5576,9 +5585,29 @@ mod tests {
     /// exhausted and no row sampler ran, so `source_exhausted` and
     /// `sampling_applied` both say the scan covered everything.
     fn reservoir_report() -> ProfileReport {
+        let mut note = column("note", 100, 20);
+        note.patterns = Some(vec![dataprof_core::Pattern {
+            name: "Email".to_string(),
+            regex: String::new(),
+            match_count: 3,
+            match_percentage: 75.0,
+            category: dataprof_core::PatternCategory::Contact,
+            confidence: 0.9,
+        }]);
+        let data = sample_data();
+        let tallies = data
+            .iter()
+            .map(|(name, values)| {
+                (
+                    name.clone(),
+                    dataprof_metrics::LexicalTally::from_values(values),
+                )
+            })
+            .collect();
         ReportAssembler::new(source(), ExecutionMetadata::new(100, 2, 10))
-            .columns(vec![column("id", 100, 0), column("note", 100, 20)])
-            .with_quality_data(sample_data())
+            .columns(vec![column("id", 100, 0), note])
+            .with_quality_data(data)
+            .with_lexical_tallies(tallies)
             .build()
     }
 
@@ -5819,7 +5848,7 @@ mod tests {
 
         let result = QualityPolicy::new()
             .min_dimension_score(QualityDimension::Completeness, 1.0)
-            .min_dimension_score(QualityDimension::Consistency, 1.0)
+            .min_dimension_score(QualityDimension::Validity, 1.0)
             .evaluate(&report)
             .unwrap();
 
@@ -5835,7 +5864,7 @@ mod tests {
             result
                 .checks
                 .iter()
-                .find(|check| check.dimension == Some(QualityDimension::Consistency))
+                .find(|check| check.dimension == Some(QualityDimension::Validity))
                 .map(|check| check.evidence),
             Some(Evidence::Incomplete {
                 reason: EvidenceGap::QualitySampled
@@ -5903,12 +5932,11 @@ mod tests {
             .sampled_dimensions()
             .expect("a profiling run records its provenance");
         assert!(
-            sampled.iter().any(|label| label == "consistency"),
-            "consistency is supposed to come from the reservoir"
+            sampled.iter().any(|label| label == "validity"),
+            "validity is supposed to come from the reservoir"
         );
-        // Completeness is the one dimension here computed from exact column
-        // counters, so weighting only it leaves an aggregate that no sampled
-        // component reaches.
+        // Completeness is computed from exact column counters, so weighting
+        // only it leaves an aggregate that no sampled component reaches.
         quality.metrics.score_weights = QualityScoreWeights {
             completeness: 1.0,
             consistency: 0.0,
@@ -5921,7 +5949,7 @@ mod tests {
 
         let result = QualityPolicy::new()
             .min_quality_score(1.0)
-            .min_dimension_score(QualityDimension::Consistency, 1.0)
+            .min_dimension_score(QualityDimension::Validity, 1.0)
             .evaluate(&report)
             .unwrap();
 
@@ -5967,7 +5995,7 @@ mod tests {
                 .sampled_dimensions()
                 .expect("provenance survives")
                 .iter()
-                .any(|label| label == "consistency"),
+                .any(|label| label == "validity"),
             "a measured dimension kept no record of coming from a sample"
         );
     }

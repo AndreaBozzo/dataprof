@@ -149,10 +149,7 @@ def test_every_route_matches_consistency_and_precision_at_40k_rows(tmp_path: Pat
         restored = dp.ProfileReport.from_dict(summary)
 
         semantics = report.metric_semantics or {}
-        if (
-            semantics.get("value_facts")
-            != "every_value_consistency_precision_accuracy_rules_timeliness"
-        ):
+        if semantics.get("value_facts") != "every_value_sampled_bounds":
             wrong.append(f"[{label}] value_facts={semantics.get('value_facts')!r}")
 
         q = doc["quality"]
@@ -192,10 +189,10 @@ def test_every_route_matches_consistency_and_precision_at_40k_rows(tmp_path: Pat
         if bounds is not None:
             for dim in ("consistency", "precision"):
                 interval = bounds["dimension_scores"][dim]
-                lower, upper = interval["lower"], interval["upper"]
-                score = scores[dim]
-                if not (lower <= score <= upper and (upper - lower) <= 0.01 + 1e-9):
-                    wrong.append(f"[{label}] score_bounds[{dim}]={interval} not exact for {score}")
+                if interval is not None:
+                    wrong.append(
+                        f"[{label}] score_bounds[{dim}]={interval} expected None for exact dim"
+                    )
 
         snap = {
             "consistency": cons,

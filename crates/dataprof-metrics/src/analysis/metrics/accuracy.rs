@@ -35,8 +35,6 @@ pub(crate) struct AccuracyMetrics {
     pub rule_values_checked: usize,
     /// Of `rule_values_checked`, those breaking at least one rule.
     pub rule_violating_values: usize,
-    /// Values outside the Tukey fences: the count behind `outlier_ratio`.
-    pub outliers: usize,
     /// Numeric values in columns with enough of them for an outlier test:
     /// the denominator of `outlier_ratio`.
     pub outlier_values_checked: usize,
@@ -166,7 +164,6 @@ impl<'a> AccuracyCalculator<'a> {
             numeric_values_checked: rules.numeric_values,
             rule_values_checked: rules.rule_values,
             rule_violating_values: rules.violating_values,
-            outliers,
             outlier_values_checked,
         })
     }
@@ -208,7 +205,6 @@ impl<'a> AccuracyCalculator<'a> {
             numeric_values_checked: rules.numeric_values,
             rule_values_checked: rules.rule_values,
             rule_violating_values: rules.violating_values,
-            outliers,
             outlier_values_checked,
         })
     }
@@ -223,7 +219,7 @@ impl<'a> AccuracyCalculator<'a> {
     }
 
     /// Count statistical outliers and the numeric values they were drawn from.
-    fn count_outliers(
+    pub(crate) fn count_outliers(
         &self,
         data: &HashMap<String, Vec<String>>,
         column_profiles: &[ColumnProfile],
@@ -698,11 +694,11 @@ mod tests {
                 let metrics = calc
                     .calculate(&data, &[numeric_profile("v")])
                     .expect("accuracy metrics should be computed");
-                let expected = if tested { (0, 400) } else { (0, 0) };
-                if (metrics.outliers, metrics.outlier_values_checked) != expected {
+                let expected = if tested { (0.0, 400) } else { (0.0, 0) };
+                if (metrics.outlier_ratio, metrics.outlier_values_checked) != expected {
                     wrong.push(format!(
-                        "base {base}, {zeros} zeros: {} of {}",
-                        metrics.outliers, metrics.outlier_values_checked
+                        "base {base}, {zeros} zeros: {}% of {}",
+                        metrics.outlier_ratio, metrics.outlier_values_checked
                     ));
                 }
             }

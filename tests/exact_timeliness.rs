@@ -398,7 +398,7 @@ fn every_route_counts_timeliness_and_hinted_slash_order_over_every_value() {
             ));
         }
         let semantics = report.metric_semantics.as_ref().and_then(|s| s.value_facts);
-        if semantics != Some(ValueFacts::EveryValueConsistencyPrecisionAccuracyRulesTimeliness) {
+        if semantics != Some(ValueFacts::EveryValueSampledBounds) {
             wrong.push(format!("[{label}] value_facts={semantics:?}"));
         }
         let serialized = serialized_timeliness(report);
@@ -472,7 +472,7 @@ fn inferred_timeliness_matches_across_every_route_including_database() {
             ));
         }
         let value_facts = report.metric_semantics.as_ref().and_then(|s| s.value_facts);
-        if value_facts != Some(ValueFacts::EveryValueConsistencyPrecisionAccuracyRulesTimeliness) {
+        if value_facts != Some(ValueFacts::EveryValueSampledBounds) {
             wrong.push(format!("[{label}] value_facts={value_facts:?}"));
         }
     }
