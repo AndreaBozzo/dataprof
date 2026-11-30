@@ -98,8 +98,7 @@ pub struct PyColumnProfile {
     #[pyo3(get)]
     pub zero_padded_count: Option<usize>,
     /// How many non-null values `patterns` were detected over: every value
-    /// on the in-memory routes, at most the retained sample on the file,
-    /// Arrow and streaming routes. Short of `total_count - null_count`, the
+    /// read, on every route. Short of `total_count - null_count`, the
     /// patterns describe a sample. `None` = detection did not run (or the
     /// report predates the count).
     #[pyo3(get)]

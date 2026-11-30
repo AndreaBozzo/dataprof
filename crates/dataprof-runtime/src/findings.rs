@@ -522,7 +522,7 @@ impl FindingsInput {
     /// non-null count says the sample did not hold every value, even on a
     /// scan that read the whole source. `sensitive_pattern` reads the
     /// patterns, whose own `pattern_values_checked` says how many values
-    /// they were detected over (#1399), a shrunken sample included. A report
+    /// they were detected over (#1399): every value read since #1444. A report
     /// without it falls back to [`retained_sample_left_values_out`].
     /// Columns a rule exempts (identifiers, for the first two) are not
     /// counted. Every other code reads exact counters, or records its

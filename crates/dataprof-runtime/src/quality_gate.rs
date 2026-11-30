@@ -161,10 +161,9 @@
 //! - a share of a column's values (`null_heavy`, `all_null`,
 //!   `constant_column`, `mixed_types`, `locale_numbers`, `sensitive_pattern`):
 //!   decided only on a scan that covered the source, as with the score rules.
-//!   `sensitive_pattern` reads patterns, detected over each column's retained
-//!   sample on the engines that keep one, so where a column's
-//!   `pattern_values_checked` falls short of its non-null values it stays
-//!   `quality_sampled` even when every row was read (#1399).
+//!   `sensitive_pattern` reads patterns, counted over every value read
+//!   (#1444); where a column's `pattern_values_checked` falls short of its
+//!   non-null values it stays `quality_sampled` (#1399).
 //!   `mixed_types` and `locale_numbers` read lexical forms
 //!   counted over every value read (#788), except on a report written before
 //!   0.15, which classified the same retained sample.
