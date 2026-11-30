@@ -91,7 +91,7 @@ use crate::types::{
     PrecisionMetrics, QualityDimension, QualityMetrics, RowCompletenessSummary,
     RowDuplicateSummary, TimelinessMetrics, UniquenessMetrics, ValidityMetrics,
 };
-use dataprof_core::{SemanticHintKind, SemanticHints};
+use dataprof_core::{Locale, SemanticHintKind, SemanticHints};
 use std::collections::HashMap;
 
 /// Engine for calculating comprehensive data quality metrics.
@@ -106,6 +106,8 @@ pub struct MetricsCalculator {
     timeliness_tallies: Option<TimelinessTallies>,
     /// The fixed date timeliness measures against; `None` reads today's.
     reference_date: Option<chrono::NaiveDate>,
+    pattern_locale: Option<Locale>,
+    use_scan_patterns: bool,
 }
 
 impl MetricsCalculator {
@@ -134,7 +136,10 @@ impl MetricsCalculator {
         lexical_tallies: HashMap<String, LexicalTally>,
         timeliness_tallies: TimelinessTallies,
     ) -> Self {
-        Self::for_retained_values(thresholds, Some(lexical_tallies), Some(timeliness_tallies))
+        Self {
+            use_scan_patterns: true,
+            ..Self::for_retained_values(thresholds, Some(lexical_tallies), Some(timeliness_tallies))
+        }
     }
 
     /// Create a calculator for a scan with strict thresholds (finance, healthcare).
@@ -164,7 +169,8 @@ impl MetricsCalculator {
     /// Assess retained values when only some or none of the scan tallies are available.
     ///
     /// Without lexical tallies, consistency, precision and accuracy rules use
-    /// the supplied values. Without usable timeliness tallies, timeliness also
+    /// the supplied values. Validity uses the supplied pattern profiles.
+    /// Without usable timeliness tallies, timeliness also
     /// uses those values. These checks can miss values when the input is a
     /// bounded sample.
     pub fn for_retained_values(
@@ -178,6 +184,8 @@ impl MetricsCalculator {
             lexical_tallies,
             timeliness_tallies,
             reference_date: None,
+            pattern_locale: None,
+            use_scan_patterns: false,
         }
     }
 
@@ -185,6 +193,12 @@ impl MetricsCalculator {
     /// UTC date once per calculation (#903).
     pub fn with_reference_date(mut self, reference_date: Option<chrono::NaiveDate>) -> Self {
         self.reference_date = reference_date;
+        self
+    }
+
+    /// Select the locale used to rank the scan's validated pattern counts.
+    pub fn with_pattern_locale(mut self, locale: Option<Locale>) -> Self {
+        self.pattern_locale = locale;
         self
     }
 
@@ -445,7 +459,7 @@ impl MetricsCalculator {
         };
 
         let validity = if Self::is_requested(requested, QualityDimension::Validity) {
-            let validity = ValidityCalculator::calculate(data, column_profiles);
+            let validity = self.calculate_validity(data, column_profiles);
             Some(ValidityMetrics {
                 valid_values_ratio: validity.valid_values_ratio,
                 invalid_values: validity.invalid_values,
@@ -581,14 +595,14 @@ impl MetricsCalculator {
     /// Calculate quality metrics with bifurcated computation for streaming.
     ///
     /// **Phase A (exact over every value read)**: Completeness, consistency,
-    /// precision, accuracy range/sign rules, timeliness (outside the
+    /// precision, validity, accuracy range/sign rules, timeliness (outside the
     /// wide-table start/end pair cap fallback), and uniqueness within its
     /// exact distinct-count limit are computed from full-stream counters.
     ///
-    /// **Phase B (sampled)**: The outlier component of accuracy, validity over
-    /// columns with a dominant semantic pattern, approximate uniqueness past
-    /// the distinct-count limit, and the timeliness wide-table pair fallback
-    /// read the bounded reservoir or estimator state and carry `score_bounds`.
+    /// **Phase B (sampled)**: Accuracy's outlier fences, approximate uniqueness
+    /// past the distinct-count limit and the timeliness wide-table pair
+    /// fallback use the bounded reservoir or estimator state. Retained-value
+    /// mode also uses its sample for validity when scan tallies are absent.
     ///
     /// Returns a [`BifurcatedResult`] containing the metrics plus provenance
     /// for which assessed components are exact vs sampled.
@@ -880,17 +894,15 @@ impl MetricsCalculator {
         };
 
         let validity = if Self::is_requested(requested, QualityDimension::Validity) {
-            let validity = ValidityCalculator::calculate(data, column_profiles);
+            let validity = self.calculate_validity(data, column_profiles);
             let metrics = ValidityMetrics {
                 valid_values_ratio: validity.valid_values_ratio,
                 invalid_values: validity.invalid_values,
                 values_checked: validity.values_checked,
             };
             if metrics.is_assessed() {
-                // Decide validity sampling from each checked column's non-null
-                // count against the column sample capacity, matching accuracy
-                // so every route agrees on exact vs sampled provenance (#1422).
-                let validity_sampled = Self::validity_past_sample(data, column_profiles);
+                let validity_sampled =
+                    !self.use_scan_patterns && Self::validity_past_sample(data, column_profiles);
                 if validity_sampled {
                     sampled_dimensions.push("validity".to_string());
                 } else {
@@ -999,8 +1011,8 @@ impl MetricsCalculator {
     /// retaining every row loses no decision the estimator bounds can make.
     /// `(None, None)` when nothing is sampled.
     #[allow(clippy::type_complexity)]
-    /// The components that read the retained sample rather than a counter:
-    /// the outlier fences of accuracy and the pattern checks of validity.
+    /// Components computed from retained values. Accuracy's outlier fences
+    /// use the sample. Validity uses it in retained-value mode only.
     ///
     /// Each is listed once a column it reads holds more non-null values than
     /// the column sample, decided from that count, so a route that happens to
@@ -1027,6 +1039,7 @@ impl MetricsCalculator {
             .validity
             .as_ref()
             .is_some_and(ValidityMetrics::is_assessed)
+            && !self.use_scan_patterns
             && Self::validity_past_sample(data, column_profiles)
         {
             components.push("validity".to_string());
@@ -1050,7 +1063,25 @@ impl MetricsCalculator {
         })
     }
 
-    /// Whether a column with a dominant pattern reaches past the column
+    fn calculate_validity(
+        &self,
+        data: &HashMap<String, Vec<String>>,
+        column_profiles: &[ColumnProfile],
+    ) -> validity::ValidityMetrics {
+        if self.use_scan_patterns
+            && let Some(tallies) = &self.lexical_tallies
+        {
+            ValidityCalculator::calculate_from_tallies(
+                tallies,
+                column_profiles,
+                self.pattern_locale,
+            )
+        } else {
+            ValidityCalculator::calculate(data, column_profiles)
+        }
+    }
+
+    /// Whether a retained-value column with a dominant pattern reaches past the column
     /// sample, or kept fewer values than it holds.
     fn validity_past_sample(
         data: &HashMap<String, Vec<String>>,
@@ -1401,7 +1432,53 @@ mod tests {
     }
 
     #[test]
-    fn a_reference_date_the_caller_fixed_reads_as_a_fixed_clock() {
+    fn scan_validity_counts_values_outside_the_sample_and_is_exact() {
+        let sample = vec!["a@example.com".to_string()];
+        let mut profile = string_profile("email", 12_001, 0);
+        profile.patterns = Some(crate::detect_patterns(&sample, None));
+        let data = HashMap::from([("email".to_string(), sample)]);
+        let profiles = [profile];
+        let mut tally = LexicalTally::new();
+        for _ in 0..12_000 {
+            tally.record("a@example.com");
+        }
+        tally.record("undeliverable");
+        let timeliness = TimelinessTallies {
+            columns: HashMap::new(),
+            pairs: HashMap::new(),
+            clock_mode: TimelinessClockMode::Rolling,
+            window: crate::stats::datetime::TimelinessWindow::new(
+                chrono::Utc::now().date_naive(),
+                IsoQualityConfig::default().max_data_age_years,
+            ),
+        };
+        let calculator =
+            MetricsCalculator::new(HashMap::from([("email".to_string(), tally)]), timeliness);
+        let requested = [QualityDimension::Validity];
+        let result = calculator
+            .calculate_bifurcated_metrics(&data, &profiles, Some(&requested))
+            .unwrap();
+
+        let validity = result.metrics.validity.as_ref().unwrap();
+        assert_eq!(validity.values_checked, 12_001);
+        assert_eq!(validity.invalid_values, 1);
+        assert_eq!(result.exact_dimensions, ["validity"]);
+        assert!(result.sampled_dimensions.is_empty());
+        assert!(result.score_bounds.is_none());
+
+        let comprehensive = calculator
+            .calculate_comprehensive_metrics(&data, &profiles, Some(&requested))
+            .unwrap();
+        assert_eq!(comprehensive.validity.as_ref().unwrap().invalid_values, 1);
+        assert!(
+            calculator
+                .sample_dependent_components(&data, &profiles, &comprehensive)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_caller_fixed_reference_date_overrides_the_tallied_clock_mode() {
         // The engine opened its tallies on a rolling clock that read the same
         // date the caller then fixed: the report must say the date was fixed.
         let day = chrono::NaiveDate::from_ymd_opt(2024, 6, 1).unwrap();

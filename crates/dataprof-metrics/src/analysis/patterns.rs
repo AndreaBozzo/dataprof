@@ -41,8 +41,10 @@ pub struct PatternMetadata {
 //   95 = very specific (Codice Fiscale: letter/digit/letter alternation)
 //   30 = very broad (File paths, bare digit sequences)
 // Per-pattern thresholds compensate for broad regexes that produce false positives.
-static PATTERN_DEFS: LazyLock<Vec<PatternDef>> = LazyLock::new(|| {
-    vec![
+const PATTERN_COUNT: usize = 35;
+const _: () = assert!(PATTERN_COUNT <= u64::BITS as usize);
+static PATTERN_DEFS: LazyLock<[PatternDef; PATTERN_COUNT]> = LazyLock::new(|| {
+    [
         PatternDef {
             name: "Email",
             regex: Regex::new(r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$")
@@ -407,21 +409,336 @@ static PATTERN_DEFS: LazyLock<Vec<PatternDef>> = LazyLock::new(|| {
     ]
 });
 
-/// Pre-compiled RegexSet for single-pass pre-filtering.
-/// For each input value, `REGEX_SET.matches(value)` returns all pattern indices
-/// that match, avoiding redundant regex evaluation for patterns that can't match.
+/// The full catalogue shares one regex search when many candidates remain.
 static REGEX_SET: LazyLock<RegexSet> = LazyLock::new(|| {
     let patterns: Vec<&str> = PATTERN_DEFS.iter().map(|d| d.regex.as_str()).collect();
     RegexSet::new(&patterns).expect("BUG: Failed to compile RegexSet from PATTERN_DEFS")
 });
 
+mod prefilter {
+    use super::{LazyLock, PATTERN_DEFS};
+    use regex_syntax::hir::{Class, Hir, HirKind, Look};
+
+    // A value's facts are a set of byte classes. Grouping all non-ASCII bytes
+    // together deliberately leaves Unicode digits and whitespace to the regex.
+    const DIGIT: usize = 1;
+    const NON_ASCII: usize = 1 << 11;
+    const FACTS_COUNT: usize = 1 << 12;
+    const BYTE_CLASSES: [usize; 256] = {
+        let mut classes = [NON_ASCII; 256];
+        let mut byte = 0;
+        while byte < 128 {
+            classes[byte] = match byte as u8 {
+                b'0'..=b'9' => DIGIT,
+                b'e' | b'E' => 1 << 1,
+                b'a'..=b'z' => 1 << 2,
+                b'A'..=b'Z' => 1 << 3,
+                b'@' => 1 << 4,
+                b':' => 1 << 5,
+                b'/' => 1 << 6,
+                b'.' => 1 << 7,
+                b'-' => 1 << 8,
+                b'_' => 1 << 9,
+                _ => 1 << 10,
+            };
+            byte += 1;
+        }
+        classes
+    };
+    const LONG_VALUE: usize = 65;
+
+    struct Prefilter {
+        by_length: [u64; LONG_VALUE + 1],
+        by_first: [u64; 256],
+        by_last: [u64; 256],
+        by_facts: [u64; FACTS_COUNT],
+    }
+
+    static PREFILTER: LazyLock<Prefilter> = LazyLock::new(|| {
+        let mut filter = Prefilter {
+            by_length: [0; LONG_VALUE + 1],
+            by_first: [0; 256],
+            by_last: [0; 256],
+            by_facts: [0; FACTS_COUNT],
+        };
+        for (index, def) in PATTERN_DEFS.iter().enumerate() {
+            let bit = 1 << index;
+            let hir = regex_syntax::parse(def.regex.as_str()).expect("already compiled as a Regex");
+            let properties = hir.properties();
+            let anchored = properties.look_set_prefix().contains(Look::Start)
+                && properties.look_set_suffix().contains(Look::End);
+            let (min, max, shape) = if anchored {
+                (
+                    properties.minimum_len().unwrap_or(0).min(LONG_VALUE),
+                    properties
+                        .maximum_len()
+                        .unwrap_or(LONG_VALUE)
+                        .min(LONG_VALUE),
+                    Shape::from_hir(&hir),
+                )
+            } else {
+                // A substring match does not constrain the whole input.
+                (0, LONG_VALUE, Shape::unrestricted())
+            };
+            for mask in &mut filter.by_length[min..=max] {
+                *mask |= bit;
+            }
+            for (byte, class) in BYTE_CLASSES.into_iter().enumerate() {
+                if shape.first & class != 0 {
+                    filter.by_first[byte] |= bit;
+                }
+                if shape.last & class != 0 {
+                    filter.by_last[byte] |= bit;
+                }
+            }
+            for (facts, mask) in filter.by_facts.iter_mut().enumerate() {
+                if facts & !shape.allowed == 0
+                    && shape.required.iter().all(|group| facts & group != 0)
+                {
+                    *mask |= bit;
+                }
+            }
+        }
+        filter
+    });
+
+    /// Possible regex matches before checking semantics or locale. A parsed
+    /// integer is already known to be ASCII digits with an optional sign.
+    pub(super) fn candidates(value: &str, parsed_integer: bool) -> u64 {
+        let filter = &*PREFILTER;
+        let bytes = value.as_bytes();
+        let by_length = filter.by_length[bytes.len().min(LONG_VALUE)];
+        let [first, ..] = bytes else {
+            return by_length;
+        };
+        let candidates = by_length
+            & filter.by_first[usize::from(*first)]
+            & filter.by_last[usize::from(bytes[bytes.len() - 1])];
+        if candidates == 0 {
+            return 0;
+        }
+        let facts = if parsed_integer {
+            DIGIT | BYTE_CLASSES[usize::from(*first)]
+        } else {
+            bytes
+                .iter()
+                .fold(0, |facts, &byte| facts | BYTE_CLASSES[usize::from(byte)])
+        };
+        candidates & filter.by_facts[facts]
+    }
+
+    #[derive(Default)]
+    struct Shape {
+        first: usize,
+        last: usize,
+        allowed: usize,
+        // A match must contain at least one byte from each class group.
+        required: Vec<usize>,
+    }
+
+    impl Shape {
+        fn unrestricted() -> Self {
+            Self {
+                first: FACTS_COUNT - 1,
+                last: FACTS_COUNT - 1,
+                allowed: FACTS_COUNT - 1,
+                required: Vec::new(),
+            }
+        }
+
+        fn from_hir(hir: &Hir) -> Self {
+            match hir.kind() {
+                HirKind::Empty | HirKind::Look(_) => Self::default(),
+                HirKind::Literal(literal) => {
+                    let classes = |byte: u8| BYTE_CLASSES[usize::from(byte)];
+                    let required: Vec<_> = literal.0.iter().copied().map(classes).collect();
+                    Self {
+                        first: classes(literal.0[0]),
+                        last: classes(literal.0[literal.0.len() - 1]),
+                        allowed: required.iter().fold(0, |mask, class| mask | class),
+                        required,
+                    }
+                }
+                HirKind::Class(class) => {
+                    let classes = match class {
+                        Class::Unicode(class) => class.iter().fold(0, |mask, range| {
+                            mask | range_classes(range.start() as usize, range.end() as usize)
+                        }),
+                        Class::Bytes(class) => class.iter().fold(0, |mask, range| {
+                            mask | range_classes(
+                                usize::from(range.start()),
+                                usize::from(range.end()),
+                            )
+                        }),
+                    };
+                    Self {
+                        first: classes,
+                        last: classes,
+                        allowed: classes,
+                        required: vec![classes],
+                    }
+                }
+                HirKind::Capture(capture) => Self::from_hir(&capture.sub),
+                HirKind::Repetition(repetition) => {
+                    let mut shape = Self::from_hir(&repetition.sub);
+                    if repetition.min == 0 {
+                        shape.required.clear();
+                    }
+                    shape
+                }
+                HirKind::Concat(parts) => {
+                    let mut shape = Self::default();
+                    let mut prefix_is_nullable = true;
+                    for part in parts {
+                        let next = Self::from_hir(part);
+                        if prefix_is_nullable {
+                            shape.first |= next.first;
+                        }
+                        if part.properties().minimum_len().is_some_and(|min| min > 0) {
+                            prefix_is_nullable = false;
+                            shape.last = 0;
+                        }
+                        shape.last |= next.last;
+                        shape.allowed |= next.allowed;
+                        shape.required.extend(next.required);
+                    }
+                    shape
+                }
+                HirKind::Alternation(parts) => {
+                    let mut parts = parts.iter().map(Self::from_hir);
+                    let mut shape = parts.next().expect("alternation has branches");
+                    for next in parts {
+                        shape.first |= next.first;
+                        shape.last |= next.last;
+                        shape.allowed |= next.allowed;
+                        // Only conditions shared by every branch are mandatory.
+                        shape.required.retain(|group| next.required.contains(group));
+                    }
+                    shape
+                }
+            }
+        }
+    }
+
+    fn range_classes(start: usize, end: usize) -> usize {
+        let mut classes = if end >= 128 { NON_ASCII } else { 0 };
+        for &class in &BYTE_CLASSES[start.min(128)..=end.min(127)] {
+            classes |= class;
+        }
+        classes
+    }
+}
+
+fn pattern_indices(mut mask: u64) -> impl Iterator<Item = usize> {
+    std::iter::from_fn(move || {
+        if mask == 0 {
+            return None;
+        }
+        let index = mask.trailing_zeros();
+        mask &= mask - 1;
+        Some(index as usize)
+    })
+}
+
+fn regex_matches(value: &str, candidates: u64) -> u64 {
+    // Most shapes leave only a few candidates. is_match avoids allocating
+    // the match set and does not search the rest of the catalogue.
+    if candidates.count_ones() <= 3 {
+        pattern_indices(candidates)
+            .filter(|&index| PATTERN_DEFS[index].regex.is_match(value))
+            .fold(0, |mask, index| mask | (1 << index))
+    } else {
+        REGEX_SET
+            .matches(value)
+            .iter()
+            .fold(0, |mask, index| mask | (1 << index))
+            & candidates
+    }
+}
+
 /// Intermediate match result used during overlap resolution.
-struct PatternMatch<'a> {
-    def: &'a PatternDef,
+struct PatternMatch {
+    index: usize,
+    def: &'static PatternDef,
     match_count: usize,
     match_percentage: f64,
-    /// Per-row match bitmap for overlap computation.
-    matched_rows: Vec<bool>,
+}
+
+/// Validated match counts and pair intersections. Both are additive across
+/// scan partitions. Intersections preserve row overlap and equality of match
+/// sets without retaining a bitmap per pattern.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct PatternTallies {
+    counts: Vec<usize>,
+    // Sorted by pair index. Only pairs observed together need storage.
+    overlaps: Vec<(usize, usize)>,
+}
+
+impl PatternTallies {
+    pub(crate) fn record(&mut self, value: &str, parsed_integer: bool, locale: Option<Locale>) {
+        let candidates = prefilter::candidates(value, parsed_integer);
+        if candidates == 0 {
+            return;
+        }
+        let mut accepted = 0;
+        for index in pattern_indices(regex_matches(value, candidates)) {
+            let def = &PATTERN_DEFS[index];
+            if !eligible(def, locale) || def.validator.is_some_and(|validate| !validate(value)) {
+                continue;
+            }
+            if self.counts.is_empty() {
+                self.counts.resize(PATTERN_COUNT, 0);
+            }
+            self.counts[index] += 1;
+            for earlier in pattern_indices(accepted) {
+                self.add_overlap(pair_index(earlier, index), 1);
+            }
+            accepted |= 1 << index;
+        }
+    }
+
+    fn add_overlap(&mut self, pair: usize, count: usize) {
+        match self.overlaps.binary_search_by_key(&pair, |&(key, _)| key) {
+            Ok(index) => self.overlaps[index].1 += count,
+            Err(index) => self.overlaps.insert(index, (pair, count)),
+        }
+    }
+
+    pub(crate) fn merge(&mut self, other: &Self) {
+        if !other.counts.is_empty() {
+            self.counts.resize(PATTERN_COUNT, 0);
+            for (count, extra) in self.counts.iter_mut().zip(&other.counts) {
+                *count += extra;
+            }
+        }
+        for &(pair, count) in &other.overlaps {
+            self.add_overlap(pair, count);
+        }
+    }
+
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.counts.capacity() * size_of::<usize>()
+            + self.overlaps.capacity() * size_of::<(usize, usize)>()
+    }
+
+    fn overlap(&self, a: &PatternMatch, b: &PatternMatch) -> usize {
+        if a.index == b.index {
+            return a.match_count;
+        }
+        let pair = pair_index(a.index.min(b.index), a.index.max(b.index));
+        self.overlaps
+            .binary_search_by_key(&pair, |&(key, _)| key)
+            .map_or(0, |index| self.overlaps[index].1)
+    }
+}
+
+/// Index the lower triangle of distinct pairs, with a < b.
+fn pair_index(a: usize, b: usize) -> usize {
+    b * (b - 1) / 2 + a
+}
+
+fn eligible(def: &PatternDef, locale: Option<Locale>) -> bool {
+    locale.is_none() || def.locale.is_none() || def.locale == locale
 }
 
 /// Compute confidence from structural specificity and the validated match share.
@@ -496,119 +813,107 @@ pub fn pattern_value_count(data: &[String]) -> usize {
 }
 
 pub fn detect_patterns(data: &[String], locale: Option<Locale>) -> Vec<Pattern> {
-    let non_empty: Vec<&str> = data
+    let mut tallies = PatternTallies::default();
+    let mut n = 0;
+    for value in data
         .iter()
         .map(|s| s.trim())
         .filter(|s| !is_null_like_token(s))
-        .collect();
-    if non_empty.is_empty() {
-        return Vec::new();
+    {
+        tallies.record(value, false, locale);
+        n += 1;
     }
-    let n = non_empty.len();
-    // Filter locale eligibility before validation and overlap suppression.
-    let eligible: Vec<bool> = PATTERN_DEFS
-        .iter()
-        .map(|def| locale.is_none() || def.locale.is_none() || def.locale == locale)
-        .collect();
-    let mut bitmaps: Vec<Vec<bool>> = eligible
-        .iter()
-        .map(|&allowed| if allowed { vec![false; n] } else { Vec::new() })
-        .collect();
-    for (row, value) in non_empty.iter().enumerate() {
-        for index in REGEX_SET.matches(value).iter() {
-            let def = &PATTERN_DEFS[index];
-            if eligible[index] && def.validator.is_none_or(|validate| validate(value)) {
-                bitmaps[index][row] = true;
+    tallies.detect(n, locale)
+}
+
+impl PatternTallies {
+    pub(crate) fn detect(&self, n: usize, locale: Option<Locale>) -> Vec<Pattern> {
+        if n == 0 || self.counts.is_empty() {
+            return Vec::new();
+        }
+        let mut candidates = Vec::new();
+        for (index, (def, &count)) in PATTERN_DEFS.iter().zip(&self.counts).enumerate() {
+            if !eligible(def, locale) {
+                continue;
+            }
+            let percentage = count as f64 / n as f64 * 100.0;
+            if percentage > def.min_threshold {
+                candidates.push(PatternMatch {
+                    index,
+                    def,
+                    match_count: count,
+                    match_percentage: percentage,
+                });
             }
         }
-    }
-    let mut candidates = Vec::new();
-    for (index, def) in PATTERN_DEFS.iter().enumerate() {
-        if !eligible[index] {
-            continue;
+        let mut suppressed = vec![false; candidates.len()];
+        let mut indices: Vec<usize> = (0..candidates.len()).collect();
+        indices.sort_by_key(|&i| std::cmp::Reverse(candidates[i].def.specificity));
+        for (position, &a) in indices.iter().enumerate() {
+            if suppressed[a] {
+                continue;
+            }
+            for &b in &indices[position + 1..] {
+                if suppressed[b] || candidates[a].def.specificity <= candidates[b].def.specificity {
+                    continue;
+                }
+                // An unspecified locale cannot disambiguate another locale's
+                // interpretation of the same category, such as five-digit postcodes.
+                if locale.is_none()
+                    && candidates[a].def.locale.is_some()
+                    && candidates[b].def.locale.is_some()
+                    && candidates[a].def.locale != candidates[b].def.locale
+                    && candidates[a].def.category == candidates[b].def.category
+                {
+                    continue;
+                }
+                let overlap = self.overlap(&candidates[a], &candidates[b]);
+                // Positive per-pattern thresholds guarantee a nonzero denominator.
+                if overlap as f64 / candidates[b].match_count as f64 >= 0.8 {
+                    suppressed[b] = true;
+                }
+            }
         }
-        let count = bitmaps[index].iter().filter(|&&matched| matched).count();
-        let percentage = count as f64 / n as f64 * 100.0;
-        if percentage > def.min_threshold {
-            candidates.push(PatternMatch {
-                def,
-                match_count: count,
-                match_percentage: percentage,
-                matched_rows: std::mem::take(&mut bitmaps[index]),
+        let mut results = Vec::new();
+        for (index, pm) in candidates.iter().enumerate() {
+            if suppressed[index] {
+                continue;
+            }
+            let mut confidence = compute_confidence(pm.def.specificity, pm.match_percentage);
+            if locale.is_some() && pm.def.locale == locale {
+                confidence = (confidence * 1.2).min(1.0);
+                if pm.match_percentage >= 80.0 {
+                    confidence = confidence.max(0.5);
+                }
+            } else if locale.is_none() && pm.def.locale.is_some() {
+                let locales = candidates
+                    .iter()
+                    .enumerate()
+                    .filter(|(other_index, other)| {
+                        !suppressed[*other_index]
+                            && other.def.locale.is_some()
+                            && other.def.category == pm.def.category
+                            && other.match_count == pm.match_count
+                            && self.overlap(other, pm) == pm.match_count
+                    })
+                    .filter_map(|(_, other)| other.def.locale)
+                    .collect::<std::collections::HashSet<_>>()
+                    .len();
+                // This unsuppressed candidate itself supplies at least one locale.
+                confidence *= 0.75 / locales as f64;
+            }
+            results.push(Pattern {
+                name: pm.def.name.into(),
+                regex: pm.def.regex.as_str().into(),
+                match_count: pm.match_count,
+                match_percentage: pm.match_percentage,
+                category: pm.def.category.clone(),
+                confidence,
             });
         }
+        results.sort_by(|a, b| b.confidence.total_cmp(&a.confidence));
+        results
     }
-    let mut suppressed = vec![false; candidates.len()];
-    let mut indices: Vec<usize> = (0..candidates.len()).collect();
-    indices.sort_by_key(|&i| std::cmp::Reverse(candidates[i].def.specificity));
-    for (position, &a) in indices.iter().enumerate() {
-        if suppressed[a] {
-            continue;
-        }
-        for &b in &indices[position + 1..] {
-            if suppressed[b] || candidates[a].def.specificity <= candidates[b].def.specificity {
-                continue;
-            }
-            // An unspecified locale cannot disambiguate another locale's
-            // interpretation of the same category, such as five-digit postcodes.
-            if locale.is_none()
-                && candidates[a].def.locale.is_some()
-                && candidates[b].def.locale.is_some()
-                && candidates[a].def.locale != candidates[b].def.locale
-                && candidates[a].def.category == candidates[b].def.category
-            {
-                continue;
-            }
-            let overlap = candidates[a]
-                .matched_rows
-                .iter()
-                .zip(&candidates[b].matched_rows)
-                .filter(|&(a, b)| *a && *b)
-                .count();
-            // Positive per-pattern thresholds guarantee a nonzero denominator.
-            if overlap as f64 / candidates[b].match_count as f64 >= 0.8 {
-                suppressed[b] = true;
-            }
-        }
-    }
-    let mut results = Vec::new();
-    for (index, pm) in candidates.iter().enumerate() {
-        if suppressed[index] {
-            continue;
-        }
-        let mut confidence = compute_confidence(pm.def.specificity, pm.match_percentage);
-        if locale.is_some() && pm.def.locale == locale {
-            confidence = (confidence * 1.2).min(1.0);
-            if pm.match_percentage >= 80.0 {
-                confidence = confidence.max(0.5);
-            }
-        } else if locale.is_none() && pm.def.locale.is_some() {
-            let locales = candidates
-                .iter()
-                .enumerate()
-                .filter(|(other_index, other)| {
-                    !suppressed[*other_index]
-                        && other.def.locale.is_some()
-                        && other.def.category == pm.def.category
-                        && other.matched_rows == pm.matched_rows
-                })
-                .filter_map(|(_, other)| other.def.locale)
-                .collect::<std::collections::HashSet<_>>()
-                .len();
-            // This unsuppressed candidate itself supplies at least one locale.
-            confidence *= 0.75 / locales as f64;
-        }
-        results.push(Pattern {
-            name: pm.def.name.into(),
-            regex: pm.def.regex.as_str().into(),
-            match_count: pm.match_count,
-            match_percentage: pm.match_percentage,
-            category: pm.def.category.clone(),
-            confidence,
-        });
-    }
-    results.sort_by(|a, b| b.confidence.total_cmp(&a.confidence));
-    results
 }
 
 #[cfg(test)]
@@ -1078,8 +1383,9 @@ mod tests {
         let cap = patterns.iter().find(|p| p.name == "CAP (IT)");
         let zip = patterns.iter().find(|p| p.name == "ZIP Code (US)");
         assert!(cap.is_some() && zip.is_some());
-        assert!(cap.unwrap().confidence < 0.5);
-        assert!(zip.unwrap().confidence < 0.5);
+        for pattern in [cap.unwrap(), zip.unwrap()] {
+            assert!((pattern.confidence - 0.35 * 0.75 / 4.0).abs() < 1e-12);
+        }
     }
 
     // ---- Confidence scoring tests ----
@@ -1444,19 +1750,7 @@ mod tests {
     #[test]
     fn test_regex_set_prefilter_matches_individual() {
         // Verify RegexSet matches agree with individual regex matches
-        let test_values = vec![
-            "user@example.com",
-            "192.168.1.1",
-            "2001:db8::1",
-            "IT60X0542811101000000123456",
-            "RSSMRA85M01H501Q",
-            "12345",
-            "hello world",
-            "4111111111111111",
-            "$1,234.56",
-        ];
-
-        for value in &test_values {
+        for value in REGEX_FIXTURES {
             let set_matches: Vec<usize> = REGEX_SET.matches(value).iter().collect();
             for (idx, def) in PATTERN_DEFS.iter().enumerate() {
                 let individual = def.regex.is_match(value);
@@ -1466,6 +1760,129 @@ mod tests {
                     "Mismatch for pattern '{}' on value '{}': individual={}, set={}",
                     def.name, value, individual, in_set
                 );
+            }
+        }
+    }
+
+    const REGEX_FIXTURES: &[&str] = &[
+        "user@example.com",
+        "192.168.1.1",
+        "2001:db8::1",
+        "IT60X0542811101000000123456",
+        "RSSMRA85M01H501Q",
+        "12345",
+        "hello world",
+        "4111111111111111",
+        "$1,234.56",
+    ];
+
+    #[test]
+    fn byte_prefilter_preserves_every_builtin_regex_match() {
+        use rand::{SeedableRng, rngs::SmallRng};
+
+        fn check(value: &str) {
+            let expected = PATTERN_DEFS
+                .iter()
+                .enumerate()
+                .filter(|(_, def)| def.regex.is_match(value))
+                .fold(0, |mask, (index, _)| mask | (1 << index));
+            let parsed_integer = crate::analysis::inference::is_integer_token(value);
+            for integer in [false, parsed_integer] {
+                let candidates = prefilter::candidates(value, integer);
+                let missing: Vec<_> = pattern_indices(expected & !candidates)
+                    .map(|index| PATTERN_DEFS[index].name)
+                    .collect();
+                assert!(
+                    missing.is_empty(),
+                    "prefilter rejected {value:?} for {missing:?}"
+                );
+                assert_eq!(regex_matches(value, candidates), expected, "{value:?}");
+            }
+        }
+
+        for value in REGEX_FIXTURES.iter().copied().chain([
+            "",
+            "+12125550123",
+            "+39.031123456",
+            "+3901.12345",
+            "0039031.123456",
+            "0000000000000000000002125550147",
+            "+18446744073709551615",
+            "-9223372036854775808",
+            "١٢٣٤٥",
+            "１２３４５-１２３４",
+            "２０２４-０３-１５",
+            "212\u{202f}555\u{a0}0123",
+            "€\u{2009}１２.３４",
+            "/資料/\nfile",
+            r"C:\資料\file",
+            "https://配置.example",
+        ]) {
+            check(value);
+        }
+        for len in [63, 64, 65, 66, 256] {
+            check(&format!(
+                "{}@example.com",
+                "a".repeat(len - "@example.com".len())
+            ));
+        }
+        for value in ["7", "42", "12.75", "true", "a plain name"] {
+            assert_eq!(prefilter::candidates(value, false), 0, "{value:?}");
+        }
+
+        let mut rng = SmallRng::seed_from_u64(788);
+        // Generate matches from every regex so narrow formats such as UUIDs
+        // or postcodes get positive coverage too. Check every generated value
+        // against the full catalogue, since a value can match several regexes.
+        for def in PATTERN_DEFS.iter() {
+            let hir = regex_syntax::parse(def.regex.as_str()).unwrap();
+            for _ in 0..64 {
+                let mut bytes = Vec::new();
+                generate_regex_value(&hir, &mut rng, &mut bytes);
+                let value = String::from_utf8(bytes).unwrap();
+                assert!(def.regex.is_match(&value), "{}: {value:?}", def.name);
+                check(&value);
+                check(&format!("{value}\n"));
+                check(&format!("~{value}"));
+            }
+        }
+    }
+
+    fn generate_regex_value(
+        hir: &regex_syntax::hir::Hir,
+        rng: &mut impl rand::Rng,
+        out: &mut Vec<u8>,
+    ) {
+        use regex_syntax::hir::{Class, HirKind};
+
+        match hir.kind() {
+            HirKind::Empty | HirKind::Look(_) => {}
+            HirKind::Literal(literal) => out.extend_from_slice(&literal.0),
+            HirKind::Class(Class::Unicode(class)) => {
+                let range = &class.ranges()[rng.random_range(0..class.ranges().len())];
+                let point = rng.random_range(range.start() as u32..=range.end() as u32);
+                let ch = char::from_u32(point).unwrap_or(range.start());
+                out.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
+            }
+            HirKind::Class(Class::Bytes(class)) => {
+                let range = &class.ranges()[rng.random_range(0..class.ranges().len())];
+                out.push(rng.random_range(range.start()..=range.end()));
+            }
+            HirKind::Capture(capture) => generate_regex_value(&capture.sub, rng, out),
+            HirKind::Repetition(repetition) => {
+                let max = repetition.max.unwrap_or(repetition.min + 4);
+                for _ in 0..rng.random_range(repetition.min..=max) {
+                    generate_regex_value(&repetition.sub, rng, out);
+                }
+            }
+            HirKind::Concat(parts) => {
+                for part in parts {
+                    generate_regex_value(part, rng, out);
+                }
+            }
+            HirKind::Alternation(parts) => {
+                let part = &parts[rng.random_range(0..parts.len())];
+                generate_regex_value(part, rng, out);
             }
         }
     }

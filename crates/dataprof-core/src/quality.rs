@@ -248,8 +248,9 @@ pub enum DateForms {
 pub enum ValueFacts {
     /// Counts every non-null value read for type inference, lexical forms,
     /// consistency, precision, accuracy range/sign rules, value-driven hint
-    /// bindings and timeliness. Digit codes require at least 1% zero-padded
-    /// numbers. Timeliness uses the date statistics reader and row-aligned
+    /// bindings, validity and timeliness. Validity ranks built-in patterns
+    /// over every value read when the pattern pack is enabled. Digit codes
+    /// require at least 1% zero-padded numbers. Timeliness uses the date statistics reader and row-aligned
     /// start/end pairs, with a sample fallback at the wide-table pair cap.
     /// Intervals cover sampled dimensions and provenance lists cover assessed
     /// components, including accuracy when sampled fences leave it unassessed.

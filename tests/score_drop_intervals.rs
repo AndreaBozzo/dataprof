@@ -13,8 +13,7 @@ use dataprof::{
 };
 use serde_json::Value;
 
-/// A CSV past the 10,000-value quality reservoir, so its accuracy and
-/// validity scores are sampled. Every `bad_every`-th row breaks three
+/// A CSV past the 10,000-value quality reservoir, so its outlier fences are sampled. Every `bad_every`-th row breaks three
 /// columns at once.
 fn csv(rows: usize, bad_every: usize) -> String {
     let mut text = String::from("id,amount,code,when\n");
@@ -106,7 +105,7 @@ fn a_sampled_score_drop_is_decided_on_both_sides_intervals() {
             &same,
             0.0,
             INCONCLUSIVE,
-            INCONCLUSIVE,
+            "passed",
         ),
         ("unchanged, 5 points", &same, 5.0, "passed", "passed"),
         (

@@ -263,6 +263,7 @@ impl ValueQualityCounters {
 /// with [`Self::merge`] in any order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LexicalTally {
+    patterns: super::patterns::PatternTallies,
     /// Each value's [`LexicalClass`]: the `type_homogeneity` a profile reports.
     forms: TypeHomogeneity,
     /// Numeric values that are integers in the signed or unsigned 64-bit range.
@@ -311,6 +312,11 @@ impl LexicalTally {
             date_format,
         } = classify(trimmed);
         self.forms.record(class);
+        let parsed_integer = matches!(
+            numeric_token,
+            NumericToken::IntegerI64(_) | NumericToken::IntegerU64
+        );
+        self.patterns.record(trimmed, parsed_integer, None);
         match class {
             LexicalClass::Numeric => {
                 match numeric_token {
@@ -402,11 +408,19 @@ impl LexicalTally {
         self.inferred_dates += other.inferred_dates;
         self.locale_numbers += other.locale_numbers;
         self.quality.merge(&other.quality);
+        self.patterns.merge(&other.patterns);
     }
 
-    /// Heap memory held by the tally's overflow decimal-scale map.
+    /// Heap memory held by decimal-scale and pattern counters.
     pub fn heap_bytes(&self) -> usize {
-        self.quality.heap_bytes()
+        self.quality.heap_bytes() + self.patterns.heap_bytes()
+    }
+
+    pub(crate) fn scan_patterns(
+        &self,
+        locale: Option<crate::types::Locale>,
+    ) -> Vec<crate::types::Pattern> {
+        self.patterns.detect(self.values_checked(), locale)
     }
 
     /// Non-null values recorded in this tally.
