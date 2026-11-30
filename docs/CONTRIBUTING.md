@@ -229,7 +229,7 @@ cannot resolve fails the build step before compilation.
 
 ### Release baselines
 
-`tests/release_baselines.rs` and `python/tests/test_release_baselines.py`
+`tests/it/release_baselines.rs` and `python/tests/test_release_baselines.py`
 gate each file in `tests/fixtures/release_baselines/` against the report the
 last published release saved for it, with no score drop allowed. When a change
 moves a score on those unchanged bytes, the test fails unless the change also
@@ -248,6 +248,17 @@ The script runs the wheel in an isolated environment and refuses to use the
 local build. Until this runs, the tests compare against the release before it,
 and each definition that release did not record leaves the rules reading it
 undecided.
+
+### Rust integration tests
+
+Put a new Rust integration guard in `tests/it/<name>.rs` and declare it in
+`tests/it/main.rs`. Add any module-wide feature gate to its `mod` declaration.
+Use the same name for a corresponding `python/tests/test_<name>.py`. Run one
+module with `cargo test --test it <module>::`, for example
+`cargo test --test it profile_report_schema::`.
+
+`public_api_facade` and `database_integration` have their own integration
+targets for the feature and database jobs.
 
 ### Database regression tests
 
@@ -441,8 +452,8 @@ attributes:
 1. Decide whether the change is additive and compatible or requires a new
    `REPORT_SCHEMA_VERSION`.
 2. Run `cargo run --example generate_profile_schema`.
-3. Run `cargo test --test profile_report_schema` and the focused Python report
-   tests.
+3. Run `cargo test --test it profile_report_schema::` and the focused Python
+   report tests.
 4. Review the generated diff for required fields, nullability, enum values,
    primitive types, and additive-property behavior.
 5. For an incompatible change, add a new versioned artifact and keep every
@@ -679,7 +690,8 @@ alongside the existing Criterion reports.
 - `crates/dataprof-metrics/` - Core analysis and statistics logic
 - `crates/dataprof-python/` - PyO3 extension crate
 - `python/` - Python package sources and tests
-- `tests/` - Integration tests
+- `tests/it/` - Rust integration test modules
+- `tests/` - Shared fixtures and standalone Rust integration targets
 - `docs/` - Documentation
 
 ## License

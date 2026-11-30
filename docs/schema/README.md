@@ -283,7 +283,7 @@ Run from the repository root:
 
 ```bash
 cargo run --example generate_profile_schema
-cargo test --test profile_report_schema
+cargo test --test it profile_report_schema::
 ```
 
 The generator explicitly selects `SchemaSettings::draft2020_12()` and the
