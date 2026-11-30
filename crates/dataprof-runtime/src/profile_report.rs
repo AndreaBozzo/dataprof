@@ -5,9 +5,9 @@ use dataprof_core::{
     AccuracyComparison, AnalysisOptions, ColumnProfile, CsvSourceMetadata, DataSource, DateForms,
     DateStatistics, ExecutionMetadata, FileFormat, JsonNumberReading, KeyColumnSource,
     KeyUniquenessUnits, Locale, MetricPack, NullTokenSet, OutlierSpread, OutlierUnits,
-    PatternMatchCount, QualityScoreWeights, RangeRuleCount, SampledScoreEstimator,
-    SemanticHintBinding, ShapeMomentEstimator, StatisticRounding, TextLengthUnit,
-    TimelinessStaleness, ValueFacts,
+    PatternMatchCount, PrecisionScoring, QualityScoreWeights, RangeRuleCount,
+    SampledScoreEstimator, SemanticHintBinding, ShapeMomentEstimator, StatisticRounding,
+    TextLengthUnit, TimelinessStaleness, ValueFacts,
 };
 use dataprof_metrics::{
     AccuracyMetrics, CompletenessMetrics, ConsistencyMetrics, MetricConfidence, PrecisionMetrics,
@@ -296,6 +296,16 @@ pub struct MetricSemantics {
     )]
     #[schemars(with = "TimelinessStaleness")]
     pub timeliness_staleness: Option<TimelinessStaleness>,
+    /// How precision reads decimal scale and whether it enters the overall
+    /// score. Absent for reports through 0.14, which stripped trailing zeros
+    /// and scored precision into `overall_score`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    #[schemars(with = "PrecisionScoring")]
+    pub precision_scoring: Option<PrecisionScoring>,
     /// Algorithm for `fingerprint` on a column. Absent in older reports.
     #[serde(
         default,
@@ -337,6 +347,7 @@ impl MetricSemantics {
             date_forms: Some(DateForms::SpacedIsoDatetimes),
             value_facts: Some(ValueFacts::ScanTallies),
             timeliness_staleness: Some(TimelinessStaleness::DeclaredOnly),
+            precision_scoring: Some(PrecisionScoring::DiagnosticLiteralScale),
             column_fingerprint: Some(ColumnFingerprintAlgorithm::Xxh3_128SumV1),
         }
     }
@@ -364,6 +375,7 @@ impl MetricSemantics {
             date_forms,
             value_facts,
             timeliness_staleness,
+            precision_scoring,
             column_fingerprint,
         } = self;
         text_length_unit.is_some()
@@ -383,6 +395,7 @@ impl MetricSemantics {
             && date_forms.is_some()
             && value_facts.is_some()
             && timeliness_staleness.is_some()
+            && precision_scoring.is_some()
             && column_fingerprint.is_some()
     }
 }
@@ -1913,6 +1926,7 @@ mod tests {
             "date_forms": "spaced_iso_datetimes",
             "value_facts": "scan_tallies",
             "timeliness_staleness": "declared_only",
+            "precision_scoring": "diagnostic_literal_scale",
             "column_fingerprint": "xxh3_128_sum_v1",
         });
         assert_eq!(document["metric_semantics"], recorded);

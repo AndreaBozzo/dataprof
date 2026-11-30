@@ -90,7 +90,18 @@ fn a_0_13_1_baseline_leaves_the_rules_reading_json_numbers_not_comparable() {
     assert_eq!(score(&baseline, QualityDimension::Consistency), Some(91.67));
     assert_eq!(score(&report, QualityDimension::Consistency), Some(83.33));
     assert_eq!(score(&baseline, QualityDimension::Precision), Some(100.0));
-    assert_eq!(score(&report, QualityDimension::Precision), Some(75.0));
+    // Precision is now diagnostic-only (`dimension_scores.precision` is `None`),
+    // while `decimal_places_consistency` still differs (100.0 vs 75.0).
+    assert_eq!(score(&report, QualityDimension::Precision), None);
+    let report_precision = report
+        .quality
+        .as_ref()
+        .and_then(|q| q.metrics.precision.as_ref())
+        .expect("precision diagnostic metrics");
+    assert_eq!(
+        (report_precision.decimal_places_consistency * 100.0).round() / 100.0,
+        75.0
+    );
     assert_eq!(score(&baseline, QualityDimension::Uniqueness), Some(50.0));
     assert_eq!(score(&report, QualityDimension::Uniqueness), Some(100.0));
 
@@ -131,7 +142,16 @@ fn a_baseline_from_the_same_build_decides_the_rules_reading_json_numbers() {
     let baseline = profile();
     let result = gate(&profile(), &baseline);
     for check in &result.checks {
-        assert_eq!(check.status, CheckStatus::Passed, "{check:?}");
+        if check.dimension == Some(QualityDimension::Precision) {
+            // Precision is diagnostic-only (no dimension score on either side).
+            assert_eq!(
+                check.status,
+                CheckStatus::NotEvaluated(NotEvaluated::NotAssessed),
+                "{check:?}"
+            );
+        } else {
+            assert_eq!(check.status, CheckStatus::Passed, "{check:?}");
+        }
     }
-    assert_eq!(result.verdict, Verdict::Pass);
+    assert_eq!(result.verdict, Verdict::Inconclusive);
 }

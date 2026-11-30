@@ -1549,6 +1549,10 @@
           "$ref": "#/$defs/PatternMatchCount",
           "description": "What every pattern's `match_count` and `match_percentage` count.\n\nAbsent means not recorded: through 0.12 they counted every regular\nexpression match, validated or not."
         },
+        "precision_scoring": {
+          "$ref": "#/$defs/PrecisionScoring",
+          "description": "How precision reads decimal scale and whether it enters the overall\nscore. Absent for reports through 0.14, which stripped trailing zeros\nand scored precision into `overall_score`."
+        },
         "range_rule_count": {
           "$ref": "#/$defs/RangeRuleCount",
           "description": "What the range and sign rules behind the accuracy score count.\n\nAbsent means not recorded: through 0.12 every rule failure counted,\nover the numeric values of every column."
@@ -1951,6 +1955,16 @@
         "numeric_values_checked"
       ],
       "type": "object"
+    },
+    "PrecisionScoring": {
+      "description": "How the precision dimension measures decimal scale and whether it enters\nthe overall score, as recorded in a report's metric semantics.\n\nThrough 0.14, precision stripped trailing fractional zeros (so 2-decimal\ncurrency values such as `12.50` read as scale 1) and deducted off-scale\nvalues from the precision dimension and overall scores. Reports from those\nreleases omit this definition.",
+      "oneOf": [
+        {
+          "const": "diagnostic_literal_scale",
+          "description": "Decimal scale keeps literal fractional digits (trailing zeros\npreserved, so `12.50` has scale 2), and `decimal_scale` is reported as\na diagnostic (`scored: false`), excluded from `dimension_scores` and\n`overall_score`.",
+          "type": "string"
+        }
+      ]
     },
     "ProfileReport": {
       "description": "Complete profiling report for a data source.\n\nContains column-level statistics, execution metadata, and an optional\nQuality assessment informed by ISO 8000/25012 concepts. This is the primary output of all\nprofiling operations (`Profiler::analyze_file`, `Profiler::analyze_source`,\n`Profiler::profile_stream`, etc.).",

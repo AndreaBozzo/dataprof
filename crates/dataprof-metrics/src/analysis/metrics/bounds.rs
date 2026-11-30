@@ -1733,39 +1733,30 @@ mod tests {
 
     #[test]
     fn a_sampled_column_outside_a_dimension_leaves_its_score_as_calculated() {
-        // `amount` is read in full: 97 values at two decimals, 63 at one.
-        // `note` is sampled but holds no float, so precision counts nothing
-        // in it. Precision must keep the calculator's own figure, as a route
+        // `email` is read in full: 97 valid emails, 63 invalid.
+        // `note` is sampled and has no pattern, so validity counts nothing
+        // in it. Validity must keep the calculator's own figure, as a route
         // that scores every value reports it: the estimate's arithmetic
         // differs in the last bits here, and on other counts it moves the
         // serialized value (60.63 against 60.62 for 97 and 63 values).
-        let amount: Vec<String> = (0..160)
-            .map(|index| {
-                if index < 97 {
-                    format!("{}.{:02}", index % 40, 11 + index % 80)
-                } else {
-                    format!("{}.{}", index % 40, 1 + index % 9)
-                }
-            })
-            .collect();
+        let email = emails_with_invalid(160, 63);
         let note = strings((0..2_000).map(|index| format!("note {index}")));
-        let data = HashMap::from([("amount".to_string(), amount), ("note".to_string(), note)]);
-        let profiles = vec![
-            profile("amount", DataType::Float, 20_000, 19_840),
-            profile("note", DataType::String, 20_000, 0),
-        ];
+        let data = HashMap::from([
+            ("email".to_string(), email.clone()),
+            ("note".to_string(), note),
+        ]);
+        let mut email_profile = profile("email", DataType::String, 20_000, 19_840);
+        email_profile.patterns = Some(crate::detect_patterns(&email, None));
+        let profiles = vec![email_profile, profile("note", DataType::String, 20_000, 0)];
         let result = bifurcated(&data, &profiles);
-        let calculated = result
-            .metrics
-            .precision_score()
-            .expect("precision assessed");
+        let calculated = result.metrics.validity_score().expect("validity assessed");
         let reported = result
             .estimated_scores
             .map_or(
                 Some(calculated),
-                |scores| scores.dimension_scores["precision"],
+                |scores| scores.dimension_scores["validity"],
             )
-            .expect("precision assessed");
+            .expect("validity assessed");
         assert_eq!(reported, calculated, "{reported} against {calculated}");
     }
 

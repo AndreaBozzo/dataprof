@@ -121,3 +121,81 @@ def test_timeliness_staleness_definition_guards_baseline_comparisons() -> None:
             "reason": "definition_not_comparable",
             "definition": "timeliness_staleness",
         }
+
+
+def test_precision_is_diagnostic_only_and_keeps_trailing_zeros() -> None:
+    # cases.py "healthy reference" 2-decimal currency: 10.00, 11.10, 12.20 all have literal scale 2.
+    currency_rows = [f"{i},{10 + i % 50}.{i % 100:02d}" for i in range(1_000)]
+    currency = dp.profile(("id,amount\n" + "\n".join(currency_rows) + "\n").encode(), format="csv")
+    assert currency.quality is not None
+    assert currency.quality.dimension_scores()["precision"] is None
+    assert "precision" not in currency.quality.assessed_dimensions()
+    assert currency.quality.overall_quality_score() == 100.0
+    assert currency.quality.precision is not None
+    assert currency.quality.precision["decimal_places_consistency"] == 100.0
+    assert currency.quality.precision["inconsistent_precision_values"] == 0
+    contribs = currency.quality.contributions("precision")
+    assert contribs is not None and len(contribs) == 1
+    assert contribs[0].component == "decimal_scale"
+    assert contribs[0].column == "amount"
+    assert (contribs[0].checked, contribs[0].failing, contribs[0].scored) == (1_000, 0, False)
+    assert contribs[0].rule == {"dominant_scale": 2}
+    assert (currency.metric_semantics or {}).get("precision_scoring") == "diagnostic_literal_scale"
+
+    # cases.py "healthy, varying decimals": diagnostic-only, does not deduct from overall score.
+    varying_rows = [f"{i},{[1.5, 1.25, 1.125, 1.0, 1.3333][i % 5]}" for i in range(1_000)]
+    varying = dp.profile(
+        ("id,measurement\n" + "\n".join(varying_rows) + "\n").encode(), format="csv"
+    )
+    assert varying.quality is not None
+    assert varying.quality.dimension_scores()["precision"] is None
+    assert "precision" not in varying.quality.assessed_dimensions()
+    assert varying.quality.overall_quality_score() == 100.0
+    assert varying.quality.precision is not None
+    assert varying.quality.precision["inconsistent_precision_values"] == 600
+    v_contribs = varying.quality.contributions("precision")
+    assert v_contribs is not None and len(v_contribs) == 1
+    assert v_contribs[0].scored is False
+    assert v_contribs[0].failing == 600
+
+    # explain("precision") marks the dimension unscored and labels the entry unscored.
+    explanation = varying.explain("precision")
+    assert explanation.startswith("precision: unscored")
+    assert "(unscored)" in explanation
+
+    # Gate failure messages do not present unscored decimal_scale as a score deduction.
+    varying_with_null = dp.profile(
+        ("id,measurement\n0,\n" + "\n".join(varying_rows[1:]) + "\n").encode(),
+        format="csv",
+    )
+    gate = varying_with_null.check(min_quality_score=100.0)
+    assert gate.verdict == "fail"
+    assert not any("decimal_scale" in v.message for v in gate.violations)
+
+
+def test_precision_scoring_definition_guards_baseline_comparisons() -> None:
+    rows = [f"{i},{10 + i % 50}.{i % 100:02d}" for i in range(100)]
+    current = dp.profile(("id,amount\n" + "\n".join(rows) + "\n").encode(), format="csv")
+    legacy_doc = json.loads(current.to_json())
+    legacy_doc["metric_semantics"].pop("precision_scoring")
+    # Simulate a pre-0.15 report where precision was scored (no contributions, scored precision).
+    legacy_doc["quality"]["metrics"]["precision"].pop("contributions")
+    legacy_doc["quality"]["scores"]["dimension_scores"]["precision"] = 100.0
+    legacy = dp.ProfileReport.from_json(json.dumps(legacy_doc))
+
+    gate = current.check(
+        baseline=legacy,
+        max_quality_score_drop=0.0,
+        max_dimension_score_drops={"precision": 0.0},
+    )
+    by_key = {(c.code, c.dimension): c for c in gate.checks}
+    for key in (
+        ("max_quality_score_drop", None),
+        ("max_dimension_score_drop", "precision"),
+    ):
+        check = by_key[key]
+        assert check.status == "not_evaluated"
+        assert check.reason == {
+            "reason": "definition_not_comparable",
+            "definition": "precision_scoring",
+        }

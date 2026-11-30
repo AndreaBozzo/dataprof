@@ -3094,7 +3094,23 @@ impl QualityPolicy {
                 .dimensions
                 .iter()
                 .any(|change| change.score.a.is_some() != change.score.b.is_some());
+        let facts = RunFacts::of(sides, dimension);
+        let def_gap = || {
+            definition_gap(
+                delta.metric_semantics.a.as_ref(),
+                delta.metric_semantics.b.as_ref(),
+                score_definitions(dimension)
+                    .iter()
+                    .filter(|definition| definition.reaches(&facts)),
+            )
+        };
         let reason = if let Some(gap) = pack_gap(delta, dimension) {
+            Some(gap)
+        } else if change.a.is_none() && change.b.is_none() {
+            Some(NotEvaluated::NotAssessed)
+        } else if (change.b.is_none() || change.a.is_none())
+            && let Some(gap) = def_gap()
+        {
             Some(gap)
         } else if change.b.is_none() {
             Some(NotEvaluated::NotAssessed)
@@ -3103,17 +3119,9 @@ impl QualityPolicy {
         } else if schema_changed {
             Some(NotEvaluated::SchemaChanged)
         } else if dimensions_changed {
-            Some(NotEvaluated::DimensionsChanged)
+            def_gap().or(Some(NotEvaluated::DimensionsChanged))
         } else {
-            let facts = RunFacts::of(sides, dimension);
-            definition_gap(
-                delta.metric_semantics.a.as_ref(),
-                delta.metric_semantics.b.as_ref(),
-                score_definitions(dimension)
-                    .iter()
-                    .filter(|definition| definition.reaches(&facts)),
-            )
-            .or_else(|| {
+            def_gap().or_else(|| {
                 setting_gap(
                     &delta.configuration,
                     identifiers,
@@ -4449,6 +4457,9 @@ enum Definition {
     /// `temporal_columns` only) and where unparseable dates on inferred
     /// `Date` columns are scored (consistency): timeliness and consistency.
     TimelinessStaleness,
+    /// How precision reads decimal scale (literal fractional digits) and
+    /// whether it is scored (diagnostic-only, excluded from `overall_score`).
+    PrecisionScoring,
 }
 
 impl Definition {
@@ -4467,6 +4478,7 @@ impl Definition {
             Self::DateForms => "date_forms",
             Self::ValueFacts => "value_facts",
             Self::TimelinessStaleness => "timeliness_staleness",
+            Self::PrecisionScoring => "precision_scoring",
         }
     }
 
@@ -4494,7 +4506,8 @@ impl Definition {
             | Self::OutlierUnits
             | Self::KeyColumnSource
             | Self::AccuracyComparison
-            | Self::TimelinessStaleness => true,
+            | Self::TimelinessStaleness
+            | Self::PrecisionScoring => true,
         }
     }
 
@@ -4519,6 +4532,7 @@ impl Definition {
             Self::DateForms => agree(&a.date_forms, &b.date_forms),
             Self::ValueFacts => agree(&a.value_facts, &b.value_facts),
             Self::TimelinessStaleness => agree(&a.timeliness_staleness, &b.timeliness_staleness),
+            Self::PrecisionScoring => agree(&a.precision_scoring, &b.precision_scoring),
         }
     }
 }
@@ -4599,6 +4613,7 @@ fn score_definitions(dimension: Option<QualityDimension>) -> &'static [Definitio
             Definition::DateForms,
             Definition::ValueFacts,
             Definition::TimelinessStaleness,
+            Definition::PrecisionScoring,
         ],
         Some(QualityDimension::Validity) => &[
             Definition::NullTokens,
@@ -4635,6 +4650,7 @@ fn score_definitions(dimension: Option<QualityDimension>) -> &'static [Definitio
             Definition::JsonNumberReading,
             Definition::SampledScoreEstimator,
             Definition::ValueFacts,
+            Definition::PrecisionScoring,
         ],
         Some(QualityDimension::Timeliness) => &[
             Definition::NullTokens,

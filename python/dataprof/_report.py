@@ -1407,12 +1407,15 @@ class ProfileReport:
         scores = q.dimension_scores()
         if dimension is not None:
             score = scores.get(dimension)
-            if score is None:
+            entries = q.contributions(dimension)
+            if score is None and entries is None:
                 return f"{dimension}: not assessed"
             targets = [(dimension, score)]
         else:
             targets = [
-                (name, scores[name]) for name in _QUALITY_DIMENSIONS if scores.get(name) is not None
+                (name, scores[name])
+                for name in _QUALITY_DIMENSIONS
+                if scores.get(name) is not None or q.contributions(name) is not None
             ]
             if not targets:
                 return "No quality dimensions assessed."
@@ -1420,7 +1423,7 @@ class ProfileReport:
         lines: list[str] = []
         for name, score in targets:
             rounded = _r2(score)
-            header_score = f"{rounded:.1f}" if rounded is not None else "n/a"
+            header_score = f"{rounded:.1f}" if rounded is not None else "unscored"
             lines.append(f"{name}: {header_score}")
             entries = q.contributions(name)
             if entries is None:
@@ -1436,6 +1439,7 @@ class ProfileReport:
                 continue
             failing.sort(
                 key=lambda item: (
+                    not item[1].scored,
                     -(item[1].failing / item[1].checked),
                     -item[1].failing,
                     item[0],

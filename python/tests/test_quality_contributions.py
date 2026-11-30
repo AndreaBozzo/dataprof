@@ -188,7 +188,18 @@ def _assert_recompute_matches(report: dp.ProfileReport, label: str = "") -> None
         )
         if reported is None:
             assert report.quality is not None
-            assert report.quality.contributions(dim) is None
+            contribs = report.quality.contributions(dim)
+            if contribs is not None:
+                # Diagnostic-only dimension (all contributions unscored, e.g. precision).
+                doc_entries = doc_metrics[dim]["contributions"]
+                summary_entries = summary_quality[dim]["contributions"]
+                assert doc_entries == summary_entries, (
+                    f"[{label}] {dim}: json vs dict contributions differ"
+                )
+                assert all(not c.scored for c in contribs), (
+                    f"[{label}] {dim}: unscored dimension had scored contributions"
+                )
+                assert _recompute_dimension_score(dim, doc_entries) is None
             continue
 
         doc_entries = doc_metrics[dim]["contributions"]

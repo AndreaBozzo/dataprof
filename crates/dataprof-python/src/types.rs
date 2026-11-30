@@ -5,8 +5,8 @@ use pyo3::types::{PyDict, PyList};
 use dataprof::{
     AccuracyComparison, ColumnProfile, ColumnStats, ContributionCoverage, ContributionRuleValue,
     DataSource, DateForms, DateStatistics, JsonNumberReading, KeyColumnSource, KeyUniquenessUnits,
-    NullTokenSet, OutlierSpread, OutlierUnits, Pattern, PatternMatchCount, ProfileReport,
-    QualityAnalysisStatus, QualityAssessment, QualityContribution, QualityDimension,
+    NullTokenSet, OutlierSpread, OutlierUnits, Pattern, PatternMatchCount, PrecisionScoring,
+    ProfileReport, QualityAnalysisStatus, QualityAssessment, QualityContribution, QualityDimension,
     QualityMetrics, QualityPolicy, QualityScores, RangeRuleCount, SampledScoreEstimator,
     ScoreInterval, SemanticHintKind, ShapeMomentEstimator, SourceIdentity, StatisticRounding,
     TextLengthUnit, TimelinessStaleness, TruncationReason, ValueFacts,
@@ -1589,6 +1589,14 @@ impl PyProfileReport {
                 "timeliness_staleness",
                 match staleness {
                     TimelinessStaleness::DeclaredOnly => "declared_only",
+                },
+            )?;
+        }
+        if let Some(precision) = semantics.precision_scoring {
+            dict.set_item(
+                "precision_scoring",
+                match precision {
+                    PrecisionScoring::DiagnosticLiteralScale => "diagnostic_literal_scale",
                 },
             )?;
         }

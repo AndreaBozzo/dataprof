@@ -348,14 +348,17 @@ domain rule from a weak match.
 
 ### Precision
 
-Measures consistency of effective decimal scale within floating-point columns.
+Measures consistency of literal decimal scale within floating-point columns
+(trailing fractional zeros are kept, so `12.50` has scale 2).
 
-- `decimal_places_consistency` -- share using each column's modal decimal scale
-- `inconsistent_precision_values` -- values whose effective scale differs
+- `decimal_places_consistency` -- share using each column's modal literal decimal scale
+- `inconsistent_precision_values` -- values whose literal scale differs
 - `numeric_values_checked` -- parseable finite float values examined
 
-This describes representation consistency. It does not infer how many decimal
-places a business domain requires.
+Precision is reported as a diagnostic (`decimal_scale` is emitted with
+`scored: false`): it has no dimension score (`dimension_scores["precision"]` is
+`None`) and does not deduct from `overall_score`. This describes representation
+consistency rather than a domain requirement.
 
 ## Working with Different Formats
 

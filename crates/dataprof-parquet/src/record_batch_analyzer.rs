@@ -1491,8 +1491,13 @@ impl ColumnAnalyzer {
                 if value.is_finite() {
                     self.update_numeric_stats(value);
                 }
-                self.cardinality.insert_owned(value.to_string());
-                self.offer_sample(&value.to_string());
+                // `{:?}` keeps the decimal point on integral floats ("100.0",
+                // not "100"), matching Python `str(float)`, JSON numbers, and
+                // database float decoding so literal decimal scale agrees
+                // across routes.
+                let text = format!("{value:?}");
+                self.offer_sample(&text);
+                self.cardinality.insert_owned(text);
             }
         }
         Ok(())
@@ -1512,9 +1517,9 @@ impl ColumnAnalyzer {
                 }
                 // The promoted value, not the shortest Float32 text: median and
                 // mode come from these samples, so they must read the number the
-                // exact aggregates read. A Float32 column then profiles like its
-                // lossless Float64 promotion (#1041).
-                let text = value_f64.to_string();
+                // exact aggregates read. `{:?}` keeps the decimal point on
+                // integral floats ("100.0") to match Float64 and text routes.
+                let text = format!("{value_f64:?}");
                 self.fingerprint.update_float(value_f64);
                 self.offer_sample(&text);
                 self.cardinality.insert_owned(text);

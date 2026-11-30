@@ -706,15 +706,17 @@ print(q.precision)       # {"decimal_places_consistency": ..., "inconsistent_pre
 A dimension's evidence is present only when it assessed something. `None` covers
 both "not computed" and "computed with nothing to divide by": no cells, no
 non-null values, no numeric values, no dates, no confidently detected pattern.
-The dimensions holding evidence are exactly the ones whose `dimension_scores()`
-entry is a number.
+A dimension holding only unscored diagnostic contributions (such as `precision`,
+whose `decimal_scale` contribution has `scored=False`) still exposes its
+evidence block and `contributions(dim)`, while its `dimension_scores()` entry is
+`None` and it sits outside `assessed_dimensions()`.
 
-`assessed_dimensions()` is that set narrowed once more, to the dimensions
-carrying weight in the overall score. The two coincide under the default
-weights; a dimension given a weight of `0.0` still holds evidence and a score
-while sitting outside `assessed_dimensions()`, because it contributes nothing to
-the aggregate. Branch on `dimension_scores()` to ask "was this measured", and on
-`assessed_dimensions()` to ask "is this behind the overall score".
+`assessed_dimensions()` narrows the scored dimensions to those carrying nonzero
+weight in the overall score. A dimension given a weight of `0.0` still holds
+evidence and a score while sitting outside `assessed_dimensions()`, because it
+contributes nothing to the aggregate. Branch on `dimension_scores()` to ask
+"was this scored", on the dimension evidence dict to ask "was this measured",
+and on `assessed_dimensions()` to ask "is this behind the overall score".
 
 That distinction is the point rather than a technicality. `validity` reporting
 `valid_values_ratio: 100.0` from `values_checked: 0` reads as a clean bill of
@@ -801,8 +803,10 @@ for c in report.quality.contributions("timeliness") or []:
 ```
 
 `report.explain(dimension=None)` returns a plain-text breakdown of the failing
-contributions, ordered worst failing share first, for every assessed dimension
-or for the named dimension:
+contributions, ordered scored deductions first (worst failing share first) and
+unscored diagnostics after them marked `(unscored)`, for every measured
+dimension or for the named dimension. Diagnostic-only dimensions (those with no
+scored contributions, such as `precision`) render as `<dimension>: unscored`:
 
 ```python
 print(report.explain())

@@ -1658,3 +1658,22 @@ timeliness. A quality gate comparing against a baseline without
 `timeliness_staleness` leaves `timeliness`, `consistency`, and overall score
 drop rules `definition_not_comparable`. The field is additive and not
 `required`; an explicit `null` is malformed.
+
+## v1 additive change: `metric_semantics.precision_scoring`
+
+`metric_semantics` gains one definition:
+
+| field | values | meaning |
+| --- | --- | --- |
+| `precision_scoring` | `"diagnostic_literal_scale"` | `decimal_scale` is reported as an unscored diagnostic (`scored: false`, `dimension_scores.precision` is `null`) and counts literal fractional digits (keeping trailing zeros, so `12.50` has scale 2) |
+
+Through 0.14, precision stripped trailing fractional zeros before counting
+scale and deducted scale variation from `precision` and `overall_score`, so
+2-decimal currency like `12.50` and `12.00` scored below 100 and varying
+measurements penalized healthy tables. Under `"diagnostic_literal_scale"`,
+`precision` remains reported as a diagnostic block with its `decimal_scale`
+contributions (`scored: false`), while `dimension_scores.precision` is `null`
+and precision does not enter `overall_score`. A quality gate comparing against
+a baseline without `precision_scoring` leaves `precision` and overall score
+drop rules `definition_not_comparable`. The field is additive and not
+`required`; an explicit `null` is malformed.

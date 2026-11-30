@@ -277,6 +277,25 @@ pub enum TimelinessStaleness {
     DeclaredOnly,
 }
 
+/// How the precision dimension measures decimal scale and whether it enters
+/// the overall score, as recorded in a report's metric semantics.
+///
+/// Through 0.14, precision stripped trailing fractional zeros (so 2-decimal
+/// currency values such as `12.50` read as scale 1) and deducted off-scale
+/// values from the precision dimension and overall scores. Reports from those
+/// releases omit this definition.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum PrecisionScoring {
+    /// Decimal scale keeps literal fractional digits (trailing zeros
+    /// preserved, so `12.50` has scale 2), and `decimal_scale` is reported as
+    /// a diagnostic (`scored: false`), excluded from `dimension_scores` and
+    /// `overall_score`.
+    DiagnosticLiteralScale,
+}
+
 /// High-level categories of analysis that can be selectively enabled.
 #[derive(
     Debug,

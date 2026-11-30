@@ -6,8 +6,8 @@ use std::io::Write;
 
 use chrono::NaiveDate;
 use dataprof::{
-    CheckCode, NotEvaluated, ProfileReport, Profiler, QualityDimension, QualityPolicy, ReportSide,
-    TimelinessStaleness,
+    CheckCode, NotEvaluated, PrecisionScoring, ProfileReport, Profiler, QualityDimension,
+    QualityPolicy, ReportSide, TimelinessStaleness,
 };
 use serde_json::Value;
 use tempfile::NamedTempFile;
@@ -221,6 +221,153 @@ fn timeliness_staleness_definition_guards_baseline_comparisons() {
                     if definition == "timeliness_staleness"
             ),
             "expected definition_not_comparable for {code:?}, got {:?}",
+            check.status
+        );
+    }
+}
+
+#[test]
+fn precision_is_diagnostic_only_and_keeps_trailing_zeros() {
+    // cases.py: "healthy reference" (2-decimal currency amounts like 10.00, 10.10, ...).
+    let mut currency_csv = String::from("id,name,amount,ordered_at\n");
+    for i in 0..1_000usize {
+        currency_csv.push_str(&format!(
+            "{i},name{i},{}.{:02},2026-11-{:02}\n",
+            10 + i % 50,
+            i % 100,
+            1 + i % 20
+        ));
+    }
+    let currency_file = write_csv(&currency_csv);
+    let currency = Profiler::new()
+        .reference_date(day(REFERENCE))
+        .analyze_file(currency_file.path())
+        .unwrap();
+    let q = currency.quality.as_ref().unwrap();
+    let p = q.metrics.precision.as_ref().unwrap();
+    assert_eq!(p.numeric_values_checked, 1_000);
+    assert_eq!(p.inconsistent_precision_values, 0);
+    assert_eq!(p.decimal_places_consistency, 100.0);
+    let p_contribs = p.contributions.as_deref().unwrap();
+    assert_eq!(p_contribs.len(), 1);
+    assert_eq!(p_contribs[0].component, "decimal_scale");
+    assert!(!p_contribs[0].scored);
+    assert_eq!(p_contribs[0].failing, 0);
+    assert_eq!(q.scores().dimension_scores["precision"], None);
+    assert!(
+        !q.metrics
+            .assessed_dimensions()
+            .contains(&QualityDimension::Precision)
+    );
+    assert_eq!(q.score(), Some(100.0));
+    assert_eq!(
+        currency
+            .metric_semantics
+            .as_ref()
+            .and_then(|s| s.precision_scoring),
+        Some(PrecisionScoring::DiagnosticLiteralScale)
+    );
+
+    // cases.py: "healthy, varying decimals" — diagnostic reports inconsistency, overall stays 100.
+    let choices = ["12.5", "12.25", "13", "12.125", "11.75"];
+    let mut varying_csv = String::from("id,weight_kg\n");
+    for i in 0..1_000usize {
+        varying_csv.push_str(&format!("{i},{}\n", choices[i % choices.len()]));
+    }
+    let varying_file = write_csv(&varying_csv);
+    let varying = Profiler::new()
+        .reference_date(day(REFERENCE))
+        .analyze_file(varying_file.path())
+        .unwrap();
+    let vq = varying.quality.as_ref().unwrap();
+    let vp = vq.metrics.precision.as_ref().unwrap();
+    assert_eq!(vp.numeric_values_checked, 1_000);
+    assert_eq!(vp.inconsistent_precision_values, 600);
+    assert_eq!(vp.decimal_places_consistency, 40.0);
+    assert_eq!(vq.scores().dimension_scores["precision"], None);
+    assert!(
+        !vq.metrics
+            .assessed_dimensions()
+            .contains(&QualityDimension::Precision)
+    );
+    assert_eq!(vq.score(), Some(100.0));
+
+    // Gate failure messages must not cite unscored `decimal_scale` as a deduction.
+    let mut failing_csv = String::from("id,weight_kg\n");
+    for i in 0..100usize {
+        let id = if i < 10 { "" } else { "1" };
+        failing_csv.push_str(&format!("{id},{}\n", choices[i % choices.len()]));
+    }
+    let failing_file = write_csv(&failing_csv);
+    let failing_report = Profiler::new()
+        .reference_date(day(REFERENCE))
+        .analyze_file(failing_file.path())
+        .unwrap();
+    let gate = QualityPolicy::new()
+        .min_quality_score(99.9)
+        .evaluate(&failing_report)
+        .unwrap();
+    let check = gate
+        .checks
+        .iter()
+        .find(|c| c.code == CheckCode::MinQualityScore)
+        .unwrap();
+    assert!(!check.message.contains("weight_kg"), "{}", check.message);
+    assert!(
+        !check.message.contains("dominant scale"),
+        "{}",
+        check.message
+    );
+}
+
+#[test]
+fn precision_scoring_definition_guards_baseline_comparisons() {
+    let csv = "id,amount\n1,12.50\n2,13.45\n3,14.00\n4,15.20\n";
+    let file = write_csv(csv);
+    let current = Profiler::new()
+        .reference_date(day(REFERENCE))
+        .analyze_file(file.path())
+        .unwrap();
+
+    // Simulate a 0.14 baseline where precision had a score and no `precision_scoring` definition.
+    let mut legacy_doc: Value = serde_json::to_value(&current).unwrap();
+    legacy_doc["metric_semantics"]
+        .as_object_mut()
+        .unwrap()
+        .remove("precision_scoring");
+    legacy_doc["quality"]["metrics"]["precision"]
+        .as_object_mut()
+        .unwrap()
+        .remove("contributions");
+    legacy_doc["quality"]["scores"]["dimension_scores"]["precision"] = serde_json::json!(90.0);
+    let legacy: ProfileReport = serde_json::from_value(legacy_doc).unwrap();
+
+    let policy = QualityPolicy::new()
+        .max_quality_score_drop(0.0)
+        .max_dimension_score_drop(QualityDimension::Precision, 0.0);
+    let gate = policy
+        .evaluate_against(&current, &ReportSide::from_report(&legacy))
+        .unwrap();
+
+    for key in [
+        (CheckCode::MaxQualityScoreDrop, None),
+        (
+            CheckCode::MaxDimensionScoreDrop,
+            Some(QualityDimension::Precision),
+        ),
+    ] {
+        let check = gate
+            .checks
+            .iter()
+            .find(|c| c.code == key.0 && c.dimension == key.1)
+            .unwrap();
+        assert!(
+            matches!(
+                check.not_evaluated(),
+                Some(NotEvaluated::DefinitionNotComparable { definition, .. })
+                    if definition == "precision_scoring"
+            ),
+            "expected definition_not_comparable(precision_scoring) for {key:?}, got {:?}",
             check.status
         );
     }

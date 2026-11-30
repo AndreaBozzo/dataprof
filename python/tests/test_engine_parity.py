@@ -92,8 +92,8 @@ QUALITY_EXCEPTIONS: dict[tuple[str, str, str], Any] = {
             "component": "decimal_scale",
             "checked": 3,
             "failing": 0,
-            "scored": True,
-            "rule": {"dominant_scale": 0},
+            "scored": False,
+            "rule": {"dominant_scale": 1},
             "coverage": "complete",
         },
         {
@@ -101,8 +101,8 @@ QUALITY_EXCEPTIONS: dict[tuple[str, str, str], Any] = {
             "component": "decimal_scale",
             "checked": 5,
             "failing": 0,
-            "scored": True,
-            "rule": {"dominant_scale": 0},
+            "scored": False,
+            "rule": {"dominant_scale": 1},
             "coverage": "complete",
         },
         {
@@ -110,8 +110,8 @@ QUALITY_EXCEPTIONS: dict[tuple[str, str, str], Any] = {
             "component": "decimal_scale",
             "checked": 4,
             "failing": 0,
-            "scored": True,
-            "rule": {"dominant_scale": 0},
+            "scored": False,
+            "rule": {"dominant_scale": 1},
             "coverage": "complete",
         },
     ],
@@ -649,6 +649,8 @@ def test_every_input_path_records_the_same_metric_semantics(engine, tmp_path):
         "outlier_spread": "nonzero_iqr",
         "date_forms": "spaced_iso_datetimes",
         "value_facts": "scan_tallies",
+        "timeliness_staleness": "declared_only",
+        "precision_scoring": "diagnostic_literal_scale",
         "column_fingerprint": "xxh3_128_sum_v1",
     }
     assert report.metric_semantics == expected

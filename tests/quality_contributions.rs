@@ -287,17 +287,21 @@ fn recompute_scores_from_serialized_contributions_across_all_dimensions() {
             .as_array()
             .unwrap_or_else(|| panic!("missing contributions for {name}"));
         assert!(!entries.is_empty(), "empty contributions for {name}");
-        let recomputed = recompute_dimension_score(&name, entries)
-            .unwrap_or_else(|| panic!("recompute returned None for {name}"));
-        let reported = scores[&name]
-            .as_f64()
-            .unwrap_or_else(|| panic!("missing reported score for {name}"));
+        let recomputed = recompute_dimension_score(&name, entries).map(rounded_2);
+        let reported = scores[&name].as_f64();
         assert_eq!(
-            rounded_2(recomputed),
-            reported,
-            "recomputed score disagreed for {name}: recomputed={recomputed} reported={reported}\nentries={entries:?}"
+            recomputed, reported,
+            "recomputed score disagreed for {name}: recomputed={recomputed:?} reported={reported:?}\nentries={entries:?}"
         );
     }
+    assert_eq!(scores["precision"], Value::Null);
+    assert!(
+        metrics["precision"]["contributions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["scored"] == json!(false))
+    );
 
     // Verify all 17 components were emitted.
     let all_components: Vec<(&str, &str)> = QualityDimension::all()
@@ -420,6 +424,9 @@ fn legacy_report_without_contributions_loads_as_none_and_explicit_null_is_reject
             .unwrap()
             .remove("contributions");
     }
+    // Pre-contributions reports scored precision as well; drop saved scores so
+    // the legacy fallback scores every metric block as its release did.
+    legacy["quality"].as_object_mut().unwrap().remove("scores");
 
     let restored: ProfileReport = serde_json::from_value(legacy.clone()).unwrap();
     let restored_quality = restored.quality.as_ref().unwrap();
@@ -433,8 +440,8 @@ fn legacy_report_without_contributions_loads_as_none_and_explicit_null_is_reject
         );
     }
     assert_eq!(
-        serde_json::to_value(restored_quality.scores()).unwrap(),
-        serde_json::to_value(report.quality.as_ref().unwrap().scores()).unwrap()
+        restored_quality.scores().dimension_scores["precision"],
+        Some(100.0)
     );
     let reserialized = serde_json::to_value(&restored).unwrap();
     for dim in QualityDimension::all() {
