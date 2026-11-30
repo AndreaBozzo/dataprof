@@ -13,6 +13,7 @@ so one stray code no longer retypes a column of quantities.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -133,17 +134,16 @@ def test_mixed_types_is_decided_on_a_file_read_in_full(tmp_path: Path) -> None:
     path = tmp_path / "data.csv"
     path.write_text(_csv(_columns()), encoding="utf-8")
     report = dp.profile(str(path))
-    for code in ("mixed_types", "locale_numbers"):
+    # Patterns count every value too (#1444), so sensitive_pattern decides.
+    for code in ("mixed_types", "locale_numbers", "sensitive_pattern"):
         verdict = report.check(forbid_findings=[code]).verdict
         assert verdict in {"pass", "fail"}, (code, verdict)
-    # Patterns still come from the sample, so that rule stays open.
-    assert report.check(forbid_findings=["sensitive_pattern"]).verdict == "inconclusive"
 
 
 def test_the_patterns_own_count_decides_sensitive_pattern(tmp_path: Path) -> None:
-    # #1399: in-memory routes detect patterns over every value and record it,
-    # so the rule decides past 10,000 values; a file keeps a 10,000-value
-    # sample, and the rule stays open there.
+    # #1399 records how many values the patterns were detected over; since
+    # #1444 that is every value read on every route, so the rule decides past
+    # 10,000 values. A report whose count falls short stays open.
     emails = [f"user{i}@example.org" for i in range(20_000)]
     codes = [f"A{i}" for i in range(20_000)]
 
@@ -158,12 +158,20 @@ def test_the_patterns_own_count_decides_sensitive_pattern(tmp_path: Path) -> Non
 
     path = tmp_path / "contacts.csv"
     path.write_text("contact\n" + "\n".join(emails) + "\n", encoding="utf-8")
-    sampled = dp.profile(str(path))
-    assert sampled["contact"].pattern_values_checked == 10_000
-    assert verdict(sampled) == "inconclusive"
-    saved = dp.ProfileReport.from_json(sampled.to_json())
-    assert saved["contact"].pattern_values_checked == 10_000
-    assert verdict(saved) == "inconclusive"
+    from_file = dp.profile(str(path))
+    assert from_file["contact"].pattern_values_checked == 20_000
+    assert verdict(from_file) == "fail"
+    saved = dp.ProfileReport.from_json(from_file.to_json())
+    assert saved["contact"].pattern_values_checked == 20_000
+    assert verdict(saved) == "fail"
     # The flat summary carries the count too.
-    summary = dp.ProfileReport.from_dict(sampled.to_dict())
-    assert summary["contact"].pattern_values_checked == 10_000
+    summary = dp.ProfileReport.from_dict(from_file.to_dict())
+    assert summary["contact"].pattern_values_checked == 20_000
+
+    # A stored report whose patterns covered a sample leaves the rule open.
+    document = json.loads(from_file.to_json())
+    for column in document["column_profiles"]:
+        column["pattern_values_checked"] = 10_000
+    stored = dp.ProfileReport.from_json(json.dumps(document))
+    assert stored["contact"].pattern_values_checked == 10_000
+    assert verdict(stored) == "inconclusive"

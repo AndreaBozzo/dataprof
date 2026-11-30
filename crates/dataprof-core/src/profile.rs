@@ -104,10 +104,9 @@ pub struct ColumnProfile {
     /// written before dataprof recorded it; `Some(0)` means none were found.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zero_padded_count: Option<usize>,
-    /// How many non-null values `patterns` were detected over: every value
-    /// read on the in-memory and database routes, at most the retained
-    /// sample (10,000 values, fewer once memory pressure shrinks it) on the
-    /// file, Arrow and streaming routes (#1399).
+    /// How many non-null values `patterns` were detected over (#1399): every
+    /// value read, on every route, counted by the same scan as
+    /// `type_homogeneity` (#1444).
     ///
     /// Short of `total_count - null_count`, the patterns describe a sample,
     /// and a pattern finding says nothing about the values outside it.

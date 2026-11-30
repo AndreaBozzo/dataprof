@@ -1377,8 +1377,8 @@
       }
     },
     {
-      "name": "a_sampled_column_leaves_sensitive_pattern_undecided_on_a_full_scan",
-      "why": "Every row was read. Lexical forms count every value read (#788), so mixed_types is decided; patterns still come from each column's retained sample, so sensitive_pattern decides nothing about the values outside it.",
+      "name": "a_full_scan_decides_sensitive_pattern_past_the_sample",
+      "why": "Every row was read. Lexical forms (#788) and patterns (#1444) count every value read, so mixed_types and sensitive_pattern are both decided on a column larger than the retained sample.",
       "options": {
         "input": "generated"
       },
@@ -1390,7 +1390,7 @@
         ]
       },
       "expected": {
-        "verdict": "inconclusive",
+        "verdict": "pass",
         "scope": "full_source",
         "evidence": {
           "coverage": "complete"
@@ -1436,20 +1436,17 @@
             "observed": 0,
             "scope": "full_source",
             "evidence": {
-              "coverage": "incomplete",
-              "reason": "quality_sampled"
+              "coverage": "complete"
             },
-            "status": "not_evaluated",
-            "reason": "evidence_incomplete",
-            "gap": "quality_sampled",
-            "message": "the finding's rule found nothing in the retained sample of values, and the values outside it may hold it"
+            "status": "passed",
+            "message": "the finding's rule looked and found nothing"
           }
         ]
       }
     },
     {
       "name": "a_sampled_column_decides_share_findings_in_the_observed_scope",
-      "why": "Under observed scope the values measured decide: the retained sample for patterns, and every value read for lexical forms (#788).",
+      "why": "Under observed scope the values measured decide: every value read, for lexical forms (#788) and patterns (#1444).",
       "options": {
         "input": "generated"
       },
@@ -1492,8 +1489,7 @@
             "observed": 0,
             "scope": "observed",
             "evidence": {
-              "coverage": "incomplete",
-              "reason": "quality_sampled"
+              "coverage": "complete"
             },
             "status": "passed",
             "message": "the finding's rule looked and found nothing"

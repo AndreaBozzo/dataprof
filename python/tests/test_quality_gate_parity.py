@@ -121,14 +121,9 @@ def test_every_case_the_ticket_asks_for_is_covered(cases: list[dict[str, Any]]):
         ("partial_scan", "failed", True),
     } <= forbidden
     # A complete scan whose share finding read a retained value sample (#1255
-    # review): the scan's coverage alone would have decided it.
-    assert any(
-        check["code"] == "forbid_finding"
-        and check.get("gap") == "quality_sampled"
-        and case["expected"]["evidence"]["coverage"] == "complete"
-        for case in cases
-        for check in case["expected"]["checks"]
-    )
+    # review) comes only from a stored report since lexical forms (#788) and
+    # patterns (#1444) count every value read; the fixture profiles live
+    # data, so test_exact_type_counters.py holds that case.
 
     # A violation witnessed under incomplete coverage: the one case where a
     # partial scan still decides a full-source requirement.

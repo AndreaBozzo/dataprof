@@ -805,7 +805,8 @@ pub fn list_patterns(locale: Option<Locale>) -> Vec<PatternMetadata> {
 /// values accepted by the semantic validator, when one exists.
 /// How many of `data` [`detect_patterns`] reads: the values that are not
 /// null-like once trimmed, the denominator of every `match_percentage`. A
-/// profile reports it as `pattern_values_checked` (#1399).
+/// profile reports the same count over every value read as
+/// `pattern_values_checked`, from [`LexicalTally::values_checked`](crate::LexicalTally::values_checked).
 pub fn pattern_value_count(data: &[String]) -> usize {
     data.iter()
         .filter(|value| !is_null_like_token(value.trim()))

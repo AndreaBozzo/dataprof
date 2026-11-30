@@ -308,8 +308,8 @@ fn every_route_types_and_classifies_every_value() {
 fn a_full_scan_decides_the_rules_that_read_lexical_forms() {
     // The forms cover every value read, so a file larger than the sample,
     // read in full, decides `mixed_types` and `locale_numbers` instead of
-    // leaving them open. Patterns still come from the sample, so
-    // `sensitive_pattern` stays open on a column larger than it.
+    // leaving them open. Patterns count every value read too (#1444), so
+    // `sensitive_pattern` is decided as well.
     use dataprof::{FindingCode, QualityPolicy, Verdict};
 
     let columns = columns();
@@ -323,17 +323,17 @@ fn a_full_scan_decides_the_rules_that_read_lexical_forms() {
             .verdict
     };
     let mut wrong = Vec::new();
-    for code in [FindingCode::MixedTypes, FindingCode::LocaleNumbers] {
+    for code in [
+        FindingCode::MixedTypes,
+        FindingCode::LocaleNumbers,
+        FindingCode::SensitivePattern,
+    ] {
         let got = verdict(code);
         if got == Verdict::Inconclusive {
             wrong.push(format!("{code:?}: {got:?}"));
         }
     }
-    let got = verdict(FindingCode::SensitivePattern);
-    if got != Verdict::Inconclusive {
-        wrong.push(format!("SensitivePattern: {got:?}"));
-    }
-    // Without `pattern_values_checked` (#1399) the rule falls back to the
+    // A report saved without `pattern_values_checked` (#1399) the rule falls back to the
     // sample size, and the columns here are past it.
     let mut document = serde_json::to_value(&report).unwrap();
     for column in document["column_profiles"].as_array_mut().unwrap() {
@@ -357,9 +357,9 @@ fn a_full_scan_decides_the_rules_that_read_lexical_forms() {
 #[test]
 fn the_patterns_own_count_decides_sensitive_pattern() {
     // #1399: a report records how many values its patterns were detected
-    // over. Memory pressure can shrink a streaming sample below 10,000, so a
-    // 6,000-value column may carry patterns from 5,000 of them; the count
-    // says so, and the rule stays open. Patterns over every value decide.
+    // over. Since #1444 that is every value read; a stored report whose
+    // patterns came from a shrunken sample (5,000 of 6,000) says so, and the
+    // rule stays open. Patterns over every value decide.
     use dataprof::{FindingCode, QualityPolicy, Verdict};
 
     let mut file = NamedTempFile::with_suffix(".csv").unwrap();

@@ -1588,12 +1588,10 @@ The additive hash is unsuitable for verifying adversarial input.
 
 Both dialects carry an optional integer `pattern_values_checked` on each column
 (#1399): how many non-null values `patterns` were detected over, the
-denominator of every `match_percentage`. The in-memory and database routes
-detect patterns over every value read; the file, Arrow and streaming routes
-over their retained sample, 10,000 values or fewer once memory pressure
-shrinks it. A count short of `total_count - null_count` says the patterns
-describe a sample, and a `match_count` far below the row count is a sample
-count.
+denominator of every `match_percentage`. Every route detects patterns over
+every value read, from the same scan that counts `type_homogeneity`
+(#1444). A count short of `total_count - null_count` says the patterns
+describe a sample.
 
 `forbid_findings=["sensitive_pattern"]` under `full_source` reads it: the rule
 is decided when every column's count reaches its non-null count, and
