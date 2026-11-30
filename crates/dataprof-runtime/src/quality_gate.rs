@@ -4526,24 +4526,14 @@ struct RunFacts {
     /// from a sample of its values, or as digit codes for one zero-padded
     /// value.
     retyped_columns: bool,
-    /// Consistency or precision may have been scored over a retained sample
-    /// on a side written before `value_facts: every_value_consistency_precision`
-    /// (#788 step 2).
+    /// The legacy side may have scored consistency or precision from a sample.
     sampled_consistency_precision: bool,
-    /// Accuracy range/sign rules may have been scored over a retained sample
-    /// on a side written before
-    /// `value_facts: every_value_consistency_precision_accuracy_rules`
-    /// (#788 step 3).
+    /// The legacy side may have scored accuracy range/sign rules from a sample.
     sampled_accuracy_rules: bool,
-    /// Timeliness may have been scored over a retained sample, with the old
-    /// raw date reader, or without row-aligned null-tolerant start/end pairs
-    /// on a side written before
-    /// `value_facts: every_value_consistency_precision_accuracy_rules_timeliness`
-    /// (#788 step 4).
+    /// The legacy side may have used a sample, the old date reader, or pairs
+    /// without row alignment and null handling.
     timeliness_changed: bool,
-    /// `score_bounds` or sampled provenance may have included exact dimensions,
-    /// unassessed components, or non-patterned validity columns on a side
-    /// written before `value_facts: every_value_sampled_bounds` (#788 step 5).
+    /// The legacy side may have used different bounds for sampled validity.
     shrunk_score_bounds: bool,
 }
 

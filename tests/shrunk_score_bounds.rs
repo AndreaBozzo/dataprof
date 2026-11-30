@@ -240,7 +240,7 @@ fn no_interval_for_exact_40k_source_and_issue_1422_parity_across_every_route() {
         );
         assert_eq!(
             report.metric_semantics.as_ref().and_then(|s| s.value_facts),
-            Some(ValueFacts::EveryValueSampledBounds),
+            Some(ValueFacts::ScanTallies),
             "[{label}] value_facts"
         );
         assert_eq!(

@@ -417,13 +417,7 @@ _METRIC_SEMANTICS = {
     "date_statistics": ("every_value",),
     "outlier_spread": ("nonzero_iqr",),
     "date_forms": ("spaced_iso_datetimes",),
-    "value_facts": (
-        "every_value",
-        "every_value_consistency_precision",
-        "every_value_consistency_precision_accuracy_rules",
-        "every_value_consistency_precision_accuracy_rules_timeliness",
-        "every_value_sampled_bounds",
-    ),
+    "value_facts": ("scan_tallies",),
     "column_fingerprint": ("xxh3_128_sum_v1",),
 }
 

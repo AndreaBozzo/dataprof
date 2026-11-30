@@ -24,7 +24,7 @@ CURRENT = {
     "date_statistics": "every_value",
     "outlier_spread": "nonzero_iqr",
     "date_forms": "spaced_iso_datetimes",
-    "value_facts": "every_value_sampled_bounds",
+    "value_facts": "scan_tallies",
     "column_fingerprint": "xxh3_128_sum_v1",
 }
 # The same values the 0.11.0 fixture was profiled from, with the published wheel.
@@ -230,25 +230,8 @@ def test_malformed_semantics_are_rejected_by_both_readers(value):
 
 @pytest.mark.parametrize(
     "value",
-    [
-        {},
-        {**CURRENT, "value_facts": "every_value"},
-        {**CURRENT, "value_facts": "every_value_consistency_precision"},
-        {**CURRENT, "value_facts": "every_value_consistency_precision_accuracy_rules"},
-        {
-            **CURRENT,
-            "value_facts": "every_value_consistency_precision_accuracy_rules_timeliness",
-        },
-        {**CURRENT, "grapheme_policy": "extended"},
-    ],
-    ids=[
-        "empty",
-        "step1-value-facts",
-        "step2-value-facts",
-        "step3-value-facts",
-        "step4-value-facts",
-        "unknown-definition",
-    ],
+    [{}, CURRENT, {**CURRENT, "grapheme_policy": "extended"}],
+    ids=["empty", "current", "unknown-definition"],
 )
 def test_both_readers_agree_on_accepted_semantics(value):
     summary, canonical = _through_both_readers(value)
@@ -302,3 +285,22 @@ def test_the_schema_rejects_what_the_readers_reject(dialect, value):
     document = report.to_dict() if dialect == "summary" else json.loads(report.to_json())
     document["metric_semantics"] = value
     assert not _validator().is_valid(document)
+
+
+@pytest.mark.parametrize(
+    "retired_definition",
+    [
+        "every_value",
+        "every_value_consistency_precision",
+        "every_value_consistency_precision_accuracy_rules",
+        "every_value_consistency_precision_accuracy_rules_timeliness",
+        "every_value_sampled_bounds",
+    ],
+)
+def test_unreleased_value_facts_are_rejected_by_both_readers(retired_definition):
+    summary, canonical = _through_both_readers({**CURRENT, "value_facts": retired_definition})
+    assert not _validator().is_valid(summary)
+    with pytest.raises(ValueError, match="metric_semantics"):
+        dataprof.ProfileReport.from_dict(summary)
+    with pytest.raises(ValueError, match="Invalid report document"):
+        dataprof.ProfileReport.from_json(json.dumps(canonical))

@@ -1294,13 +1294,8 @@ fn a_baseline_that_scored_a_date_named_column_as_codes_holds_consistency_open() 
 }
 
 #[test]
-fn a_step_1_or_0_14_baseline_with_sampled_consistency_precision_is_definition_not_comparable() {
-    // A saved 0.14 baseline (no `value_facts`) or step 1 baseline
-    // (`value_facts: "every_value"`) on >10,000 rows computed consistency and
-    // precision over the retained sample. Gating a step 2 report against
-    // either must report `definition_not_comparable` (`value_facts`) on
-    // overall, consistency and precision, never `failed`, even when the
-    // baseline's sampled score happened to be higher than the exact score.
+fn a_0_14_baseline_with_sampled_consistency_precision_is_definition_not_comparable() {
+    // A sampled 0.14 baseline can move on consistency and precision.
     let csv: String = std::iter::once("id,amount\n".to_string())
         .chain((0..12_000).map(|row| {
             let amount = if row >= 11_000 { "12.3456" } else { "12.34" };
@@ -1310,69 +1305,58 @@ fn a_step_1_or_0_14_baseline_with_sampled_consistency_precision_is_definition_no
     let report = profile(&csv);
     let summary: Value = serde_json::from_str(&report.summary_json().unwrap()).unwrap();
 
-    for (label, value_facts) in [("0.14", None), ("step1", Some(json!("every_value")))] {
-        let mut baseline = summary.clone();
-        let semantics = baseline["metric_semantics"].as_object_mut().unwrap();
-        match value_facts {
-            Some(v) => {
-                semantics.insert("value_facts".to_string(), v);
-            }
-            None => {
-                semantics.remove("value_facts");
-            }
-        }
-        // Emulate a 0.14 / step 1 baseline where consistency and precision were
-        // sampled (and happened to score 100.0 on the sample).
-        baseline["quality"]["exact_dimensions"] = json!(["completeness", "duplicate_rows"]);
-        baseline["quality"]["sampled_dimensions"] =
-            json!(["consistency", "accuracy", "validity", "precision"]);
-        baseline["quality"]["dimension_scores"]["precision"] = json!(100.0);
-        baseline["quality"]["overall_score"] = json!(100.0);
+    let mut baseline = summary;
+    baseline["metric_semantics"]
+        .as_object_mut()
+        .unwrap()
+        .remove("value_facts")
+        .expect("reports record value_facts");
+    // Emulate a 0.14 baseline where consistency and precision were
+    // sampled (and happened to score 100.0 on the sample).
+    baseline["quality"]["exact_dimensions"] = json!(["completeness", "duplicate_rows"]);
+    baseline["quality"]["sampled_dimensions"] =
+        json!(["consistency", "accuracy", "validity", "precision"]);
+    baseline["quality"]["dimension_scores"]["precision"] = json!(100.0);
+    baseline["quality"]["overall_score"] = json!(100.0);
 
-        let side = ReportSide::from_summary_json(&baseline.to_string()).unwrap();
-        let result = QualityPolicy::new()
-            .max_quality_score_drop(0.0)
-            .max_dimension_score_drop(QualityDimension::Consistency, 0.0)
-            .max_dimension_score_drop(QualityDimension::Precision, 0.0)
-            .max_dimension_score_drop(QualityDimension::Completeness, 0.0)
-            .evaluate_against(&report, &side)
-            .unwrap();
+    let side = ReportSide::from_summary_json(&baseline.to_string()).unwrap();
+    let result = QualityPolicy::new()
+        .max_quality_score_drop(0.0)
+        .max_dimension_score_drop(QualityDimension::Consistency, 0.0)
+        .max_dimension_score_drop(QualityDimension::Precision, 0.0)
+        .max_dimension_score_drop(QualityDimension::Completeness, 0.0)
+        .evaluate_against(&report, &side)
+        .unwrap();
 
-        for (code, subject) in [
-            (CheckCode::MaxQualityScoreDrop, None),
-            (CheckCode::MaxDimensionScoreDrop, Some("consistency")),
-            (CheckCode::MaxDimensionScoreDrop, Some("precision")),
-        ] {
-            let c = check(&result, code, subject);
-            assert!(
-                matches!(
-                    reason(c),
-                    Some(NotEvaluated::DefinitionNotComparable { definition, .. }) if definition == "value_facts"
-                ),
-                "[{label}] {code:?} {subject:?}: {c:#?}"
-            );
-        }
-        assert_eq!(
-            check(
-                &result,
-                CheckCode::MaxDimensionScoreDrop,
-                Some("completeness")
-            )
-            .status,
-            CheckStatus::Passed,
-            "[{label}] completeness"
+    for (code, subject) in [
+        (CheckCode::MaxQualityScoreDrop, None),
+        (CheckCode::MaxDimensionScoreDrop, Some("consistency")),
+        (CheckCode::MaxDimensionScoreDrop, Some("precision")),
+    ] {
+        let c = check(&result, code, subject);
+        assert!(
+            matches!(
+                reason(c),
+                Some(NotEvaluated::DefinitionNotComparable { definition, .. }) if definition == "value_facts"
+            ),
+            "{code:?} {subject:?}: {c:#?}"
         );
     }
+    assert_eq!(
+        check(
+            &result,
+            CheckCode::MaxDimensionScoreDrop,
+            Some("completeness")
+        )
+        .status,
+        CheckStatus::Passed,
+        "completeness"
+    );
 }
 
 #[test]
-fn a_pre_step_3_baseline_with_sampled_accuracy_rules_is_definition_not_comparable() {
-    // A saved 0.14 (no `value_facts`), step 1 (`every_value`), or step 2
-    // (`every_value_consistency_precision`) baseline on >10,000 rows computed
-    // accuracy range/sign rules over the retained sample. Gating a step 3
-    // report against any of them must report `definition_not_comparable`
-    // (`value_facts`) on overall and accuracy, never `failed`, even when the
-    // baseline's sampled accuracy score happened to be higher.
+fn a_0_14_baseline_with_sampled_accuracy_rules_is_definition_not_comparable() {
+    // A sampled 0.14 baseline can move on accuracy range and sign rules.
     let csv: String = std::iter::once("id,customer_age\n".to_string())
         .chain((0..12_000).map(|row| {
             let age = if row >= 11_000 { "-5" } else { "30" };
@@ -1382,83 +1366,55 @@ fn a_pre_step_3_baseline_with_sampled_accuracy_rules_is_definition_not_comparabl
     let report = profile(&csv);
     let summary: Value = serde_json::from_str(&report.summary_json().unwrap()).unwrap();
 
-    for (label, value_facts) in [
-        ("0.14", None),
-        ("step1", Some(json!("every_value"))),
-        ("step2", Some(json!("every_value_consistency_precision"))),
+    let mut baseline = summary;
+    baseline["metric_semantics"]
+        .as_object_mut()
+        .unwrap()
+        .remove("value_facts")
+        .expect("reports record value_facts");
+    baseline["quality"]["exact_dimensions"] =
+        json!(["completeness", "consistency", "duplicate_rows", "precision"]);
+    baseline["quality"]["sampled_dimensions"] = json!(["accuracy", "validity"]);
+    baseline["quality"]["dimension_scores"]["accuracy"] = json!(100.0);
+    baseline["quality"]["overall_score"] = json!(100.0);
+
+    let side = ReportSide::from_summary_json(&baseline.to_string()).unwrap();
+    let result = QualityPolicy::new()
+        .max_quality_score_drop(0.0)
+        .max_dimension_score_drop(QualityDimension::Accuracy, 0.0)
+        .max_dimension_score_drop(QualityDimension::Consistency, 0.0)
+        .max_dimension_score_drop(QualityDimension::Completeness, 0.0)
+        .evaluate_against(&report, &side)
+        .unwrap();
+
+    for (code, subject) in [
+        (CheckCode::MaxQualityScoreDrop, None),
+        (CheckCode::MaxDimensionScoreDrop, Some("accuracy")),
     ] {
-        let mut baseline = summary.clone();
-        let semantics = baseline["metric_semantics"].as_object_mut().unwrap();
-        match value_facts {
-            Some(v) => {
-                semantics.insert("value_facts".to_string(), v);
-            }
-            None => {
-                semantics.remove("value_facts");
-            }
-        }
-        baseline["quality"]["exact_dimensions"] =
-            json!(["completeness", "consistency", "duplicate_rows", "precision"]);
-        baseline["quality"]["sampled_dimensions"] = json!(["accuracy", "validity"]);
-        baseline["quality"]["dimension_scores"]["accuracy"] = json!(100.0);
-        baseline["quality"]["overall_score"] = json!(100.0);
-
-        let side = ReportSide::from_summary_json(&baseline.to_string()).unwrap();
-        let result = QualityPolicy::new()
-            .max_quality_score_drop(0.0)
-            .max_dimension_score_drop(QualityDimension::Accuracy, 0.0)
-            .max_dimension_score_drop(QualityDimension::Consistency, 0.0)
-            .max_dimension_score_drop(QualityDimension::Completeness, 0.0)
-            .evaluate_against(&report, &side)
-            .unwrap();
-
-        for (code, subject) in [
-            (CheckCode::MaxQualityScoreDrop, None),
-            (CheckCode::MaxDimensionScoreDrop, Some("accuracy")),
-        ] {
-            let c = check(&result, code, subject);
-            assert!(
-                matches!(
-                    reason(c),
-                    Some(NotEvaluated::DefinitionNotComparable { definition, .. }) if definition == "value_facts"
-                ),
-                "[{label}] {code:?} {subject:?}: {c:#?}"
-            );
-        }
-        assert_eq!(
-            check(
-                &result,
-                CheckCode::MaxDimensionScoreDrop,
-                Some("completeness")
-            )
-            .status,
-            CheckStatus::Passed,
-            "[{label}] completeness"
+        let c = check(&result, code, subject);
+        assert!(
+            matches!(
+                reason(c),
+                Some(NotEvaluated::DefinitionNotComparable { definition, .. }) if definition == "value_facts"
+            ),
+            "{code:?} {subject:?}: {c:#?}"
         );
-        if label == "step2" {
-            assert_eq!(
-                check(
-                    &result,
-                    CheckCode::MaxDimensionScoreDrop,
-                    Some("consistency")
-                )
-                .status,
-                CheckStatus::Passed,
-                "[{label}] consistency"
-            );
-        }
     }
+    assert_eq!(
+        check(
+            &result,
+            CheckCode::MaxDimensionScoreDrop,
+            Some("completeness")
+        )
+        .status,
+        CheckStatus::Passed,
+        "completeness"
+    );
 }
 
 #[test]
-fn a_pre_step_4_baseline_with_timeliness_is_definition_not_comparable() {
-    // A saved 0.14 (no `value_facts`), step 1, step 2, or step 3 baseline on
-    // a dated source read timeliness from the old raw date reader and (above
-    // 10,000 rows) from the retained sample, and skipped start/end pairs with
-    // nulls. Gating a step 4 report against any of them must report
-    // `definition_not_comparable` (`value_facts`) on overall and timeliness,
-    // never `failed`, while unrelated dimensions (completeness, consistency,
-    // precision, accuracy on step 3) still pass.
+fn a_0_14_baseline_with_timeliness_is_definition_not_comparable() {
+    // A 0.14 baseline used a different reader for timeliness and sampled dates.
     let csv_text: String = std::iter::once("id,start_date,end_date\n".to_string())
         .chain((0..12_000).map(|row| {
             if row == 0 {
@@ -1477,85 +1433,55 @@ fn a_pre_step_4_baseline_with_timeliness_is_definition_not_comparable() {
         .unwrap();
     let summary: Value = serde_json::from_str(&report.summary_json().unwrap()).unwrap();
 
-    for (label, value_facts) in [
-        ("0.14", None),
-        ("step1", Some(json!("every_value"))),
-        ("step2", Some(json!("every_value_consistency_precision"))),
-        (
-            "step3",
-            Some(json!("every_value_consistency_precision_accuracy_rules")),
-        ),
+    let mut baseline = summary;
+    baseline["metric_semantics"]
+        .as_object_mut()
+        .unwrap()
+        .remove("value_facts")
+        .expect("reports record value_facts");
+    baseline["quality"]["exact_dimensions"] =
+        json!(["completeness", "consistency", "duplicate_rows", "precision"]);
+    baseline["quality"]["sampled_dimensions"] = json!(["accuracy", "timeliness", "validity"]);
+    baseline["quality"]["dimension_scores"]["timeliness"] = json!(100.0);
+    baseline["quality"]["overall_score"] = json!(100.0);
+
+    let side = ReportSide::from_summary_json(&baseline.to_string()).unwrap();
+    let result = QualityPolicy::new()
+        .max_quality_score_drop(0.0)
+        .max_dimension_score_drop(QualityDimension::Timeliness, 0.0)
+        .max_dimension_score_drop(QualityDimension::Completeness, 0.0)
+        .max_dimension_score_drop(QualityDimension::Consistency, 0.0)
+        .evaluate_against(&report, &side)
+        .unwrap();
+
+    for (code, subject) in [
+        (CheckCode::MaxQualityScoreDrop, None),
+        (CheckCode::MaxDimensionScoreDrop, Some("timeliness")),
     ] {
-        let mut baseline = summary.clone();
-        let semantics = baseline["metric_semantics"].as_object_mut().unwrap();
-        match value_facts {
-            Some(v) => {
-                semantics.insert("value_facts".to_string(), v);
-            }
-            None => {
-                semantics.remove("value_facts");
-            }
-        }
-        baseline["quality"]["exact_dimensions"] =
-            json!(["completeness", "consistency", "duplicate_rows", "precision"]);
-        baseline["quality"]["sampled_dimensions"] = json!(["accuracy", "timeliness", "validity"]);
-        baseline["quality"]["dimension_scores"]["timeliness"] = json!(100.0);
-        baseline["quality"]["overall_score"] = json!(100.0);
-
-        let side = ReportSide::from_summary_json(&baseline.to_string()).unwrap();
-        let result = QualityPolicy::new()
-            .max_quality_score_drop(0.0)
-            .max_dimension_score_drop(QualityDimension::Timeliness, 0.0)
-            .max_dimension_score_drop(QualityDimension::Completeness, 0.0)
-            .max_dimension_score_drop(QualityDimension::Consistency, 0.0)
-            .evaluate_against(&report, &side)
-            .unwrap();
-
-        for (code, subject) in [
-            (CheckCode::MaxQualityScoreDrop, None),
-            (CheckCode::MaxDimensionScoreDrop, Some("timeliness")),
-        ] {
-            let c = check(&result, code, subject);
-            assert!(
-                matches!(
-                    reason(c),
-                    Some(NotEvaluated::DefinitionNotComparable { definition, .. }) if definition == "value_facts"
-                ),
-                "[{label}] {code:?} {subject:?}: {c:#?}"
-            );
-        }
-        assert_eq!(
-            check(
-                &result,
-                CheckCode::MaxDimensionScoreDrop,
-                Some("completeness")
-            )
-            .status,
-            CheckStatus::Passed,
-            "[{label}] completeness"
+        let c = check(&result, code, subject);
+        assert!(
+            matches!(
+                reason(c),
+                Some(NotEvaluated::DefinitionNotComparable { definition, .. }) if definition == "value_facts"
+            ),
+            "{code:?} {subject:?}: {c:#?}"
         );
-        if label == "step3" {
-            assert_eq!(
-                check(
-                    &result,
-                    CheckCode::MaxDimensionScoreDrop,
-                    Some("consistency")
-                )
-                .status,
-                CheckStatus::Passed,
-                "[{label}] consistency"
-            );
-        }
     }
+    assert_eq!(
+        check(
+            &result,
+            CheckCode::MaxDimensionScoreDrop,
+            Some("completeness")
+        )
+        .status,
+        CheckStatus::Passed,
+        "completeness"
+    );
 }
 
 #[test]
-fn a_pre_step_5_baseline_with_sampled_scores_is_definition_not_comparable() {
-    // A saved step-4 baseline (`every_value_consistency_precision_accuracy_rules_timeliness`)
-    // that sampled accuracy and validity (with `score_bounds`) must read
-    // `definition_not_comparable` against step 5 (`every_value_sampled_bounds`),
-    // never `failed`, while exact dimensions (`completeness`, `consistency`)
-    // still decide.
+fn a_0_14_baseline_with_sampled_validity_is_definition_not_comparable() {
+    // Sampled validity affects its own bounds and the shared error budget.
     let csv_text: String = std::iter::once("amount,email,note\n".to_string())
         .chain((0..12_000).map(|row| {
             let amount = if row % 100 == 0 {
@@ -1573,11 +1499,12 @@ fn a_pre_step_5_baseline_with_sampled_scores_is_definition_not_comparable() {
         .collect();
     let file = csv(&csv_text);
     let report = Profiler::new().analyze_file(file.path()).unwrap();
-    let summary: Value = serde_json::from_str(&report.summary_json().unwrap()).unwrap();
-
-    let mut baseline = summary.clone();
-    baseline["metric_semantics"]["value_facts"] =
-        json!("every_value_consistency_precision_accuracy_rules_timeliness");
+    let mut baseline: Value = serde_json::from_str(&report.summary_json().unwrap()).unwrap();
+    baseline["metric_semantics"]
+        .as_object_mut()
+        .unwrap()
+        .remove("value_facts")
+        .expect("reports record value_facts");
     baseline["quality"]["dimension_scores"]["accuracy"] = json!(100.0);
     baseline["quality"]["dimension_scores"]["validity"] = json!(100.0);
     baseline["quality"]["overall_score"] = json!(100.0);
@@ -1588,7 +1515,6 @@ fn a_pre_step_5_baseline_with_sampled_scores_is_definition_not_comparable() {
         .max_dimension_score_drop(QualityDimension::Accuracy, 0.0)
         .max_dimension_score_drop(QualityDimension::Validity, 0.0)
         .max_dimension_score_drop(QualityDimension::Completeness, 0.0)
-        .max_dimension_score_drop(QualityDimension::Consistency, 0.0)
         .evaluate_against(&report, &side)
         .unwrap();
 
@@ -1607,11 +1533,13 @@ fn a_pre_step_5_baseline_with_sampled_scores_is_definition_not_comparable() {
             "{code:?} {subject:?}: {c:#?}"
         );
     }
-    for exact_dim in ["completeness", "consistency"] {
-        assert_eq!(
-            check(&result, CheckCode::MaxDimensionScoreDrop, Some(exact_dim)).status,
-            CheckStatus::Passed,
-            "exact {exact_dim} should still decide"
-        );
-    }
+    assert_eq!(
+        check(
+            &result,
+            CheckCode::MaxDimensionScoreDrop,
+            Some("completeness")
+        )
+        .status,
+        CheckStatus::Passed,
+    );
 }

@@ -1442,17 +1442,7 @@ impl PyProfileReport {
             dict.set_item(
                 "value_facts",
                 match facts {
-                    ValueFacts::EveryValue => "every_value",
-                    ValueFacts::EveryValueConsistencyPrecision => {
-                        "every_value_consistency_precision"
-                    }
-                    ValueFacts::EveryValueConsistencyPrecisionAccuracyRules => {
-                        "every_value_consistency_precision_accuracy_rules"
-                    }
-                    ValueFacts::EveryValueConsistencyPrecisionAccuracyRulesTimeliness => {
-                        "every_value_consistency_precision_accuracy_rules_timeliness"
-                    }
-                    ValueFacts::EveryValueSampledBounds => "every_value_sampled_bounds",
+                    ValueFacts::ScanTallies => "scan_tallies",
                 },
             )?;
         }

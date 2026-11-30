@@ -1166,24 +1166,19 @@ impl ReportSide {
         })
     }
 
-    /// Whether `value_facts` may type a column of the side otherwise, so that
-    /// it may move the scores whose checks follow the type (#788). A side that
-    /// records `value_facts` (step 1 or later) typed every column under it.
+    /// Whether the legacy side may type a column differently from scan tallies,
+    /// so that it may move scores whose checks follow the type.
     pub(crate) fn may_type_columns_otherwise(&self) -> bool {
         let every_value = self
             .metric_semantics
             .as_ref()
             .and_then(|semantics| semantics.value_facts)
-            .is_some_and(ValueFacts::has_exact_lexical_forms);
+            == Some(ValueFacts::ScanTallies);
         !every_value && self.columns.iter().any(ColumnSide::may_type_otherwise)
     }
 
-    /// Whether `value_facts` step 2 (exact consistency and precision) may move
-    /// the score of `dimension` (or the overall score for `None`) on this side
-    /// (#788 step 2). A side recording `every_value_consistency_precision`
-    /// already counted both over every value; an older side (0.14 or step 1)
-    /// can move whenever consistency or precision was computed over a retained
-    /// sample rather than every value read.
+    /// Whether the legacy side may have used a retained sample for consistency
+    /// or precision, affecting the requested dimension or the overall score.
     pub(crate) fn may_sample_consistency_or_precision(
         &self,
         dimension: Option<QualityDimension>,
@@ -1192,7 +1187,7 @@ impl ReportSide {
             .metric_semantics
             .as_ref()
             .and_then(|semantics| semantics.value_facts)
-            .is_some_and(ValueFacts::has_exact_consistency_precision);
+            == Some(ValueFacts::ScanTallies);
         if exact {
             return false;
         }
@@ -1215,19 +1210,14 @@ impl ReportSide {
         }
     }
 
-    /// Whether `value_facts` step 3 (exact accuracy range/sign rules) may move
-    /// the score of `dimension` (or the overall score for `None`) on this side
-    /// (#788 step 3). A side recording
-    /// `every_value_consistency_precision_accuracy_rules` already counted
-    /// accuracy rules over every value; an older side (0.14, step 1 or step 2)
-    /// can move whenever accuracy was computed over a retained sample and at
-    /// least one column may be under a range or sign rule.
+    /// Whether the legacy side may have used a retained sample for range or
+    /// sign rules, affecting accuracy or the overall score.
     pub(crate) fn may_sample_accuracy_rules(&self, dimension: Option<QualityDimension>) -> bool {
         let exact = self
             .metric_semantics
             .as_ref()
             .and_then(|semantics| semantics.value_facts)
-            .is_some_and(ValueFacts::has_exact_accuracy_rules);
+            == Some(ValueFacts::ScanTallies);
         if exact {
             return false;
         }
@@ -1251,24 +1241,14 @@ impl ReportSide {
                 .any(|column| dataprof_metrics::is_accuracy_ruled_column(&column.name))
     }
 
-    /// Whether `value_facts` step 4 (exact timeliness over every value read,
-    /// using the date statistics reader and row-aligned start/end pairs) may
-    /// move the score of `dimension` (or the overall score for `None`) on this
-    /// side (#788 step 4).
-    ///
-    /// A side recording
-    /// `every_value_consistency_precision_accuracy_rules_timeliness` already
-    /// computed timeliness under this definition. An older side (0.14 or steps
-    /// 1–3) can move on `Timeliness` or the overall score whenever timeliness
-    /// was assessed or any date column / temporal hint may be present: even on
-    /// small sources, step 4 changes whitespace/single-digit date parsing and
-    /// compares start/end pairs containing nulls (#787).
+    /// Whether the legacy side may use a different date reader or sample
+    /// for timeliness, affecting timeliness or the overall score.
     pub(crate) fn may_move_timeliness(&self, dimension: Option<QualityDimension>) -> bool {
         let exact = self
             .metric_semantics
             .as_ref()
             .and_then(|semantics| semantics.value_facts)
-            .is_some_and(ValueFacts::has_exact_timeliness);
+            == Some(ValueFacts::ScanTallies);
         if exact {
             return false;
         }
@@ -1290,23 +1270,15 @@ impl ReportSide {
                 .any(|column| column.data_type == Some(DataType::Date))
     }
 
-    /// Whether `value_facts` step 5 (shrunk `score_bounds` and assessed-only
-    /// provenance lists) may change the intervals or sampled provenance of
-    /// `dimension` (or the overall score for `None`) on this side (#788
-    /// step 5).
-    ///
-    /// A side recording `every_value_sampled_bounds` already uses step 5.
-    /// Compared with step 4, step 5 removes non-patterned columns from
-    /// validity's share and moves unassessed/small validity out of
-    /// `sampled_dimensions`, which changes validity's bounds and the shared
-    /// union-bound error budget (`accuracy`, `timeliness`, and the overall
-    /// score) whenever the older side sampled validity.
+    /// Whether the legacy side may use different score intervals or sampled
+    /// provenance. Sampled validity can affect its own interval and the shared
+    /// error budget for accuracy, timeliness and the overall score.
     pub(crate) fn may_move_score_bounds(&self, dimension: Option<QualityDimension>) -> bool {
         let shrunk = self
             .metric_semantics
             .as_ref()
             .and_then(|semantics| semantics.value_facts)
-            .is_some_and(ValueFacts::has_shrunk_score_bounds);
+            == Some(ValueFacts::ScanTallies);
         if shrunk {
             return false;
         }
