@@ -1504,18 +1504,19 @@ start/end pairs row by row over every scanned row (#787, #1305). Thus
 `sampled_dimensions` list only assessed components (plus unassessed `accuracy`
 when a sampled numeric column leaves its quartile spread open). `score_bounds`
 carries intervals only for dimensions that remain sampled (the outlier
-component of `accuracy`, `validity` over columns with a dominant semantic
-pattern, approximate `uniqueness` past its exact limit, and the wide-table
-`timeliness` pair fallback); exact dimensions carry `null` in
-`score_bounds.dimension_scores`, non-patterned columns are excluded from
-validity bounds, and a fully read source with no sampled assessed dimension
-omits `score_bounds`. One timeliness exception remains: when a selected
+component of `accuracy`, approximate `uniqueness` past its exact limit, and the
+wide-table `timeliness` pair fallback). Exact dimensions carry `null` in
+`score_bounds.dimension_scores`. A fully read source with no sampled assessed
+dimension omits `score_bounds`. One timeliness exception remains: when a selected
 start/end pair or temporal column has no full-read count (a table with more
 than 256 unrelated `start*` by `end*` name combinations, where an unrelated
 pair is not followed row by row), timeliness reads the retained sample and
 stays in `sampled_dimensions`. Read `exact_dimensions` and
 `sampled_dimensions` to learn which dimensions a report counted over every
-value. Pattern discovery, accuracy outlier fences and validity still read the
+value. Validity selects its dominant built-in pattern from validated matches
+and overlap counts over every scanned value. It is assessed when the pattern
+pack is enabled and a pattern meets the confidence threshold. The patterns
+listed on individual columns and accuracy's outlier fences still read the
 retained values.
 
 Counted over every value, one stray zero-padded number would retype a column

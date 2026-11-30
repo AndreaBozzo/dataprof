@@ -84,7 +84,7 @@ INCONCLUSIVE = "evidence_incomplete:quality_sampled"
 
 #: (case, bad_every of the report, allowance, overall, validity)
 CASES = [
-    ("unchanged, no drop allowed", 50, 0, INCONCLUSIVE, INCONCLUSIVE),
+    ("unchanged, no drop allowed", 50, 0, INCONCLUSIVE, "passed"),
     ("unchanged, 5 points", 50, 5, "passed", "passed"),
     ("a tenth of the rows broken, 5 points", 5, 5, "failed", "failed"),
     ("a tenth of the rows broken, 30 points", 5, 30, "passed", "passed"),
@@ -116,8 +116,7 @@ def test_a_sampled_score_drop_is_decided_on_both_sides_intervals(tmp_path: Path)
 
 def test_the_result_carries_the_intervals_a_drop_was_decided_on(tmp_path: Path):
     sampled = _file(50, tmp_path)
-    # Past the reservoir every route lists the outlier and pattern components as
-    # sampled (#1422), so the exact side stays under it.
+    # Past the reservoir every route lists accuracy as sampled (#1422).
     head = _csv(50).splitlines()[:5_001]
     exact = dp.profile(b"\n".join(head) + b"\n", format="csv")
     assert exact.quality_score_bounds is None

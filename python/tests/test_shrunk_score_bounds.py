@@ -1,4 +1,4 @@
-"""Step 5 of #788: shrunk ``score_bounds``, exact-dimension absence, and #1422 parity.
+"""Shrunk ``score_bounds``, exact-dimension absence, and #1422 parity.
 
 ``tests/shrunk_score_bounds.rs`` is the Rust twin. Here we verify 40,000-row
 parity across CSV (every engine), JSON, JSONL, Parquet file and bytes, Arrow,
@@ -171,23 +171,29 @@ def test_40k_parity_across_every_python_route_with_no_outlier_or_validity_work(
     assert not wrong, "\n".join(wrong)
 
 
-def test_40k_sample_dependent_components_listed_alike_on_every_route(
-    tmp_path: Path,
-) -> None:
-    """Past the column sample, the outlier fences and the pattern checks are
-    listed as sampled on every route, including those that hold every value
-    (bytes, Python containers), so compare() and the gate read one record (#1422)."""
+def test_40k_scan_validity_and_provenance_match_every_route(tmp_path: Path) -> None:
+    """The last value breaks an otherwise uniform pattern outside the CSV reservoir."""
     columns: dict[str, list[str | None]] = {
-        "amount": [str(i % 997) for i in range(ROWS)],
-        "email": ["not an email" if i % 10 == 0 else f"user{i}@example.com" for i in range(ROWS)],
+        "shipment": [f"user{i}@example.com" for i in range(ROWS - 1)] + ["undeliverable"],
     }
-    lists: dict[str, tuple[Any, Any]] = {}
+    by_route: dict[str, dict[str, Any]] = {}
     for name, run in _routes(tmp_path, columns, reference_date=REFERENCE).items():
-        summary = run().to_dict()["quality"]
-        lists[name] = (summary.get("exact_dimensions"), summary.get("sampled_dimensions"))
-    assert lists["csv_auto"][1] == ["accuracy", "validity"]
-    wrong = {name: got for name, got in lists.items() if got != lists["csv_auto"]}
-    assert not wrong, f"{lists['csv_auto']} on csv_auto, but {wrong}"
+        report = run()
+        quality = json.loads(report.to_json())["quality"]
+        by_route[name] = {
+            "validity": quality["metrics"]["validity"],
+            **_provenance(report),
+        }
+    expected = {
+        "value_facts": "scan_tallies",
+        "validity": {"invalid_values": 1, "valid_values_ratio": 100.0, "values_checked": ROWS},
+        "exact_dimensions": ["completeness", "consistency", "duplicate_rows", "validity"],
+        "sampled_dimensions": [],
+        "score_bounds": None,
+        "doc_score_bounds": None,
+    }
+    wrong = {name: got for name, got in by_route.items() if got != expected}
+    assert not wrong, f"{expected=}, {wrong=}"
 
 
 def test_40k_identical_numbers_leave_accuracy_unlisted_on_every_route(
@@ -208,7 +214,7 @@ def test_40k_sampled_routes_agree_on_bounds_and_omit_exact_dimension_intervals(
     tmp_path: Path,
 ) -> None:
     """Across every reservoir route at 40,000 rows, sampled_dimensions holds
-    only accuracy and validity, exact dimensions carry None in score_bounds and
+    only accuracy, exact dimensions carry None in score_bounds and
     no quality_sampled evidence in compare(), and serialized bounds match."""
     columns: dict[str, list[str | None]] = {
         "amount": [
@@ -227,18 +233,26 @@ def test_40k_sampled_routes_agree_on_bounds_and_omit_exact_dimension_intervals(
 
     baseline: dict[str, Any] | None = None
     wrong: list[str] = []
-    exact_dims = ("completeness", "consistency", "uniqueness", "timeliness", "precision")
+    exact_dims = (
+        "completeness",
+        "consistency",
+        "uniqueness",
+        "timeliness",
+        "validity",
+        "precision",
+    )
 
     for name, run in reservoir_routes.items():
         report = run()
         got = _provenance(report)
-        if got["sampled_dimensions"] != ["accuracy", "validity"]:
+        if got["sampled_dimensions"] != ["accuracy"]:
             wrong.append(f"[{name}] sampled_dimensions={got['sampled_dimensions']}")
         if got["exact_dimensions"] != [
             "completeness",
             "consistency",
             "duplicate_rows",
             "timeliness",
+            "validity",
             "precision",
         ]:
             wrong.append(f"[{name}] exact_dimensions={got['exact_dimensions']}")
@@ -249,9 +263,8 @@ def test_40k_sampled_routes_agree_on_bounds_and_omit_exact_dimension_intervals(
         for dim in exact_dims:
             if bounds["dimension_scores"][dim] is not None:
                 wrong.append(f"[{name}] exact {dim} has interval {bounds['dimension_scores'][dim]}")
-        for dim in ("accuracy", "validity"):
-            if bounds["dimension_scores"][dim] is None:
-                wrong.append(f"[{name}] sampled {dim} missing interval")
+        if bounds["dimension_scores"]["accuracy"] is None:
+            wrong.append(f"[{name}] sampled accuracy missing interval")
         if baseline is None:
             baseline = got
         elif got != baseline:
@@ -264,15 +277,14 @@ def test_40k_sampled_routes_agree_on_bounds_and_omit_exact_dimension_intervals(
                     f"[{name}] exact {dim} compare evidence="
                     f"{delta['dimensions'][dim]['evidence']['a']}"
                 )
-        for dim in ("accuracy", "validity"):
-            if delta["dimensions"][dim]["evidence"]["a"] != {
-                "coverage": "incomplete",
-                "reason": "quality_sampled",
-            }:
-                wrong.append(
-                    f"[{name}] sampled {dim} compare evidence="
-                    f"{delta['dimensions'][dim]['evidence']['a']}"
-                )
+        if delta["dimensions"]["accuracy"]["evidence"]["a"] != {
+            "coverage": "incomplete",
+            "reason": "quality_sampled",
+        }:
+            wrong.append(
+                f"[{name}] sampled accuracy compare evidence="
+                f"{delta['dimensions']['accuracy']['evidence']['a']}"
+            )
 
     assert not wrong, "\n".join(wrong)
 
@@ -301,20 +313,19 @@ def test_quality_only_parquet_union_bound_split_and_csv_parity(tmp_path: Path) -
     assert pq_q.quality_score_bounds["dimension_scores"]["validity"] is None
     assert _provenance(pq_q) == _provenance(csv_q)
 
-    assert pq_full.quality_sampled_dimensions == ["accuracy", "validity"]
+    assert pq_full.quality_sampled_dimensions == ["accuracy"]
     assert pq_full.quality_score_bounds is not None
+    assert pq_full.quality_score_bounds["dimension_scores"]["validity"] is None
+    assert "validity" in pq_full.to_dict()["quality"]["exact_dimensions"]
+    assert "validity" not in pq_q.to_dict()["quality"]["exact_dimensions"]
     acc_q = pq_q.quality_score_bounds["dimension_scores"]["accuracy"]
     acc_full = pq_full.quality_score_bounds["dimension_scores"]["accuracy"]
-    assert acc_q["lower"] >= acc_full["lower"] and acc_q["upper"] <= acc_full["upper"]
+    assert acc_q == acc_full
 
     narrow_pq = tmp_path / "narrow.parquet"
     _write_parquet(narrow_pq, {"amount": columns["amount"], "email": columns["email"]})
     pq_narrow = dp.profile(str(narrow_pq))
     assert pq_narrow.quality_score_bounds is not None
-    assert (
-        pq_full.quality_score_bounds["dimension_scores"]["validity"]
-        == pq_narrow.quality_score_bounds["dimension_scores"]["validity"]
-    )
     assert (
         pq_full.quality_score_bounds["dimension_scores"]["accuracy"]
         == pq_narrow.quality_score_bounds["dimension_scores"]["accuracy"]

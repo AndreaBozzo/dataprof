@@ -9,7 +9,8 @@ use std::collections::HashMap;
 
 use dataprof_core::{
     AnalysisOptions, ColumnProfile, ColumnStats, DataProfilerError, DataSource, DataType,
-    ExecutionMetadata, QualityDimension, SemanticHintBinding, SemanticHintKind, SemanticHints,
+    ExecutionMetadata, Locale, QualityDimension, SemanticHintBinding, SemanticHintKind,
+    SemanticHints,
 };
 use dataprof_metrics::{
     DateTimeAccumulator, LexicalTally, MetricConfidence, MetricsCalculator, QualityAssessment,
@@ -47,6 +48,7 @@ pub struct ReportAssembler {
     analysis_settings: Option<AnalysisSettings>,
     /// The fixed date timeliness measures against; `None` reads today's.
     reference_date: Option<chrono::NaiveDate>,
+    pattern_locale: Option<Locale>,
     /// Whether the report carries column statistics. When it does not, the
     /// date statistics an engine kept for the quality pass are dropped once
     /// quality is computed (#1305).
@@ -80,6 +82,7 @@ impl ReportAssembler {
             timeliness_tallies: None,
             analysis_settings: None,
             reference_date: None,
+            pattern_locale: None,
             include_statistics: true,
             #[cfg(test)]
             forced_quality_failure: None,
@@ -201,6 +204,7 @@ impl ReportAssembler {
     /// the options calls it on its own.
     pub fn record_analysis_settings(mut self, options: &AnalysisOptions) -> Self {
         self.analysis_settings = Some(AnalysisSettings::from_options(options));
+        self.pattern_locale = options.locale();
         self.include_statistics = options.include_statistics();
         self
     }
@@ -483,6 +487,7 @@ impl ReportAssembler {
         calculator
             .with_row_completeness(self.row_completeness)
             .with_reference_date(self.reference_date)
+            .with_pattern_locale(self.pattern_locale)
     }
 
     fn compute_bifurcated_quality(
@@ -581,9 +586,8 @@ impl ReportAssembler {
     /// duplicate count as a witnessed failure; the estimated component is
     /// listed as sampled instead, as the streaming path lists it.
     ///
-    /// The outlier fences and the pattern checks are listed as sampled past
-    /// the column sample too, although this path read every value, so the
-    /// record matches the streaming route's for the same data (#1422).
+    /// The outlier fences are listed as sampled past the column sample too,
+    /// so this path and the streaming route record the same coverage (#1422).
     fn uniform_confidence(
         &self,
         calculator: &MetricsCalculator,

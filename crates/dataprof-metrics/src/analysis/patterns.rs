@@ -1,4 +1,5 @@
 use regex::{Regex, RegexSet};
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use crate::analysis::inference::is_null_like_token;
@@ -41,8 +42,9 @@ pub struct PatternMetadata {
 //   95 = very specific (Codice Fiscale: letter/digit/letter alternation)
 //   30 = very broad (File paths, bare digit sequences)
 // Per-pattern thresholds compensate for broad regexes that produce false positives.
-static PATTERN_DEFS: LazyLock<Vec<PatternDef>> = LazyLock::new(|| {
-    vec![
+const PATTERN_COUNT: usize = 35;
+static PATTERN_DEFS: LazyLock<[PatternDef; PATTERN_COUNT]> = LazyLock::new(|| {
+    [
         PatternDef {
             name: "Email",
             regex: Regex::new(r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$")
@@ -416,12 +418,75 @@ static REGEX_SET: LazyLock<RegexSet> = LazyLock::new(|| {
 });
 
 /// Intermediate match result used during overlap resolution.
-struct PatternMatch<'a> {
-    def: &'a PatternDef,
+struct PatternMatch {
+    index: usize,
+    def: &'static PatternDef,
     match_count: usize,
     match_percentage: f64,
-    /// Per-row match bitmap for overlap computation.
-    matched_rows: Vec<bool>,
+}
+
+/// Validated match counts and pair intersections. Both are additive across
+/// scan partitions. Intersections preserve row overlap and equality of match
+/// sets without retaining a bitmap per pattern.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct PatternTallies {
+    counts: Vec<usize>,
+    overlaps: HashMap<(usize, usize), usize>,
+}
+
+impl PatternTallies {
+    pub(crate) fn record(&mut self, value: &str, locale: Option<Locale>) {
+        let mut accepted = [0; PATTERN_COUNT];
+        let mut accepted_count = 0;
+        for index in REGEX_SET.matches(value).iter() {
+            let def = &PATTERN_DEFS[index];
+            if !eligible(def, locale) || def.validator.is_some_and(|validate| !validate(value)) {
+                continue;
+            }
+            if self.counts.is_empty() {
+                self.counts.resize(PATTERN_COUNT, 0);
+            }
+            self.counts[index] += 1;
+            // RegexSet enumerates matching definitions in ascending index order.
+            for &earlier in &accepted[..accepted_count] {
+                *self.overlaps.entry((earlier, index)).or_default() += 1;
+            }
+            accepted[accepted_count] = index;
+            accepted_count += 1;
+        }
+    }
+
+    pub(crate) fn merge(&mut self, other: &Self) {
+        if !other.counts.is_empty() {
+            self.counts.resize(PATTERN_COUNT, 0);
+            for (count, extra) in self.counts.iter_mut().zip(&other.counts) {
+                *count += extra;
+            }
+        }
+        for (&pair, &count) in &other.overlaps {
+            *self.overlaps.entry(pair).or_default() += count;
+        }
+    }
+
+    // Include one control byte per bucket as in the distinct-count estimate.
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.counts.capacity() * size_of::<usize>()
+            + self.overlaps.capacity() * (size_of::<((usize, usize), usize)>() + 1)
+    }
+
+    fn overlap(&self, a: &PatternMatch, b: &PatternMatch) -> usize {
+        if a.index == b.index {
+            return a.match_count;
+        }
+        self.overlaps
+            .get(&(a.index.min(b.index), a.index.max(b.index)))
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
+fn eligible(def: &PatternDef, locale: Option<Locale>) -> bool {
+    locale.is_none() || def.locale.is_none() || def.locale == locale
 }
 
 /// Compute confidence from structural specificity and the validated match share.
@@ -496,119 +561,107 @@ pub fn pattern_value_count(data: &[String]) -> usize {
 }
 
 pub fn detect_patterns(data: &[String], locale: Option<Locale>) -> Vec<Pattern> {
-    let non_empty: Vec<&str> = data
+    let mut tallies = PatternTallies::default();
+    let mut n = 0;
+    for value in data
         .iter()
         .map(|s| s.trim())
         .filter(|s| !is_null_like_token(s))
-        .collect();
-    if non_empty.is_empty() {
-        return Vec::new();
+    {
+        tallies.record(value, locale);
+        n += 1;
     }
-    let n = non_empty.len();
-    // Filter locale eligibility before validation and overlap suppression.
-    let eligible: Vec<bool> = PATTERN_DEFS
-        .iter()
-        .map(|def| locale.is_none() || def.locale.is_none() || def.locale == locale)
-        .collect();
-    let mut bitmaps: Vec<Vec<bool>> = eligible
-        .iter()
-        .map(|&allowed| if allowed { vec![false; n] } else { Vec::new() })
-        .collect();
-    for (row, value) in non_empty.iter().enumerate() {
-        for index in REGEX_SET.matches(value).iter() {
-            let def = &PATTERN_DEFS[index];
-            if eligible[index] && def.validator.is_none_or(|validate| validate(value)) {
-                bitmaps[index][row] = true;
+    tallies.detect(n, locale)
+}
+
+impl PatternTallies {
+    pub(crate) fn detect(&self, n: usize, locale: Option<Locale>) -> Vec<Pattern> {
+        if n == 0 || self.counts.is_empty() {
+            return Vec::new();
+        }
+        let mut candidates = Vec::new();
+        for (index, (def, &count)) in PATTERN_DEFS.iter().zip(&self.counts).enumerate() {
+            if !eligible(def, locale) {
+                continue;
+            }
+            let percentage = count as f64 / n as f64 * 100.0;
+            if percentage > def.min_threshold {
+                candidates.push(PatternMatch {
+                    index,
+                    def,
+                    match_count: count,
+                    match_percentage: percentage,
+                });
             }
         }
-    }
-    let mut candidates = Vec::new();
-    for (index, def) in PATTERN_DEFS.iter().enumerate() {
-        if !eligible[index] {
-            continue;
+        let mut suppressed = vec![false; candidates.len()];
+        let mut indices: Vec<usize> = (0..candidates.len()).collect();
+        indices.sort_by_key(|&i| std::cmp::Reverse(candidates[i].def.specificity));
+        for (position, &a) in indices.iter().enumerate() {
+            if suppressed[a] {
+                continue;
+            }
+            for &b in &indices[position + 1..] {
+                if suppressed[b] || candidates[a].def.specificity <= candidates[b].def.specificity {
+                    continue;
+                }
+                // An unspecified locale cannot disambiguate another locale's
+                // interpretation of the same category, such as five-digit postcodes.
+                if locale.is_none()
+                    && candidates[a].def.locale.is_some()
+                    && candidates[b].def.locale.is_some()
+                    && candidates[a].def.locale != candidates[b].def.locale
+                    && candidates[a].def.category == candidates[b].def.category
+                {
+                    continue;
+                }
+                let overlap = self.overlap(&candidates[a], &candidates[b]);
+                // Positive per-pattern thresholds guarantee a nonzero denominator.
+                if overlap as f64 / candidates[b].match_count as f64 >= 0.8 {
+                    suppressed[b] = true;
+                }
+            }
         }
-        let count = bitmaps[index].iter().filter(|&&matched| matched).count();
-        let percentage = count as f64 / n as f64 * 100.0;
-        if percentage > def.min_threshold {
-            candidates.push(PatternMatch {
-                def,
-                match_count: count,
-                match_percentage: percentage,
-                matched_rows: std::mem::take(&mut bitmaps[index]),
+        let mut results = Vec::new();
+        for (index, pm) in candidates.iter().enumerate() {
+            if suppressed[index] {
+                continue;
+            }
+            let mut confidence = compute_confidence(pm.def.specificity, pm.match_percentage);
+            if locale.is_some() && pm.def.locale == locale {
+                confidence = (confidence * 1.2).min(1.0);
+                if pm.match_percentage >= 80.0 {
+                    confidence = confidence.max(0.5);
+                }
+            } else if locale.is_none() && pm.def.locale.is_some() {
+                let locales = candidates
+                    .iter()
+                    .enumerate()
+                    .filter(|(other_index, other)| {
+                        !suppressed[*other_index]
+                            && other.def.locale.is_some()
+                            && other.def.category == pm.def.category
+                            && other.match_count == pm.match_count
+                            && self.overlap(other, pm) == pm.match_count
+                    })
+                    .filter_map(|(_, other)| other.def.locale)
+                    .collect::<std::collections::HashSet<_>>()
+                    .len();
+                // This unsuppressed candidate itself supplies at least one locale.
+                confidence *= 0.75 / locales as f64;
+            }
+            results.push(Pattern {
+                name: pm.def.name.into(),
+                regex: pm.def.regex.as_str().into(),
+                match_count: pm.match_count,
+                match_percentage: pm.match_percentage,
+                category: pm.def.category.clone(),
+                confidence,
             });
         }
+        results.sort_by(|a, b| b.confidence.total_cmp(&a.confidence));
+        results
     }
-    let mut suppressed = vec![false; candidates.len()];
-    let mut indices: Vec<usize> = (0..candidates.len()).collect();
-    indices.sort_by_key(|&i| std::cmp::Reverse(candidates[i].def.specificity));
-    for (position, &a) in indices.iter().enumerate() {
-        if suppressed[a] {
-            continue;
-        }
-        for &b in &indices[position + 1..] {
-            if suppressed[b] || candidates[a].def.specificity <= candidates[b].def.specificity {
-                continue;
-            }
-            // An unspecified locale cannot disambiguate another locale's
-            // interpretation of the same category, such as five-digit postcodes.
-            if locale.is_none()
-                && candidates[a].def.locale.is_some()
-                && candidates[b].def.locale.is_some()
-                && candidates[a].def.locale != candidates[b].def.locale
-                && candidates[a].def.category == candidates[b].def.category
-            {
-                continue;
-            }
-            let overlap = candidates[a]
-                .matched_rows
-                .iter()
-                .zip(&candidates[b].matched_rows)
-                .filter(|&(a, b)| *a && *b)
-                .count();
-            // Positive per-pattern thresholds guarantee a nonzero denominator.
-            if overlap as f64 / candidates[b].match_count as f64 >= 0.8 {
-                suppressed[b] = true;
-            }
-        }
-    }
-    let mut results = Vec::new();
-    for (index, pm) in candidates.iter().enumerate() {
-        if suppressed[index] {
-            continue;
-        }
-        let mut confidence = compute_confidence(pm.def.specificity, pm.match_percentage);
-        if locale.is_some() && pm.def.locale == locale {
-            confidence = (confidence * 1.2).min(1.0);
-            if pm.match_percentage >= 80.0 {
-                confidence = confidence.max(0.5);
-            }
-        } else if locale.is_none() && pm.def.locale.is_some() {
-            let locales = candidates
-                .iter()
-                .enumerate()
-                .filter(|(other_index, other)| {
-                    !suppressed[*other_index]
-                        && other.def.locale.is_some()
-                        && other.def.category == pm.def.category
-                        && other.matched_rows == pm.matched_rows
-                })
-                .filter_map(|(_, other)| other.def.locale)
-                .collect::<std::collections::HashSet<_>>()
-                .len();
-            // This unsuppressed candidate itself supplies at least one locale.
-            confidence *= 0.75 / locales as f64;
-        }
-        results.push(Pattern {
-            name: pm.def.name.into(),
-            regex: pm.def.regex.as_str().into(),
-            match_count: pm.match_count,
-            match_percentage: pm.match_percentage,
-            category: pm.def.category.clone(),
-            confidence,
-        });
-    }
-    results.sort_by(|a, b| b.confidence.total_cmp(&a.confidence));
-    results
 }
 
 #[cfg(test)]
@@ -1078,8 +1131,9 @@ mod tests {
         let cap = patterns.iter().find(|p| p.name == "CAP (IT)");
         let zip = patterns.iter().find(|p| p.name == "ZIP Code (US)");
         assert!(cap.is_some() && zip.is_some());
-        assert!(cap.unwrap().confidence < 0.5);
-        assert!(zip.unwrap().confidence < 0.5);
+        for pattern in [cap.unwrap(), zip.unwrap()] {
+            assert!((pattern.confidence - 0.35 * 0.75 / 4.0).abs() < 1e-12);
+        }
     }
 
     // ---- Confidence scoring tests ----

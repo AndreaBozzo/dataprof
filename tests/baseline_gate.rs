@@ -1507,6 +1507,11 @@ fn a_0_14_baseline_with_sampled_validity_is_definition_not_comparable() {
         .expect("reports record value_facts");
     baseline["quality"]["dimension_scores"]["accuracy"] = json!(100.0);
     baseline["quality"]["dimension_scores"]["validity"] = json!(100.0);
+    baseline["quality"]["sampled_dimensions"] = json!(["accuracy", "validity"]);
+    baseline["quality"]["exact_dimensions"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|component| component != "validity");
     baseline["quality"]["overall_score"] = json!(100.0);
 
     let side = ReportSide::from_summary_json(&baseline.to_string()).unwrap();

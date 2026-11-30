@@ -2,9 +2,9 @@
 //!
 //! A streaming run keeps a uniform reservoir sample of each column's
 //! non-null values, and the dimensions that cannot be exact in one pass are
-//! computed from it: the outlier component of accuracy, validity over
-//! columns with a dominant semantic pattern, and the wide-table timeliness
-//! start/end pair fallback. Consistency, precision, accuracy range/sign
+//! computed from it: the outlier component of accuracy and the wide-table
+//! timeliness start/end pair fallback. Retained-value mode also uses it
+//! for validity. Consistency, precision, accuracy range/sign
 //! rules, completeness and (outside that fallback) timeliness are computed
 //! over every value read, so they carry no interval in `dimension_scores`
 //! while contributing their exact point scores to the overall interval.

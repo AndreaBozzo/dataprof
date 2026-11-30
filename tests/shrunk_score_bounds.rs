@@ -282,10 +282,7 @@ fn no_interval_for_exact_40k_source_and_issue_1422_parity_across_every_route() {
 
 #[test]
 fn exact_dimensions_carry_no_interval_and_no_sampled_evidence_beside_sampled_ones() {
-    // 40,000 rows with every dimension assessed: `accuracy` (outliers on
-    // `amount`) and `validity` (Email pattern on `email`) stay sampled, while
-    // `completeness`, `consistency`, `duplicate_rows`, `timeliness` and
-    // `precision` are exact.
+    // Every dimension is assessed. Only accuracy's outlier fences use the sample.
     let amount: Vec<Option<String>> = (0..ROWS)
         .map(|i| {
             if i % 100 == 0 {
@@ -357,16 +354,17 @@ fn exact_dimensions_carry_no_interval_and_no_sampled_evidence_beside_sampled_one
         QualityDimension::Consistency,
         QualityDimension::Uniqueness,
         QualityDimension::Timeliness,
+        QualityDimension::Validity,
         QualityDimension::Precision,
     ];
-    let sampled_dims = [QualityDimension::Accuracy, QualityDimension::Validity];
+    let sampled_dims = [QualityDimension::Accuracy];
 
     for (label, report) in &reports {
         let quality = report.quality.as_ref().expect("quality");
         assert_eq!(
             quality.sampled_dimensions().unwrap_or_default(),
-            vec!["accuracy".to_string(), "validity".to_string()],
-            "[{label}] sampled_dimensions must hold at most accuracy and validity"
+            vec!["accuracy".to_string()],
+            "[{label}] sampled_dimensions must only contain accuracy"
         );
         assert_eq!(
             quality.exact_dimensions().unwrap_or_default(),
@@ -375,6 +373,7 @@ fn exact_dimensions_carry_no_interval_and_no_sampled_evidence_beside_sampled_one
                 "consistency".to_string(),
                 "duplicate_rows".to_string(),
                 "timeliness".to_string(),
+                "validity".to_string(),
                 "precision".to_string(),
             ],
             "[{label}] exact_dimensions"
@@ -493,24 +492,27 @@ fn quality_only_parquet_union_bound_split_matches_csv_and_omits_validity() {
     assert!(pq_q_bounds.dimension_scores["validity"].is_none());
     let acc_quality_only = pq_q_bounds.dimension_scores["accuracy"].expect("accuracy interval");
 
-    // Full Parquet assesses both accuracy and validity, splitting the error
-    // budget across both so accuracy's interval is at least as wide.
+    // Full Parquet assesses exact validity. Accuracy keeps the whole error budget.
     let pq_f = pq_full.quality.as_ref().unwrap();
     assert_eq!(
         pq_f.sampled_dimensions().unwrap_or_default(),
-        vec!["accuracy".to_string(), "validity".to_string()]
+        vec!["accuracy".to_string()]
     );
-    let pq_f_bounds = pq_f.score_bounds().expect("accuracy + validity bounded");
-    assert!(pq_f_bounds.dimension_scores["validity"].is_some());
-    let acc_full = pq_f_bounds.dimension_scores["accuracy"].expect("accuracy interval");
-    // Strictly wider on one end: equal intervals would also pass a split that
-    // left validity out of the budget count.
     assert!(
-        acc_quality_only.lower >= acc_full.lower
-            && acc_quality_only.upper <= acc_full.upper
-            && (acc_quality_only.lower > acc_full.lower || acc_quality_only.upper < acc_full.upper),
-        "quality-only {acc_quality_only:?} should be tighter than full {acc_full:?}"
+        pq_f.exact_dimensions()
+            .unwrap_or_default()
+            .contains(&"validity".to_string())
     );
+    assert!(
+        !pq_q
+            .exact_dimensions()
+            .unwrap_or_default()
+            .contains(&"validity".to_string())
+    );
+    let pq_f_bounds = pq_f.score_bounds().expect("accuracy bounded");
+    assert!(pq_f_bounds.dimension_scores["validity"].is_none());
+    let acc_full = pq_f_bounds.dimension_scores["accuracy"].expect("accuracy interval");
+    assert_eq!(acc_quality_only, acc_full);
 
     // Same analysis options across routes: quality-only Parquet and
     // quality-only CSV agree on provenance and score_bounds.
@@ -519,9 +521,7 @@ fn quality_only_parquet_union_bound_split_matches_csv_and_omits_validity() {
         provenance_snapshot(&csv_quality)
     );
 
-    // Non-patterned columns do not consume validity error budget: removing
-    // `note1` and `note2` leaves both `accuracy` and `validity` intervals
-    // unchanged on a full Parquet run.
+    // Unrelated columns do not consume accuracy's error budget.
     let pq_narrow = write_parquet(&["amount", "email"], &[amount, email]);
     let pq_narrow_full = Profiler::new().analyze_file(pq_narrow.path()).unwrap();
     let narrow_bounds = pq_narrow_full
@@ -533,10 +533,6 @@ fn quality_only_parquet_union_bound_split_matches_csv_and_omits_validity() {
     assert_eq!(
         pq_f_bounds.dimension_scores["accuracy"],
         narrow_bounds.dimension_scores["accuracy"]
-    );
-    assert_eq!(
-        pq_f_bounds.dimension_scores["validity"],
-        narrow_bounds.dimension_scores["validity"]
     );
 }
 

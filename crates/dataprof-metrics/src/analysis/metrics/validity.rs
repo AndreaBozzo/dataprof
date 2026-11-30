@@ -3,8 +3,8 @@
 //! Measures conformance to a confidently detected semantic pattern. Columns
 //! without a dominant pattern are left unassessed rather than assumed valid.
 
-use crate::analysis::inference::is_null_like_token;
-use crate::types::ColumnProfile;
+use crate::analysis::inference::{LexicalTally, is_null_like_token};
+use crate::types::{ColumnProfile, Locale, Pattern};
 use std::collections::HashMap;
 
 #[derive(Debug, Default)]
@@ -37,16 +37,7 @@ impl ValidityCalculator {
             let Some(patterns) = profile.patterns.as_ref() else {
                 continue;
             };
-            let Some(pattern) = patterns
-                .iter()
-                .filter(|pattern| pattern.confidence >= 0.5)
-                .max_by(|left, right| {
-                    left.confidence
-                        .total_cmp(&right.confidence)
-                        .then_with(|| left.match_count.cmp(&right.match_count))
-                        .then_with(|| right.name.cmp(&left.name))
-                })
-            else {
+            let Some(pattern) = Self::dominant_pattern(patterns) else {
                 continue;
             };
             let Some(values) = data.get(&profile.name) else {
@@ -65,6 +56,45 @@ impl ValidityCalculator {
             valid_values += pattern.match_count.min(non_null);
         }
 
+        Self::metrics(valid_values, values_checked)
+    }
+
+    pub(crate) fn calculate_from_tallies(
+        tallies: &HashMap<String, LexicalTally>,
+        column_profiles: &[ColumnProfile],
+        locale: Option<Locale>,
+    ) -> ValidityMetrics {
+        let mut valid_values = 0;
+        let mut values_checked = 0;
+        for profile in column_profiles {
+            // Some([]) also means patterns were requested. A pattern below the
+            // sample threshold may be dominant over all scanned values.
+            if profile.patterns.is_none() {
+                continue;
+            }
+            if let Some(tally) = tallies.get(&profile.name)
+                && let Some(pattern) = Self::dominant_pattern(&tally.scan_patterns(locale))
+            {
+                values_checked += tally.values_checked();
+                valid_values += pattern.match_count;
+            }
+        }
+        Self::metrics(valid_values, values_checked)
+    }
+
+    fn dominant_pattern(patterns: &[Pattern]) -> Option<&Pattern> {
+        patterns
+            .iter()
+            .filter(|pattern| pattern.confidence >= 0.5)
+            .max_by(|left, right| {
+                left.confidence
+                    .total_cmp(&right.confidence)
+                    .then_with(|| left.match_count.cmp(&right.match_count))
+                    .then_with(|| right.name.cmp(&left.name))
+            })
+    }
+
+    fn metrics(valid_values: usize, values_checked: usize) -> ValidityMetrics {
         let invalid_values = values_checked.saturating_sub(valid_values);
         let valid_values_ratio = if values_checked == 0 {
             100.0
@@ -131,6 +161,30 @@ mod tests {
         assert_eq!(metrics.values_checked, 3);
         assert_eq!(metrics.invalid_values, 1);
         assert!((metrics.valid_values_ratio - 66.666).abs() < 0.01);
+    }
+
+    #[test]
+    fn scan_validity_ranks_patterns_with_the_selected_locale() {
+        let mut tally = LexicalTally::from_values(&["90210", "90210"]);
+        tally.merge(&LexicalTally::from_values(&["90210", "90210", "other"]));
+        let tallies = HashMap::from([("email".to_string(), tally)]);
+        let columns = [profile(Some(vec![]))];
+
+        let localized =
+            ValidityCalculator::calculate_from_tallies(&tallies, &columns, Some(Locale::Us));
+        assert_eq!(localized.values_checked, 5);
+        assert_eq!(localized.invalid_values, 1);
+        let unlocalized = ValidityCalculator::calculate_from_tallies(&tallies, &columns, None);
+        assert_eq!(unlocalized.values_checked, 0);
+        assert_eq!(
+            ValidityCalculator::calculate_from_tallies(
+                &tallies,
+                &[profile(None)],
+                Some(Locale::Us)
+            )
+            .values_checked,
+            0
+        );
     }
 
     #[test]
