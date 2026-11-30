@@ -1704,6 +1704,22 @@ mod tests {
             (reported - exact).abs() < 0.01,
             "{reported} against {exact}"
         );
+
+        // Serialized contributions alone reproduce the population-weighted
+        // reported score without reading `column_profiles`.
+        let contributions = result
+            .metrics
+            .dimension_contributions(QualityDimension::Validity)
+            .expect("validity contributions");
+        let recomputed = QualityMetrics::score_dimension_from_contributions(
+            QualityDimension::Validity,
+            contributions,
+        )
+        .expect("recomputed validity score");
+        assert!(
+            (recomputed - reported).abs() < 1e-9,
+            "recomputed {recomputed} != reported {reported}"
+        );
     }
 
     #[test]
@@ -1793,6 +1809,20 @@ mod tests {
         assert!(
             (estimate - expected).abs() < 1e-9,
             "{estimate} against {expected}"
+        );
+
+        let contributions = result
+            .metrics
+            .dimension_contributions(QualityDimension::Timeliness)
+            .expect("timeliness contributions");
+        let recomputed = QualityMetrics::score_dimension_from_contributions(
+            QualityDimension::Timeliness,
+            contributions,
+        )
+        .expect("recomputed timeliness score");
+        assert!(
+            (recomputed - estimate).abs() < 1e-9,
+            "recomputed {recomputed} != estimate {estimate}"
         );
     }
 
@@ -1973,6 +2003,7 @@ mod tests {
                 key_values_checked: key.map(|_| rows),
                 duplicate_rows_approximate: approximate,
                 duplicate_rows_exact_limit: None,
+                contributions: None,
             }),
             ..QualityMetrics::default()
         }

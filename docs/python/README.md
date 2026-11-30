@@ -438,6 +438,7 @@ report.to_polars()               # polars DataFrame -- all stats (requires polar
 report.to_arrow()                # PyArrow Table -- all stats (requires pyarrow)
 report.describe()                # transposed summary like pandas describe()
 report.quality_summary()         # single-row dict for quality tracking
+report.explain()                 # failing contributions per dimension, worst share first
 report.to_html()                 # embeddable HTML (same as the notebook display)
 report.to_markdown()             # GitHub-flavored markdown table
 report.compare(other)            # dict of quality/schema/null deltas vs another report
@@ -780,6 +781,35 @@ report = dp.profile("data.csv", quality_dimensions=["completeness", "uniqueness"
 # report.quality.completeness will have values
 ```
 
+**Per-component contributions (`contributions()` and `explain()`):**
+
+Each assessed dimension exposes the per-column and table-wide checks behind its
+score through `report.quality.contributions(dimension)`, which returns a list
+of read-only `QualityContribution` objects (`column`, `component`, `checked`,
+`failing`, `scored`, `rule`, `coverage`), or `None` when the dimension was not
+assessed or the report was loaded from a document without contributions.
+`coverage` is `"complete"` or `{"sampled": {"sample_size": N, "population": M}}`,
+so sampled dimension scores can also be recomputed directly from the
+contributions alone:
+
+```python
+for c in report.quality.contributions("timeliness") or []:
+    print(c.column, c.component, f"{c.failing}/{c.checked}", c.rule, c.coverage)
+```
+
+`report.explain(dimension=None)` returns a plain-text breakdown of the failing
+contributions, ordered worst failing share first, for every assessed dimension
+or for the named dimension:
+
+```python
+print(report.explain())
+print(report.explain("timeliness"))
+```
+
+Both `report.quality.contributions(...)` and `report.explain()` work identically
+on live reports and on reports reloaded with `load()`, `from_json()`, or
+`from_dict()`.
+
 ## Export Methods
 
 ### `to_dataframe()` / `to_polars()` / `to_arrow()`
@@ -1034,8 +1064,8 @@ if not result.passed:
 | Keyword | Type | Meaning |
 |---|---|---|
 | `min_rows` | `int` | Floor for the number of rows the scan read |
-| `min_quality_score` | `float` | Floor for the overall score, 0--100 |
-| `min_dimension_scores` | `dict[str, float]` | Floor per ISO 25012 dimension, 0--100 |
+| `min_quality_score` | `float` | Floor for the overall score, 0--100. When it fails, `check.message` names up to the three worst failing scored contributions |
+| `min_dimension_scores` | `dict[str, float]` | Floor per ISO 25012 dimension, 0--100. When a dimension fails, `check.message` names up to its three worst failing scored contributions |
 | `max_null_percentage` | `dict[str, float] \| float` | Ceiling for a column's null percentage, 0--100. `"*"` sets the limit for every column without its own entry; a bare number means the same as `{"*": number}` |
 | `max_null_count` | `dict[str, int] \| int` | Ceiling for a column's null count, decided on the exact count (0.13.1+). Same shape as `max_null_percentage`; `{"customer_id": 0}` means no nulls at any row count |
 | `max_duplicate_rows` | `int` | Ceiling for the duplicate-row count |

@@ -13,6 +13,13 @@
     "AccuracyMetrics": {
       "description": "Accuracy metrics (ISO 25012).",
       "properties": {
+        "contributions": {
+          "description": "Per-column contributions behind this dimension's score.\nAbsent on reports written before contributions were recorded.",
+          "items": {
+            "$ref": "#/$defs/QualityContribution"
+          },
+          "type": "array"
+        },
         "negative_values_in_positive": {
           "description": "Negative values in positive-only columns. A diagnostic; the score\nreads `rule_violating_values`.",
           "format": "uint",
@@ -389,6 +396,13 @@
           "format": "double",
           "type": "number"
         },
+        "contributions": {
+          "description": "Per-column and table-wide contributions behind this dimension's score.\nAbsent on reports written before contributions were recorded.",
+          "items": {
+            "$ref": "#/$defs/QualityContribution"
+          },
+          "type": "array"
+        },
         "missing_values_ratio": {
           "format": "double",
           "type": "number"
@@ -488,6 +502,13 @@
     "ConsistencyMetrics": {
       "description": "Consistency metrics (ISO 8000-61).",
       "properties": {
+        "contributions": {
+          "description": "Per-column contributions behind this dimension's score.\nAbsent on reports written before contributions were recorded.",
+          "items": {
+            "$ref": "#/$defs/QualityContribution"
+          },
+          "type": "array"
+        },
         "data_type_consistency": {
           "format": "double",
           "type": "number"
@@ -517,6 +538,74 @@
         "values_checked"
       ],
       "type": "object"
+    },
+    "ContributionCoverage": {
+      "description": "How much of the scanned data a [`QualityContribution`] covered.\n\nAgrees with the report's `exact_dimensions` / `sampled_dimensions`\nprovenance on every route (#1422).",
+      "oneOf": [
+        {
+          "const": "complete",
+          "description": "Every scanned value or row behind this component was counted.",
+          "type": "string"
+        },
+        {
+          "description": "Computed over a bounded sample or approximate estimator of `sample_size`\nvalues or rows drawn from `population` source units.\n\nWhen `sample_size < population`, a sampled dimension's reported score\nscales each column's checked and failing counts by\n`population / sample_size` (#1293), matching the interval estimate in\n`analysis::metrics::bounds`.",
+          "properties": {
+            "sampled": {
+              "properties": {
+                "population": {
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "sample_size": {
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "sample_size",
+                "population"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "sampled"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ContributionRuleValue": {
+      "anyOf": [
+        {
+          "description": "A boolean parameter.",
+          "type": "boolean"
+        },
+        {
+          "description": "A signed integer parameter (such as a range bound, decimal scale, or exact limit).",
+          "format": "int64",
+          "type": "integer"
+        },
+        {
+          "description": "A floating-point parameter (such as `max_data_age_years`, `outlier_iqr_multiplier`,\nor a Tukey fence).",
+          "format": "double",
+          "type": "number"
+        },
+        {
+          "description": "A string parameter (such as a date, pattern name, or rule name).",
+          "type": "string"
+        },
+        {
+          "description": "A list of string parameters (such as multiple active range rules on one column).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "One parameter value of a [`QualityContribution`]'s rule."
     },
     "CsvSourceMetadata": {
       "description": "How a CSV source was split into fields.",
@@ -1828,6 +1917,13 @@
     "PrecisionMetrics": {
       "description": "Precision metrics for effective decimal-scale consistency.",
       "properties": {
+        "contributions": {
+          "description": "Per-column contributions behind this dimension's score.\nAbsent on reports written before contributions were recorded.",
+          "items": {
+            "$ref": "#/$defs/QualityContribution"
+          },
+          "type": "array"
+        },
         "decimal_places_consistency": {
           "format": "double",
           "type": "number"
@@ -2706,6 +2802,12 @@
     },
     "PythonUniquenessDocument": {
       "properties": {
+        "contributions": {
+          "items": {
+            "$ref": "#/$defs/QualityContribution"
+          },
+          "type": "array"
+        },
         "duplicate_rows": {
           "format": "uint",
           "minimum": 0,
@@ -2894,6 +2996,59 @@
       "required": [
         "metrics",
         "confidence"
+      ],
+      "type": "object"
+    },
+    "QualityContribution": {
+      "description": "One column's (or table-wide check's) contribution to a quality dimension.\n\nEvery dimension score is computed from its scored contributions; a\ncontribution with `scored: false` is reported for visibility without\naffecting the dimension score.",
+      "properties": {
+        "checked": {
+          "description": "Values, cells, rows, or pairs examined by this component. Always > 0:\na component that checked nothing emits no entry.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "column": {
+          "description": "Column this contribution describes, or `None` (`null` in JSON) for a\ntable-wide component such as `incomplete_rows`, `duplicate_rows`, or a\nmulti-column temporal ordering pair.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "component": {
+          "description": "Component identifier within its dimension (for example `null_cells`,\n`type_mismatch`, `outliers`, `stale_dates`, `pattern_mismatch`,\n`decimal_scale`).",
+          "type": "string"
+        },
+        "coverage": {
+          "$ref": "#/$defs/ContributionCoverage",
+          "description": "Whether every scanned value behind this check was counted or a sample."
+        },
+        "failing": {
+          "description": "Of `checked`, how many failed the component's rule.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rule": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ContributionRuleValue"
+          },
+          "description": "Parameters of the rule that classified values as failing.",
+          "type": "object"
+        },
+        "scored": {
+          "description": "Whether this contribution counts toward its dimension's score.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "column",
+        "component",
+        "checked",
+        "failing",
+        "scored",
+        "rule",
+        "coverage"
       ],
       "type": "object"
     },
@@ -3529,6 +3684,13 @@
           "$ref": "#/$defs/TimelinessClock",
           "description": "The date the values were judged against, and how it was chosen.\nAbsent from a report written before 0.14, which read today's date\nwithout recording it (#903). An explicit null is malformed, so\nneither the reader nor the schema accepts one."
         },
+        "contributions": {
+          "description": "Per-column and per-pair contributions behind this dimension's score.\nAbsent on reports written before contributions were recorded.",
+          "items": {
+            "$ref": "#/$defs/QualityContribution"
+          },
+          "type": "array"
+        },
         "date_values_checked": {
           "default": 0,
           "description": "Non-null values examined in inferred or explicitly configured temporal\ncolumns. 0 means\nthe dimension had nothing to assess and it is excluded from the\noverall score.",
@@ -3696,6 +3858,13 @@
     "UniquenessMetrics": {
       "description": "Uniqueness metrics (ISO 8000-110).",
       "properties": {
+        "contributions": {
+          "description": "Table-wide and key-column contributions behind this dimension's score.\nAbsent on reports written before contributions were recorded.",
+          "items": {
+            "$ref": "#/$defs/QualityContribution"
+          },
+          "type": "array"
+        },
         "duplicate_rows": {
           "format": "uint",
           "minimum": 0,
@@ -3760,6 +3929,13 @@
     "ValidityMetrics": {
       "description": "Validity metrics derived from confidently detected semantic patterns.",
       "properties": {
+        "contributions": {
+          "description": "Per-column contributions behind this dimension's score.\nAbsent on reports written before contributions were recorded.",
+          "items": {
+            "$ref": "#/$defs/QualityContribution"
+          },
+          "type": "array"
+        },
         "invalid_values": {
           "format": "uint",
           "minimum": 0,

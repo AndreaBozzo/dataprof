@@ -186,7 +186,22 @@ def test_40k_scan_validity_and_provenance_match_every_route(tmp_path: Path) -> N
         }
     expected = {
         "value_facts": "scan_tallies",
-        "validity": {"invalid_values": 1, "valid_values_ratio": 100.0, "values_checked": ROWS},
+        "validity": {
+            "contributions": [
+                {
+                    "checked": ROWS,
+                    "column": "shipment",
+                    "component": "pattern_mismatch",
+                    "coverage": "complete",
+                    "failing": 1,
+                    "rule": {"min_confidence": 0.5, "pattern": "Email"},
+                    "scored": True,
+                }
+            ],
+            "invalid_values": 1,
+            "valid_values_ratio": 100.0,
+            "values_checked": ROWS,
+        },
         "exact_dimensions": ["completeness", "consistency", "duplicate_rows", "validity"],
         "sampled_dimensions": [],
         "score_bounds": None,

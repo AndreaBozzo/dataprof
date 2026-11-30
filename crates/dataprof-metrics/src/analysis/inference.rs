@@ -141,15 +141,29 @@ impl DecimalScaleHistogram {
 
     /// `(total_values, dominant_scale_count)` over finite numeric values.
     fn summary(&self) -> (usize, usize) {
+        let (total, _, dominant) = self.dominant_summary();
+        (total, dominant)
+    }
+
+    /// `(total_values, dominant_scale, dominant_scale_count)` over finite numeric values.
+    /// Ties break in favor of the smallest scale.
+    fn dominant_summary(&self) -> (usize, usize, usize) {
         let mut total = 0;
+        let mut dominant_scale = 0usize;
         let mut dominant = 0usize;
-        for &count in self.small.iter().chain(self.overflow.values()) {
+        for (scale, &count) in self
+            .small
+            .iter()
+            .enumerate()
+            .chain(self.overflow.iter().map(|(&s, c)| (s, c)))
+        {
             total += count;
             if count > dominant {
                 dominant = count;
+                dominant_scale = scale;
             }
         }
-        (total, dominant)
+        (total, dominant_scale, dominant)
     }
 
     fn heap_bytes(&self) -> usize {
@@ -232,6 +246,7 @@ impl ValueQualityCounters {
         self.temporal_hint_matches += other.temporal_hint_matches;
     }
 
+    #[cfg(test)]
     fn format_violations(&self) -> usize {
         let date_sum: usize = self.date_formats.iter().sum();
         let date_max = self.date_formats.iter().copied().max().unwrap_or(0);
@@ -445,8 +460,24 @@ impl LexicalTally {
 
     /// Mixed date formats and decimal-separator violations counted over every
     /// recorded value.
+    #[cfg(test)]
     pub(crate) fn format_violations(&self) -> usize {
         self.quality.format_violations()
+    }
+
+    /// Counts per `DATE_FORMAT_REGEXES` entry (`YYYY-MM-DD`, `DD/MM/YYYY`,
+    /// `DD-MM-YYYY`, `YYYY/MM/DD`) over every recorded value.
+    pub(crate) fn date_format_counts(&self) -> [usize; 4] {
+        self.quality.date_formats
+    }
+
+    /// `(both_separators, single_dot, single_comma)` counts over every recorded value.
+    pub(crate) fn decimal_separator_counts(&self) -> (usize, usize, usize) {
+        (
+            self.quality.both_separators,
+            self.quality.single_dot,
+            self.quality.single_comma,
+        )
     }
 
     /// Values with U+FFFD or mojibake artifacts counted over every recorded
@@ -456,8 +487,14 @@ impl LexicalTally {
     }
 
     /// `(finite_numeric_values, dominant_scale_count)` for precision.
+    #[allow(dead_code)]
     pub(crate) fn decimal_scale_summary(&self) -> (usize, usize) {
         self.quality.decimal_scales.summary()
+    }
+
+    /// `(finite_numeric_values, dominant_scale, dominant_scale_count)` for precision.
+    pub(crate) fn decimal_scale_dominant(&self) -> (usize, usize, usize) {
+        self.quality.decimal_scales.dominant_summary()
     }
 
     /// Counts of rule-checkable numeric values across the six accuracy

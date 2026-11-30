@@ -203,7 +203,8 @@ use dataprof_core::{
     NativeType, QualityDimension, SlashDateOrder,
 };
 use dataprof_metrics::{
-    QualityAssessment, ScoreBounds, ScoreInterval, TimelinessClock, TimelinessClockMode,
+    ContributionRuleValue, QualityAssessment, QualityContribution, ScoreBounds, ScoreInterval,
+    TimelinessClock, TimelinessClockMode,
 };
 use serde::Serialize;
 
@@ -2323,6 +2324,11 @@ impl QualityPolicy {
             .score_bounds()
             .and_then(|bounds| check_bounds(bounds, bounds.overall_score));
         self.decide_score(&mut check, score, min, bounds, "the overall quality score");
+        if check.status == CheckStatus::Failed
+            && let Some(detail) = failed_contributions_summary(quality, None)
+        {
+            check.message = format!("{} ({detail})", check.message);
+        }
         check
     }
 
@@ -2380,6 +2386,11 @@ impl QualityPolicy {
             )
         });
         self.decide_score(&mut check, score, min, bounds, "this dimension's score");
+        if check.status == CheckStatus::Failed
+            && let Some(detail) = failed_contributions_summary(quality, Some((dimension, score)))
+        {
+            check.message = format!("{} ({detail})", check.message);
+        }
         check
     }
 
@@ -4934,6 +4945,173 @@ fn bounded_message(status: &CheckStatus, subject: &str) -> String {
     }
 }
 
+/// Top three failing scored contributions for a failed `min_quality_score`
+/// (`target == None`) or `min_dimension_score` (`target == Some((dim, score))`)
+/// check, ordered worst failing share first.
+fn failed_contributions_summary(
+    quality: &QualityAssessment,
+    target: Option<(QualityDimension, f64)>,
+) -> Option<String> {
+    let mut failing: Vec<(QualityDimension, Option<f64>, usize, &QualityContribution)> = Vec::new();
+    let scores = quality.scores();
+
+    match target {
+        Some((dimension, score)) => {
+            if let Some(entries) = quality.metrics.dimension_contributions(dimension) {
+                for (idx, entry) in entries.iter().enumerate() {
+                    if entry.scored && entry.failing > 0 && entry.checked > 0 {
+                        failing.push((dimension, Some(score), idx, entry));
+                    }
+                }
+            }
+        }
+        None => {
+            let mut order = 0usize;
+            for dimension in quality.metrics.assessed_dimensions() {
+                let dim_score = scores
+                    .dimension_scores
+                    .get(&dimension.to_string())
+                    .copied()
+                    .flatten();
+                if let Some(entries) = quality.metrics.dimension_contributions(dimension) {
+                    for entry in entries {
+                        if entry.scored && entry.failing > 0 && entry.checked > 0 {
+                            failing.push((dimension, dim_score, order, entry));
+                            order += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if failing.is_empty() {
+        return None;
+    }
+
+    failing.sort_by(|a, b| {
+        let share_a = a.3.failing as f64 / a.3.checked as f64;
+        let share_b = b.3.failing as f64 / b.3.checked as f64;
+        share_b
+            .total_cmp(&share_a)
+            .then_with(|| b.3.failing.cmp(&a.3.failing))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    failing.truncate(3);
+
+    match target {
+        Some((dimension, score)) => {
+            let items: Vec<String> = failing
+                .iter()
+                .map(|(_, _, _, entry)| format_contribution_detail(entry))
+                .collect();
+            Some(format!(
+                "{dimension} {:.1}: {}",
+                rounded_2(score),
+                items.join("; ")
+            ))
+        }
+        None => {
+            let items: Vec<String> = failing
+                .iter()
+                .map(|(dimension, dim_score, _, entry)| {
+                    let detail = format_contribution_detail(entry);
+                    match dim_score {
+                        Some(score) => format!("{dimension} {:.1}: {detail}", rounded_2(*score)),
+                        None => format!("{dimension}: {detail}"),
+                    }
+                })
+                .collect();
+            Some(items.join("; "))
+        }
+    }
+}
+
+fn format_contribution_detail(entry: &QualityContribution) -> String {
+    let failing = entry.failing;
+    let checked = entry.checked;
+    let rule = &entry.rule;
+
+    let body = match entry.component.as_str() {
+        "null_cells" => format!("{failing} of {checked} null cells"),
+        "incomplete_rows" => format!("{failing} of {checked} incomplete rows"),
+        "type_mismatch" => format!("{failing} of {checked} values outside column type"),
+        "mixed_date_formats" => format!("{failing} of {checked} dates in a minority format"),
+        "mixed_decimal_separators" => {
+            format!("{failing} of {checked} values with mixed decimal separators")
+        }
+        "encoding_artifacts" => format!("{failing} of {checked} values with encoding artifacts"),
+        "duplicate_rows" => format!("{failing} of {checked} duplicate rows"),
+        "key_duplicates" => format!("{failing} of {checked} repeated key values"),
+        "outliers" => format!("{failing} of {checked} outliers"),
+        "range_rule" => {
+            let label = match (rule.get("rule"), rule.get("rules")) {
+                (Some(ContributionRuleValue::Text(name)), _) => Some(name.clone()),
+                (_, Some(ContributionRuleValue::TextList(names))) if !names.is_empty() => {
+                    Some(names.join(", "))
+                }
+                _ => None,
+            };
+            match label {
+                Some(name) => format!("{failing} of {checked} values outside {name} range"),
+                None => format!("{failing} of {checked} range violations"),
+            }
+        }
+        "sign_rule" => format!("{failing} of {checked} negative values"),
+        "stale_dates" => match rule.get("max_data_age_years") {
+            Some(ContributionRuleValue::Int(years)) => {
+                let unit = if *years == 1 { "year" } else { "years" };
+                format!("{failing} of {checked} dates older than {years} {unit}")
+            }
+            Some(ContributionRuleValue::Float(years)) => {
+                let label = if years.fract() == 0.0 {
+                    format!("{years:.0}")
+                } else {
+                    format!("{years}")
+                };
+                let unit = if (*years - 1.0).abs() < f64::EPSILON {
+                    "year"
+                } else {
+                    "years"
+                };
+                format!("{failing} of {checked} dates older than {label} {unit}")
+            }
+            _ => format!("{failing} of {checked} stale dates"),
+        },
+        "future_dates" => match rule.get("reference_date") {
+            Some(ContributionRuleValue::Text(date)) => {
+                format!("{failing} of {checked} dates after {date}")
+            }
+            _ => format!("{failing} of {checked} future dates"),
+        },
+        "invalid_dates" => format!("{failing} of {checked} unparseable dates"),
+        "ordering" => match (rule.get("start"), rule.get("end")) {
+            (Some(ContributionRuleValue::Text(start)), Some(ContributionRuleValue::Text(end))) => {
+                format!("{start} -> {end}, {failing} of {checked} pairs out of order")
+            }
+            _ => format!("{failing} of {checked} pairs out of order"),
+        },
+        "pattern_mismatch" => match rule.get("pattern") {
+            Some(ContributionRuleValue::Text(pattern)) => {
+                format!("{failing} of {checked} values not matching {pattern}")
+            }
+            _ => format!("{failing} of {checked} pattern mismatches"),
+        },
+        "decimal_scale" => match rule.get("dominant_scale") {
+            Some(ContributionRuleValue::Int(scale)) => {
+                format!("{failing} of {checked} values off dominant scale ({scale} decimals)")
+            }
+            _ => format!("{failing} of {checked} values off dominant scale"),
+        },
+        other => format!("{failing} of {checked} failing {other}"),
+    };
+
+    match &entry.column {
+        Some(column) => format!("{column}, {body}"),
+        None => body,
+    }
+}
+
 /// How a full-source score drop rule reads the change between two scores.
 enum ChangeReading {
     /// Decided on the two point scores.
@@ -5538,6 +5716,7 @@ mod tests {
                 key_values_checked: None,
                 duplicate_rows_approximate: approximate,
                 duplicate_rows_exact_limit: None,
+                contributions: None,
             }),
             ..QualityMetrics::default()
         };

@@ -15,10 +15,11 @@ pub use analysis::{
 };
 pub use quality::{
     AccuracyMetrics, ColumnWithoutValueChecks, CompletenessMetrics, ConsistencyMetrics,
-    MetricConfidence, PrecisionMetrics, QualityAssessment, QualityMetrics, QualityScores,
-    RowCompletenessSummary, RowDuplicateSummary, ScoreBounds, ScoreInterval, TimelinessClock,
-    TimelinessClockMode, TimelinessClockTimezone, TimelinessMetrics, UniquenessMetrics,
-    ValidityMetrics, ValueChecksSkipReason, columns_without_value_checks,
+    ContributionCoverage, ContributionRuleValue, MetricConfidence, PrecisionMetrics,
+    QualityAssessment, QualityContribution, QualityMetrics, QualityScores, RowCompletenessSummary,
+    RowDuplicateSummary, ScoreBounds, ScoreInterval, TimelinessClock, TimelinessClockMode,
+    TimelinessClockTimezone, TimelinessMetrics, UniquenessMetrics, ValidityMetrics,
+    ValueChecksSkipReason, columns_without_value_checks,
 };
 pub use stats::{
     CardinalityEstimator, DateTimeAccumulator, DualDate, EXACT_CARDINALITY_THRESHOLD, ExactDecimal,
