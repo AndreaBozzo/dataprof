@@ -2138,9 +2138,13 @@ fn contribution_rule_dict(
 fn contribution_coverage_py(py: Python<'_>, coverage: ContributionCoverage) -> PyResult<Py<PyAny>> {
     match coverage {
         ContributionCoverage::Complete => Ok("complete".into_pyobject(py)?.unbind().into_any()),
-        ContributionCoverage::Sampled { sample_size } => {
+        ContributionCoverage::Sampled {
+            sample_size,
+            population,
+        } => {
             let inner = PyDict::new(py);
             inner.set_item("sample_size", sample_size)?;
+            inner.set_item("population", population)?;
             let outer = PyDict::new(py);
             outer.set_item("sampled", inner)?;
             Ok(outer.unbind().into_any())

@@ -136,6 +136,7 @@ impl PrecisionCalculator {
                 "dominant_scale".to_string(),
                 ContributionRuleValue::from_usize(dominant_scale),
             );
+            let (_, col_sampled, population) = super::sample_coverage(data, profile);
             contributions.push(QualityContribution {
                 column: Some(profile.name.clone()),
                 component: "decimal_scale".to_string(),
@@ -145,7 +146,8 @@ impl PrecisionCalculator {
                 rule,
                 coverage: if sampled {
                     ContributionCoverage::Sampled {
-                        sample_size: column_count,
+                        sample_size: col_sampled,
+                        population,
                     }
                 } else {
                     ContributionCoverage::Complete

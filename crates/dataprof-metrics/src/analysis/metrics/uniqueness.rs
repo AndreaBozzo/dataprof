@@ -136,6 +136,7 @@ impl<'a> UniquenessCalculator<'a> {
                 } else {
                     ContributionCoverage::Sampled {
                         sample_size: rows_scanned,
+                        population: total_rows.max(rows_scanned),
                     }
                 },
             });
@@ -159,6 +160,7 @@ impl<'a> UniquenessCalculator<'a> {
                 coverage: if key.approximate {
                     ContributionCoverage::Sampled {
                         sample_size: values,
+                        population: values,
                     }
                 } else {
                     ContributionCoverage::Complete

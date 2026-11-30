@@ -142,8 +142,17 @@ def _format_contribution_explanation(entry: QualityContribution) -> str:
     if not entry.scored:
         notes.append("unscored")
     if isinstance(entry.coverage, dict) and "sampled" in entry.coverage:
-        sample_size = entry.coverage["sampled"].get("sample_size")
-        if isinstance(sample_size, int):
+        sampled = entry.coverage["sampled"]
+        sample_size = sampled.get("sample_size") if isinstance(sampled, dict) else None
+        population = sampled.get("population") if isinstance(sampled, dict) else None
+        if (
+            isinstance(sample_size, int)
+            and not isinstance(sample_size, bool)
+            and isinstance(population, int)
+            and not isinstance(population, bool)
+        ):
+            notes.append(f"sampled: {sample_size} of {population}")
+        elif isinstance(sample_size, int) and not isinstance(sample_size, bool):
             notes.append(f"sampled: {sample_size}")
         else:
             notes.append("sampled")

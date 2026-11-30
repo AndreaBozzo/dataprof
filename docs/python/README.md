@@ -787,7 +787,10 @@ Each assessed dimension exposes the per-column and table-wide checks behind its
 score through `report.quality.contributions(dimension)`, which returns a list
 of read-only `QualityContribution` objects (`column`, `component`, `checked`,
 `failing`, `scored`, `rule`, `coverage`), or `None` when the dimension was not
-assessed or the report was loaded from a document without contributions:
+assessed or the report was loaded from a document without contributions.
+`coverage` is `"complete"` or `{"sampled": {"sample_size": N, "population": M}}`,
+so sampled dimension scores can also be recomputed directly from the
+contributions alone:
 
 ```python
 for c in report.quality.contributions("timeliness") or []:

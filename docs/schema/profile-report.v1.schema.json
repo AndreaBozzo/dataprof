@@ -548,10 +548,15 @@
           "type": "string"
         },
         {
-          "description": "Computed over a bounded sample or approximate estimator of `sample_size`\nvalues or rows.",
+          "description": "Computed over a bounded sample or approximate estimator of `sample_size`\nvalues or rows drawn from `population` source units.\n\nWhen `sample_size < population`, a sampled dimension's reported score\nscales each column's checked and failing counts by\n`population / sample_size` (#1293), matching [`bounds::score_bounds`].",
           "properties": {
             "sampled": {
               "properties": {
+                "population": {
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                },
                 "sample_size": {
                   "format": "uint",
                   "minimum": 0,
@@ -559,7 +564,8 @@
                 }
               },
               "required": [
-                "sample_size"
+                "sample_size",
+                "population"
               ],
               "type": "object"
             }

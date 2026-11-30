@@ -677,7 +677,7 @@ impl<'a> TimelinessCalculator<'a> {
         contributions: &mut Vec<QualityContribution>,
         column_name: &str,
         counts: DateContributionCounts,
-        sampled: bool,
+        sampled_window: Option<(usize, usize)>,
     ) {
         let DateContributionCounts {
             checked,
@@ -686,12 +686,12 @@ impl<'a> TimelinessCalculator<'a> {
             future_dates,
             invalid_dates,
         } = counts;
-        let coverage = |n: usize| {
-            if sampled {
-                ContributionCoverage::Sampled { sample_size: n }
-            } else {
-                ContributionCoverage::Complete
-            }
+        let coverage = match sampled_window {
+            Some((sample_size, population)) => ContributionCoverage::Sampled {
+                sample_size,
+                population,
+            },
+            None => ContributionCoverage::Complete,
         };
         let reference = self.reference_date.to_string();
         if valid_dates > 0 {
@@ -711,7 +711,7 @@ impl<'a> TimelinessCalculator<'a> {
                 failing: stale_dates,
                 scored: true,
                 rule,
-                coverage: coverage(valid_dates),
+                coverage,
             });
         }
         if checked > 0 {
@@ -727,7 +727,7 @@ impl<'a> TimelinessCalculator<'a> {
                 failing: future_dates,
                 scored: true,
                 rule: future_rule,
-                coverage: coverage(checked),
+                coverage,
             });
 
             let mut invalid_rule = BTreeMap::new();
@@ -742,7 +742,7 @@ impl<'a> TimelinessCalculator<'a> {
                 failing: invalid_dates,
                 scored: true,
                 rule: invalid_rule,
-                coverage: coverage(checked),
+                coverage,
             });
         }
     }
@@ -753,7 +753,7 @@ impl<'a> TimelinessCalculator<'a> {
         end_name: &str,
         pairs_checked: usize,
         violations: usize,
-        sampled: bool,
+        sampled_window: Option<(usize, usize)>,
     ) {
         if pairs_checked == 0 {
             return;
@@ -774,12 +774,12 @@ impl<'a> TimelinessCalculator<'a> {
             failing: violations,
             scored: true,
             rule,
-            coverage: if sampled {
-                ContributionCoverage::Sampled {
-                    sample_size: pairs_checked,
-                }
-            } else {
-                ContributionCoverage::Complete
+            coverage: match sampled_window {
+                Some((sample_size, population)) => ContributionCoverage::Sampled {
+                    sample_size,
+                    population,
+                },
+                None => ContributionCoverage::Complete,
             },
         });
     }
@@ -877,7 +877,7 @@ impl<'a> TimelinessCalculator<'a> {
                     future_dates: summary.future_dates,
                     invalid_dates: summary.invalid_dates,
                 },
-                false,
+                None,
             );
         }
 
@@ -918,7 +918,7 @@ impl<'a> TimelinessCalculator<'a> {
                 end_name,
                 counts.pairs_checked,
                 counts.violations_for(start_mf, end_mf),
-                false,
+                None,
             );
             compared_pairs.push((start_name.to_string(), end_name.to_string()));
         }
@@ -1015,6 +1015,15 @@ impl<'a> TimelinessCalculator<'a> {
                     invalid_dates += 1;
                 }
             }
+            let sampled_window = sampled.then(|| {
+                column_profiles
+                    .iter()
+                    .find(|p| p.name == *column_name)
+                    .map_or((column_data.len(), column_data.len()), |profile| {
+                        let (_, col_sampled, population) = super::sample_coverage(data, profile);
+                        (col_sampled, population)
+                    })
+            });
             self.push_date_contributions(
                 &mut contributions,
                 column_name,
@@ -1025,7 +1034,7 @@ impl<'a> TimelinessCalculator<'a> {
                     future_dates: future_count,
                     invalid_dates,
                 },
-                sampled,
+                sampled_window,
             );
         }
 
@@ -1223,13 +1232,17 @@ impl<'a> TimelinessCalculator<'a> {
                     pair_violations += 1;
                 }
             }
+            let pair_window = sampled.then(|| {
+                let pair_sampled = start_values.len();
+                (pair_sampled, start_profile.total_count.max(pair_sampled))
+            });
             Self::push_ordering_contribution(
                 &mut contributions,
                 start_name,
                 end_name,
                 pair_checked,
                 pair_violations,
-                sampled,
+                pair_window,
             );
         }
 

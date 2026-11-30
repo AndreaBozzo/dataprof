@@ -66,7 +66,7 @@ fn push_date_format_contribution(
     contributions: &mut Vec<QualityContribution>,
     column: &str,
     date_formats: [usize; 4],
-    sampled: bool,
+    sampled_window: Option<(usize, usize)>,
 ) {
     let date_sum: usize = date_formats.iter().sum();
     if date_sum == 0 {
@@ -93,12 +93,12 @@ fn push_date_format_contribution(
         failing,
         scored: true,
         rule,
-        coverage: if sampled {
-            ContributionCoverage::Sampled {
-                sample_size: date_sum,
-            }
-        } else {
-            ContributionCoverage::Complete
+        coverage: match sampled_window {
+            Some((sample_size, population)) => ContributionCoverage::Sampled {
+                sample_size,
+                population,
+            },
+            None => ContributionCoverage::Complete,
         },
     });
 }
@@ -109,7 +109,7 @@ fn push_decimal_separator_contribution(
     both_separators: usize,
     single_dot: usize,
     single_comma: usize,
-    sampled: bool,
+    sampled_window: Option<(usize, usize)>,
 ) {
     let checked = both_separators + single_dot + single_comma;
     if checked == 0 {
@@ -148,12 +148,12 @@ fn push_decimal_separator_contribution(
         failing,
         scored: true,
         rule,
-        coverage: if sampled {
-            ContributionCoverage::Sampled {
-                sample_size: checked,
-            }
-        } else {
-            ContributionCoverage::Complete
+        coverage: match sampled_window {
+            Some((sample_size, population)) => ContributionCoverage::Sampled {
+                sample_size,
+                population,
+            },
+            None => ContributionCoverage::Complete,
         },
     });
 }
@@ -163,7 +163,7 @@ fn push_encoding_contribution(
     column: &str,
     checked: usize,
     failing: usize,
-    sampled: bool,
+    sampled_window: Option<(usize, usize)>,
 ) {
     if checked == 0 {
         return;
@@ -180,12 +180,12 @@ fn push_encoding_contribution(
         failing,
         scored: true,
         rule,
-        coverage: if sampled {
-            ContributionCoverage::Sampled {
-                sample_size: checked,
-            }
-        } else {
-            ContributionCoverage::Complete
+        coverage: match sampled_window {
+            Some((sample_size, population)) => ContributionCoverage::Sampled {
+                sample_size,
+                population,
+            },
+            None => ContributionCoverage::Complete,
         },
     });
 }
@@ -339,7 +339,7 @@ impl ConsistencyCalculator {
                 &mut contributions,
                 &profile.name,
                 tally.date_format_counts(),
-                false,
+                None,
             );
 
             let (both_sep, single_dot, single_comma) = tally.decimal_separator_counts();
@@ -349,7 +349,7 @@ impl ConsistencyCalculator {
                 both_sep,
                 single_dot,
                 single_comma,
-                false,
+                None,
             );
 
             let encoding_issues = tally.encoding_issues();
@@ -359,7 +359,7 @@ impl ConsistencyCalculator {
                     &profile.name,
                     count,
                     encoding_issues,
-                    false,
+                    None,
                 );
             }
         }
@@ -479,6 +479,10 @@ impl ConsistencyCalculator {
                     )]),
                     DataType::Nested => unreachable!("nested columns are skipped above"),
                 };
+                let sampled_window = sampled.then(|| {
+                    let (_, col_sampled, population) = super::sample_coverage(data, profile);
+                    (col_sampled, population)
+                });
                 contributions.push(QualityContribution {
                     column: Some(profile.name.clone()),
                     component: "type_mismatch".to_string(),
@@ -486,16 +490,28 @@ impl ConsistencyCalculator {
                     failing: count.saturating_sub(consistent),
                     scored: true,
                     rule: type_rule,
-                    coverage: if sampled {
-                        ContributionCoverage::Sampled { sample_size: count }
-                    } else {
-                        ContributionCoverage::Complete
+                    coverage: match sampled_window {
+                        Some((sample_size, population)) => ContributionCoverage::Sampled {
+                            sample_size,
+                            population,
+                        },
+                        None => ContributionCoverage::Complete,
                     },
                 });
             }
 
+            let sampled_window = sampled.then(|| {
+                let (_, col_sampled, population) = super::sample_coverage(data, profile);
+                (col_sampled, population)
+            });
+
             let date_counts = Self::date_format_counts(column_data);
-            push_date_format_contribution(&mut contributions, &profile.name, date_counts, sampled);
+            push_date_format_contribution(
+                &mut contributions,
+                &profile.name,
+                date_counts,
+                sampled_window,
+            );
 
             let (both_sep, single_dot, single_comma) = Self::separator_counts(column_data);
             push_decimal_separator_contribution(
@@ -504,7 +520,7 @@ impl ConsistencyCalculator {
                 both_sep,
                 single_dot,
                 single_comma,
-                sampled,
+                sampled_window,
             );
 
             let enc_issues =
@@ -515,7 +531,7 @@ impl ConsistencyCalculator {
                     &profile.name,
                     count.max(enc_issues),
                     enc_issues,
-                    sampled,
+                    sampled_window,
                 );
             }
         }
@@ -529,8 +545,9 @@ impl ConsistencyCalculator {
         extra_names.sort();
         for name in extra_names {
             let column_data = &data[name];
+            let sampled_window = sampled.then_some((column_data.len(), column_data.len()));
             let date_counts = Self::date_format_counts(column_data);
-            push_date_format_contribution(&mut contributions, name, date_counts, sampled);
+            push_date_format_contribution(&mut contributions, name, date_counts, sampled_window);
             let (both_sep, single_dot, single_comma) = Self::separator_counts(column_data);
             push_decimal_separator_contribution(
                 &mut contributions,
@@ -538,12 +555,18 @@ impl ConsistencyCalculator {
                 both_sep,
                 single_dot,
                 single_comma,
-                sampled,
+                sampled_window,
             );
             let enc_issues = Self::detect_encoding_issues(std::iter::once((name, column_data)))?;
             if enc_issues > 0 {
                 let checked = column_data.len().max(enc_issues);
-                push_encoding_contribution(&mut contributions, name, checked, enc_issues, sampled);
+                push_encoding_contribution(
+                    &mut contributions,
+                    name,
+                    checked,
+                    enc_issues,
+                    sampled_window,
+                );
             }
         }
 

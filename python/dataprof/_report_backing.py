@@ -362,9 +362,17 @@ def _is_contribution_coverage(value: Any) -> bool:
         return True
     if isinstance(value, dict) and set(value.keys()) == {"sampled"}:
         sampled = value["sampled"]
-        if isinstance(sampled, dict) and set(sampled.keys()) == {"sample_size"}:
+        if isinstance(sampled, dict) and set(sampled.keys()) == {"sample_size", "population"}:
             size = sampled["sample_size"]
-            return not isinstance(size, bool) and isinstance(size, int) and 0 <= size <= _USIZE_MAX
+            population = sampled["population"]
+            return (
+                not isinstance(size, bool)
+                and isinstance(size, int)
+                and 0 <= size <= _USIZE_MAX
+                and not isinstance(population, bool)
+                and isinstance(population, int)
+                and 0 <= population <= _USIZE_MAX
+            )
     return False
 
 
@@ -415,7 +423,7 @@ def _check_dimension_contributions(document: dict[str, Any]) -> None:
             if not _is_contribution_coverage(coverage):
                 raise ValueError(
                     f"from_dict(): '{path}.coverage' must be 'complete' or "
-                    f"{{'sampled': {{'sample_size': int}}}}, got {coverage!r}."
+                    f"{{'sampled': {{'sample_size': int, 'population': int}}}}, got {coverage!r}."
                 )
 
 

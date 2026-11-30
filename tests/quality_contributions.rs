@@ -1,11 +1,31 @@
 use chrono::NaiveDate;
 use dataprof::{
-    CheckCode, CheckStatus, ProfileReport, Profiler, QualityDimension, QualityPolicy, Verdict,
+    CheckCode, CheckStatus, ProfileReport, Profiler, QualityContribution, QualityDimension,
+    QualityMetrics, QualityPolicy, Verdict,
 };
 use dataprof_core::serde_helpers::rounded_2;
 use serde_json::{Value, json};
 use std::io::Write;
 use tempfile::NamedTempFile;
+
+fn coverage_scale(entry: &Value) -> f64 {
+    let Some(sampled) = entry["coverage"].get("sampled") else {
+        return 1.0;
+    };
+    let sample_size = sampled["sample_size"].as_u64().unwrap() as usize;
+    let population = sampled["population"].as_u64().unwrap() as usize;
+    if sample_size == 0 || sample_size >= population {
+        1.0
+    } else {
+        population as f64 / sample_size as f64
+    }
+}
+
+fn any_scaled_scored(entries: &[Value]) -> bool {
+    entries
+        .iter()
+        .any(|e| e["scored"].as_bool() == Some(true) && coverage_scale(e) > 1.0)
+}
 
 fn sum_scored(entries: &[Value], component: &str) -> (usize, usize) {
     entries
@@ -21,8 +41,83 @@ fn sum_scored(entries: &[Value], component: &str) -> (usize, usize) {
         })
 }
 
-/// Rebuild one dimension score purely from its serialized JSON `contributions` array.
+fn sum_scored_weighted(entries: &[Value], component: &str) -> (f64, f64) {
+    entries
+        .iter()
+        .filter(|e| {
+            e["scored"].as_bool() == Some(true) && e["component"].as_str() == Some(component)
+        })
+        .fold((0.0, 0.0), |(checked, failing), e| {
+            let scale = coverage_scale(e);
+            (
+                checked + e["checked"].as_u64().unwrap() as f64 * scale,
+                failing + e["failing"].as_u64().unwrap() as f64 * scale,
+            )
+        })
+}
+
+/// Rebuild one dimension score purely from its serialized JSON `contributions` array
+/// (with no `column_profiles`).
 fn recompute_dimension_score(dimension: &str, entries: &[Value]) -> Option<f64> {
+    if any_scaled_scored(entries) {
+        match dimension {
+            "accuracy" => {
+                let (out_checked, out_failing) = sum_scored_weighted(entries, "outliers");
+                let (range_checked, range_failing) = sum_scored_weighted(entries, "range_rule");
+                let (sign_checked, sign_failing) = sum_scored_weighted(entries, "sign_rule");
+                let rule_checked = range_checked + sign_checked;
+                let rule_failing = range_failing + sign_failing;
+                if out_checked == 0.0 && rule_checked == 0.0 {
+                    return None;
+                }
+                let outlier_share = if out_checked > 0.0 {
+                    out_failing / out_checked
+                } else {
+                    0.0
+                };
+                let rule_share = if rule_checked > 0.0 {
+                    rule_failing / rule_checked
+                } else {
+                    0.0
+                };
+                return Some((100.0 - 100.0 * (outlier_share + rule_share)).clamp(0.0, 100.0));
+            }
+            "timeliness" => {
+                let (stale_checked, stale_failing) = sum_scored_weighted(entries, "stale_dates");
+                let (future_checked, future_failing) = sum_scored_weighted(entries, "future_dates");
+                let (invalid_checked, invalid_failing) =
+                    sum_scored_weighted(entries, "invalid_dates");
+                let (order_checked, order_failing) = sum_scored_weighted(entries, "ordering");
+                let date_checked = future_checked.max(invalid_checked);
+                if date_checked == 0.0 {
+                    return None;
+                }
+                let stale_share = if stale_checked > 0.0 {
+                    stale_failing / stale_checked
+                } else {
+                    0.0
+                };
+                let value_share = (future_failing + invalid_failing) / date_checked;
+                let order_share = if order_checked > 0.0 {
+                    order_failing / order_checked
+                } else {
+                    0.0
+                };
+                return Some(
+                    (100.0 - 100.0 * (stale_share + value_share + order_share)).clamp(0.0, 100.0),
+                );
+            }
+            "validity" => {
+                let (checked, failing) = sum_scored_weighted(entries, "pattern_mismatch");
+                return if checked == 0.0 {
+                    None
+                } else {
+                    Some((100.0 - 100.0 * (failing / checked)).clamp(0.0, 100.0))
+                };
+            }
+            _ => {}
+        }
+    }
     match dimension {
         "completeness" => {
             let (cell_checked, cell_failing) = sum_scored(entries, "null_cells");
@@ -458,4 +553,99 @@ fn gate_failure_messages_name_top_three_failing_contributions_without_changing_v
         .unwrap();
     assert_eq!(pass_result.verdict, Verdict::Pass);
     assert!(!pass_result.checks[0].message.contains("hire_date"));
+}
+
+#[test]
+fn recompute_sampled_mixed_population_from_contributions_alone() {
+    // 40,000 rows mixing a sparse exact numeric column (1,000 non-null, 15% outliers)
+    // with a dense sampled numeric column (30,000 non-null, 1% outliers).
+    // Without `population` weighting, the sparse column carries 3x its true weight.
+    let mut csv = String::with_capacity(40_000 * 16);
+    csv.push_str("sparse_amount,dense_amount\n");
+    for i in 0..40_000usize {
+        if i < 1_000 {
+            if i < 150 {
+                csv.push_str("99999");
+            } else {
+                csv.push_str(&(10 + (i % 20)).to_string());
+            }
+        }
+        csv.push(',');
+        if i < 30_000 {
+            if i % 100 == 0 {
+                csv.push_str("99999");
+            } else {
+                csv.push_str(&(10 + (i % 50)).to_string());
+            }
+        }
+        csv.push('\n');
+    }
+    let file = write_csv(&csv);
+    let report = Profiler::new()
+        .reference_date(NaiveDate::from_ymd_opt(2026, 6, 10).unwrap())
+        .analyze_file(file.path())
+        .expect("profile mixed-population 40k CSV");
+
+    let mut doc = serde_json::to_value(&report).unwrap();
+    // Drop `column_profiles` completely so recomputation cannot touch them.
+    doc.as_object_mut().unwrap().remove("column_profiles");
+    let entries = doc["quality"]["metrics"]["accuracy"]["contributions"]
+        .as_array()
+        .expect("accuracy contributions array");
+    let reported = doc["quality"]["scores"]["dimension_scores"]["accuracy"]
+        .as_f64()
+        .expect("reported accuracy score");
+
+    let sparse = entries
+        .iter()
+        .find(|e| e["column"].as_str() == Some("sparse_amount"))
+        .expect("sparse_amount contribution");
+    let dense = entries
+        .iter()
+        .find(|e| e["column"].as_str() == Some("dense_amount"))
+        .expect("dense_amount contribution");
+    assert_eq!(sparse["coverage"], json!("complete"));
+    assert_eq!(
+        dense["coverage"],
+        json!({"sampled": {"sample_size": 10_000, "population": 30_000}})
+    );
+
+    // Recompute purely from serialized JSON `contributions` (no column_profiles).
+    let recomputed = recompute_dimension_score("accuracy", entries).expect("recomputed score");
+    assert_eq!(rounded_2(recomputed), reported);
+
+    // Recompute via `QualityMetrics::score_dimension_from_contributions` from typed entries.
+    let typed: Vec<QualityContribution> =
+        serde_json::from_value(Value::Array(entries.clone())).unwrap();
+    let typed_score =
+        QualityMetrics::score_dimension_from_contributions(QualityDimension::Accuracy, &typed)
+            .expect("typed recomputed score");
+    assert_eq!(rounded_2(typed_score), reported);
+
+    // Confirm unweighted pooling disagrees materially with the reported score.
+    let (raw_checked, raw_failing) = sum_scored(entries, "outliers");
+    let unweighted = (100.0 - raw_failing as f64 / raw_checked as f64 * 100.0).clamp(0.0, 100.0);
+    assert!(
+        (unweighted - reported).abs() > 0.5,
+        "expected mixed populations to separate unweighted ({unweighted}) from reported ({reported})"
+    );
+
+    // Round-trip preserves `population`, and missing `population` is rejected by Serde.
+    let raw_json = serde_json::to_string(&report).unwrap();
+    let restored: ProfileReport = serde_json::from_str(&raw_json).unwrap();
+    assert_eq!(
+        serde_json::to_value(&restored).unwrap()["quality"]["metrics"]["accuracy"]["contributions"],
+        Value::Array(entries.clone())
+    );
+    let mut bad_doc = serde_json::to_value(&report).unwrap();
+    bad_doc["quality"]["metrics"]["accuracy"]["contributions"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|e| e["column"].as_str() == Some("dense_amount"))
+        .unwrap()["coverage"] = json!({"sampled": {"sample_size": 10_000}});
+    assert!(
+        serde_json::from_value::<ProfileReport>(bad_doc).is_err(),
+        "sampled coverage missing population must fail deserialization"
+    );
 }

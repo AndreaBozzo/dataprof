@@ -183,19 +183,19 @@ fn push_rule_contributions(
     column_name: &str,
     counts: RuleCounts,
     positive: bool,
-    sampled: bool,
+    sampled_window: Option<(usize, usize)>,
 ) {
     if counts.numeric_values == 0 {
         return;
     }
     let rules = RangeRules::for_column(column_name);
     let has_range = rules.has_range_rule();
-    let coverage = if sampled {
-        ContributionCoverage::Sampled {
-            sample_size: counts.numeric_values,
-        }
-    } else {
-        ContributionCoverage::Complete
+    let coverage = match sampled_window {
+        Some((sample_size, population)) => ContributionCoverage::Sampled {
+            sample_size,
+            population,
+        },
+        None => ContributionCoverage::Complete,
     };
     if has_range {
         // Every name-based range rule rejects values below zero, so any
@@ -329,12 +329,16 @@ impl<'a> AccuracyCalculator<'a> {
                 let positive = is_positive(&profile.name, positive_columns);
                 let counts = Self::check_value_rules(&profile.name, column_data, positive);
                 rules_totals = rules_totals.add(counts);
+                let sampled_window = forced_sampled.then(|| {
+                    let (_, col_sampled, population) = super::sample_coverage(data, profile);
+                    (col_sampled, population)
+                });
                 push_rule_contributions(
                     &mut contributions,
                     &profile.name,
                     counts,
                     positive,
-                    forced_sampled,
+                    sampled_window,
                 );
             }
         }
@@ -351,7 +355,8 @@ impl<'a> AccuracyCalculator<'a> {
             let positive = is_positive(name, positive_columns);
             let counts = Self::check_value_rules(name, column_data, positive);
             rules_totals = rules_totals.add(counts);
-            push_rule_contributions(&mut contributions, name, counts, positive, forced_sampled);
+            let sampled_window = forced_sampled.then_some((column_data.len(), column_data.len()));
+            push_rule_contributions(&mut contributions, name, counts, positive, sampled_window);
         }
 
         Ok(Self::summarize(contributions, rules_totals))
@@ -386,7 +391,7 @@ impl<'a> AccuracyCalculator<'a> {
             let positive = is_positive(&profile.name, positive_columns);
             let counts = rule_counts_from_regions(&profile.name, tally.rule_regions(), positive);
             rules_totals = rules_totals.add(counts);
-            push_rule_contributions(&mut contributions, &profile.name, counts, positive, false);
+            push_rule_contributions(&mut contributions, &profile.name, counts, positive, None);
         }
 
         Ok(Self::summarize(contributions, rules_totals))
@@ -429,7 +434,8 @@ impl<'a> AccuracyCalculator<'a> {
         let past_sample = non_null > dataprof_core::COLUMN_SAMPLE_CAPACITY || sampled < population;
         let coverage = if past_sample || forced_sampled {
             ContributionCoverage::Sampled {
-                sample_size: values.len(),
+                sample_size: sampled,
+                population,
             }
         } else {
             ContributionCoverage::Complete

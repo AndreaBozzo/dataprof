@@ -60,7 +60,8 @@ impl ValidityCalculator {
                 pop_non_null > dataprof_core::COLUMN_SAMPLE_CAPACITY || sampled < population;
             let coverage = if past_sample {
                 ContributionCoverage::Sampled {
-                    sample_size: non_null,
+                    sample_size: sampled,
+                    population,
                 }
             } else {
                 ContributionCoverage::Complete

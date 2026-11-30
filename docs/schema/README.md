@@ -1622,11 +1622,16 @@ order for per-column components:
 | `failing` | `integer` | number of checked items that failed the component |
 | `scored` | `boolean` | whether this entry participates in the dimension's score formula |
 | `rule` | `object` | rule parameters when applicable (for example `{"max_data_age_years": 5, "reference_date": "2026-06-10"}`, `{"pattern": "email", "min_confidence": 0.5}`, or `{"dominant_scale": 2}`) |
-| `coverage` | `"complete" \| {"sampled": {"sample_size": integer}}` | whether the component checked every scanned row or a retained sample of `sample_size` values |
+| `coverage` | `"complete" \| {"sampled": {"sample_size": integer, "population": integer}}` | whether the component checked every scanned row or a retained sample of `sample_size` units drawn from `population` source units |
 
 Every checked column is emitted whether it passed (`failing == 0`) or failed,
 so a reader can recompute each dimension score directly from the scored
-contributions alone. Components that checked zero items emit no entry.
+contributions alone, without reading `column_profiles`. When a sampled
+dimension (`accuracy`, `timeliness`, or `validity`) contains any scaled entry
+(`sample_size < population`), each entry's `checked` and `failing` counts are
+weighted by `population / sample_size` (or `1` when complete or
+`sample_size >= population`), matching the population-weighted estimator
+(#1293). Components that checked zero items emit no entry.
 
 The field is additive and not `required`, so saved reports without
 `contributions` remain valid and load with `contributions` absent (`None` in

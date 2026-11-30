@@ -27,6 +27,20 @@ ROWS = 40_000
 REFERENCE = "2026-06-10"
 
 
+def _coverage_scale(coverage: Any) -> float:
+    if isinstance(coverage, dict) and "sampled" in coverage:
+        sampled = coverage["sampled"]
+        sample_size = sampled["sample_size"]
+        population = sampled["population"]
+        if sample_size > 0 and sample_size < population:
+            return population / sample_size
+    return 1.0
+
+
+def _any_scaled_scored(entries: list[dict[str, Any]]) -> bool:
+    return any(entry["scored"] and _coverage_scale(entry["coverage"]) > 1.0 for entry in entries)
+
+
 def _sum_scored(entries: list[dict[str, Any]], component: str) -> tuple[int, int]:
     checked = 0
     failing = 0
@@ -37,12 +51,54 @@ def _sum_scored(entries: list[dict[str, Any]], component: str) -> tuple[int, int
     return checked, failing
 
 
+def _sum_scored_weighted(entries: list[dict[str, Any]], component: str) -> tuple[float, float]:
+    checked = 0.0
+    failing = 0.0
+    for entry in entries:
+        if entry["scored"] and entry["component"] == component:
+            scale = _coverage_scale(entry["coverage"])
+            checked += entry["checked"] * scale
+            failing += entry["failing"] * scale
+    return checked, failing
+
+
 def _clamp(value: float) -> float:
     return max(0.0, min(100.0, value))
 
 
 def _recompute_dimension_score(dimension: str, entries: list[dict[str, Any]]) -> float | None:
-    """Rebuild one dimension score strictly from its serialized `contributions` list."""
+    """Rebuild one dimension score strictly from its serialized `contributions` list
+    (with no `column_profiles`)."""
+    if _any_scaled_scored(entries):
+        if dimension == "accuracy":
+            out_checked, out_failing = _sum_scored_weighted(entries, "outliers")
+            range_checked, range_failing = _sum_scored_weighted(entries, "range_rule")
+            sign_checked, sign_failing = _sum_scored_weighted(entries, "sign_rule")
+            rule_checked = range_checked + sign_checked
+            rule_failing = range_failing + sign_failing
+            if out_checked == 0.0 and rule_checked == 0.0:
+                return None
+            outlier_share = (out_failing / out_checked) if out_checked > 0.0 else 0.0
+            rule_share = (rule_failing / rule_checked) if rule_checked > 0.0 else 0.0
+            return _clamp(100.0 - 100.0 * (outlier_share + rule_share))
+
+        if dimension == "timeliness":
+            stale_checked, stale_failing = _sum_scored_weighted(entries, "stale_dates")
+            future_checked, future_failing = _sum_scored_weighted(entries, "future_dates")
+            invalid_checked, invalid_failing = _sum_scored_weighted(entries, "invalid_dates")
+            order_checked, order_failing = _sum_scored_weighted(entries, "ordering")
+            date_checked = max(future_checked, invalid_checked)
+            if date_checked == 0.0:
+                return None
+            stale_share = (stale_failing / stale_checked) if stale_checked > 0.0 else 0.0
+            value_share = (future_failing + invalid_failing) / date_checked
+            order_share = (order_failing / order_checked) if order_checked > 0.0 else 0.0
+            return _clamp(100.0 - 100.0 * (stale_share + value_share + order_share))
+
+        if dimension == "validity":
+            checked, failing = _sum_scored_weighted(entries, "pattern_mismatch")
+            return None if checked == 0.0 else _clamp(100.0 - 100.0 * (failing / checked))
+
     if dimension == "completeness":
         cell_checked, cell_failing = _sum_scored(entries, "null_cells")
         if cell_checked == 0:
@@ -422,11 +478,15 @@ def test_40k_sampled_coverage_matches_sampled_dimensions_on_every_route(tmp_path
         assert isinstance(acc_out[0].coverage, dict) and "sampled" in acc_out[0].coverage, (
             f"[{name}] expected sampled coverage for outliers, got {acc_out[0].coverage!r}"
         )
+        assert acc_out[0].coverage["sampled"]["population"] == ROWS, (
+            f"[{name}] expected population={ROWS}, got {acc_out[0].coverage!r}"
+        )
         assert val_pat[0].coverage == "complete", (
             f"[{name}] expected complete coverage for pattern_mismatch, got {val_pat[0].coverage!r}"
         )
         assert val_pat[0].checked == ROWS
         assert val_pat[0].failing == ROWS // 20
+        _assert_recompute_matches(report, label=name)
 
         # Reservoir routes agree bit-for-bit on sampled contributions as well.
         if name not in {"dict", "list_of_dicts", "csv_bytes"}:
@@ -439,6 +499,100 @@ def test_40k_sampled_coverage_matches_sampled_dimensions_on_every_route(tmp_path
                 reservoir_baseline = snap
             else:
                 assert snap == reservoir_baseline, f"[{name}] reservoir contributions diverged"
+
+
+def test_40k_mixed_population_sampled_recompute_on_every_route(tmp_path: Path) -> None:
+    """A sampled dimension mixing unequal column populations recomputes from
+    serialized `contributions` alone (with no `column_profiles`) on every route."""
+    sparse_amount: list[str | None] = [None] * ROWS
+    for i in range(1_000):
+        sparse_amount[i] = "99999" if i < 150 else str(10 + (i % 20))
+
+    dense_amount: list[str | None] = [None] * ROWS
+    for i in range(30_000):
+        dense_amount[i] = "99999" if i % 100 == 0 else str(10 + (i % 50))
+
+    columns = {
+        "sparse_amount": sparse_amount,
+        "dense_amount": dense_amount,
+    }
+    routes = _all_routes(tmp_path, columns, reference_date=REFERENCE)
+    reservoir_baseline: list[dict[str, Any]] | None = None
+
+    for name, run in routes.items():
+        report = run()
+        assert report.quality is not None
+        assert "accuracy" in set(report.quality_sampled_dimensions or [])
+
+        # Strip `column_profiles` from both serialized dialects and recompute strictly
+        # from `contributions`.
+        doc = json.loads(report.to_json())
+        summary = report.to_dict()
+        doc.pop("column_profiles", None)
+        summary.pop("columns", None)
+
+        entries = doc["quality"]["metrics"]["accuracy"]["contributions"]
+        summary_entries = summary["quality"]["accuracy"]["contributions"]
+        assert entries == summary_entries, f"[{name}] json vs dict accuracy contributions differ"
+
+        reported = doc["quality"]["scores"]["dimension_scores"]["accuracy"]
+        assert reported == summary["quality"]["dimension_scores"]["accuracy"]
+        recomputed = _recompute_dimension_score("accuracy", entries)
+        assert recomputed is not None
+        assert _r2(recomputed) == reported, (
+            f"[{name}] recomputed={_r2(recomputed)} != reported={reported}\nentries={entries}"
+        )
+
+        by_col = {e["column"]: e for e in entries}
+        assert by_col["sparse_amount"]["coverage"] == "complete"
+        dense_cov = by_col["dense_amount"]["coverage"]
+        assert isinstance(dense_cov, dict) and "sampled" in dense_cov
+        if name in {"dict", "list_of_dicts", "csv_bytes"}:
+            # Full-data routes hold all values of the column (`sample_size == population`,
+            # scale 1.0); `csv_bytes` retains non-nulls (30,000), while container routes
+            # retain all rows including nulls (40,000) or non-nulls depending on packing.
+            sample_size = dense_cov["sampled"]["sample_size"]
+            population = dense_cov["sampled"]["population"]
+            assert sample_size == population
+            assert population in {30_000, ROWS}
+            assert f"sampled: {sample_size} of {population}" in report.explain("accuracy")
+        else:
+            assert dense_cov["sampled"] == {"sample_size": 10_000, "population": 30_000}
+            assert "sampled: 10000 of 30000" in report.explain("accuracy")
+            # Confirm unweighted pooling misses the reported score on every reservoir route.
+            raw_checked, raw_failing = _sum_scored(entries, "outliers")
+            unweighted = _clamp(100.0 - raw_failing / raw_checked * 100.0)
+            assert _r2(unweighted) != reported, (
+                f"[{name}] unweighted {_r2(unweighted)} unexpectedly equaled reported {reported}"
+            )
+            if reservoir_baseline is None:
+                reservoir_baseline = entries
+            else:
+                assert entries == reservoir_baseline, f"[{name}] reservoir contributions diverged"
+
+        # Round trips preserve `population` and `explain()` wording.
+        for restored in (
+            dp.ProfileReport.from_json(report.to_json()),
+            dp.ProfileReport.from_dict(report.to_dict()),
+        ):
+            assert restored.quality is not None
+            assert restored.quality.contributions("accuracy") == report.quality.contributions(
+                "accuracy"
+            )
+            assert restored.explain("accuracy") == report.explain("accuracy")
+
+    # `from_dict` rejects sampled coverage missing `population` or with invalid types.
+    sample_report = routes["csv_auto"]()
+    for bad_cov in (
+        {"sampled": {"sample_size": 10_000}},
+        {"sampled": {"sample_size": 10_000, "population": -1}},
+        {"sampled": {"sample_size": 10_000, "population": True}},
+        {"sampled": {"sample_size": 10_000, "population": "30000"}},
+    ):
+        bad_dict = sample_report.to_dict()
+        bad_dict["quality"]["accuracy"]["contributions"][1]["coverage"] = bad_cov
+        with pytest.raises(ValueError, match="coverage"):
+            dp.ProfileReport.from_dict(bad_dict)
 
 
 def test_python_contributions_api_and_explain() -> None:

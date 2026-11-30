@@ -15,8 +15,51 @@ pub enum ContributionCoverage {
     /// Every scanned value or row behind this component was counted.
     Complete,
     /// Computed over a bounded sample or approximate estimator of `sample_size`
-    /// values or rows.
-    Sampled { sample_size: usize },
+    /// values or rows drawn from `population` source units.
+    ///
+    /// When `sample_size < population`, a sampled dimension's reported score
+    /// scales each column's checked and failing counts by
+    /// `population / sample_size` (#1293), matching [`bounds::score_bounds`].
+    Sampled {
+        sample_size: usize,
+        population: usize,
+    },
+}
+
+impl ContributionCoverage {
+    /// True when `sample_size` is strictly smaller than `population`, so the
+    /// sampled counts scale up to `population` when estimating the source
+    /// score (#1293).
+    pub fn is_scaled(&self) -> bool {
+        matches!(
+            *self,
+            Self::Sampled {
+                sample_size,
+                population,
+            } if sample_size > 0 && sample_size < population
+        )
+    }
+
+    /// How many source units each checked unit in this contribution stands for
+    /// when weighting sampled columns into a dimension score (#1293).
+    ///
+    /// Returns `1.0` for complete coverage and whenever `sample_size >= population`
+    /// (or `sample_size == 0`), matching `ColumnCounts::scale` in `bounds.rs`.
+    pub fn scale(&self) -> f64 {
+        match *self {
+            Self::Complete => 1.0,
+            Self::Sampled {
+                sample_size,
+                population,
+            } => {
+                if sample_size == 0 || sample_size >= population {
+                    1.0
+                } else {
+                    population as f64 / sample_size as f64
+                }
+            }
+        }
+    }
 }
 
 /// One parameter value of a [`QualityContribution`]'s rule.
@@ -714,12 +757,109 @@ impl QualityMetrics {
         calculator.calculate_comprehensive_metrics(data, column_profiles, None)
     }
 
-    /// Recompute a dimension's score (0-100) from its serialized
+    /// Recompute a dimension's reported score (0-100) from its serialized
     /// [`QualityContribution`] list alone.
+    ///
+    /// When a sampled share-based dimension (`accuracy`, `timeliness`,
+    /// `validity`) includes any scaled contribution (`sample_size < population`),
+    /// each contribution's counts are weighted by `population / sample_size`,
+    /// matching `bounds::dimension_estimate` (#1293).
     ///
     /// Returns `None` when the contributions carry no scored units for this
     /// dimension.
     pub fn score_dimension_from_contributions(
+        dimension: QualityDimension,
+        contributions: &[QualityContribution],
+    ) -> Option<f64> {
+        let any_scaled = contributions
+            .iter()
+            .any(|c| c.scored && c.coverage.is_scaled());
+        if !any_scaled {
+            return Self::score_dimension_pooled(dimension, contributions);
+        }
+
+        let sum_weighted = |predicate: &dyn Fn(&QualityContribution) -> bool| -> (f64, f64) {
+            contributions
+                .iter()
+                .filter(|c| c.scored && predicate(c))
+                .fold((0.0, 0.0), |(checked, failing), c| {
+                    let scale = c.coverage.scale();
+                    (
+                        checked + c.checked as f64 * scale,
+                        failing + c.failing as f64 * scale,
+                    )
+                })
+        };
+
+        match dimension {
+            QualityDimension::Accuracy => {
+                let (outlier_checked, outlier_failing) =
+                    sum_weighted(&|c| c.component == "outliers");
+                let (rule_checked, rule_failing) =
+                    sum_weighted(&|c| matches!(c.component.as_str(), "range_rule" | "sign_rule"));
+                if outlier_checked == 0.0 && rule_checked == 0.0 {
+                    return None;
+                }
+                let outlier_share = if outlier_checked > 0.0 {
+                    outlier_failing / outlier_checked
+                } else {
+                    0.0
+                };
+                let rule_share = if rule_checked > 0.0 {
+                    rule_failing / rule_checked
+                } else {
+                    0.0
+                };
+                Some((100.0 - 100.0 * (outlier_share + rule_share)).clamp(0.0, 100.0))
+            }
+            QualityDimension::Timeliness => {
+                let date_values_checked: f64 = contributions
+                    .iter()
+                    .filter(|c| c.component == "future_dates")
+                    .map(|c| c.checked as f64 * c.coverage.scale())
+                    .sum();
+                if date_values_checked == 0.0 {
+                    return None;
+                }
+                let (stale_checked, stale_failing) =
+                    sum_weighted(&|c| c.component == "stale_dates");
+                let stale_share = if stale_checked > 0.0 {
+                    stale_failing / stale_checked
+                } else {
+                    0.0
+                };
+                let (_, value_failing) = sum_weighted(&|c| {
+                    matches!(c.component.as_str(), "future_dates" | "invalid_dates")
+                });
+                let value_share = value_failing / date_values_checked;
+                let (pairs_checked, pairs_failing) = sum_weighted(&|c| c.component == "ordering");
+                let ordering_share = if pairs_checked > 0.0 {
+                    pairs_failing / pairs_checked
+                } else {
+                    0.0
+                };
+                Some(
+                    (100.0 - 100.0 * (stale_share + value_share + ordering_share))
+                        .clamp(0.0, 100.0),
+                )
+            }
+            QualityDimension::Validity => {
+                let (checked, failing) = sum_weighted(&|c| c.component == "pattern_mismatch");
+                if checked == 0.0 {
+                    return None;
+                }
+                Some((100.0 - 100.0 * (failing / checked)).clamp(0.0, 100.0))
+            }
+            QualityDimension::Completeness
+            | QualityDimension::Consistency
+            | QualityDimension::Uniqueness
+            | QualityDimension::Precision => Self::score_dimension_pooled(dimension, contributions),
+        }
+    }
+
+    /// Recompute a dimension's raw pooled score (without population scaling)
+    /// from its [`QualityContribution`] list.
+    fn score_dimension_pooled(
         dimension: QualityDimension,
         contributions: &[QualityContribution],
     ) -> Option<f64> {
@@ -908,10 +1048,7 @@ impl QualityMetrics {
     pub fn completeness_score(&self) -> Option<f64> {
         let c = self.completeness.as_ref().filter(|c| c.is_assessed())?;
         if let Some(contributions) = c.contributions.as_deref() {
-            return Self::score_dimension_from_contributions(
-                QualityDimension::Completeness,
-                contributions,
-            );
+            return Self::score_dimension_pooled(QualityDimension::Completeness, contributions);
         }
         let cell_level = 100.0 - c.missing_values_ratio;
         Some(((cell_level + c.complete_records_ratio) / 2.0).clamp(0.0, 100.0))
@@ -925,10 +1062,7 @@ impl QualityMetrics {
     pub fn consistency_score(&self) -> Option<f64> {
         let c = self.consistency.as_ref().filter(|c| c.is_assessed())?;
         if let Some(contributions) = c.contributions.as_deref() {
-            return Self::score_dimension_from_contributions(
-                QualityDimension::Consistency,
-                contributions,
-            );
+            return Self::score_dimension_pooled(QualityDimension::Consistency, contributions);
         }
         let violation_ratio =
             (c.format_violations + c.encoding_issues) as f64 / c.values_checked as f64;
@@ -955,7 +1089,7 @@ impl QualityMetrics {
                 })
                 .cloned()
                 .collect();
-            return Self::score_dimension_from_contributions(QualityDimension::Uniqueness, &active);
+            return Self::score_dimension_pooled(QualityDimension::Uniqueness, &active);
         }
         let duplicate_score = (u.rows_checked > 0)
             .then(|| (1.0 - u.duplicate_rows as f64 / u.rows_checked as f64) * 100.0);
@@ -982,10 +1116,7 @@ impl QualityMetrics {
         // An untested outlier component reads 0, so it takes nothing off.
         let a = self.accuracy.as_ref().filter(|a| a.is_assessed())?;
         if let Some(contributions) = a.contributions.as_deref() {
-            return Self::score_dimension_from_contributions(
-                QualityDimension::Accuracy,
-                contributions,
-            );
+            return Self::score_dimension_pooled(QualityDimension::Accuracy, contributions);
         }
         let violation_ratio = if a.rule_values_checked > 0 {
             a.rule_violating_values as f64 / a.rule_values_checked as f64
@@ -1010,10 +1141,7 @@ impl QualityMetrics {
     pub fn timeliness_score(&self) -> Option<f64> {
         let t = self.timeliness.as_ref().filter(|t| t.is_assessed())?;
         if let Some(contributions) = t.contributions.as_deref() {
-            return Self::score_dimension_from_contributions(
-                QualityDimension::Timeliness,
-                contributions,
-            );
+            return Self::score_dimension_pooled(QualityDimension::Timeliness, contributions);
         }
         let value_violation_ratio =
             (t.future_dates_count + t.invalid_date_values) as f64 / t.date_values_checked as f64;
@@ -1033,10 +1161,7 @@ impl QualityMetrics {
     pub fn validity_score(&self) -> Option<f64> {
         let validity = self.validity.as_ref().filter(|v| v.is_assessed())?;
         if let Some(contributions) = validity.contributions.as_deref() {
-            return Self::score_dimension_from_contributions(
-                QualityDimension::Validity,
-                contributions,
-            );
+            return Self::score_dimension_pooled(QualityDimension::Validity, contributions);
         }
         Some(validity.valid_values_ratio.clamp(0.0, 100.0))
     }
@@ -1046,10 +1171,7 @@ impl QualityMetrics {
     pub fn precision_score(&self) -> Option<f64> {
         let precision = self.precision.as_ref().filter(|p| p.is_assessed())?;
         if let Some(contributions) = precision.contributions.as_deref() {
-            return Self::score_dimension_from_contributions(
-                QualityDimension::Precision,
-                contributions,
-            );
+            return Self::score_dimension_pooled(QualityDimension::Precision, contributions);
         }
         Some(precision.decimal_places_consistency.clamp(0.0, 100.0))
     }
