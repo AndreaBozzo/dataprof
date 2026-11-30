@@ -13,9 +13,9 @@ use dataprof_core::{
 };
 use dataprof_metrics::{
     DateTimeAccumulator, LexicalTally, MetricConfidence, MetricsCalculator, QualityAssessment,
-    RowCompletenessSummary, RowDuplicateSummary, TimelinessTallies,
-    analysis::metrics::BifurcatedResult, columns_without_value_checks, compute_value_hint_bindings,
-    compute_value_hint_bindings_from_tallies,
+    RowCompletenessSummary, RowDuplicateSummary, TimelinessClockMode, TimelinessTallies,
+    TimelinessWindow, analysis::metrics::BifurcatedResult, columns_without_value_checks,
+    compute_value_hint_bindings, compute_value_hint_bindings_from_tallies,
 };
 
 use crate::{AnalysisSettings, ProfileReport, QualityAnalysisStatus};
@@ -100,7 +100,11 @@ impl ReportAssembler {
         self
     }
 
-    /// Provide sample data for quality metric calculation.
+    /// Provide retained data for quality checks.
+    ///
+    /// Supply both scan tallies for full-scan quality checks. Direct assembly
+    /// without them computes the affected checks over these values and leaves
+    /// the scan definition unrecorded.
     pub fn with_quality_data(mut self, data: HashMap<String, Vec<String>>) -> Self {
         self.quality_data = Some(data);
         self
@@ -264,6 +268,7 @@ impl ReportAssembler {
             }
         }
         self.withhold_container_values();
+        self.populate_empty_scan_tallies();
         let (quality, status) = match &self.skip {
             Some(reason) => (None, reason.clone()),
             None => match &self.quality_data {
@@ -435,15 +440,56 @@ impl ReportAssembler {
             || (sample_size > 0 && sample_size < self.execution.rows_processed)
     }
 
+    fn populate_empty_scan_tallies(&mut self) {
+        // Empty engine results may skip constructing column state altogether.
+        if self.execution.rows_processed == 0
+            && self.columns.is_empty()
+            && self.quality_data.as_ref().is_some_and(HashMap::is_empty)
+            && self.lexical_tallies.is_none()
+            && self.timeliness_tallies.is_none()
+        {
+            let (reference_date, clock_mode) = match self.reference_date {
+                Some(date) => (date, TimelinessClockMode::Fixed),
+                None => (
+                    chrono::Utc::now().date_naive(),
+                    TimelinessClockMode::Rolling,
+                ),
+            };
+            self.lexical_tallies = Some(HashMap::new());
+            self.timeliness_tallies = Some(TimelinessTallies {
+                columns: HashMap::new(),
+                pairs: HashMap::new(),
+                clock_mode,
+                window: TimelinessWindow::new(
+                    reference_date,
+                    dataprof_core::IsoQualityConfig::default().max_data_age_years,
+                ),
+            });
+        }
+    }
+
+    fn metrics_calculator(&self) -> MetricsCalculator {
+        let calculator = match (
+            self.lexical_tallies.clone(),
+            self.timeliness_tallies.clone(),
+        ) {
+            (Some(lexical), Some(timeliness)) => MetricsCalculator::new(lexical, timeliness),
+            (lexical, timeliness) => MetricsCalculator::for_retained_values(
+                dataprof_core::IsoQualityConfig::default(),
+                lexical,
+                timeliness,
+            ),
+        };
+        calculator
+            .with_row_completeness(self.row_completeness)
+            .with_reference_date(self.reference_date)
+    }
+
     fn compute_bifurcated_quality(
         &self,
         data: &HashMap<String, Vec<String>>,
     ) -> (Option<QualityAssessment>, QualityAnalysisStatus) {
-        let calculator = MetricsCalculator::new()
-            .with_row_completeness(self.row_completeness)
-            .with_lexical_tallies(self.lexical_tallies.clone())
-            .with_timeliness_tallies(self.timeliness_tallies.clone())
-            .with_reference_date(self.reference_date);
+        let calculator = self.metrics_calculator();
         match calculator.calculate_bifurcated_metrics_with_hints(
             data,
             &self.columns,
@@ -476,11 +522,7 @@ impl ReportAssembler {
         &self,
         data: &HashMap<String, Vec<String>>,
     ) -> (Option<QualityAssessment>, QualityAnalysisStatus) {
-        let calculator = MetricsCalculator::new()
-            .with_row_completeness(self.row_completeness)
-            .with_lexical_tallies(self.lexical_tallies.clone())
-            .with_timeliness_tallies(self.timeliness_tallies.clone())
-            .with_reference_date(self.reference_date);
+        let calculator = self.metrics_calculator();
         match calculator.calculate_comprehensive_metrics_with_hints(
             data,
             &self.columns,
@@ -647,6 +689,21 @@ mod tests {
         assert_eq!(report.execution.rows_processed, 100);
         assert!(report.quality.is_none());
         assert!(report.column_profiles.is_empty());
+    }
+
+    #[test]
+    fn empty_scan_supplies_both_tallies() {
+        let report = ReportAssembler::new(test_source(), ExecutionMetadata::new(0, 0, 10))
+            .with_quality_data(HashMap::new())
+            .build();
+
+        assert_eq!(report.quality_status, QualityAnalysisStatus::Computed);
+        assert_eq!(
+            report
+                .metric_semantics
+                .and_then(|semantics| semantics.value_facts),
+            Some(dataprof_core::ValueFacts::ScanTallies)
+        );
     }
 
     #[test]

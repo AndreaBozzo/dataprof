@@ -550,11 +550,16 @@ impl QualityMetrics {
         }
     }
 
+    /// Assess the supplied values when scan tallies are unavailable.
     pub fn calculate_from_data(
         data: &HashMap<String, Vec<String>>,
         column_profiles: &[ColumnProfile],
     ) -> Result<Self, DataProfilerError> {
-        let calculator = crate::analysis::MetricsCalculator::new();
+        let calculator = crate::analysis::MetricsCalculator::for_retained_values(
+            dataprof_core::IsoQualityConfig::default(),
+            None,
+            None,
+        );
         calculator.calculate_comprehensive_metrics(data, column_profiles, None)
     }
 

@@ -655,10 +655,9 @@ impl<'a> TimelinessCalculator<'a> {
     /// Calculate timeliness metrics directly from full-stream
     /// [`TimelinessTallies`] (#788 step 4).
     ///
-    /// Returns `Ok(Some(...))` when every temporal column's accumulator was
-    /// counted against `self.window()`, or `Ok(None)` when the caller selected
-    /// custom thresholds that do not match the tallied window (so the caller
-    /// can fall back to `calculate`).
+    /// Returns `Ok(None)` if the tallies used a different date window, lack a
+    /// selected temporal column, or lack row counts for a selected start/end
+    /// pair. The wide-table tracker cap can leave a pair without counts.
     pub fn calculate_from_tallies(
         &self,
         tallies: &TimelinessTallies,
@@ -667,6 +666,7 @@ impl<'a> TimelinessCalculator<'a> {
     ) -> Result<Option<TimelinessMetrics>, DataProfilerError> {
         let window = self.window();
         if tallies.window != window {
+            log::debug!("Timeliness uses retained values because the tally date window differs");
             return Ok(None);
         }
 
@@ -680,9 +680,15 @@ impl<'a> TimelinessCalculator<'a> {
             // A temporal column the engine did not tally would drop its dates
             // from every count: fall back to the sample instead.
             let Some(acc) = tallies.columns.get(column_name) else {
+                log::debug!(
+                    "Timeliness uses retained values because a selected column lacks a tally"
+                );
                 return Ok(None);
             };
             let Some(summary) = acc.timeliness_summary(window) else {
+                log::debug!(
+                    "Timeliness uses retained values because a column tally has a different date window"
+                );
                 return Ok(None);
             };
             future_count += summary.future_dates;
@@ -726,6 +732,9 @@ impl<'a> TimelinessCalculator<'a> {
                 .get(&(start_name.to_string(), end_name.to_string()))
                 .copied()
             else {
+                log::debug!(
+                    "Timeliness uses retained values because a selected pair lacks row counts"
+                );
                 return Ok(None);
             };
             pairs_checked += counts.pairs_checked;
