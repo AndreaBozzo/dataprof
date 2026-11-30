@@ -5,7 +5,7 @@ stream, because report assembly wrote ``http`` for any stream whose caller
 declared no system. Bytes now record the same ``bytes`` source on the sync and
 async routes; a file and a URL keep the system their route declares.
 
-``tests/async_source_provenance.rs`` is the Rust twin.
+``tests/it/async_source_provenance.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

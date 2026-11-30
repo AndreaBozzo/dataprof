@@ -7,7 +7,7 @@ now records the packs, ``compare()`` lists them under ``configuration``, and
 a baseline ``check()`` names a ``patterns`` difference as the cause of a
 validity or overall change.
 
-``tests/metric_packs_settings.rs`` is the Rust twin. Here the routes are the
+``tests/it/metric_packs_settings.rs`` is the Rust twin. Here the routes are the
 Python ones: every file engine, bytes, dicts, pandas, polars and Arrow
 inputs, the async functions and SQLite, each report also rebuilt from its
 ``to_dict()`` summary and saved and loaded.

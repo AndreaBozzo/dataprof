@@ -5,7 +5,7 @@ mode compares a record only with the previous record of the same chunk, so a
 ragged record that started a chunk was profiled. Flexible parsing still
 recovers and counts every ragged row on the same chunk sizes.
 
-``tests/strict_csv_chunk_boundary.rs`` is the Rust twin.
+``tests/it/strict_csv_chunk_boundary.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

@@ -5,7 +5,7 @@ With no key declared, the first column whose name had an ``id``, ``key`` or
 so a ``customer_id`` listed before ``order_id`` was scored as the table key,
 and the same clean table scored differently by column order.
 
-``tests/key_column_source.rs`` is the Rust twin.
+``tests/it/key_column_source.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

@@ -6,7 +6,7 @@ candidate splits the header while a character outside them splits the header
 and every record alike. A plain one-column file and a configured delimiter get
 no finding. Detection itself does not change.
 
-``tests/csv_delimiter_signal.rs`` is the Rust twin.
+``tests/it/csv_delimiter_signal.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

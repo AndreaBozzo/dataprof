@@ -8,7 +8,7 @@ type, ``type_homogeneity``, ``locale_number_count`` and ``zero_padded_count`` of
 every value read. Zero-padded values make digit codes from 1% of the numbers,
 so one stray code no longer retypes a column of quantities.
 
-``tests/exact_type_counters.rs`` is the Rust twin.
+``tests/it/exact_type_counters.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

@@ -53,7 +53,7 @@
           - "crates/dataprof-engines/src/streaming/**"
           - "python/dataprof/asyncio.py"
           - "python/dataprof/asyncio.pyi"
-          - "tests/async_streaming.rs"
+          - "tests/it/async_streaming.rs"
 
 "area: testing":
   - changed-files:

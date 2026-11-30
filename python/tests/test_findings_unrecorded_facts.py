@@ -1,6 +1,6 @@
 """A fact the report does not record is not a clean result (#1306, #1240).
 
-The Rust half is ``tests/findings_unrecorded_facts.rs``. Here: the gate on a
+The Rust half is ``tests/it/findings_unrecorded_facts.rs``. Here: the gate on a
 saved report whose quote state was removed, and ``findings()`` on a flat
 summary that omits how the source was read.
 """

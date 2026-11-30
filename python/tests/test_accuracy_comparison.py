@@ -1,7 +1,7 @@
 """A baseline saved before the accuracy score compared exact values (#1199)
 is not comparable on the rules that read accuracy (#1237).
 
-``tests/accuracy_comparison.rs`` is the Rust twin.
+``tests/it/accuracy_comparison.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

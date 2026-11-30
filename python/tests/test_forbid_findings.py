@@ -1,6 +1,6 @@
 """A gate rule that fails on named findings (#1066).
 
-``tests/forbid_findings.rs`` is the Rust twin; the gate's shared fixture
+``tests/it/forbid_findings.rs`` is the Rust twin; the gate's shared fixture
 (``tests/fixtures/quality_gate_parity.json``) holds the partial-scan cases.
 """
 

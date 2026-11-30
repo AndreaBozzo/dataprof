@@ -23,7 +23,7 @@ of accepts both neighbours.
 new disagreement fails, and so does a listed one that stops disagreeing, so the
 table cannot outlive the fix that empties it.
 
-`tests/oracle.rs` is the Rust twin for the file engines.
+`tests/it/oracle.rs` is the Rust twin for the file engines.
 """
 
 from __future__ import annotations

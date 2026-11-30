@@ -8,7 +8,7 @@ integer as a decode error: strict raises, skip drops and counts the record.
 Synchronous JSON bytes load the whole document at once, so they refuse the
 document, as they do for a non-standard constant like ``NaN``.
 
-``tests/json_wide_integers.rs`` is the Rust twin.
+``tests/it/json_wide_integers.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

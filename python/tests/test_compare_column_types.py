@@ -7,7 +7,7 @@ where the side read a value that is not null) and
 ``native_type_a``/``native_type_b`` (the type the source declared, #906), and
 ``configuration.columns`` lists each side's selection.
 
-``tests/compare_column_types.rs`` is the Rust twin. Here the routes are the
+``tests/it/compare_column_types.rs`` is the Rust twin. Here the routes are the
 Python ones: dicts, pandas and Arrow inputs, a report rebuilt from its
 ``to_dict()`` summary and one saved and loaded.
 """

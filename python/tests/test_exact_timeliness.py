@@ -1,6 +1,6 @@
 """Exact timeliness from the date statistics reader over every scanned value (#788 step 4).
 
-Rust twin: ``tests/exact_timeliness.rs``.
+Rust twin: ``tests/it/exact_timeliness.rs``.
 
 Covers CSV (auto, incremental, columnar), CSV bytes, JSON, JSONL, Parquet,
 Arrow tables and streams, pandas, polars (when installed), Python dicts, list

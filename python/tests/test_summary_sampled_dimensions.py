@@ -6,7 +6,7 @@ component read as exact: ``compare()`` and ``check(baseline=)`` reported
 ``complete`` coverage for a dimension the document says was sampled. The
 field is now read as ``exact_dimensions`` is (#1234): absent or null is
 unrecorded, a list of strings is read, anything else raises ``ValueError``
-naming the field. ``tests/summary_sampled_dimensions.rs`` is the Rust twin.
+naming the field. ``tests/it/summary_sampled_dimensions.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

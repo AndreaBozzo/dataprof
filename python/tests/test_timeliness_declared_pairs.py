@@ -6,7 +6,7 @@ language were never compared. A declared pair is compared as given on every
 engine and input path, and an unknown name in one is reported like any other
 hint.
 
-``tests/timeliness_declared_pairs.rs`` is the Rust twin.
+``tests/it/timeliness_declared_pairs.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

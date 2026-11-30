@@ -8,7 +8,7 @@ same reference date, ``"rolling"`` lets two rolling clocks, each read on its
 own run day, differ in date. Time zone and maximum age must match under
 either, and a clock either side did not record leaves the rule unevaluated.
 
-``tests/timeliness_clock_gate.rs`` is the Rust twin; this file also covers the
+``tests/it/timeliness_clock_gate.rs`` is the Rust twin; this file also covers the
 keyword, the command line flag and the policy file key.
 """
 

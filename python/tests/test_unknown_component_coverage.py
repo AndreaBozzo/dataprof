@@ -3,7 +3,7 @@
 A report can record a sampled component for a dimension a later release
 added, whose weight is in the stored overall score. ``check()`` and
 ``compare()`` read that score's coverage through one rule, so a check never
-certifies a score the delta calls unrecorded. ``tests/unknown_component_coverage.rs``
+certifies a score the delta calls unrecorded. ``tests/it/unknown_component_coverage.rs``
 is the Rust twin.
 """
 

@@ -1,4 +1,4 @@
-"""Schema-stability composition; Rust twin: tests/stop_condition_composition.rs."""
+"""Schema-stability composition; Rust twin: tests/it/stop_condition_composition.rs."""
 
 from pathlib import Path
 

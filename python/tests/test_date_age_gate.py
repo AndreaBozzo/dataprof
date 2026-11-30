@@ -1,6 +1,6 @@
 """The gate's freshness ceiling, ``max_date_age`` (#1290).
 
-`tests/date_age_gate.rs` is the Rust twin. Here the extra routes are the
+`tests/it/date_age_gate.rs` is the Rust twin. Here the extra routes are the
 Python ones: dicts of strings and of dates, pandas and Arrow inputs, CSV
 bytes, a report read back from ``to_json()``, and the ``python -m
 dataprof.check`` flag and policy-file key.

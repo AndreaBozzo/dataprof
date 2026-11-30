@@ -78,7 +78,7 @@ Serde attributes. See the
 
 ```bash
 cargo run --example generate_profile_schema
-cargo test --test profile_report_schema
+cargo test --test it profile_report_schema::
 ```
 
 </details>

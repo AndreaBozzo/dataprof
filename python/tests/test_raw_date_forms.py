@@ -1,4 +1,4 @@
-"""The date parser fast paths keep every raw date count. Rust twin: tests/raw_date_forms.rs."""
+"""The date parser fast paths keep every raw date count. Rust twin: tests/it/raw_date_forms.rs."""
 
 import json
 from pathlib import Path

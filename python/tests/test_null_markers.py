@@ -2,7 +2,7 @@
 
 Only empty, ``null`` and ``nan`` used to be nulls, so ``NA``, ``N/A``, ``n/a``,
 ``#N/A``, ``\\N`` and ``None`` were counted as values and completeness read 100%
-on columns that were half missing. ``tests/null_markers.rs`` is the Rust twin.
+on columns that were half missing. ``tests/it/null_markers.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

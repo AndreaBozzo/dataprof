@@ -6,7 +6,7 @@ missing required column fails instead of staying ``evidence_incomplete``. A
 stored report keeps that reading, and one without ``format`` (written before
 0.14) keeps the conservative one.
 
-``tests/arrow_stream_format.rs`` is the Rust twin; it covers the stored-report
+``tests/it/arrow_stream_format.rs`` is the Rust twin; it covers the stored-report
 reading and the routes that must refuse an ``arrow`` format override.
 """
 

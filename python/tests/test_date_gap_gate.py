@@ -1,6 +1,6 @@
 """The largest gap between a date column's days, and ``max_date_gap`` (#1300).
 
-`tests/date_gap_gate.rs` is the Rust twin; it covers every file engine, the
+`tests/it/date_gap_gate.rs` is the Rust twin; it covers every file engine, the
 async route and capped scans. Here the extra routes are the Python ones: dicts
 of strings and of dates, pandas and Arrow inputs, CSV bytes, a report read back
 from ``to_json()``, and the ``python -m dataprof.check`` flag and policy-file

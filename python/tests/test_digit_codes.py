@@ -5,7 +5,7 @@ Zero-padded codes and ``YYYYMMDD`` dates parse as integers, so they were typed
 every statistic. A column with a value that keeps a leading zero, or whose
 numeric values are all ``YYYYMMDD`` dates, is now typed ``string``.
 
-``tests/digit_codes.rs`` is the Rust twin.
+``tests/it/digit_codes.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

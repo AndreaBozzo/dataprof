@@ -5,7 +5,7 @@ The failures used to be divided by the numeric values of every column, so
 clean columns beside a broken one diluted its penalty, and a value breaking
 two rules (a negative percentage hinted positive) counted twice.
 
-``tests/accuracy_rule_units.rs`` is the Rust twin.
+``tests/it/accuracy_rule_units.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

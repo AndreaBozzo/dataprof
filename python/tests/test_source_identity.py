@@ -1,6 +1,6 @@
 """A report can record which data it describes (#866).
 
-``tests/source_identity.rs`` is the Rust twin. Here the routes are the Python
+``tests/it/source_identity.rs`` is the Rust twin. Here the routes are the Python
 entry points that take ``source_version=``, the flat ``to_dict()`` summary,
 loading, and ``python -m dataprof.check --source-version``.
 """

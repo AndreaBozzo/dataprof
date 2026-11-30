@@ -5,7 +5,7 @@ incremental engine read an empty header and the real one as data: no columns,
 a row too many, and ``max_null_percentage=0`` and ``min_rows=2`` passed (#1101).
 Every chunk size must read what the unchunked read does.
 
-``tests/csv_bom_chunks.rs`` is the Rust twin.
+``tests/it/csv_bom_chunks.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

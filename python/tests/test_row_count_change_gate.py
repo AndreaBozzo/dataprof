@@ -1,7 +1,7 @@
 """The baseline gate's row count rules, ``max_row_count_drop`` and
 ``max_row_count_growth`` (#1291).
 
-`tests/row_count_change_gate.rs` is the Rust twin. Here the extra routes are
+`tests/it/row_count_change_gate.rs` is the Rust twin. Here the extra routes are
 the Python ones: dicts, pandas and Arrow inputs, CSV bytes, and baselines read
 back from ``to_json()`` and from a flat ``to_dict()`` summary, and the
 ``python -m dataprof.check`` flags and policy-file keys.
