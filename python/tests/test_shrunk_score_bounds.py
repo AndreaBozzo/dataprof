@@ -341,3 +341,29 @@ def test_small_source_with_null_in_every_column_is_exact(tmp_path: Path) -> None
     assert report.quality_sampled_dimensions == []
     assert report.quality_score_bounds is None
     assert json.loads(report.to_json())["quality"]["confidence"] == "Exact"
+
+
+def test_40k_patterns_count_every_value_on_every_route(tmp_path: Path) -> None:
+    """A pattern held only by the first 10,000 values: the column ``patterns``
+    block counts every value on every route, so a reservoir route reports the
+    same 10,000 of 40,000 as the routes that hold the whole column (#1444)."""
+    columns: dict[str, list[str | None]] = {
+        "contact": [f"user{i}@example.com" if i < 10_000 else f"x{i}" for i in range(ROWS)],
+    }
+    expected = {
+        "patterns": [("Email", 10_000, 25.0)],
+        "pattern_values_checked": ROWS,
+    }
+    wrong = {}
+    for name, run in _routes(tmp_path, columns, reference_date=REFERENCE).items():
+        column = run().to_dict()["columns"][0]
+        got = {
+            "patterns": [
+                (p["name"], p["match_count"], p["match_percentage"])
+                for p in column.get("patterns") or []
+            ],
+            "pattern_values_checked": column.get("pattern_values_checked"),
+        }
+        if got != expected:
+            wrong[name] = got
+    assert not wrong, f"{expected=}, {wrong=}"

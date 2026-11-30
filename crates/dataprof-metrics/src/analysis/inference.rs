@@ -416,15 +416,19 @@ impl LexicalTally {
         self.quality.heap_bytes() + self.patterns.heap_bytes()
     }
 
-    pub(crate) fn scan_patterns(
+    /// The patterns among every value recorded, ranked for `locale` as
+    /// [`detect_patterns`](crate::detect_patterns) ranks a slice of values: a
+    /// profile reports them over every value read, not a retained sample.
+    pub fn scan_patterns(
         &self,
         locale: Option<crate::types::Locale>,
     ) -> Vec<crate::types::Pattern> {
         self.patterns.detect(self.values_checked(), locale)
     }
 
-    /// Non-null values recorded in this tally.
-    pub(crate) fn values_checked(&self) -> usize {
+    /// Non-null values recorded in this tally: the denominator of every
+    /// `match_percentage` in [`Self::scan_patterns`].
+    pub fn values_checked(&self) -> usize {
         self.forms.classified_count()
     }
 

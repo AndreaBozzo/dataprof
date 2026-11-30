@@ -15,8 +15,7 @@ use dataprof_metrics::{
     DateTimeAccumulator, LexicalTally, ParsedNumber,
     analysis::column::stats_over_values,
     analysis::inference::parse_strict_boolean_token,
-    analysis::patterns::pattern_value_count,
-    calculate_datetime_stats, calculate_text_stats, detect_patterns,
+    calculate_datetime_stats, calculate_text_stats,
     stats::numeric::{
         calculate_coefficient_of_variation, compute_decimal_stats_with_parsed_count,
         compute_integer_stats_with_parsed_count, compute_numeric_stats_with_parsed_count,
@@ -296,8 +295,8 @@ pub fn build_column_profile(input: ColumnProfileInput<'_>) -> ColumnProfile {
         (None, None)
     } else {
         (
-            Some(detect_patterns(input.sample_values, input.locale)),
-            Some(pattern_value_count(input.sample_values)),
+            Some(lexical.scan_patterns(input.locale)),
+            Some(lexical.values_checked()),
         )
     };
 
@@ -320,8 +319,9 @@ pub fn build_column_profile(input: ColumnProfileInput<'_>) -> ColumnProfile {
         locale_number_count: Some(lexical.locale_number_count()),
         // Over the same values, a subset of `numeric` above.
         zero_padded_count: Some(lexical.zero_padded_count()),
-        // The values the patterns above were detected over: the retained
-        // sample on an engine that keeps one (#1399).
+        // The values the patterns above were detected over: every value read,
+        // from the same tally (#1444). Through 0.14 the patterns read the
+        // retained sample on an engine that keeps one (#1399).
         pattern_values_checked,
         native_type: None,
         stats,
@@ -610,6 +610,46 @@ mod tests {
 
         let in_memory = build(None).type_homogeneity.expect("classified");
         assert_eq!((in_memory.numeric, in_memory.text), (2, 1));
+    }
+
+    #[test]
+    fn patterns_come_from_the_engine_tally_not_the_sample() {
+        // The sample holds two emails; the engine read two more values past
+        // it that are not emails, so the column holds 2 of 4 (#1444).
+        let samples = ["a@example.com", "b@example.com"]
+            .map(String::from)
+            .to_vec();
+        let mut every_value = LexicalTally::new();
+        for value in ["a@example.com", "b@example.com", "x1", "x2", ""] {
+            every_value.record(value);
+        }
+        let profile = build_column_profile(ColumnProfileInput {
+            name: "contact".to_string(),
+            data_type: DataType::String,
+            total_count: 5,
+            null_count: 1,
+            unique_count: Some(4),
+            unique_count_is_approximate: Some(false),
+            unique_count_lower_bound: None,
+            sample_values: &samples,
+            text_lengths: None,
+            boolean_counts: None,
+            skip_statistics: true,
+            skip_patterns: false,
+            exact_numeric: None,
+            exact_date_matches: None,
+            exact_dates: None,
+            exact_lexical: Some(&every_value),
+            decimal_values: false,
+            locale: None,
+        });
+        let patterns = profile.patterns.expect("detected");
+        let email = patterns
+            .iter()
+            .find(|p| p.name == "Email")
+            .expect("email detected");
+        assert_eq!((email.match_count, email.match_percentage), (2, 50.0));
+        assert_eq!(profile.pattern_values_checked, Some(4));
     }
 
     #[test]

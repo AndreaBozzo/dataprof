@@ -3,7 +3,6 @@ use dataprof_core::{AnalysisOptions, NativeType};
 use crate::types::{ColumnProfile, ColumnStats, DataType, Locale};
 
 use crate::analysis::inference::{LexicalTally, is_null_like_token, parse_strict_boolean_token};
-use crate::analysis::patterns::{detect_patterns, pattern_value_count};
 use crate::stats::canonical_value::ColumnFingerprint;
 use crate::stats::numeric::{
     compute_decimal_stats_with_parsed_count, compute_integer_stats_with_parsed_count,
@@ -264,8 +263,8 @@ fn analyze_column_with_options(
         (None, None)
     } else {
         (
-            Some(detect_patterns(data, analysis.locale)),
-            Some(pattern_value_count(data)),
+            Some(lexical.scan_patterns(analysis.locale)),
+            Some(lexical.values_checked()),
         )
     };
 
