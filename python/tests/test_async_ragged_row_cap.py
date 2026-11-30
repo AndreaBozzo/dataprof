@@ -1,7 +1,7 @@
 """``ragged_row_count`` counts the rows a profile consumed, on every route (#1203).
 
 The async CSV reader parses ahead of the row cap, so counting there included
-ragged rows past it. ``tests/async_ragged_row_cap.rs`` is the Rust twin.
+ragged rows past it. ``tests/it/async_ragged_row_cap.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

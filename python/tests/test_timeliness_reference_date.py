@@ -5,7 +5,7 @@ the calendar moved. ``reference_date=`` fixes the date on every input route,
 and the report records the clock it used under ``quality.timeliness["clock"]``,
 which ``compare()`` lists under ``configuration``.
 
-``tests/timeliness_reference_date.rs`` is the Rust twin.
+``tests/it/timeliness_reference_date.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

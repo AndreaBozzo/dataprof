@@ -6,7 +6,7 @@ A report kept only the type dataprof profiled a column as, so an Arrow
 now carries ``native_type``: the declaration, in the spelling of the type system
 it belongs to, or ``None`` where the source declares none.
 
-``tests/column_native_type.rs`` is the Rust twin.
+``tests/it/column_native_type.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

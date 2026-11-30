@@ -5,7 +5,7 @@ extension, used to reach the CSV engines and fail with advice about delimiters
 and column counts. Every file route now checks the signature bytes first and
 raises ``ValueError`` naming the format and the way forward.
 
-``tests/binary_input.rs`` is the Rust twin.
+``tests/it/binary_input.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

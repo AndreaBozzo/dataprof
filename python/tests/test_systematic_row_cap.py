@@ -3,7 +3,7 @@
 A systematic interval counts the rows it keeps against ``max_rows``. The check
 after each chunk counted every row read, so with small chunks systematic(2)
 under ``max_rows=5`` stopped after five rows read and three kept, and still
-named the cap of five. ``tests/systematic_row_cap.rs`` is the Rust twin.
+named the cap of five. ``tests/it/systematic_row_cap.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

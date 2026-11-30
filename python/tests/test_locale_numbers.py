@@ -5,7 +5,7 @@ dataprof does not parse ``1.234,56`` as a number, so a column of them is typed
 them in ``locale_number_count``; the ``locale_numbers`` finding and a
 ``to_llm_context()`` flag name the column.
 
-``tests/locale_numbers.rs`` is the Rust twin.
+``tests/it/locale_numbers.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

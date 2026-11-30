@@ -15,7 +15,7 @@ A column typed as a decimal (Arrow, Parquet, pandas and polars decimals) is
 held exactly from 11 significant digits. Text, ``Decimal`` objects in a dict or
 records included, is held exactly from 18, the most a float's shortest form has
 fewer than, so below that it reads as the float it may be (#783): the 15-digit
-column is checked on typed routes only. ``tests/decimal_spread.rs`` is the Rust
+column is checked on typed routes only. ``tests/it/decimal_spread.rs`` is the Rust
 twin.
 """
 

@@ -1,6 +1,6 @@
 """Timeliness reads slash dates in the order the date statistics record (#1305).
 
-`tests/timeliness_slash_order.rs` is the Rust twin. Here every route that
+`tests/it/timeliness_slash_order.rs` is the Rust twin. Here every route that
 keeps a sample (file engines, pandas, Arrow) is held to the verdict of the
 same values in a dict, which keeps every value, and so is a report read back
 from ``to_json()``.

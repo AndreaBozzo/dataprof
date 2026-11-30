@@ -6,7 +6,7 @@ have no flexible mode and refuse every ragged row they read, so the cap bounds
 what they read too, for a quote they never see closed as for a ragged row. A
 ragged record inside the cap still fails everywhere.
 
-``tests/strict_csv_row_cap.rs`` is the Rust twin.
+``tests/it/strict_csv_row_cap.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

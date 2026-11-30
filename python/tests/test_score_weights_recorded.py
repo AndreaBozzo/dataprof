@@ -1,6 +1,6 @@
 """A report names the weights behind its overall score, defaults included (#749).
 
-``tests/score_weights_recorded.rs`` is the Rust twin. This side also covers a
+``tests/it/score_weights_recorded.rs`` is the Rust twin. This side also covers a
 flat summary written before 0.12, which dropped custom weights: re-exporting
 it must keep the weights absent rather than claim the defaults.
 """

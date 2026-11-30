@@ -1504,7 +1504,7 @@ mod tests {
             "not-a-date",
             "東京",
             "1234567890",
-            // --- Category A: surrounding whitespace (raw_date_forms.json, rfc3339_timestamps.rs) ---
+            // --- Category A: surrounding whitespace (raw_date_forms.json, tests/it/rfc3339_timestamps.rs) ---
             " 2024-03-14",
             "2024-03-14 ",
             " 2024-01-15T10:30:00Z ",

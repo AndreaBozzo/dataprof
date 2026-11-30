@@ -5,7 +5,7 @@ either value used to skip detection on every synchronous file engine, so a
 semicolon file was split on commas into one column, the null in it was never
 counted, and ``max_null_percentage=0`` passed (#1091).
 
-``tests/csv_flexible_delimiter.rs`` is the Rust twin.
+``tests/it/csv_flexible_delimiter.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

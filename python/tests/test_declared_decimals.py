@@ -11,7 +11,7 @@ The column's declared type, recorded since #906, now decides both runs.
 below the lower fence, past what float fences resolve. Each route is read in
 both dialects: ``to_dict()`` and the ``to_json()`` document.
 
-``tests/declared_decimals.rs`` is the Rust twin, and
+``tests/it/declared_decimals.rs`` is the Rust twin, and
 ``crates/dataprof-db/tests/declared_decimals.rs`` covers PostgreSQL ``NUMERIC``
 and MySQL ``DECIMAL``.
 """

@@ -2,7 +2,7 @@
 
 The reader stops at the row cap only when the cap counts every row read; under
 a systematic sample it parses ahead of the cap, and counted or refused the
-records past it there. ``tests/async_json_row_cap.rs`` is the Rust twin.
+records past it there. ``tests/it/async_json_row_cap.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

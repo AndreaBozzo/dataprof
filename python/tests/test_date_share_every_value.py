@@ -5,7 +5,7 @@ of a column's sample, while ``infer_type`` counts all of them, so a column that
 opened with dates was a date on the streaming engines and text everywhere else,
 and one that opened with words was the reverse.
 
-``tests/date_share_every_value.rs`` is the Rust twin.
+``tests/it/date_share_every_value.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

@@ -6,7 +6,7 @@ variance of 0.0. Spread and shape do not depend on a shift, so each wide column
 has a twin holding the same values minus the first one: every input route has
 to serialize the same variance, std_dev, skewness and kurtosis for both.
 
-``tests/wide_integer_stats.rs`` is the Rust twin.
+``tests/it/wide_integer_stats.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

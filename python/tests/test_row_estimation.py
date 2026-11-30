@@ -1,4 +1,4 @@
-"""Logical record counts and stopping fractions. Rust twin: tests/row_estimation.rs."""
+"""Logical record counts and stopping fractions. Rust twin: tests/it/row_estimation.rs."""
 
 import asyncio
 from pathlib import Path

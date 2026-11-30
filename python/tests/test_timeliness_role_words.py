@@ -5,7 +5,7 @@ The roles used to match as substrings, so ``end`` inside ``send_date`` or
 dates. Every row where the second date fell before the first counted as a
 temporal violation and lowered the timeliness score.
 
-``tests/timeliness_role_words.rs`` is the Rust twin.
+``tests/it/timeliness_role_words.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

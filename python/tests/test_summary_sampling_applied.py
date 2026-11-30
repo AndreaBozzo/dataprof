@@ -8,7 +8,7 @@ reader; a recorded ``false`` decides and a recorded ``true`` names the
 sampling. The ``python -m dataprof.check`` entrypoint reads a saved baseline the
 same way.
 
-``tests/summary_sampling_applied.rs`` is the Rust twin.
+``tests/it/summary_sampling_applied.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

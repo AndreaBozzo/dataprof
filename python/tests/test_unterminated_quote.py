@@ -3,7 +3,7 @@
 The CSV parsers accept end of input inside a quoted field as the end of that
 field, so an unclosed quote swallows every following row into one value.
 ``report.unterminated_quote`` is the sign of it on the paths that recover, and
-the Rust twin is ``tests/unterminated_quote.rs``:
+the Rust twin is ``tests/it/unterminated_quote.rs``:
 
 ====================  =========================================================
 file (every engine)   profile, ``unterminated_quote`` is ``True``

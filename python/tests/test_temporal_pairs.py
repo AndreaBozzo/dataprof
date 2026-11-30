@@ -3,7 +3,7 @@
 The quality calculators read each column's retained values, which hold non-null
 values only, so once either column of a pair has a null, zipping them compares
 dates from different rows. Such a pair is now not compared and the ordering is
-reported as not assessed. The Rust twin is ``tests/temporal_pairs.rs``; this
+reported as not assessed. The Rust twin is ``tests/it/temporal_pairs.rs``; this
 file adds the in-memory routes.
 """
 

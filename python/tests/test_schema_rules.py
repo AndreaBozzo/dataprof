@@ -1,6 +1,6 @@
 """Rules about the column set through ProfileReport.check() (#749).
 
-``tests/schema_rules.rs`` is the Rust twin. Here the extra routes are the
+``tests/it/schema_rules.rs`` is the Rust twin. Here the extra routes are the
 Python ones: in-memory inputs, ``save()``/``load()`` and a flat ``to_dict()``
 summary baseline.
 """

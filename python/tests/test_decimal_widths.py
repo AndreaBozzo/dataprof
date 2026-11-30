@@ -8,7 +8,7 @@ be, so a ``decimal64(18, 2)`` column reported a variance three times the exact
 one. Each column is built once per width that holds it, and every width has to
 serialize what ``decimal128`` does on the same route. A column longer than the
 sample the analyzer keeps checks that each value reaches the exact accumulators,
-which the text formatter never fed. ``tests/decimal_widths.rs`` is the Rust twin.
+which the text formatter never fed. ``tests/it/decimal_widths.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

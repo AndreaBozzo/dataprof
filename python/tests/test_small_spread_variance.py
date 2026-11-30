@@ -14,7 +14,7 @@ absent rather than wrong.
 
 ``cycled`` repeats its pattern every row, so each four-lane SIMD lane is
 constant and the spread is all in the merge of the lanes; ``blocked`` repeats
-it in blocks of four, so each lane varies. ``tests/small_spread_variance.rs`` is
+it in blocks of four, so each lane varies. ``tests/it/small_spread_variance.rs`` is
 the Rust twin.
 """
 

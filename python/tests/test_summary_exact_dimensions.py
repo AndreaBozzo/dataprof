@@ -2,7 +2,7 @@
 
 With both lists recorded, a summary's readers apply the full document's rule:
 a component carrying signal that neither list names has unrecorded coverage.
-A summary written before the field reads as before. ``tests/summary_exact_dimensions.rs``
+A summary written before the field reads as before. ``tests/it/summary_exact_dimensions.rs``
 is the Rust twin.
 """
 
