@@ -9,8 +9,20 @@ use crate::analysis::inference::{
     is_null_like_token, lexical_class, parse_strict_boolean_token,
 };
 use crate::core::errors::DataProfilerError;
-use crate::types::{ColumnProfile, DataType};
-use std::collections::HashMap;
+use crate::quality::{ContributionCoverage, ContributionRuleValue, QualityContribution};
+use crate::types::{ColumnProfile, DataType, LexicalClass};
+use std::collections::{BTreeMap, HashMap};
+
+const DATE_FORMAT_NAMES: [&str; 4] = ["YYYY-MM-DD", "DD/MM/YYYY", "DD-MM-YYYY", "YYYY/MM/DD"];
+
+fn lexical_class_name(class: LexicalClass) -> &'static str {
+    match class {
+        LexicalClass::Numeric => "numeric",
+        LexicalClass::Date => "date",
+        LexicalClass::Boolean => "boolean",
+        LexicalClass::Text => "text",
+    }
+}
 
 /// Whether a single value contains a UTF-8 replacement character or a common
 /// mojibake artifact.
@@ -30,6 +42,7 @@ pub(crate) struct ConsistencyMetrics {
     pub format_violations: usize,
     pub encoding_issues: usize,
     pub values_checked: usize,
+    pub contributions: Vec<QualityContribution>,
 }
 
 /// Whether `value` can match one of [`DATE_FORMAT_REGEXES`]: ten characters,
@@ -49,20 +62,182 @@ fn has_date_shape(value: &str) -> bool {
     chars.next().is_none() && (matches!(shape[2], '-' | '/') || matches!(shape[4], '-' | '/'))
 }
 
+fn push_date_format_contribution(
+    contributions: &mut Vec<QualityContribution>,
+    column: &str,
+    date_formats: [usize; 4],
+    sampled_window: Option<(usize, usize)>,
+) {
+    let date_sum: usize = date_formats.iter().sum();
+    if date_sum == 0 {
+        return;
+    }
+    let mut dominant_idx = 0usize;
+    let mut dominant_count = 0usize;
+    for (idx, &count) in date_formats.iter().enumerate() {
+        if count > dominant_count {
+            dominant_count = count;
+            dominant_idx = idx;
+        }
+    }
+    let failing = date_sum.saturating_sub(dominant_count);
+    let mut rule = BTreeMap::new();
+    rule.insert(
+        "dominant_format".to_string(),
+        ContributionRuleValue::Text(DATE_FORMAT_NAMES[dominant_idx].to_string()),
+    );
+    contributions.push(QualityContribution {
+        column: Some(column.to_string()),
+        component: "mixed_date_formats".to_string(),
+        checked: date_sum,
+        failing,
+        scored: true,
+        rule,
+        coverage: match sampled_window {
+            Some((sample_size, population)) => ContributionCoverage::Sampled {
+                sample_size,
+                population,
+            },
+            None => ContributionCoverage::Complete,
+        },
+    });
+}
+
+fn push_decimal_separator_contribution(
+    contributions: &mut Vec<QualityContribution>,
+    column: &str,
+    both_separators: usize,
+    single_dot: usize,
+    single_comma: usize,
+    sampled_window: Option<(usize, usize)>,
+) {
+    let checked = both_separators + single_dot + single_comma;
+    if checked == 0 {
+        return;
+    }
+    let mixed = if single_dot > 0 && single_comma > 0 {
+        single_dot.min(single_comma)
+    } else {
+        0
+    };
+    let failing = both_separators + mixed;
+    if failing == 0 {
+        return;
+    }
+    let mut rule = BTreeMap::new();
+    if single_dot >= single_comma && single_dot > 0 {
+        rule.insert(
+            "dominant_separator".to_string(),
+            ContributionRuleValue::Text(".".to_string()),
+        );
+    } else if single_comma > 0 {
+        rule.insert(
+            "dominant_separator".to_string(),
+            ContributionRuleValue::Text(",".to_string()),
+        );
+    } else {
+        rule.insert(
+            "mixed_separators_in_value".to_string(),
+            ContributionRuleValue::Bool(true),
+        );
+    }
+    contributions.push(QualityContribution {
+        column: Some(column.to_string()),
+        component: "mixed_decimal_separators".to_string(),
+        checked,
+        failing,
+        scored: true,
+        rule,
+        coverage: match sampled_window {
+            Some((sample_size, population)) => ContributionCoverage::Sampled {
+                sample_size,
+                population,
+            },
+            None => ContributionCoverage::Complete,
+        },
+    });
+}
+
+fn push_encoding_contribution(
+    contributions: &mut Vec<QualityContribution>,
+    column: &str,
+    checked: usize,
+    failing: usize,
+    sampled_window: Option<(usize, usize)>,
+) {
+    if checked == 0 {
+        return;
+    }
+    let mut rule = BTreeMap::new();
+    rule.insert(
+        "encoding".to_string(),
+        ContributionRuleValue::Text("utf-8".to_string()),
+    );
+    contributions.push(QualityContribution {
+        column: Some(column.to_string()),
+        component: "encoding_artifacts".to_string(),
+        checked,
+        failing,
+        scored: true,
+        rule,
+        coverage: match sampled_window {
+            Some((sample_size, population)) => ContributionCoverage::Sampled {
+                sample_size,
+                population,
+            },
+            None => ContributionCoverage::Complete,
+        },
+    });
+}
+
 /// Calculator for consistency dimension metrics
 pub(crate) struct ConsistencyCalculator;
 
 impl ConsistencyCalculator {
+    fn summarize(contributions: Vec<QualityContribution>) -> ConsistencyMetrics {
+        let (values_checked, type_failing) = contributions
+            .iter()
+            .filter(|c| c.component == "type_mismatch")
+            .fold((0usize, 0usize), |(checked, failing), c| {
+                (checked + c.checked, failing + c.failing)
+            });
+        let format_violations: usize = contributions
+            .iter()
+            .filter(|c| {
+                matches!(
+                    c.component.as_str(),
+                    "mixed_date_formats" | "mixed_decimal_separators"
+                )
+            })
+            .map(|c| c.failing)
+            .sum();
+        let encoding_issues: usize = contributions
+            .iter()
+            .filter(|c| c.component == "encoding_artifacts")
+            .map(|c| c.failing)
+            .sum();
+        let data_type_consistency = if values_checked == 0 {
+            100.0
+        } else {
+            (values_checked.saturating_sub(type_failing) as f64 / values_checked as f64) * 100.0
+        };
+
+        ConsistencyMetrics {
+            data_type_consistency,
+            format_violations,
+            encoding_issues,
+            values_checked,
+            contributions,
+        }
+    }
+
     /// Calculate consistency metrics from per-column [`LexicalTally`] counters
     /// accumulated over every scanned value (#788 step 2).
     pub fn calculate_from_tallies(
         tallies: &HashMap<String, LexicalTally>,
         column_profiles: &[ColumnProfile],
     ) -> ConsistencyMetrics {
-        let mut total_values = 0usize;
-        let mut consistent_values = 0usize;
-        let mut format_violations = 0usize;
-        let mut encoding_issues = 0usize;
+        let mut contributions = Vec::new();
 
         for profile in column_profiles {
             // A container has no lexical form of its own to be consistent
@@ -74,47 +249,122 @@ impl ConsistencyCalculator {
                 continue;
             };
             let count = tally.values_checked();
-            total_values += count;
-            consistent_values += match profile.data_type {
-                DataType::Integer => tally.integer_count(),
-                DataType::Float => tally.type_homogeneity().numeric,
-                DataType::Date => tally.type_homogeneity().date,
-                DataType::Boolean => tally.type_homogeneity().boolean,
+            if count == 0 {
+                continue;
+            }
+            let (consistent, type_rule) = match profile.data_type {
+                DataType::Integer => (
+                    tally.integer_count(),
+                    BTreeMap::from([(
+                        "expected_type".to_string(),
+                        ContributionRuleValue::Text("integer".to_string()),
+                    )]),
+                ),
+                DataType::Float => (
+                    tally.type_homogeneity().numeric,
+                    BTreeMap::from([(
+                        "expected_type".to_string(),
+                        ContributionRuleValue::Text("float".to_string()),
+                    )]),
+                ),
+                DataType::Date => (
+                    tally.type_homogeneity().date,
+                    BTreeMap::from([(
+                        "expected_type".to_string(),
+                        ContributionRuleValue::Text("date".to_string()),
+                    )]),
+                ),
+                DataType::Boolean => (
+                    tally.type_homogeneity().boolean,
+                    BTreeMap::from([(
+                        "expected_type".to_string(),
+                        ContributionRuleValue::Text("boolean".to_string()),
+                    )]),
+                ),
                 DataType::String => {
                     if !is_likely_date_column(&profile.name) || tally.holds_digit_codes() {
-                        tally
+                        let (class, dominant) = tally
                             .type_homogeneity()
                             .dominant()
-                            .map_or(0, |(_, dominant)| dominant)
+                            .unwrap_or((LexicalClass::Text, 0));
+                        (
+                            dominant,
+                            BTreeMap::from([(
+                                "dominant_class".to_string(),
+                                ContributionRuleValue::Text(lexical_class_name(class).to_string()),
+                            )]),
+                        )
                     } else {
-                        tally.type_homogeneity().date
+                        (
+                            tally.type_homogeneity().date,
+                            BTreeMap::from([(
+                                "expected_type".to_string(),
+                                ContributionRuleValue::Text("date".to_string()),
+                            )]),
+                        )
                     }
                 }
                 DataType::Identifier => {
                     if is_likely_date_column(&profile.name) {
-                        tally.type_homogeneity().date
+                        (
+                            tally.type_homogeneity().date,
+                            BTreeMap::from([(
+                                "expected_type".to_string(),
+                                ContributionRuleValue::Text("date".to_string()),
+                            )]),
+                        )
                     } else {
-                        count
+                        (
+                            count,
+                            BTreeMap::from([(
+                                "expected_type".to_string(),
+                                ContributionRuleValue::Text("identifier".to_string()),
+                            )]),
+                        )
                     }
                 }
                 DataType::Nested => unreachable!("nested columns are skipped above"),
             };
-            format_violations += tally.format_violations();
-            encoding_issues += tally.encoding_issues();
+            contributions.push(QualityContribution {
+                column: Some(profile.name.clone()),
+                component: "type_mismatch".to_string(),
+                checked: count,
+                failing: count.saturating_sub(consistent),
+                scored: true,
+                rule: type_rule,
+                coverage: ContributionCoverage::Complete,
+            });
+
+            push_date_format_contribution(
+                &mut contributions,
+                &profile.name,
+                tally.date_format_counts(),
+                None,
+            );
+
+            let (both_sep, single_dot, single_comma) = tally.decimal_separator_counts();
+            push_decimal_separator_contribution(
+                &mut contributions,
+                &profile.name,
+                both_sep,
+                single_dot,
+                single_comma,
+                None,
+            );
+
+            let encoding_issues = tally.encoding_issues();
+            if tally.type_homogeneity().text > 0 || encoding_issues > 0 {
+                push_encoding_contribution(
+                    &mut contributions,
+                    &profile.name,
+                    count,
+                    encoding_issues,
+                    None,
+                );
+            }
         }
 
-        let data_type_consistency = if total_values == 0 {
-            100.0
-        } else {
-            (consistent_values as f64 / total_values as f64) * 100.0
-        };
-
-        ConsistencyMetrics {
-            data_type_consistency,
-            format_violations,
-            encoding_issues,
-            values_checked: total_values,
-        }
+        Self::summarize(contributions)
     }
 
     /// Calculate consistency dimension metrics
@@ -122,216 +372,255 @@ impl ConsistencyCalculator {
         data: &HashMap<String, Vec<String>>,
         column_profiles: &[ColumnProfile],
     ) -> Result<ConsistencyMetrics, DataProfilerError> {
-        let (data_type_consistency, values_checked) =
-            Self::calculate_type_consistency(data, column_profiles)?;
-        // A nested column's values are a serialisation of it, so none of these
-        // checks may read them (#637). The report assembler already empties
-        // them; this holds for direct callers of the calculator too.
-        let checked_columns = || {
-            data.iter().filter(|(name, _)| {
-                !column_profiles
-                    .iter()
-                    .any(|profile| &profile.name == *name && profile.data_type == DataType::Nested)
-            })
-        };
-        let format_violations = Self::count_format_violations(checked_columns())?;
-        let encoding_issues = Self::detect_encoding_issues(checked_columns())?;
-
-        Ok(ConsistencyMetrics {
-            data_type_consistency,
-            format_violations,
-            encoding_issues,
-            values_checked,
-        })
+        Self::calculate_with_coverage(data, column_profiles, false)
     }
 
-    /// Calculate data type consistency percentage and the number of non-null
-    /// values checked.
-    fn calculate_type_consistency(
+    /// Calculate consistency dimension metrics over raw string samples with
+    /// explicit sampled coverage provenance.
+    pub fn calculate_with_coverage(
         data: &HashMap<String, Vec<String>>,
         column_profiles: &[ColumnProfile],
-    ) -> Result<(f64, usize), DataProfilerError> {
-        let mut total_values = 0;
-        let mut consistent_values = 0;
+        sampled: bool,
+    ) -> Result<ConsistencyMetrics, DataProfilerError> {
+        let mut contributions = Vec::new();
+        let mut seen = std::collections::HashSet::new();
 
         for profile in column_profiles {
+            seen.insert(profile.name.as_str());
             // A container has no lexical form of its own to be consistent
             // with; what reaches here is a serialisation of it (#637).
             if profile.data_type == DataType::Nested {
                 continue;
             }
-            if let Some(column_data) = data.get(&profile.name) {
-                // Every value conforms to `String`, so scoring a string column
-                // against its own type reports 100% for any mixture of forms and
-                // erases the finding this metric exists to make: below the
-                // inference thresholds a half-numeric column used to score a
-                // perfect 100. Score those columns against their largest lexical
-                // class instead, which reports ~50% for a half-numeric column,
-                // leaves genuinely textual columns at 100%, and puts no
-                // threshold in between to fall off.
-                //
-                // Two kinds of string column keep the older rule. `Identifier`
-                // is only ever set by an explicit semantic hint, and identifier
-                // schemes mix forms on purpose ("A1", "123"). A column whose
-                // *name* announces dates is held to dates however its values
-                // happen to classify, unless its values are digit codes:
-                // `departure_time` holding `0930` or `date_key` holding
-                // `20240115`. Those were typed numeric before #814 and scored
-                // by numeric conformance; their numeric class scores them the
-                // same, where date forms would score every one a violation.
-                let dominant_class = if profile.data_type == DataType::String
-                    && (!is_likely_date_column(&profile.name)
-                        || holds_digit_codes(
-                            column_data
-                                .iter()
-                                .map(|value| value.trim())
-                                .filter(|trimmed| !is_null_like_token(trimmed)),
-                        )) {
-                    classify_lexical_forms(column_data)
-                        .dominant()
-                        .map(|(class, _)| class)
-                } else {
-                    None
-                };
+            let Some(column_data) = data.get(&profile.name) else {
+                continue;
+            };
+            let dominant_class = if profile.data_type == DataType::String
+                && (!is_likely_date_column(&profile.name)
+                    || holds_digit_codes(
+                        column_data
+                            .iter()
+                            .map(|value| value.trim())
+                            .filter(|trimmed| !is_null_like_token(trimmed)),
+                    )) {
+                classify_lexical_forms(column_data)
+                    .dominant()
+                    .map(|(class, _)| class)
+            } else {
+                None
+            };
 
-                for value in column_data {
-                    let trimmed = value.trim();
-                    if is_null_like_token(trimmed) {
-                        continue; // Skip null values in consistency check
-                    }
-
-                    total_values += 1;
-
-                    // Check if value is consistent with inferred type. Dates are
-                    // validated against `is_date_token`, the union of the forms
-                    // inference recognizes and the forms date validation accepts.
-                    // `infer_type` keeps typing columns on the narrower
-                    // `is_inferred_date_token`, so the union is a superset of
-                    // every form that can make a column `Date` — which is the
-                    // property that matters here. Validating against the other
-                    // set instead scored a column of clean ISO datetimes or
-                    // dotted dates at 0%, because inference had typed it on forms
-                    // that set does not accept and every value then failed.
-                    let is_consistent = match profile.data_type {
-                        DataType::Integer => is_integer_token(trimmed),
-                        DataType::Float => trimmed.parse::<f64>().is_ok(),
-                        DataType::Date => is_date_token(trimmed),
-                        DataType::Boolean => parse_strict_boolean_token(trimmed).is_some(),
-                        DataType::String | DataType::Identifier => match dominant_class {
-                            Some(class) => lexical_class(trimmed) == class,
-                            None => !is_likely_date_column(&profile.name) || is_date_token(trimmed),
-                        },
-                        DataType::Nested => unreachable!("nested columns are skipped above"),
-                    };
-
-                    if is_consistent {
-                        consistent_values += 1;
-                    }
+            let mut count = 0usize;
+            let mut consistent = 0usize;
+            let mut has_text = false;
+            for value in column_data {
+                let trimmed = value.trim();
+                if is_null_like_token(trimmed) {
+                    continue;
                 }
+                count += 1;
+                let is_consistent = match profile.data_type {
+                    DataType::Integer => is_integer_token(trimmed),
+                    DataType::Float => trimmed.parse::<f64>().is_ok(),
+                    DataType::Date => is_date_token(trimmed),
+                    DataType::Boolean => parse_strict_boolean_token(trimmed).is_some(),
+                    DataType::String | DataType::Identifier => match dominant_class {
+                        Some(class) => lexical_class(trimmed) == class,
+                        None => !is_likely_date_column(&profile.name) || is_date_token(trimmed),
+                    },
+                    DataType::Nested => unreachable!("nested columns are skipped above"),
+                };
+                if is_consistent {
+                    consistent += 1;
+                }
+                if matches!(lexical_class(trimmed), LexicalClass::Text) {
+                    has_text = true;
+                }
+            }
+
+            if count > 0 {
+                let type_rule = match profile.data_type {
+                    DataType::Integer => BTreeMap::from([(
+                        "expected_type".to_string(),
+                        ContributionRuleValue::Text("integer".to_string()),
+                    )]),
+                    DataType::Float => BTreeMap::from([(
+                        "expected_type".to_string(),
+                        ContributionRuleValue::Text("float".to_string()),
+                    )]),
+                    DataType::Date => BTreeMap::from([(
+                        "expected_type".to_string(),
+                        ContributionRuleValue::Text("date".to_string()),
+                    )]),
+                    DataType::Boolean => BTreeMap::from([(
+                        "expected_type".to_string(),
+                        ContributionRuleValue::Text("boolean".to_string()),
+                    )]),
+                    DataType::String => match dominant_class {
+                        Some(class) => BTreeMap::from([(
+                            "dominant_class".to_string(),
+                            ContributionRuleValue::Text(lexical_class_name(class).to_string()),
+                        )]),
+                        None => BTreeMap::from([(
+                            "expected_type".to_string(),
+                            ContributionRuleValue::Text("date".to_string()),
+                        )]),
+                    },
+                    DataType::Identifier => BTreeMap::from([(
+                        "expected_type".to_string(),
+                        ContributionRuleValue::Text(
+                            if is_likely_date_column(&profile.name) {
+                                "date"
+                            } else {
+                                "identifier"
+                            }
+                            .to_string(),
+                        ),
+                    )]),
+                    DataType::Nested => unreachable!("nested columns are skipped above"),
+                };
+                let sampled_window = sampled.then(|| {
+                    let (_, col_sampled, population) = super::sample_coverage(data, profile);
+                    (col_sampled, population)
+                });
+                contributions.push(QualityContribution {
+                    column: Some(profile.name.clone()),
+                    component: "type_mismatch".to_string(),
+                    checked: count,
+                    failing: count.saturating_sub(consistent),
+                    scored: true,
+                    rule: type_rule,
+                    coverage: match sampled_window {
+                        Some((sample_size, population)) => ContributionCoverage::Sampled {
+                            sample_size,
+                            population,
+                        },
+                        None => ContributionCoverage::Complete,
+                    },
+                });
+            }
+
+            let sampled_window = sampled.then(|| {
+                let (_, col_sampled, population) = super::sample_coverage(data, profile);
+                (col_sampled, population)
+            });
+
+            let date_counts = Self::date_format_counts(column_data);
+            push_date_format_contribution(
+                &mut contributions,
+                &profile.name,
+                date_counts,
+                sampled_window,
+            );
+
+            let (both_sep, single_dot, single_comma) = Self::separator_counts(column_data);
+            push_decimal_separator_contribution(
+                &mut contributions,
+                &profile.name,
+                both_sep,
+                single_dot,
+                single_comma,
+                sampled_window,
+            );
+
+            let enc_issues =
+                Self::detect_encoding_issues(std::iter::once((&profile.name, column_data)))?;
+            if has_text || enc_issues > 0 {
+                push_encoding_contribution(
+                    &mut contributions,
+                    &profile.name,
+                    count.max(enc_issues),
+                    enc_issues,
+                    sampled_window,
+                );
             }
         }
 
-        if total_values == 0 {
-            Ok((100.0, 0))
-        } else {
-            Ok((
-                (consistent_values as f64 / total_values as f64) * 100.0,
-                total_values,
-            ))
+        // Preserve behavior for direct callers that pass columns in `data`
+        // absent from `column_profiles` (sorted for determinism).
+        let mut extra_names: Vec<&String> = data
+            .keys()
+            .filter(|name| !seen.contains(name.as_str()))
+            .collect();
+        extra_names.sort();
+        for name in extra_names {
+            let column_data = &data[name];
+            let sampled_window = sampled.then_some((column_data.len(), column_data.len()));
+            let date_counts = Self::date_format_counts(column_data);
+            push_date_format_contribution(&mut contributions, name, date_counts, sampled_window);
+            let (both_sep, single_dot, single_comma) = Self::separator_counts(column_data);
+            push_decimal_separator_contribution(
+                &mut contributions,
+                name,
+                both_sep,
+                single_dot,
+                single_comma,
+                sampled_window,
+            );
+            let enc_issues = Self::detect_encoding_issues(std::iter::once((name, column_data)))?;
+            if enc_issues > 0 {
+                let checked = column_data.len().max(enc_issues);
+                push_encoding_contribution(
+                    &mut contributions,
+                    name,
+                    checked,
+                    enc_issues,
+                    sampled_window,
+                );
+            }
         }
+
+        Ok(Self::summarize(contributions))
     }
 
-    /// Count format violations (malformed dates, inconsistent formats)
-    fn count_format_violations<'a>(
-        data: impl Iterator<Item = (&'a String, &'a Vec<String>)>,
-    ) -> Result<usize, DataProfilerError> {
-        let mut violations = 0;
-
-        for (_, values) in data {
-            // Check for mixed date formats
-            violations += Self::count_mixed_date_formats(values);
-
-            // Check for other format inconsistencies
-            violations += Self::count_other_format_violations(values);
-        }
-
-        Ok(violations)
-    }
-
-    /// Count mixed date formats within a column.
-    ///
-    /// Runs on every column whatever its name (#869): the format patterns are
-    /// anchored whole-value dates, so a value only counts when it is a date in
-    /// a minority form. Gating on an English name skipped `data_ordine` or
-    /// `bestelldatum` holding the same mixture.
-    ///
-    /// Every value is read, since the count is reported against
-    /// `values_checked` and bounded as a share of it (#873).
-    fn count_mixed_date_formats(values: &[String]) -> usize {
-        let mut format_counts = HashMap::new();
-
+    fn date_format_counts(values: &[String]) -> [usize; 4] {
+        let mut counts = [0usize; 4];
         for value in values {
             let trimmed = value.trim();
             if !has_date_shape(trimmed) {
                 continue;
             }
-            for (format_name, regex) in DATE_FORMAT_REGEXES.iter() {
+            for (idx, (_, regex)) in DATE_FORMAT_REGEXES.iter().enumerate() {
                 if regex.is_match(trimmed) {
-                    *format_counts.entry(*format_name).or_insert(0) += 1;
+                    counts[idx] += 1;
                     break;
                 }
             }
         }
-
-        // Return violation count if more than one format detected
-        if format_counts.len() > 1 {
-            format_counts.values().sum::<usize>() - format_counts.values().max().unwrap_or(&0)
-        } else {
-            0
-        }
+        counts
     }
 
-    /// Count other format violations (e.g., inconsistent number formats)
-    fn count_other_format_violations(values: &[String]) -> usize {
-        // Track number format inconsistencies accurately
-        let mut dot_decimal_count = 0;
-        let mut comma_decimal_count = 0;
-        let mut violations = 0;
+    #[cfg(test)]
+    fn count_mixed_date_formats(values: &[String]) -> usize {
+        let counts = Self::date_format_counts(values);
+        let sum: usize = counts.iter().sum();
+        let max = counts.iter().copied().max().unwrap_or(0);
+        sum.saturating_sub(max)
+    }
+
+    fn separator_counts(values: &[String]) -> (usize, usize, usize) {
+        let mut both_separators = 0usize;
+        let mut single_dot = 0usize;
+        let mut single_comma = 0usize;
 
         for value in values {
             if value.is_empty() {
                 continue;
             }
-
-            // Check for mixed decimal separators in same value (immediate violation)
             if value.contains('.') && value.contains(',') {
-                violations += 1;
+                both_separators += 1;
                 continue;
             }
-
-            // Count decimal separator usage patterns
             if value.contains('.') {
-                // Check if it's likely a decimal separator (not thousands)
-                let dot_count = value.chars().filter(|&c| c == '.').count();
-                if dot_count == 1 {
-                    dot_decimal_count += 1;
+                if value.chars().filter(|&c| c == '.').count() == 1 {
+                    single_dot += 1;
                 }
-            } else if value.contains(',') {
-                // Single comma might be decimal separator (European format)
-                let comma_count = value.chars().filter(|&c| c == ',').count();
-                if comma_count == 1 {
-                    comma_decimal_count += 1;
-                }
+            } else if value.contains(',') && value.chars().filter(|&c| c == ',').count() == 1 {
+                single_comma += 1;
             }
         }
 
-        // If both formats are used significantly, count the minority as violations
-        if dot_decimal_count > 0 && comma_decimal_count > 0 {
-            // Count the less common format as violations (indicates inconsistency)
-            violations += dot_decimal_count.min(comma_decimal_count);
-        }
-
-        violations
+        (both_separators, single_dot, single_comma)
     }
 
     /// Detect UTF-8 encoding issues.

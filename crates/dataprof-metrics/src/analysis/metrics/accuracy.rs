@@ -7,11 +7,12 @@ use super::utils::{calculate_percentile, has_identifier_word};
 use crate::analysis::inference::{LexicalTally, is_null_like_token};
 use crate::core::config::IsoQualityConfig;
 use crate::core::errors::DataProfilerError;
+use crate::quality::{ContributionCoverage, ContributionRuleValue, QualityContribution};
 use crate::stats::numeric::ExactTukey;
 use crate::stats::{ExactDecimal, ParsedNumber};
 use crate::types::{ColumnProfile, ColumnStats, DataType};
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Number of disjoint real-line regions partitioned by the exact accuracy rule
 /// bounds `{0, 100, 150, 1900, 2100}`.
@@ -38,6 +39,7 @@ pub(crate) struct AccuracyMetrics {
     /// Numeric values in columns with enough of them for an outlier test:
     /// the denominator of `outlier_ratio`.
     pub outlier_values_checked: usize,
+    pub contributions: Vec<QualityContribution>,
 }
 
 /// Which name-based range rules apply to a column.
@@ -104,10 +106,128 @@ impl RangeRules {
         }
     }
 
+    /// Whether any name-based range rule applies to the column.
+    fn has_range_rule(self) -> bool {
+        self.age || self.percent || self.count || self.year
+    }
+
     /// Whether any rule applies: a range rule from the name, or the sign rule
     /// when the column is hinted `positive`.
     fn applies(self, positive: bool) -> bool {
-        self.age || self.percent || self.count || self.year || positive
+        self.has_range_rule() || positive
+    }
+
+    /// Rule metadata map describing the active range rule(s) on this column.
+    fn rule_params(self) -> BTreeMap<String, ContributionRuleValue> {
+        let mut active = Vec::new();
+        if self.age {
+            active.push("age");
+        }
+        if self.percent {
+            active.push("percent");
+        }
+        if self.count {
+            active.push("count");
+        }
+        if self.year {
+            active.push("year");
+        }
+        let mut map = BTreeMap::new();
+        match active.as_slice() {
+            ["age"] => {
+                map.insert(
+                    "rule".to_string(),
+                    ContributionRuleValue::Text("age".to_string()),
+                );
+                map.insert("min".to_string(), ContributionRuleValue::Int(0));
+                map.insert("max".to_string(), ContributionRuleValue::Int(150));
+            }
+            ["percent"] => {
+                map.insert(
+                    "rule".to_string(),
+                    ContributionRuleValue::Text("percent".to_string()),
+                );
+                map.insert("min".to_string(), ContributionRuleValue::Int(0));
+                map.insert("max".to_string(), ContributionRuleValue::Int(100));
+            }
+            ["count"] => {
+                map.insert(
+                    "rule".to_string(),
+                    ContributionRuleValue::Text("count".to_string()),
+                );
+                map.insert("min".to_string(), ContributionRuleValue::Int(0));
+            }
+            ["year"] => {
+                map.insert(
+                    "rule".to_string(),
+                    ContributionRuleValue::Text("year".to_string()),
+                );
+                map.insert("min".to_string(), ContributionRuleValue::Int(1900));
+                map.insert("max".to_string(), ContributionRuleValue::Int(2100));
+            }
+            _ => {
+                map.insert(
+                    "rules".to_string(),
+                    ContributionRuleValue::TextList(
+                        active.into_iter().map(str::to_string).collect(),
+                    ),
+                );
+            }
+        }
+        map
+    }
+}
+
+fn push_rule_contributions(
+    contributions: &mut Vec<QualityContribution>,
+    column_name: &str,
+    counts: RuleCounts,
+    positive: bool,
+    sampled_window: Option<(usize, usize)>,
+) {
+    if counts.numeric_values == 0 {
+        return;
+    }
+    let rules = RangeRules::for_column(column_name);
+    let has_range = rules.has_range_rule();
+    let coverage = match sampled_window {
+        Some((sample_size, population)) => ContributionCoverage::Sampled {
+            sample_size,
+            population,
+        },
+        None => ContributionCoverage::Complete,
+    };
+    if has_range {
+        // Every name-based range rule rejects values below zero, so any
+        // `positive_columns` sign rule on the same column is a subset of it;
+        // `counts.violating_values` is the exact count failing at least one
+        // range rule.
+        contributions.push(QualityContribution {
+            column: Some(column_name.to_string()),
+            component: "range_rule".to_string(),
+            checked: counts.numeric_values,
+            failing: counts.violating_values,
+            scored: true,
+            rule: rules.rule_params(),
+            coverage,
+        });
+    }
+    if positive {
+        let mut rule = BTreeMap::new();
+        rule.insert("min".to_string(), ContributionRuleValue::Int(0));
+        rule.insert(
+            "source".to_string(),
+            ContributionRuleValue::Text("positive_columns".to_string()),
+        );
+        contributions.push(QualityContribution {
+            column: Some(column_name.to_string()),
+            component: "sign_rule".to_string(),
+            checked: counts.numeric_values,
+            failing: counts.negative_values,
+            scored: !has_range,
+            rule,
+            coverage,
+        });
     }
 }
 
@@ -127,6 +247,40 @@ impl<'a> AccuracyCalculator<'a> {
         Self { thresholds }
     }
 
+    fn summarize(
+        contributions: Vec<QualityContribution>,
+        rules_totals: RuleCounts,
+    ) -> AccuracyMetrics {
+        let (outlier_values_checked, outliers) = contributions
+            .iter()
+            .filter(|c| c.component == "outliers" && c.scored)
+            .fold((0usize, 0usize), |(checked, failing), c| {
+                (checked + c.checked, failing + c.failing)
+            });
+        let outlier_ratio = if outlier_values_checked == 0 {
+            0.0
+        } else {
+            (outliers as f64 / outlier_values_checked as f64) * 100.0
+        };
+        let (rule_values_checked, rule_violating_values) = contributions
+            .iter()
+            .filter(|c| matches!(c.component.as_str(), "range_rule" | "sign_rule") && c.scored)
+            .fold((0usize, 0usize), |(checked, failing), c| {
+                (checked + c.checked, failing + c.failing)
+            });
+
+        AccuracyMetrics {
+            outlier_ratio,
+            range_violations: rules_totals.range_violations,
+            negative_values_in_positive: rules_totals.negative_values,
+            numeric_values_checked: rules_totals.numeric_values,
+            rule_values_checked,
+            rule_violating_values,
+            outlier_values_checked,
+            contributions,
+        }
+    }
+
     /// Calculate accuracy dimension metrics
     pub fn calculate(
         &self,
@@ -143,29 +297,69 @@ impl<'a> AccuracyCalculator<'a> {
         column_profiles: &[ColumnProfile],
         positive_columns: &[String],
     ) -> Result<AccuracyMetrics, DataProfilerError> {
-        let (outliers, outlier_values_checked) = self.count_outliers(data, column_profiles)?;
-        let outlier_ratio = if outlier_values_checked == 0 {
-            0.0
-        } else {
-            (outliers as f64 / outlier_values_checked as f64) * 100.0
-        };
-        let rules = data
-            .iter()
-            .map(|(column_name, values)| {
-                let positive = is_positive(column_name, positive_columns);
-                Self::check_value_rules(column_name, values, positive)
-            })
-            .fold(RuleCounts::default(), RuleCounts::add);
+        self.calculate_with_positive_columns_and_coverage(
+            data,
+            column_profiles,
+            positive_columns,
+            false,
+        )
+    }
 
-        Ok(AccuracyMetrics {
-            outlier_ratio,
-            range_violations: rules.range_violations,
-            negative_values_in_positive: rules.negative_values,
-            numeric_values_checked: rules.numeric_values,
-            rule_values_checked: rules.rule_values,
-            rule_violating_values: rules.violating_values,
-            outlier_values_checked,
-        })
+    /// Calculate accuracy dimension metrics over raw samples with explicit
+    /// sampled coverage provenance (for bifurcated runs without tallies).
+    pub fn calculate_with_positive_columns_and_coverage(
+        &self,
+        data: &HashMap<String, Vec<String>>,
+        column_profiles: &[ColumnProfile],
+        positive_columns: &[String],
+        forced_sampled: bool,
+    ) -> Result<AccuracyMetrics, DataProfilerError> {
+        let mut contributions = Vec::new();
+        let mut rules_totals = RuleCounts::default();
+        let mut seen = std::collections::HashSet::new();
+
+        for profile in column_profiles {
+            seen.insert(profile.name.as_str());
+            if let Some(column_data) = data.get(&profile.name) {
+                if let Some(contribution) =
+                    self.outlier_contribution(data, profile, column_data, forced_sampled)
+                {
+                    contributions.push(contribution);
+                }
+                let positive = is_positive(&profile.name, positive_columns);
+                let counts = Self::check_value_rules(&profile.name, column_data, positive);
+                rules_totals = rules_totals.add(counts);
+                let sampled_window = forced_sampled.then(|| {
+                    let (_, col_sampled, population) = super::sample_coverage(data, profile);
+                    (col_sampled, population)
+                });
+                push_rule_contributions(
+                    &mut contributions,
+                    &profile.name,
+                    counts,
+                    positive,
+                    sampled_window,
+                );
+            }
+        }
+
+        // Preserve behavior for direct callers that pass columns in `data`
+        // absent from `column_profiles` (sorted for determinism).
+        let mut extra_names: Vec<&String> = data
+            .keys()
+            .filter(|name| !seen.contains(name.as_str()))
+            .collect();
+        extra_names.sort();
+        for name in extra_names {
+            let column_data = &data[name];
+            let positive = is_positive(name, positive_columns);
+            let counts = Self::check_value_rules(name, column_data, positive);
+            rules_totals = rules_totals.add(counts);
+            let sampled_window = forced_sampled.then_some((column_data.len(), column_data.len()));
+            push_rule_contributions(&mut contributions, name, counts, positive, sampled_window);
+        }
+
+        Ok(Self::summarize(contributions, rules_totals))
     }
 
     /// Calculate accuracy dimension metrics with range and sign rules read from
@@ -178,34 +372,82 @@ impl<'a> AccuracyCalculator<'a> {
         column_profiles: &[ColumnProfile],
         positive_columns: &[String],
     ) -> Result<AccuracyMetrics, DataProfilerError> {
-        let (outliers, outlier_values_checked) = self.count_outliers(data, column_profiles)?;
-        let outlier_ratio = if outlier_values_checked == 0 {
-            0.0
-        } else {
-            (outliers as f64 / outlier_values_checked as f64) * 100.0
-        };
-        let rules = column_profiles
-            .iter()
-            .filter(|profile| profile.data_type != DataType::Nested)
-            .filter_map(|profile| {
-                let tally = tallies.get(&profile.name)?;
-                let positive = is_positive(&profile.name, positive_columns);
-                Some(rule_counts_from_regions(
-                    &profile.name,
-                    tally.rule_regions(),
-                    positive,
-                ))
-            })
-            .fold(RuleCounts::default(), RuleCounts::add);
+        let mut contributions = Vec::new();
+        let mut rules_totals = RuleCounts::default();
 
-        Ok(AccuracyMetrics {
-            outlier_ratio,
-            range_violations: rules.range_violations,
-            negative_values_in_positive: rules.negative_values,
-            numeric_values_checked: rules.numeric_values,
-            rule_values_checked: rules.rule_values,
-            rule_violating_values: rules.violating_values,
-            outlier_values_checked,
+        for profile in column_profiles {
+            if let Some(column_data) = data.get(&profile.name)
+                && let Some(contribution) =
+                    self.outlier_contribution(data, profile, column_data, false)
+            {
+                contributions.push(contribution);
+            }
+            if profile.data_type == DataType::Nested {
+                continue;
+            }
+            let Some(tally) = tallies.get(&profile.name) else {
+                continue;
+            };
+            let positive = is_positive(&profile.name, positive_columns);
+            let counts = rule_counts_from_regions(&profile.name, tally.rule_regions(), positive);
+            rules_totals = rules_totals.add(counts);
+            push_rule_contributions(&mut contributions, &profile.name, counts, positive, None);
+        }
+
+        Ok(Self::summarize(contributions, rules_totals))
+    }
+
+    fn outlier_contribution(
+        &self,
+        data: &HashMap<String, Vec<String>>,
+        profile: &ColumnProfile,
+        column_data: &[String],
+        forced_sampled: bool,
+    ) -> Option<QualityContribution> {
+        let values = self.outlier_test_values(profile, column_data)?;
+        let sorted = sorted_numbers(&values);
+        // A column whose quartiles coincide has no spread to fence (#1304).
+        if quartiles_coincide(&sorted) {
+            return None;
+        }
+        let (outliers, fences) = self.count_column_outliers_with_fences(&values, &sorted);
+        let mut rule = BTreeMap::new();
+        rule.insert(
+            "outlier_iqr_multiplier".to_string(),
+            ContributionRuleValue::Float(self.thresholds.outlier_iqr_multiplier),
+        );
+        if let Some((lower, upper)) = fences {
+            rule.insert(
+                "lower_fence".to_string(),
+                ContributionRuleValue::Float(dataprof_core::serde_helpers::rounded_statistic(
+                    lower,
+                )),
+            );
+            rule.insert(
+                "upper_fence".to_string(),
+                ContributionRuleValue::Float(dataprof_core::serde_helpers::rounded_statistic(
+                    upper,
+                )),
+            );
+        }
+        let (non_null, sampled, population) = super::sample_coverage(data, profile);
+        let past_sample = non_null > dataprof_core::COLUMN_SAMPLE_CAPACITY || sampled < population;
+        let coverage = if past_sample || forced_sampled {
+            ContributionCoverage::Sampled {
+                sample_size: sampled,
+                population,
+            }
+        } else {
+            ContributionCoverage::Complete
+        };
+        Some(QualityContribution {
+            column: Some(profile.name.clone()),
+            component: "outliers".to_string(),
+            checked: values.len(),
+            failing: outliers,
+            scored: true,
+            rule,
+            coverage,
         })
     }
 
@@ -333,31 +575,41 @@ impl<'a> AccuracyCalculator<'a> {
             .count()
     }
 
+    /// Count one column's outliers and return `(outliers, finite_fences)`.
+    fn count_column_outliers_with_fences(
+        &self,
+        values: &[ParsedNumber],
+        sorted: &[ParsedNumber],
+    ) -> (usize, Option<(f64, f64)>) {
+        let wide = values
+            .iter()
+            .any(|number| !matches!(number, ParsedNumber::Float(_)));
+        if wide && let Some(tukey) = ExactTukey::new(sorted, self.thresholds.outlier_iqr_multiplier)
+        {
+            return (tukey.count_outliers(values), tukey.fences());
+        }
+        let numeric: Vec<f64> = values.iter().map(|number| number.to_f64()).collect();
+        self.count_outliers_preparsed_with_fences(&numeric)
+    }
+
     /// Count one column's outliers as its `outlier_count` does: a column
     /// holding a value exactly, an integer past 2^53 or a decimal past `f64`,
     /// takes its fences from exact differences between values, where the
     /// `f64` fences snap to a grid coarser than its spread (#1181). `sorted`
     /// is `values` in ascending order.
     fn count_column_outliers(&self, values: &[ParsedNumber], sorted: &[ParsedNumber]) -> usize {
-        let wide = values
-            .iter()
-            .any(|number| !matches!(number, ParsedNumber::Float(_)));
-        if wide && let Some(tukey) = ExactTukey::new(sorted, self.thresholds.outlier_iqr_multiplier)
-        {
-            return tukey.count_outliers(values);
-        }
-        let numeric: Vec<f64> = values.iter().map(|number| number.to_f64()).collect();
-        self.count_outliers_preparsed(&numeric)
+        self.count_column_outliers_with_fences(values, sorted).0
     }
 
     /// Count IQR outliers in a pre-parsed numeric vector using the Tukey rule
-    /// (`Q1 − k·IQR`, `Q3 + k·IQR` with configurable `k`, default 1.5).
-    ///
-    /// Operates on pre-parsed `f64` to avoid a second `parse::<f64>()` pass
-    /// on every value — the caller already paid that cost while counting.
-    fn count_outliers_preparsed(&self, numeric_values: &[f64]) -> usize {
+    /// (`Q1 − k·IQR`, `Q3 + k·IQR` with configurable `k`, default 1.5),
+    /// returning `(outliers, finite_fences)`.
+    fn count_outliers_preparsed_with_fences(
+        &self,
+        numeric_values: &[f64],
+    ) -> (usize, Option<(f64, f64)>) {
         if numeric_values.len() < self.thresholds.outlier_min_samples {
-            return 0;
+            return (0, None);
         }
 
         let mut sorted = numeric_values.to_vec();
@@ -372,10 +624,13 @@ impl<'a> AccuracyCalculator<'a> {
         let lower_bound = q1 - k * iqr;
         let upper_bound = q3 + k * iqr;
 
-        numeric_values
+        let count = numeric_values
             .iter()
             .filter(|&&value| value < lower_bound || value > upper_bound)
-            .count()
+            .count();
+        let fences = (lower_bound.is_finite() && upper_bound.is_finite())
+            .then_some((lower_bound, upper_bound));
+        (count, fences)
     }
 
     /// Check one column's numeric values against the name-based range rules

@@ -1558,6 +1558,7 @@ mod tests {
                 key_values_checked: None,
                 duplicate_rows_approximate: true,
                 duplicate_rows_exact_limit: None,
+                contributions: None,
             }),
             ..QualityMetrics::default()
         };
@@ -1680,6 +1681,7 @@ mod tests {
                 key_values_checked: None,
                 duplicate_rows_approximate: false,
                 duplicate_rows_exact_limit: None,
+                contributions: None,
             }),
             timeliness: Some(TimelinessMetrics {
                 future_dates_count: future_dates,
@@ -1689,6 +1691,7 @@ mod tests {
                 date_values_checked: 10_000,
                 temporal_pairs_checked: 10_000,
                 clock: None,
+                contributions: None,
             }),
             ..QualityMetrics::default()
         };
@@ -2027,6 +2030,7 @@ mod tests {
                 key_values_checked: Some(values),
                 duplicate_rows_approximate: false,
                 duplicate_rows_exact_limit: None,
+                contributions: None,
             }),
             ..QualityMetrics::default()
         };

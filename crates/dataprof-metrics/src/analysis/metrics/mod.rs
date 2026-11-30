@@ -343,6 +343,7 @@ impl MetricsCalculator {
                 complete_records_ratio: c.complete_records_ratio,
                 null_columns: c.null_columns,
                 total_cells: c.total_cells,
+                contributions: Some(c.contributions),
             })
         } else {
             None
@@ -360,6 +361,7 @@ impl MetricsCalculator {
                 format_violations: c.format_violations,
                 encoding_issues: c.encoding_issues,
                 values_checked: c.values_checked,
+                contributions: Some(c.contributions),
             })
         } else {
             None
@@ -370,12 +372,13 @@ impl MetricsCalculator {
             let uniqueness_total_rows = row_duplicates
                 .filter(|summary| summary.rows_checked > 0)
                 .map_or(sample_size, |summary| summary.rows_checked);
-            let u = UniquenessCalculator::new(&self.thresholds).calculate(
+            let u = UniquenessCalculator::new(&self.thresholds).calculate_with_context(
                 data,
                 column_profiles,
                 uniqueness_total_rows,
                 &semantic_hints.identifier_columns,
                 row_duplicates,
+                false,
             )?;
             Some(UniquenessMetrics {
                 duplicate_rows: u.duplicate_rows,
@@ -386,6 +389,7 @@ impl MetricsCalculator {
                 key_values_checked: u.key_values_checked,
                 duplicate_rows_approximate: u.duplicate_rows_approximate,
                 duplicate_rows_exact_limit: u.duplicate_rows_exact_limit,
+                contributions: Some(u.contributions),
             })
         } else {
             None
@@ -418,6 +422,7 @@ impl MetricsCalculator {
                 numeric_values_checked: a.numeric_values_checked,
                 rule_values_checked: a.rule_values_checked,
                 rule_violating_values: a.rule_violating_values,
+                contributions: Some(a.contributions),
             })
         } else {
             None
@@ -433,6 +438,7 @@ impl MetricsCalculator {
                     tallies,
                     &temporal_columns,
                     &semantic_hints.temporal_pairs,
+                    column_profiles,
                 )? {
                 exact
             } else {
@@ -453,6 +459,7 @@ impl MetricsCalculator {
                 date_values_checked: t.date_values_checked,
                 temporal_pairs_checked: t.temporal_pairs_checked,
                 clock: Some(calculator.clock()),
+                contributions: Some(t.contributions),
             })
         } else {
             None
@@ -464,6 +471,7 @@ impl MetricsCalculator {
                 valid_values_ratio: validity.valid_values_ratio,
                 invalid_values: validity.invalid_values,
                 values_checked: validity.values_checked,
+                contributions: Some(validity.contributions),
             })
         } else {
             None
@@ -479,6 +487,7 @@ impl MetricsCalculator {
                 decimal_places_consistency: precision.decimal_places_consistency,
                 inconsistent_precision_values: precision.inconsistent_precision_values,
                 numeric_values_checked: precision.numeric_values_checked,
+                contributions: Some(precision.contributions),
             })
         } else {
             None
@@ -515,6 +524,7 @@ impl MetricsCalculator {
                     complete_records_ratio: 100.0,
                     null_columns: vec![],
                     total_cells: 0,
+                    contributions: None,
                 })
             } else {
                 None
@@ -525,6 +535,7 @@ impl MetricsCalculator {
                     format_violations: 0,
                     encoding_issues: 0,
                     values_checked: 0,
+                    contributions: None,
                 })
             } else {
                 None
@@ -539,6 +550,7 @@ impl MetricsCalculator {
                     key_values_checked: None,
                     duplicate_rows_approximate: false,
                     duplicate_rows_exact_limit: None,
+                    contributions: None,
                 })
             } else {
                 None
@@ -552,6 +564,7 @@ impl MetricsCalculator {
                     numeric_values_checked: 0,
                     rule_values_checked: 0,
                     rule_violating_values: 0,
+                    contributions: None,
                 })
             } else {
                 None
@@ -565,6 +578,7 @@ impl MetricsCalculator {
                     date_values_checked: 0,
                     temporal_pairs_checked: 0,
                     clock: Some(clock),
+                    contributions: None,
                 })
             } else {
                 None
@@ -574,6 +588,7 @@ impl MetricsCalculator {
                     valid_values_ratio: 100.0,
                     invalid_values: 0,
                     values_checked: 0,
+                    contributions: None,
                 })
             } else {
                 None
@@ -583,6 +598,7 @@ impl MetricsCalculator {
                     decimal_places_consistency: 100.0,
                     inconsistent_precision_values: 0,
                     numeric_values_checked: 0,
+                    contributions: None,
                 })
             } else {
                 None
@@ -668,6 +684,7 @@ impl MetricsCalculator {
                 complete_records_ratio: c.complete_records_ratio,
                 null_columns: c.null_columns,
                 total_cells: c.total_cells,
+                contributions: Some(c.contributions),
             };
             if metrics.is_assessed() {
                 exact_dimensions.push("completeness".to_string());
@@ -687,13 +704,14 @@ impl MetricsCalculator {
                 )
             } else {
                 let c = if !data.is_empty() {
-                    ConsistencyCalculator::calculate(data, column_profiles)?
+                    ConsistencyCalculator::calculate_with_coverage(data, column_profiles, true)?
                 } else {
                     consistency::ConsistencyMetrics {
                         data_type_consistency: 100.0,
                         format_violations: 0,
                         encoding_issues: 0,
                         values_checked: 0,
+                        contributions: Vec::new(),
                     }
                 };
                 (c, false)
@@ -703,6 +721,7 @@ impl MetricsCalculator {
                 format_violations: c.format_violations,
                 encoding_issues: c.encoding_issues,
                 values_checked: c.values_checked,
+                contributions: Some(c.contributions),
             };
             if metrics.is_assessed() {
                 if exact {
@@ -717,12 +736,13 @@ impl MetricsCalculator {
         };
 
         let uniqueness = if Self::is_requested(requested, QualityDimension::Uniqueness) {
-            let u = UniquenessCalculator::new(&self.thresholds).calculate(
+            let u = UniquenessCalculator::new(&self.thresholds).calculate_with_context(
                 data,
                 column_profiles,
                 total_rows,
                 &semantic_hints.identifier_columns,
                 row_duplicates,
+                true,
             )?;
             // Only claim provenance for components that carry signal:
             // key_uniqueness means nothing without an identified key column,
@@ -744,6 +764,7 @@ impl MetricsCalculator {
                 key_values_checked: u.key_values_checked,
                 duplicate_rows_approximate: u.duplicate_rows_approximate,
                 duplicate_rows_exact_limit: u.duplicate_rows_exact_limit,
+                contributions: Some(u.contributions),
             };
             if let Some(key) = metrics
                 .key_column
@@ -783,10 +804,11 @@ impl MetricsCalculator {
                     &semantic_hints.positive_columns,
                 )?
             } else if !data.is_empty() {
-                accuracy_calculator.calculate_with_positive_columns(
+                accuracy_calculator.calculate_with_positive_columns_and_coverage(
                     data,
                     column_profiles,
                     &semantic_hints.positive_columns,
+                    true,
                 )?
             } else {
                 accuracy::AccuracyMetrics {
@@ -797,6 +819,7 @@ impl MetricsCalculator {
                     rule_values_checked: 0,
                     rule_violating_values: 0,
                     outlier_values_checked: 0,
+                    contributions: Vec::new(),
                 }
             };
             // Range/sign rules are exact when tallies are supplied (#788 step 3),
@@ -818,6 +841,7 @@ impl MetricsCalculator {
                 numeric_values_checked: a.numeric_values_checked,
                 rule_values_checked: a.rule_values_checked,
                 rule_violating_values: a.rule_violating_values,
+                contributions: Some(a.contributions),
             };
             if metrics.is_assessed() {
                 if outliers_sampled {
@@ -841,6 +865,7 @@ impl MetricsCalculator {
                     tallies,
                     &temporal_columns,
                     &semantic_hints.temporal_pairs,
+                    column_profiles,
                 )?
             } else {
                 None
@@ -850,11 +875,12 @@ impl MetricsCalculator {
                 (exact, true)
             } else {
                 let t = if !data.is_empty() {
-                    timeliness_calculator.calculate(
+                    timeliness_calculator.calculate_with_coverage(
                         data,
                         &temporal_columns,
                         &semantic_hints.temporal_pairs,
                         column_profiles,
+                        true,
                     )?
                 } else {
                     timeliness::TimelinessMetrics {
@@ -868,6 +894,7 @@ impl MetricsCalculator {
                         stale_dates: 0,
                         temporal_column_pairs: 0,
                         compared_pairs: Vec::new(),
+                        contributions: Vec::new(),
                     }
                 };
                 (t, false)
@@ -880,6 +907,7 @@ impl MetricsCalculator {
                 date_values_checked: t.date_values_checked,
                 temporal_pairs_checked: t.temporal_pairs_checked,
                 clock: Some(timeliness_calculator.clock()),
+                contributions: Some(t.contributions),
             };
             if metrics.is_assessed() {
                 if is_exact {
@@ -899,6 +927,7 @@ impl MetricsCalculator {
                 valid_values_ratio: validity.valid_values_ratio,
                 invalid_values: validity.invalid_values,
                 values_checked: validity.values_checked,
+                contributions: Some(validity.contributions),
             };
             if metrics.is_assessed() {
                 let validity_sampled =
@@ -921,12 +950,16 @@ impl MetricsCalculator {
                     true,
                 )
             } else {
-                (PrecisionCalculator::calculate(data, column_profiles), false)
+                (
+                    PrecisionCalculator::calculate_with_coverage(data, column_profiles, true),
+                    false,
+                )
             };
             let metrics = PrecisionMetrics {
                 decimal_places_consistency: precision.decimal_places_consistency,
                 inconsistent_precision_values: precision.inconsistent_precision_values,
                 numeric_values_checked: precision.numeric_values_checked,
+                contributions: Some(precision.contributions),
             };
             if metrics.is_assessed() {
                 if exact {

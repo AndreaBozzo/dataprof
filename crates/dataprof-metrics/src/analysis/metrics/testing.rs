@@ -84,6 +84,7 @@ pub(super) fn expected_completeness(
             .map(|column| (*column).to_string())
             .collect(),
         total_cells,
+        contributions: Vec::new(),
     }
 }
 

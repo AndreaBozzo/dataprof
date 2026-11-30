@@ -1604,3 +1604,36 @@ sample size on a report that records `value_facts`.
 Present whenever `patterns` is; absent when detection did not run, including
 a report written before 0.15. The field is additive and not `required`, so
 stored v1 reports remain valid.
+
+## v1 additive change: dimension `contributions`
+
+Each of the seven quality dimension blocks (`completeness`, `consistency`,
+`uniqueness`, `accuracy`, `timeliness`, `validity`, `precision`) carries an
+optional `contributions` array in both dialects (`quality.metrics.<dim>.contributions`
+in the canonical Rust report and `quality.<dim>.contributions` in the flat
+summary). Each entry records one component that checked something, in column
+order for per-column components:
+
+| field | type | meaning |
+| --- | --- | --- |
+| `column` | `string \| null` | column name, or `null` for table-wide (`incomplete_rows`, `duplicate_rows`) and pair (`ordering`) components |
+| `component` | `string` | stable component name (such as `null_cells`, `type_mismatch`, `stale_dates`, `pattern_mismatch`) |
+| `checked` | `integer` | number of cells, values, rows, or pairs inspected (always `> 0` in emitted entries) |
+| `failing` | `integer` | number of checked items that failed the component |
+| `scored` | `boolean` | whether this entry participates in the dimension's score formula |
+| `rule` | `object` | rule parameters when applicable (for example `{"max_data_age_years": 5, "reference_date": "2026-06-10"}`, `{"pattern": "email", "min_confidence": 0.5}`, or `{"dominant_scale": 2}`) |
+| `coverage` | `"complete" \| {"sampled": {"sample_size": integer, "population": integer}}` | whether the component checked every scanned row or a retained sample of `sample_size` units drawn from `population` source units |
+
+Every checked column is emitted whether it passed (`failing == 0`) or failed,
+so a reader can recompute each dimension score directly from the scored
+contributions alone, without reading `column_profiles`. When a sampled
+dimension (`accuracy`, `timeliness`, or `validity`) contains any scaled entry
+(`sample_size < population`), each entry's `checked` and `failing` counts are
+weighted by `population / sample_size` (or `1` when complete or
+`sample_size >= population`), matching the population-weighted estimator
+(#1293). Components that checked zero items emit no entry.
+
+The field is additive and not `required`, so saved reports without
+`contributions` remain valid and load with `contributions` absent (`None` in
+Python, `None` in Rust), distinct from an empty list. An explicit `null` for
+`contributions` is malformed and rejected by both readers.

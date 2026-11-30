@@ -83,10 +83,121 @@ ABSENT_STATS: dict[tuple[str, str], tuple[str, ...]] = {
 # Same mechanism for the quality block: (engine, dimension, field) -> value.
 QUALITY_EXCEPTIONS: dict[tuple[str, str, str], Any] = {
     # Downstream of the `n` widening above: four more values are numeric once
-    # pandas has made them floats, so they enter the precision check. The
-    # consistency percentage is unaffected, which is the point of pinning the
-    # count rather than skipping the dimension.
+    # pandas has made them floats, so they enter the precision check, and the
+    # consistency contribution records `expected_type: "float"` for `n`.
     ("pandas", "precision", "numeric_values_checked"): 12,
+    ("pandas", "precision", "contributions"): [
+        {
+            "column": "amt",
+            "component": "decimal_scale",
+            "checked": 3,
+            "failing": 0,
+            "scored": True,
+            "rule": {"dominant_scale": 0},
+            "coverage": "complete",
+        },
+        {
+            "column": "whole",
+            "component": "decimal_scale",
+            "checked": 5,
+            "failing": 0,
+            "scored": True,
+            "rule": {"dominant_scale": 0},
+            "coverage": "complete",
+        },
+        {
+            "column": "n",
+            "component": "decimal_scale",
+            "checked": 4,
+            "failing": 0,
+            "scored": True,
+            "rule": {"dominant_scale": 0},
+            "coverage": "complete",
+        },
+    ],
+    ("pandas", "consistency", "contributions"): [
+        {
+            "column": "amt",
+            "component": "type_mismatch",
+            "checked": 3,
+            "failing": 0,
+            "scored": True,
+            "rule": {"expected_type": "float"},
+            "coverage": "complete",
+        },
+        {
+            "column": "whole",
+            "component": "type_mismatch",
+            "checked": 5,
+            "failing": 0,
+            "scored": True,
+            "rule": {"expected_type": "float"},
+            "coverage": "complete",
+        },
+        {
+            "column": "n",
+            "component": "type_mismatch",
+            "checked": 4,
+            "failing": 0,
+            "scored": True,
+            "rule": {"expected_type": "float"},
+            "coverage": "complete",
+        },
+        {
+            "column": "big",
+            "component": "type_mismatch",
+            "checked": 5,
+            "failing": 0,
+            "scored": True,
+            "rule": {"expected_type": "integer"},
+            "coverage": "complete",
+        },
+        {
+            "column": "flag",
+            "component": "type_mismatch",
+            "checked": 5,
+            "failing": 0,
+            "scored": True,
+            "rule": {"expected_type": "boolean"},
+            "coverage": "complete",
+        },
+        {
+            "column": "null_str",
+            "component": "type_mismatch",
+            "checked": 4,
+            "failing": 0,
+            "scored": True,
+            "rule": {"dominant_class": "text"},
+            "coverage": "complete",
+        },
+        {
+            "column": "null_str",
+            "component": "encoding_artifacts",
+            "checked": 4,
+            "failing": 0,
+            "scored": True,
+            "rule": {"encoding": "utf-8"},
+            "coverage": "complete",
+        },
+        {
+            "column": "empty_str",
+            "component": "type_mismatch",
+            "checked": 4,
+            "failing": 0,
+            "scored": True,
+            "rule": {"dominant_class": "text"},
+            "coverage": "complete",
+        },
+        {
+            "column": "empty_str",
+            "component": "encoding_artifacts",
+            "checked": 4,
+            "failing": 0,
+            "scored": True,
+            "rule": {"encoding": "utf-8"},
+            "coverage": "complete",
+        },
+    ],
 }
 
 ENGINES = (

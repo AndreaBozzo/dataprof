@@ -11,6 +11,7 @@ from decimal import Decimal
 from typing import Any, Generic, NoReturn, Protocol, TypeVar, overload
 
 from ._dataprof import DataQualityMetrics as _NativeQuality
+from ._report_schema import _QUALITY_DIMENSIONS
 
 
 class _Accessor(Protocol):
@@ -198,6 +199,45 @@ class ColumnProfile(_View):
         return f"ColumnProfile({', '.join(parts)})"
 
 
+class QualityContribution(_View):
+    """One checked component behind a quality dimension score.
+
+    Read-only view shared by live and restored reports.
+    """
+
+    __slots__ = ()
+
+    column = _Field[str | None]()
+    component = _Field[str]()
+    checked = _Field[int]()
+    failing = _Field[int]()
+    scored = _Field[bool]()
+    rule = _Field[dict[str, Any]]()
+    coverage = _Field[str | dict[str, Any]]()
+
+    def _to_dict(self) -> dict[str, Any]:
+        return {
+            "column": self.column,
+            "component": self.component,
+            "checked": self.checked,
+            "failing": self.failing,
+            "scored": self.scored,
+            "rule": self.rule,
+            "coverage": self.coverage,
+        }
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, QualityContribution):
+            return NotImplemented
+        return self._to_dict() == other._to_dict()
+
+    def __repr__(self) -> str:
+        return (
+            f"QualityContribution(column={self.column!r}, component={self.component!r}, "
+            f"failing={self.failing}, checked={self.checked}, scored={self.scored})"
+        )
+
+
 class DataQualityMetrics(_View):
     """Quality evidence and scores read through one backing-independent surface."""
 
@@ -226,6 +266,36 @@ class DataQualityMetrics(_View):
 
     def dimension_scores(self) -> dict[str, float | None]:
         return self._accessor.get("dimension_scores")
+
+    @overload
+    def contributions(
+        self, dimension: None = None
+    ) -> dict[str, list[QualityContribution] | None]: ...
+    @overload
+    def contributions(self, dimension: str) -> list[QualityContribution] | None: ...
+    def contributions(
+        self, dimension: str | None = None
+    ) -> list[QualityContribution] | None | dict[str, list[QualityContribution] | None]:
+        """Per-component contributions behind a dimension's score.
+
+        Pass a dimension name (such as ``"timeliness"``) to get its list of
+        ``QualityContribution`` objects, or ``None`` when the dimension was not
+        assessed or the report predates contributions. Omit ``dimension`` to get
+        a mapping across all seven dimensions. Raises ``ValueError`` for an
+        unknown dimension name.
+        """
+        if dimension is None:
+            return {dim: self.contributions(dim) for dim in _QUALITY_DIMENSIONS}
+        if not isinstance(dimension, str) or dimension not in _QUALITY_DIMENSIONS:
+            valid = ", ".join(_QUALITY_DIMENSIONS)
+            raise ValueError(f"Unknown quality dimension {dimension!r}; expected one of: {valid}")
+        block = getattr(self, dimension)
+        if not isinstance(block, dict) or "contributions" not in block:
+            return None
+        entries = block["contributions"]
+        if entries is None:
+            return None
+        return [QualityContribution(_MappingAccessor(entry)) for entry in entries]
 
     def __str__(self) -> str:
         score = self.overall_quality_score()
@@ -303,3 +373,4 @@ class _ReportView(_View):
 
 ColumnProfile.__module__ = "dataprof"
 DataQualityMetrics.__module__ = "dataprof"
+QualityContribution.__module__ = "dataprof"

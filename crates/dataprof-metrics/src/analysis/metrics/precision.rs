@@ -5,6 +5,7 @@
 //! from each column's dominant observed scale.
 
 use crate::analysis::inference::{LexicalTally, is_null_like_token};
+use crate::quality::{ContributionCoverage, ContributionRuleValue, QualityContribution};
 use crate::types::{ColumnProfile, DataType};
 use std::collections::{BTreeMap, HashMap};
 
@@ -13,32 +14,18 @@ pub(crate) struct PrecisionMetrics {
     pub decimal_places_consistency: f64,
     pub inconsistent_precision_values: usize,
     pub numeric_values_checked: usize,
+    pub contributions: Vec<QualityContribution>,
 }
 
 pub(crate) struct PrecisionCalculator;
 
 impl PrecisionCalculator {
-    /// Calculate precision metrics from per-column [`LexicalTally`] counters
-    /// accumulated over every scanned value (#788 step 2).
-    pub fn calculate_from_tallies(
-        tallies: &HashMap<String, LexicalTally>,
-        column_profiles: &[ColumnProfile],
-    ) -> PrecisionMetrics {
-        let mut numeric_values_checked = 0usize;
-        let mut inconsistent_precision_values = 0usize;
-
-        for profile in column_profiles {
-            if profile.data_type != DataType::Float {
-                continue;
-            }
-            let Some(tally) = tallies.get(&profile.name) else {
-                continue;
-            };
-            let (column_count, dominant_count) = tally.decimal_scale_summary();
-            numeric_values_checked += column_count;
-            inconsistent_precision_values += column_count.saturating_sub(dominant_count);
-        }
-
+    fn summarize(contributions: Vec<QualityContribution>) -> PrecisionMetrics {
+        let (numeric_values_checked, inconsistent_precision_values) = contributions
+            .iter()
+            .fold((0usize, 0usize), |(checked, failing), c| {
+                (checked + c.checked, failing + c.failing)
+            });
         let decimal_places_consistency = if numeric_values_checked == 0 {
             100.0
         } else {
@@ -51,15 +38,61 @@ impl PrecisionCalculator {
             decimal_places_consistency,
             inconsistent_precision_values,
             numeric_values_checked,
+            contributions,
         }
+    }
+
+    /// Calculate precision metrics from per-column [`LexicalTally`] counters
+    /// accumulated over every scanned value (#788 step 2).
+    pub fn calculate_from_tallies(
+        tallies: &HashMap<String, LexicalTally>,
+        column_profiles: &[ColumnProfile],
+    ) -> PrecisionMetrics {
+        let mut contributions = Vec::new();
+
+        for profile in column_profiles {
+            if profile.data_type != DataType::Float {
+                continue;
+            }
+            let Some(tally) = tallies.get(&profile.name) else {
+                continue;
+            };
+            let (column_count, dominant_scale, dominant_count) = tally.decimal_scale_dominant();
+            if column_count == 0 {
+                continue;
+            }
+            let mut rule = BTreeMap::new();
+            rule.insert(
+                "dominant_scale".to_string(),
+                ContributionRuleValue::from_usize(dominant_scale),
+            );
+            contributions.push(QualityContribution {
+                column: Some(profile.name.clone()),
+                component: "decimal_scale".to_string(),
+                checked: column_count,
+                failing: column_count.saturating_sub(dominant_count),
+                scored: true,
+                rule,
+                coverage: ContributionCoverage::Complete,
+            });
+        }
+
+        Self::summarize(contributions)
     }
 
     pub fn calculate(
         data: &HashMap<String, Vec<String>>,
         column_profiles: &[ColumnProfile],
     ) -> PrecisionMetrics {
-        let mut numeric_values_checked = 0;
-        let mut inconsistent_precision_values = 0;
+        Self::calculate_with_coverage(data, column_profiles, false)
+    }
+
+    pub fn calculate_with_coverage(
+        data: &HashMap<String, Vec<String>>,
+        column_profiles: &[ColumnProfile],
+        sampled: bool,
+    ) -> PrecisionMetrics {
+        let mut contributions = Vec::new();
 
         for profile in column_profiles {
             if profile.data_type != DataType::Float {
@@ -87,24 +120,42 @@ impl PrecisionCalculator {
             }
 
             let column_count = scales.values().sum::<usize>();
-            let dominant_count = scales.values().copied().max().unwrap_or(0);
-            numeric_values_checked += column_count;
-            inconsistent_precision_values += column_count.saturating_sub(dominant_count);
+            if column_count == 0 {
+                continue;
+            }
+            let mut dominant_scale = 0usize;
+            let mut dominant_count = 0usize;
+            for (&scale, &count) in &scales {
+                if count > dominant_count {
+                    dominant_count = count;
+                    dominant_scale = scale;
+                }
+            }
+            let mut rule = BTreeMap::new();
+            rule.insert(
+                "dominant_scale".to_string(),
+                ContributionRuleValue::from_usize(dominant_scale),
+            );
+            let (_, col_sampled, population) = super::sample_coverage(data, profile);
+            contributions.push(QualityContribution {
+                column: Some(profile.name.clone()),
+                component: "decimal_scale".to_string(),
+                checked: column_count,
+                failing: column_count.saturating_sub(dominant_count),
+                scored: true,
+                rule,
+                coverage: if sampled {
+                    ContributionCoverage::Sampled {
+                        sample_size: col_sampled,
+                        population,
+                    }
+                } else {
+                    ContributionCoverage::Complete
+                },
+            });
         }
 
-        let decimal_places_consistency = if numeric_values_checked == 0 {
-            100.0
-        } else {
-            (numeric_values_checked - inconsistent_precision_values) as f64
-                / numeric_values_checked as f64
-                * 100.0
-        };
-
-        PrecisionMetrics {
-            decimal_places_consistency,
-            inconsistent_precision_values,
-            numeric_values_checked,
-        }
+        Self::summarize(contributions)
     }
 }
 

@@ -168,9 +168,9 @@ def test_every_route_matches_consistency_and_precision_at_40k_rows(tmp_path: Pat
             "inconsistent_precision_values": 500,
             "numeric_values_checked": 79_800,
         }
-        if cons != expected_cons:
+        if {k: v for k, v in cons.items() if k != "contributions"} != expected_cons:
             wrong.append(f"[{label}] consistency={cons} != {expected_cons}")
-        if prec != expected_prec:
+        if {k: v for k, v in prec.items() if k != "contributions"} != expected_prec:
             wrong.append(f"[{label}] precision={prec} != {expected_prec}")
 
         for form, checked_report in (("live", report), ("summary", restored)):
@@ -235,7 +235,9 @@ def test_typed_parquet_float64_matches_csv_at_40k_rows(tmp_path: Path) -> None:
         pq_doc["quality"]["metrics"]["consistency"] == csv_doc["quality"]["metrics"]["consistency"]
     )
     assert pq_doc["quality"]["metrics"]["precision"] == csv_doc["quality"]["metrics"]["precision"]
-    assert pq_doc["quality"]["metrics"]["precision"] == {
+    assert {
+        k: v for k, v in pq_doc["quality"]["metrics"]["precision"].items() if k != "contributions"
+    } == {
         "decimal_places_consistency": 98.75,
         "inconsistent_precision_values": 500,
         "numeric_values_checked": ROWS,
