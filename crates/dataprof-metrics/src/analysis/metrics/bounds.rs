@@ -1077,7 +1077,7 @@ mod tests {
         data: &HashMap<String, Vec<String>>,
         profiles: &[ColumnProfile],
     ) -> super::super::BifurcatedResult {
-        MetricsCalculator::new()
+        MetricsCalculator::for_retained_values(IsoQualityConfig::default(), None, None)
             .calculate_bifurcated_metrics_with_hints(
                 data,
                 profiles,
@@ -1206,16 +1206,19 @@ mod tests {
         data: &HashMap<String, Vec<String>>,
         profiles: &[ColumnProfile],
     ) -> super::super::BifurcatedResult {
-        MetricsCalculator::new()
-            .with_lexical_tallies(Some(tallies_for(data)))
-            .calculate_bifurcated_metrics_with_hints(
-                data,
-                profiles,
-                None,
-                &SemanticHints::default(),
-                None,
-            )
-            .unwrap()
+        MetricsCalculator::for_retained_values(
+            IsoQualityConfig::default(),
+            Some(tallies_for(data)),
+            None,
+        )
+        .calculate_bifurcated_metrics_with_hints(
+            data,
+            profiles,
+            None,
+            &SemanticHints::default(),
+            None,
+        )
+        .unwrap()
     }
 
     fn emails_with_invalid(len: usize, invalid: usize) -> Vec<String> {
@@ -1314,16 +1317,19 @@ mod tests {
 
         let mut thresholds = IsoQualityConfig::default();
         thresholds.score_weights.uniqueness = 0.0;
-        let result = MetricsCalculator::with_thresholds(thresholds.clone())
-            .with_lexical_tallies(Some(tallies_for(&data)))
-            .calculate_bifurcated_metrics_with_hints(
-                &data,
-                &profiles,
-                None,
-                &SemanticHints::default(),
-                None,
-            )
-            .unwrap();
+        let result = MetricsCalculator::for_retained_values(
+            thresholds.clone(),
+            Some(tallies_for(&data)),
+            None,
+        )
+        .calculate_bifurcated_metrics_with_hints(
+            &data,
+            &profiles,
+            None,
+            &SemanticHints::default(),
+            None,
+        )
+        .unwrap();
         let timeliness = TimelinessCalculator::new(&thresholds, None);
         let sampled = vec![
             "accuracy".to_string(),
@@ -1522,16 +1528,19 @@ mod tests {
                 },
                 ..IsoQualityConfig::default()
             };
-            let result = MetricsCalculator::with_thresholds(thresholds)
-                .with_lexical_tallies(Some(tallies_for(&retained)))
-                .calculate_bifurcated_metrics_with_hints(
-                    &retained,
-                    &profiles,
-                    None,
-                    &SemanticHints::default(),
-                    None,
-                )
-                .unwrap();
+            let result = MetricsCalculator::for_retained_values(
+                thresholds,
+                Some(tallies_for(&retained)),
+                None,
+            )
+            .calculate_bifurcated_metrics_with_hints(
+                &retained,
+                &profiles,
+                None,
+                &SemanticHints::default(),
+                None,
+            )
+            .unwrap();
             assert!(
                 result
                     .metrics
@@ -1565,7 +1574,7 @@ mod tests {
             _ => 100,
         }));
         let profiles = vec![profile("item_count", DataType::Integer, 40_000, 0)];
-        let calculator = MetricsCalculator::with_thresholds(thresholds);
+        let calculator = MetricsCalculator::for_retained_values(thresholds, None, None);
         let run = |data: &HashMap<String, Vec<String>>| {
             calculator
                 .calculate_bifurcated_metrics_with_hints(
@@ -1761,9 +1770,10 @@ mod tests {
             ("start_date".to_string(), "end_date".to_string()),
             ("valid_from".to_string(), "valid_to".to_string()),
         ]);
-        let result = MetricsCalculator::new()
-            .calculate_bifurcated_metrics_with_hints(&retained, &profiles, None, &hints, None)
-            .unwrap();
+        let result =
+            MetricsCalculator::for_retained_values(IsoQualityConfig::default(), None, None)
+                .calculate_bifurcated_metrics_with_hints(&retained, &profiles, None, &hints, None)
+                .unwrap();
         let timeliness = result.metrics.timeliness.as_ref().unwrap();
         assert_eq!(timeliness.temporal_violations, 2_001);
         assert_eq!(timeliness.temporal_pairs_checked, 12_000);
@@ -2167,16 +2177,19 @@ mod tests {
                 crate::analysis::inference::LexicalTally::from_values(&data["reading"]),
             ),
         ]);
-        let result = MetricsCalculator::new()
-            .with_lexical_tallies(Some(tallies))
-            .calculate_bifurcated_metrics_with_hints(
-                &data,
-                &profiles,
-                None,
-                &SemanticHints::default(),
-                None,
-            )
-            .unwrap();
+        let result = MetricsCalculator::for_retained_values(
+            IsoQualityConfig::default(),
+            Some(tallies),
+            None,
+        )
+        .calculate_bifurcated_metrics_with_hints(
+            &data,
+            &profiles,
+            None,
+            &SemanticHints::default(),
+            None,
+        )
+        .unwrap();
         // Every value in `reading` was retained (20 <= 10,000) and rules came
         // from full-stream tallies, so accuracy is exact (score 0.0) and has
         // no bounds at all.

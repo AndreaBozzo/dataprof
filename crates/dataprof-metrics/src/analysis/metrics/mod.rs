@@ -100,48 +100,85 @@ pub struct MetricsCalculator {
     pub thresholds: IsoQualityConfig,
     /// Exact full-stream complete-record count, when the engine tracked one.
     row_completeness: Option<RowCompletenessSummary>,
-    /// Exact per-column lexical/quality tallies over every scanned value, when
-    /// the engine tracked them (#788 step 2).
+    /// Full-stream lexical and quality tallies. Absent in retained-value mode.
     lexical_tallies: Option<HashMap<String, LexicalTally>>,
-    /// Exact full-stream timeliness tallies (per-column date accumulators and
-    /// row-level start/end pair counts), when the engine tracked them
-    /// (#788 step 4).
+    /// Full-stream date and start/end tallies. Absent in retained-value mode.
     timeliness_tallies: Option<TimelinessTallies>,
     /// The fixed date timeliness measures against; `None` reads today's.
     reference_date: Option<chrono::NaiveDate>,
 }
 
-impl Default for MetricsCalculator {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl MetricsCalculator {
-    /// Create a new calculator with default quality settings.
-    pub fn new() -> Self {
-        Self::with_thresholds(IsoQualityConfig::default())
+    /// Create a calculator for a scan with default quality thresholds.
+    ///
+    /// Both sets of tallies must describe the population being assessed.
+    ///
+    /// ```compile_fail
+    /// use dataprof_metrics::MetricsCalculator;
+    /// let calculator = MetricsCalculator::new();
+    /// ```
+    pub fn new(
+        lexical_tallies: HashMap<String, LexicalTally>,
+        timeliness_tallies: TimelinessTallies,
+    ) -> Self {
+        Self::with_thresholds(
+            IsoQualityConfig::default(),
+            lexical_tallies,
+            timeliness_tallies,
+        )
     }
 
-    /// Create a calculator with custom thresholds
-    pub fn with_thresholds(thresholds: IsoQualityConfig) -> Self {
+    /// Create a calculator for a scan with custom thresholds.
+    pub fn with_thresholds(
+        thresholds: IsoQualityConfig,
+        lexical_tallies: HashMap<String, LexicalTally>,
+        timeliness_tallies: TimelinessTallies,
+    ) -> Self {
+        Self::for_retained_values(thresholds, Some(lexical_tallies), Some(timeliness_tallies))
+    }
+
+    /// Create a calculator for a scan with strict thresholds (finance, healthcare).
+    pub fn strict(
+        lexical_tallies: HashMap<String, LexicalTally>,
+        timeliness_tallies: TimelinessTallies,
+    ) -> Self {
+        Self::with_thresholds(
+            IsoQualityConfig::strict(),
+            lexical_tallies,
+            timeliness_tallies,
+        )
+    }
+
+    /// Create a calculator for a scan with lenient thresholds (exploratory, marketing).
+    pub fn lenient(
+        lexical_tallies: HashMap<String, LexicalTally>,
+        timeliness_tallies: TimelinessTallies,
+    ) -> Self {
+        Self::with_thresholds(
+            IsoQualityConfig::lenient(),
+            lexical_tallies,
+            timeliness_tallies,
+        )
+    }
+
+    /// Assess retained values when only some or none of the scan tallies are available.
+    ///
+    /// Without lexical tallies, consistency, precision and accuracy rules use
+    /// the supplied values. Without usable timeliness tallies, timeliness also
+    /// uses those values. These checks can miss values when the input is a
+    /// bounded sample.
+    pub fn for_retained_values(
+        thresholds: IsoQualityConfig,
+        lexical_tallies: Option<HashMap<String, LexicalTally>>,
+        timeliness_tallies: Option<TimelinessTallies>,
+    ) -> Self {
         Self {
             thresholds,
             row_completeness: None,
-            lexical_tallies: None,
-            timeliness_tallies: None,
+            lexical_tallies,
+            timeliness_tallies,
             reference_date: None,
         }
-    }
-
-    /// Create a calculator with strict thresholds (finance, healthcare)
-    pub fn strict() -> Self {
-        Self::with_thresholds(IsoQualityConfig::strict())
-    }
-
-    /// Create a calculator with lenient thresholds (exploratory, marketing)
-    pub fn lenient() -> Self {
-        Self::with_thresholds(IsoQualityConfig::lenient())
     }
 
     /// Fix the date timeliness measures against, or `None` to read today's
@@ -182,28 +219,6 @@ impl MetricsCalculator {
     /// say whether two nulls shared a record.
     pub fn with_row_completeness(mut self, summary: Option<RowCompletenessSummary>) -> Self {
         self.row_completeness = summary;
-        self
-    }
-
-    /// Supply the engine's exact per-column lexical/quality tallies over every
-    /// scanned value (#788 step 2).
-    ///
-    /// When present, consistency and precision read these counters instead of
-    /// the retained sample and move from `sampled_dimensions` to
-    /// `exact_dimensions`.
-    pub fn with_lexical_tallies(mut self, tallies: Option<HashMap<String, LexicalTally>>) -> Self {
-        self.lexical_tallies = tallies;
-        self
-    }
-
-    /// Supply the engine's exact full-stream timeliness tallies over every
-    /// scanned value and row (#788 step 4).
-    ///
-    /// When present (and matching this calculator's thresholds), timeliness
-    /// reads these counters instead of the retained sample and moves from
-    /// `sampled_dimensions` to `exact_dimensions`.
-    pub fn with_timeliness_tallies(mut self, tallies: Option<TimelinessTallies>) -> Self {
-        self.timeliness_tallies = tallies;
         self
     }
 
@@ -250,6 +265,9 @@ impl MetricsCalculator {
     }
 
     /// Calculate comprehensive data quality metrics from column data.
+    ///
+    /// Timeliness reads retained values when its tallies cannot cover a chosen
+    /// column or pair, or were counted against a different date window.
     ///
     /// When `requested_dimensions` is `None`, all dimensions are computed
     /// (backward-compatible default). When `Some(&[...])`, only the listed
@@ -404,6 +422,8 @@ impl MetricsCalculator {
                 )? {
                 exact
             } else {
+                // Retained-value mode, or tallies without the requested
+                // date window, temporal column, or row pairing.
                 calculator.calculate(
                     data,
                     &temporal_columns,
@@ -811,6 +831,7 @@ impl MetricsCalculator {
             } else {
                 None
             };
+            // This includes pairs omitted by the wide-table tracker cap.
             let (t, is_exact) = if let Some(exact) = exact {
                 (exact, true)
             } else {
@@ -1169,21 +1190,22 @@ mod tests {
         }];
         let requested = [QualityDimension::Uniqueness];
 
-        let metrics = MetricsCalculator::new()
-            .calculate_comprehensive_metrics_with_hints(
-                &data,
-                &profiles,
-                Some(&requested),
-                &SemanticHints::default(),
-                Some(RowDuplicateSummary {
-                    duplicate_rows: 0,
-                    rows_checked: 1_000,
-                    approximate: false,
-                    exact_limit: crate::EXACT_CARDINALITY_THRESHOLD,
-                    max_duplicate_rows: 0,
-                }),
-            )
-            .expect("quality metrics");
+        let metrics =
+            MetricsCalculator::for_retained_values(IsoQualityConfig::default(), None, None)
+                .calculate_comprehensive_metrics_with_hints(
+                    &data,
+                    &profiles,
+                    Some(&requested),
+                    &SemanticHints::default(),
+                    Some(RowDuplicateSummary {
+                        duplicate_rows: 0,
+                        rows_checked: 1_000,
+                        approximate: false,
+                        exact_limit: crate::EXACT_CARDINALITY_THRESHOLD,
+                        max_duplicate_rows: 0,
+                    }),
+                )
+                .expect("quality metrics");
 
         assert!(
             !metrics
@@ -1218,15 +1240,16 @@ mod tests {
         let requested = [QualityDimension::Uniqueness];
 
         for (approximate, filed_as_sampled) in [(true, true), (false, false)] {
-            let result = MetricsCalculator::new()
-                .calculate_bifurcated_metrics_with_hints(
-                    &data,
-                    &[key(approximate)],
-                    Some(&requested),
-                    &SemanticHints::new(Vec::new(), vec!["order_id".to_string()]),
-                    None,
-                )
-                .expect("quality metrics");
+            let result =
+                MetricsCalculator::for_retained_values(IsoQualityConfig::default(), None, None)
+                    .calculate_bifurcated_metrics_with_hints(
+                        &data,
+                        &[key(approximate)],
+                        Some(&requested),
+                        &SemanticHints::new(Vec::new(), vec!["order_id".to_string()]),
+                        None,
+                    )
+                    .expect("quality metrics");
             assert_eq!(
                 result
                     .sampled_dimensions
@@ -1253,15 +1276,16 @@ mod tests {
             unique_count_is_approximate: Some(false),
             ..string_profile("order_id", 5_000, 5_000)
         };
-        let result = MetricsCalculator::new()
-            .calculate_bifurcated_metrics_with_hints(
-                &HashMap::from([("order_id".to_string(), vec![])]),
-                &[key],
-                Some(&[QualityDimension::Uniqueness]),
-                &SemanticHints::new(Vec::new(), vec!["order_id".to_string()]),
-                None,
-            )
-            .expect("quality metrics");
+        let result =
+            MetricsCalculator::for_retained_values(IsoQualityConfig::default(), None, None)
+                .calculate_bifurcated_metrics_with_hints(
+                    &HashMap::from([("order_id".to_string(), vec![])]),
+                    &[key],
+                    Some(&[QualityDimension::Uniqueness]),
+                    &SemanticHints::new(Vec::new(), vec!["order_id".to_string()]),
+                    None,
+                )
+                .expect("quality metrics");
         let uniqueness = result.metrics.uniqueness.expect("uniqueness metrics");
         assert_eq!(uniqueness.key_column.as_deref(), Some("order_id"));
         assert_eq!(uniqueness.key_values_checked, Some(0));
@@ -1306,7 +1330,7 @@ mod tests {
             patterns: Some(vec![]),
         }];
 
-        let metrics = MetricsCalculator::with_thresholds(config)
+        let metrics = MetricsCalculator::for_retained_values(config, None, None)
             .calculate_comprehensive_metrics(&data, &profiles, None)
             .expect("quality metrics");
 
@@ -1319,9 +1343,10 @@ mod tests {
         let profiles = vec![string_profile("value", 1, 0)];
         let requested = [QualityDimension::Consistency];
 
-        let metrics = MetricsCalculator::new()
-            .calculate_comprehensive_metrics(&data, &profiles, Some(&requested))
-            .expect("quality metrics");
+        let metrics =
+            MetricsCalculator::for_retained_values(IsoQualityConfig::default(), None, None)
+                .calculate_comprehensive_metrics(&data, &profiles, Some(&requested))
+                .expect("quality metrics");
 
         assert!(
             metrics.completeness.is_none(),
@@ -1355,9 +1380,10 @@ mod tests {
         }];
         let requested = [QualityDimension::Validity, QualityDimension::Precision];
 
-        let result = MetricsCalculator::new()
-            .calculate_bifurcated_metrics(&HashMap::new(), &profiles, Some(&requested))
-            .expect("bifurcated quality metrics");
+        let result =
+            MetricsCalculator::for_retained_values(IsoQualityConfig::default(), None, None)
+                .calculate_bifurcated_metrics(&HashMap::new(), &profiles, Some(&requested))
+                .expect("bifurcated quality metrics");
         let validity = result.metrics.validity.as_ref().expect("validity metrics");
         let precision = result
             .metrics
@@ -1385,14 +1411,13 @@ mod tests {
             clock_mode: TimelinessClockMode::Rolling,
             window: crate::stats::datetime::TimelinessWindow::new(day, 5.0),
         };
-        let fixed = MetricsCalculator::new()
-            .with_reference_date(Some(day))
-            .with_timeliness_tallies(Some(tallies.clone()));
+        let fixed =
+            MetricsCalculator::new(HashMap::new(), tallies.clone()).with_reference_date(Some(day));
         assert_eq!(
             fixed.timeliness_calculator().clock().mode,
             TimelinessClockMode::Fixed
         );
-        let rolling = MetricsCalculator::new().with_timeliness_tallies(Some(tallies));
+        let rolling = MetricsCalculator::new(HashMap::new(), tallies);
         assert_eq!(
             rolling.timeliness_calculator().clock().mode,
             TimelinessClockMode::Rolling
