@@ -23,6 +23,8 @@ dataprof-core = { workspace = true }
 log = { workspace = true }
 rand = { workspace = true }
 regex = { workspace = true }
+# Used to derive conservative byte requirements from the built-in regexes.
+regex-syntax = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
 wide = { workspace = true }

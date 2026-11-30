@@ -312,7 +312,11 @@ impl LexicalTally {
             date_format,
         } = classify(trimmed);
         self.forms.record(class);
-        self.patterns.record(trimmed, None);
+        let parsed_integer = matches!(
+            numeric_token,
+            NumericToken::IntegerI64(_) | NumericToken::IntegerU64
+        );
+        self.patterns.record(trimmed, parsed_integer, None);
         match class {
             LexicalClass::Numeric => {
                 match numeric_token {
