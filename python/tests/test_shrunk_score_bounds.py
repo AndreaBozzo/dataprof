@@ -129,7 +129,7 @@ def test_40k_parity_across_every_python_route_with_no_outlier_or_validity_work(
     }
 
     expected = {
-        "value_facts": "every_value_sampled_bounds",
+        "value_facts": "scan_tallies",
         "exact_dimensions": [
             "completeness",
             "consistency",

@@ -1482,7 +1482,7 @@
         },
         "value_facts": {
           "$ref": "#/$defs/ValueFacts",
-          "description": "Which values a column's `data_type`, `type_homogeneity`,\n`locale_number_count`, `zero_padded_count`, consistency, precision,\naccuracy rules, timeliness and value-driven semantic-hint bindings are\ncounted over, how many zero-padded numbers make digit codes, and which\ndimensions carry `score_bounds` intervals.\n\nAbsent means not recorded: through 0.14 an engine that retained a\nbounded sample typed and classified a text column, and computed\nconsistency, precision, accuracy rules and timeliness, from that sample;\nand one zero-padded number made a column digit codes. `every_value`\n(step 1) counted type inference and lexical forms over every value read\nwhile consistency, precision, accuracy rules and timeliness still read\nthe sample. `every_value_consistency_precision` (step 2) also counts\nconsistency and precision over every value read.\n`every_value_consistency_precision_accuracy_rules` (step 3) also counts\naccuracy range/sign rules and value-driven hint bindings over every\nvalue read.\n`every_value_consistency_precision_accuracy_rules_timeliness` (step 4)\nalso counts timeliness (per-column dates and row-aligned start/end\npairs, outside the wide-table pair cap fallback) over every value read\nusing the same date reading as the date statistics.\n`every_value_sampled_bounds` (step 5) shrinks `score_bounds` to\ndimensions that remain sampled, leaves exact dimensions without an\ninterval, excludes non-patterned columns from validity bounds, and\nrestricts `exact_dimensions` and `sampled_dimensions` to assessed\ncomponents."
+          "description": "Which values are counted by column type inference and quality checks,\nand which dimensions carry `score_bounds` intervals. Absent for reports\nthrough 0.14, which used retained samples for several of these checks."
         }
       },
       "type": "object"
@@ -3795,31 +3795,11 @@
       ]
     },
     "ValueFacts": {
-      "description": "Which values column types, `type_homogeneity`, `locale_number_count`,\n`zero_padded_count`, consistency, precision, accuracy rules, timeliness and\nvalue-driven semantic-hint bindings are counted over, and which dimensions\ncarry `score_bounds` intervals, as recorded in a report's metric semantics\n(#788).\n\nThrough 0.14 the engines that retain a bounded sample of each column (files,\nArrow and the streaming readers) typed a text column, classified its values,\nand computed consistency, precision, accuracy rules and timeliness from that\nsample; those releases recorded no definition. Step 1 (`every_value`) moved\ntype inference, `type_homogeneity`, `locale_number_count` and\n`zero_padded_count` to every non-null value read and changed the digit-code\nrule to 1%. Step 2 (`every_value_consistency_precision`) also counts\nconsistency and precision over every non-null value read on every engine.\nStep 3 (`every_value_consistency_precision_accuracy_rules`) also counts\naccuracy range/sign rules (`rule_values_checked`, `rule_violating_values`,\n`range_violations`, `negative_values_in_positive`,\n`numeric_values_checked`) and value-driven hint bindings over every\nnon-null value read on every engine. Step 4\n(`every_value_consistency_precision_accuracy_rules_timeliness`) also counts\ntimeliness (per-column dates and row-aligned start/end pairs) over every\nvalue read using the same date reading as the date statistics. Step 5\n(`every_value_sampled_bounds`) shrinks `score_bounds` to dimensions that\nremain sampled, omits intervals for exact dimensions, excludes non-patterned\ncolumns from validity bounds, and lists only assessed components in\n`exact_dimensions` and `sampled_dimensions`.",
+      "description": "Which values are counted by column type inference and quality checks,\nand which dimensions carry `score_bounds` intervals.\n\nThrough 0.14, engines with bounded samples used those samples for type\ninference, lexical forms, consistency, precision, accuracy rules and\ntimeliness. Reports from those releases omit this definition.",
       "oneOf": [
         {
-          "const": "every_value",
-          "description": "Step 1 (#788): every non-null value read for type inference,\n`type_homogeneity`, `locale_number_count` and `zero_padded_count`;\nconsistency, precision, accuracy rules and timeliness still read the\nretained sample.",
-          "type": "string"
-        },
-        {
-          "const": "every_value_consistency_precision",
-          "description": "Step 2 (#788): every non-null value read for type inference,\n`type_homogeneity`, `locale_number_count`, `zero_padded_count`,\nconsistency and precision, on every engine; accuracy rules and\ntimeliness still read the retained sample.",
-          "type": "string"
-        },
-        {
-          "const": "every_value_consistency_precision_accuracy_rules",
-          "description": "Step 3 (#788): every non-null value read for type inference,\n`type_homogeneity`, `locale_number_count`, `zero_padded_count`,\nconsistency, precision, accuracy range/sign rules and value-driven\nsemantic-hint bindings, on every engine; timeliness still reads the\nretained sample.",
-          "type": "string"
-        },
-        {
-          "const": "every_value_consistency_precision_accuracy_rules_timeliness",
-          "description": "Step 4 (#788): every non-null value read for type inference,\n`type_homogeneity`, `locale_number_count`, `zero_padded_count`,\nconsistency, precision, accuracy range/sign rules, value-driven\nsemantic-hint bindings and timeliness (using the same date reading as\nthe date statistics, with row-aligned start/end pairs), on every engine.",
-          "type": "string"
-        },
-        {
-          "const": "every_value_sampled_bounds",
-          "description": "Step 5 (#788): every non-null value read for type inference,\n`type_homogeneity`, `locale_number_count`, `zero_padded_count`,\nconsistency, precision, accuracy range/sign rules, value-driven\nsemantic-hint bindings and timeliness (except the wide-table start/end\npair cap fallback), with `score_bounds` restricted to dimensions that\nremain sampled and provenance lists restricted to assessed components.",
+          "const": "scan_tallies",
+          "description": "Counts every non-null value read for type inference, lexical forms,\nconsistency, precision, accuracy range/sign rules, value-driven hint\nbindings and timeliness. Digit codes require at least 1% zero-padded\nnumbers. Timeliness uses the date statistics reader and row-aligned\nstart/end pairs, with a sample fallback at the wide-table pair cap.\nIntervals cover sampled dimensions and provenance lists cover assessed\ncomponents, including accuracy when sampled fences leave it unassessed.",
           "type": "string"
         }
       ]

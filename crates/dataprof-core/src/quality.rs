@@ -235,122 +235,25 @@ pub enum DateForms {
     SpacedIsoDatetimes,
 }
 
-/// Which values column types, `type_homogeneity`, `locale_number_count`,
-/// `zero_padded_count`, consistency, precision, accuracy rules, timeliness and
-/// value-driven semantic-hint bindings are counted over, and which dimensions
-/// carry `score_bounds` intervals, as recorded in a report's metric semantics
-/// (#788).
+/// Which values are counted by column type inference and quality checks,
+/// and which dimensions carry `score_bounds` intervals.
 ///
-/// Through 0.14 the engines that retain a bounded sample of each column (files,
-/// Arrow and the streaming readers) typed a text column, classified its values,
-/// and computed consistency, precision, accuracy rules and timeliness from that
-/// sample; those releases recorded no definition. Step 1 (`every_value`) moved
-/// type inference, `type_homogeneity`, `locale_number_count` and
-/// `zero_padded_count` to every non-null value read and changed the digit-code
-/// rule to 1%. Step 2 (`every_value_consistency_precision`) also counts
-/// consistency and precision over every non-null value read on every engine.
-/// Step 3 (`every_value_consistency_precision_accuracy_rules`) also counts
-/// accuracy range/sign rules (`rule_values_checked`, `rule_violating_values`,
-/// `range_violations`, `negative_values_in_positive`,
-/// `numeric_values_checked`) and value-driven hint bindings over every
-/// non-null value read on every engine. Step 4
-/// (`every_value_consistency_precision_accuracy_rules_timeliness`) also counts
-/// timeliness (per-column dates and row-aligned start/end pairs) over every
-/// value read using the same date reading as the date statistics. Step 5
-/// (`every_value_sampled_bounds`) shrinks `score_bounds` to dimensions that
-/// remain sampled, omits intervals for exact dimensions, excludes non-patterned
-/// columns from validity bounds, and lists only assessed components in
-/// `exact_dimensions` and `sampled_dimensions`.
+/// Through 0.14, engines with bounded samples used those samples for type
+/// inference, lexical forms, consistency, precision, accuracy rules and
+/// timeliness. Reports from those releases omit this definition.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum ValueFacts {
-    /// Step 1 (#788): every non-null value read for type inference,
-    /// `type_homogeneity`, `locale_number_count` and `zero_padded_count`;
-    /// consistency, precision, accuracy rules and timeliness still read the
-    /// retained sample.
-    EveryValue,
-    /// Step 2 (#788): every non-null value read for type inference,
-    /// `type_homogeneity`, `locale_number_count`, `zero_padded_count`,
-    /// consistency and precision, on every engine; accuracy rules and
-    /// timeliness still read the retained sample.
-    EveryValueConsistencyPrecision,
-    /// Step 3 (#788): every non-null value read for type inference,
-    /// `type_homogeneity`, `locale_number_count`, `zero_padded_count`,
-    /// consistency, precision, accuracy range/sign rules and value-driven
-    /// semantic-hint bindings, on every engine; timeliness still reads the
-    /// retained sample.
-    EveryValueConsistencyPrecisionAccuracyRules,
-    /// Step 4 (#788): every non-null value read for type inference,
-    /// `type_homogeneity`, `locale_number_count`, `zero_padded_count`,
-    /// consistency, precision, accuracy range/sign rules, value-driven
-    /// semantic-hint bindings and timeliness (using the same date reading as
-    /// the date statistics, with row-aligned start/end pairs), on every engine.
-    EveryValueConsistencyPrecisionAccuracyRulesTimeliness,
-    /// Step 5 (#788): every non-null value read for type inference,
-    /// `type_homogeneity`, `locale_number_count`, `zero_padded_count`,
-    /// consistency, precision, accuracy range/sign rules, value-driven
-    /// semantic-hint bindings and timeliness (except the wide-table start/end
-    /// pair cap fallback), with `score_bounds` restricted to dimensions that
-    /// remain sampled and provenance lists restricted to assessed components.
-    EveryValueSampledBounds,
-}
-
-impl ValueFacts {
-    /// Whether this definition counts column types, `type_homogeneity`,
-    /// `locale_number_count` and `zero_padded_count` over every value read
-    /// (step 1 and later).
-    pub fn has_exact_lexical_forms(self) -> bool {
-        matches!(
-            self,
-            Self::EveryValue
-                | Self::EveryValueConsistencyPrecision
-                | Self::EveryValueConsistencyPrecisionAccuracyRules
-                | Self::EveryValueConsistencyPrecisionAccuracyRulesTimeliness
-                | Self::EveryValueSampledBounds
-        )
-    }
-
-    /// Whether this definition also counts consistency and precision over every
-    /// value read (step 2 and later).
-    pub fn has_exact_consistency_precision(self) -> bool {
-        matches!(
-            self,
-            Self::EveryValueConsistencyPrecision
-                | Self::EveryValueConsistencyPrecisionAccuracyRules
-                | Self::EveryValueConsistencyPrecisionAccuracyRulesTimeliness
-                | Self::EveryValueSampledBounds
-        )
-    }
-
-    /// Whether this definition also counts accuracy range/sign rules over every
-    /// value read (step 3 and later).
-    pub fn has_exact_accuracy_rules(self) -> bool {
-        matches!(
-            self,
-            Self::EveryValueConsistencyPrecisionAccuracyRules
-                | Self::EveryValueConsistencyPrecisionAccuracyRulesTimeliness
-                | Self::EveryValueSampledBounds
-        )
-    }
-
-    /// Whether this definition also counts timeliness over every value read
-    /// using the date statistics reader and row-aligned start/end pairs
-    /// (step 4 and later).
-    pub fn has_exact_timeliness(self) -> bool {
-        matches!(
-            self,
-            Self::EveryValueConsistencyPrecisionAccuracyRulesTimeliness
-                | Self::EveryValueSampledBounds
-        )
-    }
-
-    /// Whether this definition shrinks `score_bounds` and provenance lists to
-    /// dimensions that remain sampled (step 5 and later).
-    pub fn has_shrunk_score_bounds(self) -> bool {
-        matches!(self, Self::EveryValueSampledBounds)
-    }
+    /// Counts every non-null value read for type inference, lexical forms,
+    /// consistency, precision, accuracy range/sign rules, value-driven hint
+    /// bindings and timeliness. Digit codes require at least 1% zero-padded
+    /// numbers. Timeliness uses the date statistics reader and row-aligned
+    /// start/end pairs, with a sample fallback at the wide-table pair cap.
+    /// Intervals cover sampled dimensions and provenance lists cover assessed
+    /// components, including accuracy when sampled fences leave it unassessed.
+    ScanTallies,
 }
 
 /// High-level categories of analysis that can be selectively enabled.

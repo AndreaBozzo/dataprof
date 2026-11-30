@@ -627,9 +627,8 @@ def test_a_change_rule_without_a_baseline_says_how_to_pass_one():
     assert "baseline=" not in str(other.value)
 
 
-@pytest.mark.parametrize("value_facts", [None, "every_value"], ids=["0.14", "step1"])
-def test_step_1_or_0_14_baseline_with_sampled_consistency_precision_is_definition_not_comparable(
-    value_facts: str | None, tmp_path: Path
+def test_0_14_baseline_with_sampled_consistency_precision_is_definition_not_comparable(
+    tmp_path: Path,
 ):
     path = tmp_path / "precision_drift.csv"
     path.write_text(
@@ -639,10 +638,7 @@ def test_step_1_or_0_14_baseline_with_sampled_consistency_precision_is_definitio
     )
     report = dp.profile(str(path))
     baseline = report.to_dict()
-    if value_facts is None:
-        del baseline["metric_semantics"]["value_facts"]
-    else:
-        baseline["metric_semantics"]["value_facts"] = value_facts
+    del baseline["metric_semantics"]["value_facts"]
     baseline["quality"]["exact_dimensions"] = ["completeness", "duplicate_rows"]
     baseline["quality"]["sampled_dimensions"] = [
         "consistency",
@@ -665,14 +661,7 @@ def test_step_1_or_0_14_baseline_with_sampled_consistency_precision_is_definitio
     assert _find(result, "max_dimension_score_drop", "completeness").status == "passed"
 
 
-@pytest.mark.parametrize(
-    "value_facts",
-    [None, "every_value", "every_value_consistency_precision"],
-    ids=["0.14", "step1", "step2"],
-)
-def test_pre_step_3_baseline_with_sampled_accuracy_is_definition_not_comparable(
-    value_facts: str | None, tmp_path: Path
-):
+def test_0_14_baseline_with_sampled_accuracy_is_definition_not_comparable(tmp_path: Path):
     path = tmp_path / "accuracy_drift.csv"
     path.write_text(
         "id,customer_age\n"
@@ -681,10 +670,7 @@ def test_pre_step_3_baseline_with_sampled_accuracy_is_definition_not_comparable(
     )
     report = dp.profile(str(path))
     baseline = report.to_dict()
-    if value_facts is None:
-        del baseline["metric_semantics"]["value_facts"]
-    else:
-        baseline["metric_semantics"]["value_facts"] = value_facts
+    del baseline["metric_semantics"]["value_facts"]
     baseline["quality"]["exact_dimensions"] = [
         "completeness",
         "consistency",
@@ -708,23 +694,9 @@ def test_pre_step_3_baseline_with_sampled_accuracy_is_definition_not_comparable(
     assert _find(result, "max_quality_score_drop").reason == unevaluated
     assert _find(result, "max_dimension_score_drop", "accuracy").reason == unevaluated
     assert _find(result, "max_dimension_score_drop", "completeness").status == "passed"
-    if value_facts == "every_value_consistency_precision":
-        assert _find(result, "max_dimension_score_drop", "consistency").status == "passed"
 
 
-@pytest.mark.parametrize(
-    "value_facts",
-    [
-        None,
-        "every_value",
-        "every_value_consistency_precision",
-        "every_value_consistency_precision_accuracy_rules",
-    ],
-    ids=["0.14", "step1", "step2", "step3"],
-)
-def test_pre_step_4_baseline_with_timeliness_is_definition_not_comparable(
-    value_facts: str | None, tmp_path: Path
-):
+def test_0_14_baseline_with_timeliness_is_definition_not_comparable(tmp_path: Path):
     path = tmp_path / "timeliness_drift.csv"
     rows = ["id,start_date,end_date\n", "0,,2024-02-01\n"]
     rows += [
@@ -735,10 +707,7 @@ def test_pre_step_4_baseline_with_timeliness_is_definition_not_comparable(
     path.write_text("".join(rows), encoding="utf-8")
     report = dp.profile(str(path), reference_date="2024-06-01")
     baseline = report.to_dict()
-    if value_facts is None:
-        del baseline["metric_semantics"]["value_facts"]
-    else:
-        baseline["metric_semantics"]["value_facts"] = value_facts
+    del baseline["metric_semantics"]["value_facts"]
     baseline["quality"]["exact_dimensions"] = [
         "completeness",
         "consistency",
@@ -762,11 +731,9 @@ def test_pre_step_4_baseline_with_timeliness_is_definition_not_comparable(
     assert _find(result, "max_quality_score_drop").reason == unevaluated
     assert _find(result, "max_dimension_score_drop", "timeliness").reason == unevaluated
     assert _find(result, "max_dimension_score_drop", "completeness").status == "passed"
-    if value_facts == "every_value_consistency_precision_accuracy_rules":
-        assert _find(result, "max_dimension_score_drop", "consistency").status == "passed"
 
 
-def test_pre_step_5_baseline_with_sampled_scores_is_definition_not_comparable(tmp_path: Path):
+def test_0_14_baseline_with_sampled_validity_is_definition_not_comparable(tmp_path: Path):
     path = tmp_path / "sampled_bounds.csv"
     rows = ["amount,email,note\n"]
     rows += [
@@ -777,9 +744,13 @@ def test_pre_step_5_baseline_with_sampled_scores_is_definition_not_comparable(tm
     path.write_text("".join(rows), encoding="utf-8")
     report = dp.profile(str(path))
     baseline = report.to_dict()
-    baseline["metric_semantics"]["value_facts"] = (
-        "every_value_consistency_precision_accuracy_rules_timeliness"
-    )
+    del baseline["metric_semantics"]["value_facts"]
+    baseline["quality"]["sampled_dimensions"] = ["accuracy", "validity"]
+    baseline["quality"]["exact_dimensions"] = [
+        dimension
+        for dimension in baseline["quality"]["exact_dimensions"]
+        if dimension != "validity"
+    ]
     baseline["quality"]["dimension_scores"]["accuracy"] = 100.0
     baseline["quality"]["dimension_scores"]["validity"] = 100.0
     baseline["quality"]["overall_score"] = 100.0

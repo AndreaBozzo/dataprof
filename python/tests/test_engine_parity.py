@@ -537,7 +537,7 @@ def test_every_input_path_records_the_same_metric_semantics(engine, tmp_path):
         "date_statistics": "every_value",
         "outlier_spread": "nonzero_iqr",
         "date_forms": "spaced_iso_datetimes",
-        "value_facts": "every_value_sampled_bounds",
+        "value_facts": "scan_tallies",
         "column_fingerprint": "xxh3_128_sum_v1",
     }
     assert report.metric_semantics == expected

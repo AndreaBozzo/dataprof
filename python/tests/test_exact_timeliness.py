@@ -183,7 +183,7 @@ def test_every_route_counts_timeliness_over_every_value(tmp_path: Path) -> None:
                 f"[{name}] exact={q['exact_dimensions']} sampled={q['sampled_dimensions']}"
             )
         semantics = report.metric_semantics or {}
-        if semantics.get("value_facts") != "every_value_sampled_bounds":
+        if semantics.get("value_facts") != "scan_tallies":
             wrong.append(f"[{name}] value_facts={semantics.get('value_facts')!r}")
     assert not wrong, "\n".join(wrong)
 

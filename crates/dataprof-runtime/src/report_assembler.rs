@@ -280,24 +280,18 @@ impl ReportAssembler {
             }
         }
 
-        let lexical_tallied = self.lexical_tallies.is_some();
-        let timeliness_tallied = self.timeliness_tallies.is_some();
+        let quality_missing_scan_tallies = quality.is_some()
+            && (self.lexical_tallies.is_none() || self.timeliness_tallies.is_none());
         let mut report = ProfileReport::new(self.source, self.columns, self.execution, quality)
             .with_quality_status(status)
             .with_semantic_hint_bindings(bindings)
             .with_analysis_settings(self.analysis_settings);
-        // Without tallies, consistency, precision, accuracy rules and
-        // timeliness read the retained sample: record the definition that
-        // actually ran.
+        // Without both sets of tallies this assembler can compute checks
+        // over retained values, so the scan definition is unrecorded.
         if let Some(semantics) = report.metric_semantics.as_mut()
-            && semantics.value_facts == Some(dataprof_core::ValueFacts::EveryValueSampledBounds)
+            && quality_missing_scan_tallies
         {
-            if !lexical_tallied {
-                semantics.value_facts = Some(dataprof_core::ValueFacts::EveryValue);
-            } else if !timeliness_tallied {
-                semantics.value_facts =
-                    Some(dataprof_core::ValueFacts::EveryValueConsistencyPrecisionAccuracyRules);
-            }
+            semantics.value_facts = None;
         }
         report.composite_keys = self.composite_keys;
         report
@@ -879,7 +873,7 @@ mod tests {
     }
 
     #[test]
-    fn value_facts_name_the_sample_when_no_tallies_were_supplied() {
+    fn value_facts_is_unrecorded_without_both_scan_tallies() {
         let column = || dataprof_core::ColumnProfile {
             name: "col".to_string(),
             data_type: DataType::Float,
@@ -915,14 +909,8 @@ mod tests {
                 .metric_semantics
                 .and_then(|s| s.value_facts)
         };
-        assert_eq!(
-            value_facts(false),
-            Some(dataprof_core::ValueFacts::EveryValue)
-        );
-        assert_eq!(
-            value_facts(true),
-            Some(dataprof_core::ValueFacts::EveryValueConsistencyPrecisionAccuracyRules)
-        );
+        assert_eq!(value_facts(false), None);
+        assert_eq!(value_facts(true), None);
     }
 
     #[test]
