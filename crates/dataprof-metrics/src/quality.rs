@@ -1,9 +1,87 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use dataprof_core::{ColumnProfile, QualityDimension, QualityScoreWeights};
 use serde::{Deserialize, Serialize};
 
 use crate::core::errors::DataProfilerError;
+
+/// How much of the scanned data a [`QualityContribution`] covered.
+///
+/// Agrees with the report's `exact_dimensions` / `sampled_dimensions`
+/// provenance on every route (#1422).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ContributionCoverage {
+    /// Every scanned value or row behind this component was counted.
+    Complete,
+    /// Computed over a bounded sample or approximate estimator of `sample_size`
+    /// values or rows.
+    Sampled { sample_size: usize },
+}
+
+/// One parameter value of a [`QualityContribution`]'s rule.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(untagged)]
+#[non_exhaustive]
+pub enum ContributionRuleValue {
+    /// A boolean parameter.
+    Bool(bool),
+    /// A signed integer parameter (such as a range bound, decimal scale, or exact limit).
+    Int(i64),
+    /// A floating-point parameter (such as `max_data_age_years`, `outlier_iqr_multiplier`,
+    /// or a Tukey fence).
+    Float(f64),
+    /// A string parameter (such as a date, pattern name, or rule name).
+    Text(String),
+    /// A list of string parameters (such as multiple active range rules on one column).
+    TextList(Vec<String>),
+}
+
+impl ContributionRuleValue {
+    /// Convert a `usize` into an integer rule parameter, saturating at `i64::MAX`.
+    pub fn from_usize(value: usize) -> Self {
+        Self::Int(i64::try_from(value).unwrap_or(i64::MAX))
+    }
+}
+
+/// One column's (or table-wide check's) contribution to a quality dimension.
+///
+/// Every dimension score is computed from its scored contributions; a
+/// contribution with `scored: false` is reported for visibility without
+/// affecting the dimension score.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct QualityContribution {
+    /// Column this contribution describes, or `None` (`null` in JSON) for a
+    /// table-wide component such as `incomplete_rows`, `duplicate_rows`, or a
+    /// multi-column temporal ordering pair.
+    pub column: Option<String>,
+    /// Component identifier within its dimension (for example `null_cells`,
+    /// `type_mismatch`, `outliers`, `stale_dates`, `pattern_mismatch`,
+    /// `decimal_scale`).
+    pub component: String,
+    /// Values, cells, rows, or pairs examined by this component. Always > 0:
+    /// a component that checked nothing emits no entry.
+    pub checked: usize,
+    /// Of `checked`, how many failed the component's rule.
+    pub failing: usize,
+    /// Whether this contribution counts toward its dimension's score.
+    pub scored: bool,
+    /// Parameters of the rule that classified values as failing.
+    pub rule: BTreeMap<String, ContributionRuleValue>,
+    /// Whether every scanned value behind this check was counted or a sample.
+    pub coverage: ContributionCoverage,
+}
+
+/// Only an absent `contributions` field means the report did not record them;
+/// an explicit `null` is malformed.
+fn present_contributions<'de, D>(
+    deserializer: D,
+) -> Result<Option<Vec<QualityContribution>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Vec::<QualityContribution>::deserialize(deserializer).map(Some)
+}
 
 /// Completeness metrics (ISO 8000-8).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -21,6 +99,15 @@ pub struct CompletenessMetrics {
     /// nothing to assess and it is excluded from the overall score.
     #[serde(default)]
     pub total_cells: usize,
+    /// Per-column and table-wide contributions behind this dimension's score.
+    /// Absent on reports written before contributions were recorded.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_contributions"
+    )]
+    #[schemars(with = "Vec<QualityContribution>")]
+    pub contributions: Option<Vec<QualityContribution>>,
 }
 
 /// Consistency metrics (ISO 8000-61).
@@ -34,6 +121,15 @@ pub struct ConsistencyMetrics {
     /// had nothing to assess and it is excluded from the overall score.
     #[serde(default)]
     pub values_checked: usize,
+    /// Per-column contributions behind this dimension's score.
+    /// Absent on reports written before contributions were recorded.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_contributions"
+    )]
+    #[schemars(with = "Vec<QualityContribution>")]
+    pub contributions: Option<Vec<QualityContribution>>,
 }
 
 /// Uniqueness metrics (ISO 8000-110).
@@ -76,6 +172,15 @@ pub struct UniquenessMetrics {
     /// row tracker counted the rows, and on documents written before 0.14.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duplicate_rows_exact_limit: Option<usize>,
+    /// Table-wide and key-column contributions behind this dimension's score.
+    /// Absent on reports written before contributions were recorded.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_contributions"
+    )]
+    #[schemars(with = "Vec<QualityContribution>")]
+    pub contributions: Option<Vec<QualityContribution>>,
 }
 
 impl<'de> Deserialize<'de> for UniquenessMetrics {
@@ -96,6 +201,8 @@ impl<'de> Deserialize<'de> for UniquenessMetrics {
             duplicate_rows_approximate: bool,
             #[serde(default)]
             duplicate_rows_exact_limit: Option<usize>,
+            #[serde(default, deserialize_with = "present_contributions")]
+            contributions: Option<Vec<QualityContribution>>,
         }
 
         let raw = Raw::deserialize(deserializer)?;
@@ -120,6 +227,7 @@ impl<'de> Deserialize<'de> for UniquenessMetrics {
             key_values_checked: raw.key_values_checked,
             duplicate_rows_approximate: raw.duplicate_rows_approximate,
             duplicate_rows_exact_limit: raw.duplicate_rows_exact_limit,
+            contributions: raw.contributions,
         })
     }
 }
@@ -200,6 +308,15 @@ pub struct AccuracyMetrics {
     #[serde(default)]
     #[schemars(default)]
     pub rule_violating_values: usize,
+    /// Per-column contributions behind this dimension's score.
+    /// Absent on reports written before contributions were recorded.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_contributions"
+    )]
+    #[schemars(with = "Vec<QualityContribution>")]
+    pub contributions: Option<Vec<QualityContribution>>,
 }
 
 /// Timeliness metrics (ISO 8000-8).
@@ -236,6 +353,15 @@ pub struct TimelinessMetrics {
     )]
     #[schemars(with = "TimelinessClock")]
     pub clock: Option<TimelinessClock>,
+    /// Per-column and per-pair contributions behind this dimension's score.
+    /// Absent on reports written before contributions were recorded.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_contributions"
+    )]
+    #[schemars(with = "Vec<QualityContribution>")]
+    pub contributions: Option<Vec<QualityContribution>>,
 }
 
 /// Only an absent `columns_without_value_checks` means the report did not
@@ -323,6 +449,15 @@ pub struct ValidityMetrics {
     /// Non-null values checked against a dominant semantic pattern.
     #[serde(default)]
     pub values_checked: usize,
+    /// Per-column contributions behind this dimension's score.
+    /// Absent on reports written before contributions were recorded.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_contributions"
+    )]
+    #[schemars(with = "Vec<QualityContribution>")]
+    pub contributions: Option<Vec<QualityContribution>>,
 }
 
 /// Precision metrics for effective decimal-scale consistency.
@@ -334,6 +469,15 @@ pub struct PrecisionMetrics {
     /// Parseable finite values examined in floating-point columns.
     #[serde(default)]
     pub numeric_values_checked: usize,
+    /// Per-column contributions behind this dimension's score.
+    /// Absent on reports written before contributions were recorded.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_contributions"
+    )]
+    #[schemars(with = "Vec<QualityContribution>")]
+    pub contributions: Option<Vec<QualityContribution>>,
 }
 
 /// Whether a dimension's metrics were computed against anything.
@@ -500,12 +644,14 @@ impl QualityMetrics {
                 complete_records_ratio: 100.0,
                 null_columns: vec![],
                 total_cells: 0,
+                contributions: None,
             }),
             consistency: Some(ConsistencyMetrics {
                 data_type_consistency: 100.0,
                 format_violations: 0,
                 encoding_issues: 0,
                 values_checked: 0,
+                contributions: None,
             }),
             uniqueness: Some(UniquenessMetrics {
                 duplicate_rows: 0,
@@ -516,6 +662,7 @@ impl QualityMetrics {
                 key_values_checked: None,
                 duplicate_rows_approximate: false,
                 duplicate_rows_exact_limit: None,
+                contributions: None,
             }),
             accuracy: Some(AccuracyMetrics {
                 outlier_ratio: 0.0,
@@ -525,6 +672,7 @@ impl QualityMetrics {
                 numeric_values_checked: 0,
                 rule_values_checked: 0,
                 rule_violating_values: 0,
+                contributions: None,
             }),
             timeliness: Some(TimelinessMetrics {
                 future_dates_count: 0,
@@ -534,16 +682,19 @@ impl QualityMetrics {
                 date_values_checked: 0,
                 temporal_pairs_checked: 0,
                 clock: None,
+                contributions: None,
             }),
             validity: Some(ValidityMetrics {
                 valid_values_ratio: 100.0,
                 invalid_values: 0,
                 values_checked: 0,
+                contributions: None,
             }),
             precision: Some(PrecisionMetrics {
                 decimal_places_consistency: 100.0,
                 inconsistent_precision_values: 0,
                 numeric_values_checked: 0,
+                contributions: None,
             }),
             low_sample_warning: false,
             score_weights: QualityScoreWeights::default(),
@@ -563,6 +714,192 @@ impl QualityMetrics {
         calculator.calculate_comprehensive_metrics(data, column_profiles, None)
     }
 
+    /// Recompute a dimension's score (0-100) from its serialized
+    /// [`QualityContribution`] list alone.
+    ///
+    /// Returns `None` when the contributions carry no scored units for this
+    /// dimension.
+    pub fn score_dimension_from_contributions(
+        dimension: QualityDimension,
+        contributions: &[QualityContribution],
+    ) -> Option<f64> {
+        let sum_scored = |predicate: &dyn Fn(&QualityContribution) -> bool| -> (usize, usize) {
+            contributions
+                .iter()
+                .filter(|c| c.scored && predicate(c))
+                .fold((0usize, 0usize), |(checked, failing), c| {
+                    (checked + c.checked, failing + c.failing)
+                })
+        };
+
+        match dimension {
+            QualityDimension::Completeness => {
+                let (cell_checked, cell_failing) = sum_scored(&|c| c.component == "null_cells");
+                if cell_checked == 0 {
+                    return None;
+                }
+                let cell_level = 100.0 - (cell_failing as f64 / cell_checked as f64) * 100.0;
+                let (row_checked, row_failing) = sum_scored(&|c| c.component == "incomplete_rows");
+                if row_checked > 0 {
+                    let row_level = (row_checked.saturating_sub(row_failing) as f64
+                        / row_checked as f64)
+                        * 100.0;
+                    Some(((cell_level + row_level) / 2.0).clamp(0.0, 100.0))
+                } else {
+                    Some(cell_level.clamp(0.0, 100.0))
+                }
+            }
+            QualityDimension::Consistency => {
+                let values_checked: usize = contributions
+                    .iter()
+                    .filter(|c| c.component == "type_mismatch")
+                    .map(|c| c.checked)
+                    .sum();
+                if values_checked == 0 {
+                    return None;
+                }
+                let (_, type_failing) = sum_scored(&|c| c.component == "type_mismatch");
+                let (_, other_failing) = sum_scored(&|c| c.component != "type_mismatch");
+                let data_type_consistency = (values_checked.saturating_sub(type_failing) as f64
+                    / values_checked as f64)
+                    * 100.0;
+                let violation_ratio = other_failing as f64 / values_checked as f64;
+                Some((data_type_consistency - violation_ratio * 100.0).clamp(0.0, 100.0))
+            }
+            QualityDimension::Uniqueness => {
+                let (dup_checked, dup_failing) = sum_scored(&|c| c.component == "duplicate_rows");
+                let (key_checked, key_failing) = sum_scored(&|c| c.component == "key_duplicates");
+                let duplicate_score = (dup_checked > 0)
+                    .then(|| (1.0 - dup_failing as f64 / dup_checked as f64) * 100.0);
+                let key_score = (key_checked > 0).then(|| {
+                    (key_checked.saturating_sub(key_failing) as f64 / key_checked as f64) * 100.0
+                });
+                let (sum, count) = [duplicate_score, key_score]
+                    .iter()
+                    .flatten()
+                    .fold((0.0, 0u32), |(sum, count), score| (sum + score, count + 1));
+                if count == 0 {
+                    return None;
+                }
+                Some((sum / count as f64).clamp(0.0, 100.0))
+            }
+            QualityDimension::Accuracy => {
+                let (outlier_checked, outlier_failing) = sum_scored(&|c| c.component == "outliers");
+                let (rule_checked, rule_failing) =
+                    sum_scored(&|c| matches!(c.component.as_str(), "range_rule" | "sign_rule"));
+                if outlier_checked == 0 && rule_checked == 0 {
+                    return None;
+                }
+                let outlier_ratio = if outlier_checked > 0 {
+                    (outlier_failing as f64 / outlier_checked as f64) * 100.0
+                } else {
+                    0.0
+                };
+                let violation_ratio = if rule_checked > 0 {
+                    rule_failing as f64 / rule_checked as f64
+                } else {
+                    0.0
+                };
+                Some((100.0 - outlier_ratio - violation_ratio * 100.0).clamp(0.0, 100.0))
+            }
+            QualityDimension::Timeliness => {
+                let date_values_checked: usize = contributions
+                    .iter()
+                    .filter(|c| c.component == "future_dates")
+                    .map(|c| c.checked)
+                    .sum();
+                if date_values_checked == 0 {
+                    return None;
+                }
+                let (stale_checked, stale_failing) = sum_scored(&|c| c.component == "stale_dates");
+                let stale_ratio = if stale_checked > 0 {
+                    (stale_failing as f64 / stale_checked as f64) * 100.0
+                } else {
+                    0.0
+                };
+                let (_, value_failing) = sum_scored(&|c| {
+                    matches!(c.component.as_str(), "future_dates" | "invalid_dates")
+                });
+                let value_violation_ratio = value_failing as f64 / date_values_checked as f64;
+                let (pairs_checked, pairs_failing) = sum_scored(&|c| c.component == "ordering");
+                let temporal_ratio = if pairs_checked > 0 {
+                    pairs_failing as f64 / pairs_checked as f64
+                } else {
+                    0.0
+                };
+                Some(
+                    (100.0 - stale_ratio - (value_violation_ratio + temporal_ratio) * 100.0)
+                        .clamp(0.0, 100.0),
+                )
+            }
+            QualityDimension::Validity => {
+                let (checked, failing) = sum_scored(&|c| c.component == "pattern_mismatch");
+                if checked == 0 {
+                    return None;
+                }
+                Some(
+                    ((checked.saturating_sub(failing) as f64 / checked as f64) * 100.0)
+                        .clamp(0.0, 100.0),
+                )
+            }
+            QualityDimension::Precision => {
+                let (checked, failing) = sum_scored(&|c| c.component == "decimal_scale");
+                if checked == 0 {
+                    return None;
+                }
+                Some(
+                    ((checked.saturating_sub(failing) as f64 / checked as f64) * 100.0)
+                        .clamp(0.0, 100.0),
+                )
+            }
+        }
+    }
+
+    /// Contributions recorded for `dimension`, or `None` when the dimension
+    /// was not assessed or the report predates contributions.
+    pub fn dimension_contributions(
+        &self,
+        dimension: QualityDimension,
+    ) -> Option<&[QualityContribution]> {
+        match dimension {
+            QualityDimension::Completeness => self
+                .completeness
+                .as_ref()
+                .filter(|c| c.is_assessed())
+                .and_then(|c| c.contributions.as_deref()),
+            QualityDimension::Consistency => self
+                .consistency
+                .as_ref()
+                .filter(|c| c.is_assessed())
+                .and_then(|c| c.contributions.as_deref()),
+            QualityDimension::Uniqueness => self
+                .uniqueness
+                .as_ref()
+                .filter(|u| u.is_assessed())
+                .and_then(|u| u.contributions.as_deref()),
+            QualityDimension::Accuracy => self
+                .accuracy
+                .as_ref()
+                .filter(|a| a.is_assessed())
+                .and_then(|a| a.contributions.as_deref()),
+            QualityDimension::Timeliness => self
+                .timeliness
+                .as_ref()
+                .filter(|t| t.is_assessed())
+                .and_then(|t| t.contributions.as_deref()),
+            QualityDimension::Validity => self
+                .validity
+                .as_ref()
+                .filter(|v| v.is_assessed())
+                .and_then(|v| v.contributions.as_deref()),
+            QualityDimension::Precision => self
+                .precision
+                .as_ref()
+                .filter(|p| p.is_assessed())
+                .and_then(|p| p.contributions.as_deref()),
+        }
+    }
+
     /// Score for the completeness dimension (0-100), or `None` when the
     /// dimension was not computed or had no cells to assess.
     ///
@@ -570,6 +907,12 @@ impl QualityMetrics {
     /// row-level completeness (`complete_records_ratio`).
     pub fn completeness_score(&self) -> Option<f64> {
         let c = self.completeness.as_ref().filter(|c| c.is_assessed())?;
+        if let Some(contributions) = c.contributions.as_deref() {
+            return Self::score_dimension_from_contributions(
+                QualityDimension::Completeness,
+                contributions,
+            );
+        }
         let cell_level = 100.0 - c.missing_values_ratio;
         Some(((cell_level + c.complete_records_ratio) / 2.0).clamp(0.0, 100.0))
     }
@@ -581,6 +924,12 @@ impl QualityMetrics {
     /// as a share of the values checked.
     pub fn consistency_score(&self) -> Option<f64> {
         let c = self.consistency.as_ref().filter(|c| c.is_assessed())?;
+        if let Some(contributions) = c.contributions.as_deref() {
+            return Self::score_dimension_from_contributions(
+                QualityDimension::Consistency,
+                contributions,
+            );
+        }
         let violation_ratio =
             (c.format_violations + c.encoding_issues) as f64 / c.values_checked as f64;
         Some((c.data_type_consistency - violation_ratio * 100.0).clamp(0.0, 100.0))
@@ -597,6 +946,17 @@ impl QualityMetrics {
     /// only the key component.
     pub fn uniqueness_score(&self) -> Option<f64> {
         let u = self.uniqueness.as_ref().filter(|u| u.is_assessed())?;
+        if let Some(contributions) = u.contributions.as_deref() {
+            let active: Vec<QualityContribution> = contributions
+                .iter()
+                .filter(|c| {
+                    (c.component != "duplicate_rows" || u.rows_checked > 0)
+                        && (c.component != "key_duplicates" || u.key_measured())
+                })
+                .cloned()
+                .collect();
+            return Self::score_dimension_from_contributions(QualityDimension::Uniqueness, &active);
+        }
         let duplicate_score = (u.rows_checked > 0)
             .then(|| (1.0 - u.duplicate_rows as f64 / u.rows_checked as f64) * 100.0);
         let key_score = u.key_uniqueness.filter(|_| u.key_measured());
@@ -621,6 +981,12 @@ impl QualityMetrics {
     pub fn accuracy_score(&self) -> Option<f64> {
         // An untested outlier component reads 0, so it takes nothing off.
         let a = self.accuracy.as_ref().filter(|a| a.is_assessed())?;
+        if let Some(contributions) = a.contributions.as_deref() {
+            return Self::score_dimension_from_contributions(
+                QualityDimension::Accuracy,
+                contributions,
+            );
+        }
         let violation_ratio = if a.rule_values_checked > 0 {
             a.rule_violating_values as f64 / a.rule_values_checked as f64
         } else {
@@ -643,6 +1009,12 @@ impl QualityMetrics {
     /// share of the pairs actually compared.
     pub fn timeliness_score(&self) -> Option<f64> {
         let t = self.timeliness.as_ref().filter(|t| t.is_assessed())?;
+        if let Some(contributions) = t.contributions.as_deref() {
+            return Self::score_dimension_from_contributions(
+                QualityDimension::Timeliness,
+                contributions,
+            );
+        }
         let value_violation_ratio =
             (t.future_dates_count + t.invalid_date_values) as f64 / t.date_values_checked as f64;
         let temporal_ratio = if t.temporal_pairs_checked > 0 {
@@ -660,6 +1032,12 @@ impl QualityMetrics {
     /// had a confidently detected pattern to validate.
     pub fn validity_score(&self) -> Option<f64> {
         let validity = self.validity.as_ref().filter(|v| v.is_assessed())?;
+        if let Some(contributions) = validity.contributions.as_deref() {
+            return Self::score_dimension_from_contributions(
+                QualityDimension::Validity,
+                contributions,
+            );
+        }
         Some(validity.valid_values_ratio.clamp(0.0, 100.0))
     }
 
@@ -667,6 +1045,12 @@ impl QualityMetrics {
     /// no floating-point values were available to assess.
     pub fn precision_score(&self) -> Option<f64> {
         let precision = self.precision.as_ref().filter(|p| p.is_assessed())?;
+        if let Some(contributions) = precision.contributions.as_deref() {
+            return Self::score_dimension_from_contributions(
+                QualityDimension::Precision,
+                contributions,
+            );
+        }
         Some(precision.decimal_places_consistency.clamp(0.0, 100.0))
     }
 
@@ -1612,6 +1996,7 @@ mod tests {
                 complete_records_ratio: 67.22534361806812,
                 null_columns: vec![],
                 total_cells: 100,
+                contributions: None,
             }),
             ..QualityMetrics::default()
         };
@@ -1680,12 +2065,14 @@ mod tests {
                 complete_records_ratio: 100.0,
                 null_columns: vec![],
                 total_cells: 100,
+                contributions: None,
             }),
             consistency: Some(ConsistencyMetrics {
                 data_type_consistency: 100.0,
                 format_violations: 0,
                 encoding_issues: 0,
                 values_checked: 100,
+                contributions: None,
             }),
             uniqueness: Some(UniquenessMetrics {
                 duplicate_rows: 0,
@@ -1696,6 +2083,7 @@ mod tests {
                 key_values_checked: None,
                 duplicate_rows_approximate: false,
                 duplicate_rows_exact_limit: None,
+                contributions: None,
             }),
             accuracy: Some(AccuracyMetrics {
                 outlier_ratio: 0.0,
@@ -1705,6 +2093,7 @@ mod tests {
                 numeric_values_checked: 100,
                 rule_values_checked: 0,
                 rule_violating_values: 0,
+                contributions: None,
             }),
             timeliness: Some(TimelinessMetrics {
                 future_dates_count: 0,
@@ -1714,16 +2103,19 @@ mod tests {
                 date_values_checked: 100,
                 temporal_pairs_checked: 100,
                 clock: None,
+                contributions: None,
             }),
             validity: Some(ValidityMetrics {
                 valid_values_ratio: 100.0,
                 invalid_values: 0,
                 values_checked: 100,
+                contributions: None,
             }),
             precision: Some(PrecisionMetrics {
                 decimal_places_consistency: 100.0,
                 inconsistent_precision_values: 0,
                 numeric_values_checked: 100,
+                contributions: None,
             }),
             low_sample_warning: false,
             score_weights: QualityScoreWeights::default(),
@@ -2010,6 +2402,7 @@ mod tests {
                 missing_values_ratio: 0.0,
                 null_columns: vec![],
                 total_cells: 10,
+                contributions: None,
             }),
             ..QualityMetrics::default()
         };
@@ -2030,6 +2423,7 @@ mod tests {
                 complete_records_ratio: 50.0,
                 null_columns: vec![],
                 total_cells: 100,
+                contributions: None,
             }),
             uniqueness: Some(UniquenessMetrics {
                 duplicate_rows: 20,
@@ -2040,6 +2434,7 @@ mod tests {
                 key_values_checked: None,
                 duplicate_rows_approximate: false,
                 duplicate_rows_exact_limit: None,
+                contributions: None,
             }),
             ..QualityMetrics::default()
         };
@@ -2111,6 +2506,7 @@ mod tests {
             valid_values_ratio: 80.0,
             invalid_values: 2,
             values_checked: 10,
+            contributions: None,
         });
         metrics.score_weights = QualityScoreWeights {
             validity: 0.0,
@@ -2141,11 +2537,13 @@ mod tests {
             complete_records_ratio: 90.0,
             null_columns: vec!["a".to_string()],
             total_cells: 100,
+            contributions: None,
         });
         metrics.validity = Some(ValidityMetrics {
             valid_values_ratio: 80.0,
             invalid_values: 2,
             values_checked: 10,
+            contributions: None,
         });
 
         let assessed = metrics.assessed_dimensions();
@@ -2177,6 +2575,7 @@ mod tests {
                 key_values_checked: Some(10),
                 duplicate_rows_approximate: false,
                 duplicate_rows_exact_limit: None,
+                contributions: None,
             }),
             ..QualityMetrics::default()
         };
@@ -2232,6 +2631,7 @@ mod tests {
                         complete_records_ratio: 87.5,
                         null_columns: vec!["email".to_string()],
                         total_cells: 16,
+                        contributions: None,
                     }),
                     ..QualityMetrics::default()
                 },
@@ -2254,6 +2654,7 @@ mod tests {
                         key_values_checked: Some(25),
                         duplicate_rows_approximate: false,
                         duplicate_rows_exact_limit: None,
+                        contributions: None,
                     }),
                     ..QualityMetrics::default()
                 },
@@ -2275,6 +2676,7 @@ mod tests {
                         numeric_values_checked: 16,
                         rule_values_checked: 8,
                         rule_violating_values: 1,
+                        contributions: None,
                     }),
                     ..QualityMetrics::default()
                 },
@@ -2339,6 +2741,7 @@ mod tests {
                 key_values_checked: None,
                 duplicate_rows_approximate: false,
                 duplicate_rows_exact_limit: None,
+                contributions: None,
             }),
             ..QualityMetrics::default()
         };
@@ -2358,6 +2761,7 @@ mod tests {
                 key_values_checked: Some(0),
                 duplicate_rows_approximate: false,
                 duplicate_rows_exact_limit: None,
+                contributions: None,
             }),
             ..QualityMetrics::default()
         };
@@ -2379,6 +2783,7 @@ mod tests {
                 key_values_checked: Some(3),
                 duplicate_rows_approximate: false,
                 duplicate_rows_exact_limit: None,
+                contributions: None,
             }),
             ..QualityMetrics::default()
         };

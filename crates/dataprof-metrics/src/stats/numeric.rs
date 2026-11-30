@@ -563,6 +563,15 @@ impl<'a> ExactTukey<'a> {
         }
     }
 
+    /// Finite `(lower_fence, upper_fence)` pair for reporting, or `None` when
+    /// the IQR or either fence overflows `f64`.
+    pub(crate) fn fences(&self) -> Option<(f64, f64)> {
+        let iqr = self.iqr?;
+        let lower = self.q1_anchor.to_f64() + self.q1_offset - self.k * iqr;
+        let upper = self.q3_anchor.to_f64() + self.q3_offset + self.k * iqr;
+        (lower.is_finite() && upper.is_finite()).then_some((lower, upper))
+    }
+
     /// Values below `q1 - k·IQR` or above `q3 + k·IQR`, each compared by its
     /// exact difference from the nearer quartile's anchor. An IQR beyond the
     /// `f64` range puts both fences beyond it, as in [`count_outliers_iqr`].

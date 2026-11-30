@@ -178,6 +178,15 @@ dataprof evaluates seven quality dimensions informed by ISO 8000 and ISO/IEC
 25012. Each is scored from 0 to 100, and dataprof computes its overall score as
 a configurable weighted average of the dimensions that were actually assessed.
 
+Every assessed dimension also records a `contributions` list naming each column,
+pair, or table-wide component checked, how many items failed, whether the check
+entered the score, the rule parameters, and whether the check was complete or
+sampled. Inspect them programmatically with
+`report.quality.contributions("timeliness")`, or format the failing checks worst
+share first with `print(report.explain())`. When a `min_quality_score` or
+`min_dimension_scores` gate fails, its message includes up to the three worst
+failing scored contributions.
+
 ### Completeness
 
 Measures how much data is present vs. missing.
@@ -222,9 +231,10 @@ holding `"20240115"`. Those use their dominant lexical class. The name is read b
 its words, so `candidate_name` or `lifetime_tier` is not a date name, nor is an
 actor (`created_by`) or a `time_zone`.
 
-`data_type_consistency` is a dataset-level number and cannot say *which* column
-is mixed. Each column carries its own evidence in `type_homogeneity`, a count of
-non-null values per lexical class:
+`data_type_consistency` is a dataset-level summary across columns. To see which
+columns lowered consistency, inspect `report.quality.contributions("consistency")`
+or `report.explain("consistency")`. Each column also carries its lexical class
+counts in `type_homogeneity`:
 
 ```python
 report["amount_eur"].type_homogeneity

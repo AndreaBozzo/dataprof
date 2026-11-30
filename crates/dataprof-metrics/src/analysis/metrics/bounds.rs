@@ -1973,6 +1973,7 @@ mod tests {
                 key_values_checked: key.map(|_| rows),
                 duplicate_rows_approximate: approximate,
                 duplicate_rows_exact_limit: None,
+                contributions: None,
             }),
             ..QualityMetrics::default()
         }

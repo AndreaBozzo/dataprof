@@ -308,6 +308,7 @@ def _quality_accessor(document: dict[str, Any]) -> _MappingAccessor:
     values["dimension_scores"] = read_scores
     values["score_weights"] = _read_score_weights(document)
     _check_timeliness_clock(document)
+    _check_dimension_contributions(document)
     # Reports from 0.14.x and earlier wrote key_uniqueness: 100.0 as a
     # placeholder when no key column was measured (key_column is None or
     # key_values_checked == 0). Normalize it to None as the Rust reader does.
@@ -340,6 +341,82 @@ def _is_calendar_date(value: Any) -> bool:
     except ValueError:
         return False
     return True
+
+
+def _is_contribution_rule_value(value: Any) -> bool:
+    if isinstance(value, bool):
+        return True
+    if isinstance(value, int):
+        return True
+    if isinstance(value, float):
+        return math.isfinite(value)
+    if isinstance(value, str):
+        return True
+    if isinstance(value, list):
+        return all(isinstance(item, str) for item in value)
+    return False
+
+
+def _is_contribution_coverage(value: Any) -> bool:
+    if value == "complete":
+        return True
+    if isinstance(value, dict) and set(value.keys()) == {"sampled"}:
+        sampled = value["sampled"]
+        if isinstance(sampled, dict) and set(sampled.keys()) == {"sample_size"}:
+            size = sampled["sample_size"]
+            return not isinstance(size, bool) and isinstance(size, int) and 0 <= size <= _USIZE_MAX
+    return False
+
+
+def _check_dimension_contributions(document: dict[str, Any]) -> None:
+    """Refuse malformed or explicitly null ``quality.<dim>.contributions``."""
+    for dimension in _QUALITY_DIMENSIONS:
+        block = document.get(dimension)
+        if not isinstance(block, dict) or "contributions" not in block:
+            continue
+        entries = block["contributions"]
+        if not isinstance(entries, list):
+            raise ValueError(
+                f"from_dict(): 'quality.{dimension}.contributions' must be a list, got {entries!r}."
+            )
+        for index, entry in enumerate(entries):
+            path = f"quality.{dimension}.contributions[{index}]"
+            if not isinstance(entry, dict):
+                raise ValueError(f"from_dict(): '{path}' must be an object, got {entry!r}.")
+            column = entry.get("column")
+            if column is not None and not isinstance(column, str):
+                raise ValueError(
+                    f"from_dict(): '{path}.column' must be a string or null, got {column!r}."
+                )
+            component = entry.get("component")
+            if not isinstance(component, str) or not component:
+                raise ValueError(
+                    f"from_dict(): '{path}.component' must be a non-empty string, "
+                    f"got {component!r}."
+                )
+            for field in ("checked", "failing"):
+                count = entry.get(field)
+                if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+                    raise ValueError(
+                        f"from_dict(): '{path}.{field}' must be a non-negative integer, "
+                        f"got {count!r}."
+                    )
+            scored = entry.get("scored")
+            if not isinstance(scored, bool):
+                raise ValueError(f"from_dict(): '{path}.scored' must be a boolean, got {scored!r}.")
+            rule = entry.get("rule")
+            if not isinstance(rule, dict) or not all(
+                isinstance(k, str) and _is_contribution_rule_value(v) for k, v in rule.items()
+            ):
+                raise ValueError(
+                    f"from_dict(): '{path}.rule' must be a mapping of rule values, got {rule!r}."
+                )
+            coverage = entry.get("coverage")
+            if not _is_contribution_coverage(coverage):
+                raise ValueError(
+                    f"from_dict(): '{path}.coverage' must be 'complete' or "
+                    f"{{'sampled': {{'sample_size': int}}}}, got {coverage!r}."
+                )
 
 
 def _check_timeliness_clock(document: dict[str, Any]) -> None:

@@ -18,7 +18,13 @@ from collections.abc import (
 )
 from typing import Any as _Any, cast as _cast
 
-from ._accessors import ColumnProfile, DataQualityMetrics, _NativeAccessor, _ReportView
+from ._accessors import (
+    ColumnProfile,
+    DataQualityMetrics,
+    QualityContribution,
+    _NativeAccessor,
+    _ReportView,
+)
 from ._columns import _column_record, _dominant_pattern, column_to_dict
 from ._dataprof import ProfileReport as _RustProfileReport, report_delta_json as _report_delta_json
 from ._findings import FindingsResult as _FindingsResult, _evaluate as _evaluate_findings
@@ -44,6 +50,106 @@ from ._render import (
 from ._report_backing import _report_from_dict
 from ._report_schema import _QUALITY_DIMENSIONS, REPORT_SCHEMA_VERSION
 from ._rounding import _r2, _r4, _round_dimension, _round_quartiles, _rstat
+
+
+def _format_contribution_explanation(entry: QualityContribution) -> str:
+    """Format one failing contribution for :meth:`ProfileReport.explain`."""
+    failing = entry.failing
+    checked = entry.checked
+    rule = entry.rule
+    component = entry.component
+
+    if component == "null_cells":
+        body = f"{failing} of {checked} null cells"
+    elif component == "incomplete_rows":
+        body = f"{failing} of {checked} incomplete rows"
+    elif component == "type_mismatch":
+        body = f"{failing} of {checked} values outside column type"
+    elif component == "mixed_date_formats":
+        body = f"{failing} of {checked} dates in a minority format"
+    elif component == "mixed_decimal_separators":
+        body = f"{failing} of {checked} values with mixed decimal separators"
+    elif component == "encoding_artifacts":
+        body = f"{failing} of {checked} values with encoding artifacts"
+    elif component == "duplicate_rows":
+        body = f"{failing} of {checked} duplicate rows"
+    elif component == "key_duplicates":
+        body = f"{failing} of {checked} repeated key values"
+    elif component == "outliers":
+        lower = rule.get("lower_fence")
+        upper = rule.get("upper_fence")
+        if lower is not None and upper is not None:
+            body = f"{failing} of {checked} outliers outside [{lower}, {upper}]"
+        else:
+            body = f"{failing} of {checked} outliers"
+    elif component == "range_rule":
+        label = rule.get("rule")
+        if not isinstance(label, str):
+            rules = rule.get("rules")
+            label = ", ".join(rules) if isinstance(rules, list) and rules else None
+        if label:
+            body = f"{failing} of {checked} values outside {label} range"
+        else:
+            body = f"{failing} of {checked} range violations"
+    elif component == "sign_rule":
+        body = f"{failing} of {checked} negative values"
+    elif component == "stale_dates":
+        years = rule.get("max_data_age_years")
+        if isinstance(years, int | float) and not isinstance(years, bool):
+            label = str(int(years)) if float(years).is_integer() else str(years)
+            unit = "year" if float(years) == 1.0 else "years"
+            body = f"{failing} of {checked} dates older than {label} {unit}"
+        else:
+            body = f"{failing} of {checked} stale dates"
+    elif component == "future_dates":
+        ref = rule.get("reference_date")
+        if isinstance(ref, str):
+            body = f"{failing} of {checked} dates after {ref}"
+        else:
+            body = f"{failing} of {checked} future dates"
+    elif component == "invalid_dates":
+        body = f"{failing} of {checked} unparseable dates"
+    elif component == "ordering":
+        start = rule.get("start")
+        end = rule.get("end")
+        if isinstance(start, str) and isinstance(end, str):
+            body = (
+                f"{_one_line(start)} -> {_one_line(end)}, {failing} of {checked} pairs out of order"
+            )
+        else:
+            body = f"{failing} of {checked} pairs out of order"
+    elif component == "pattern_mismatch":
+        pattern = rule.get("pattern")
+        if isinstance(pattern, str):
+            body = f"{failing} of {checked} values not matching {_one_line(pattern)}"
+        else:
+            body = f"{failing} of {checked} pattern mismatches"
+    elif component == "decimal_scale":
+        scale = rule.get("dominant_scale")
+        if isinstance(scale, int) and not isinstance(scale, bool):
+            body = f"{failing} of {checked} values off dominant scale ({scale} decimals)"
+        else:
+            body = f"{failing} of {checked} values off dominant scale"
+    else:
+        body = f"{failing} of {checked} failing {_one_line(component)}"
+
+    if entry.column is not None:
+        text = f"{_one_line(entry.column)}, {body}"
+    else:
+        text = body
+
+    notes: list[str] = []
+    if not entry.scored:
+        notes.append("unscored")
+    if isinstance(entry.coverage, dict) and "sampled" in entry.coverage:
+        sample_size = entry.coverage["sampled"].get("sample_size")
+        if isinstance(sample_size, int):
+            notes.append(f"sampled: {sample_size}")
+        else:
+            notes.append("sampled")
+    if notes:
+        text = f"{text} ({', '.join(notes)})"
+    return text
 
 
 def _quality_status_document(state: str, error: str | None) -> dict[str, _Any]:
@@ -1260,6 +1366,75 @@ class ProfileReport:
             for name, score in q.dimension_scores().items():
                 row[name] = _r2(score)
         return row
+
+    def explain(self, dimension: str | None = None) -> str:
+        """Explain each assessed quality dimension from its failing contributions.
+
+        Lists failing contributions worst failing share first for every
+        assessed dimension (or for ``dimension`` alone when given)::
+
+            print(report.explain())
+            print(report.explain("timeliness"))
+
+        Works on live reports and on reports restored with :meth:`from_json`,
+        :meth:`from_dict`, or :meth:`load`.
+
+        Args:
+            dimension: Optional ISO 25012 dimension name to restrict the output
+                to one dimension.
+
+        Raises:
+            ValueError: ``dimension`` is not one of the seven known quality
+                dimensions.
+        """
+        if dimension is not None and (
+            not isinstance(dimension, str) or dimension not in _QUALITY_DIMENSIONS
+        ):
+            valid = ", ".join(_QUALITY_DIMENSIONS)
+            raise ValueError(f"Unknown quality dimension {dimension!r}; expected one of: {valid}")
+        q = self._report.quality
+        if q is None:
+            return f"No quality assessment ({self.quality_status})."
+        scores = q.dimension_scores()
+        if dimension is not None:
+            score = scores.get(dimension)
+            if score is None:
+                return f"{dimension}: not assessed"
+            targets = [(dimension, score)]
+        else:
+            targets = [
+                (name, scores[name]) for name in _QUALITY_DIMENSIONS if scores.get(name) is not None
+            ]
+            if not targets:
+                return "No quality dimensions assessed."
+
+        lines: list[str] = []
+        for name, score in targets:
+            rounded = _r2(score)
+            header_score = f"{rounded:.1f}" if rounded is not None else "n/a"
+            lines.append(f"{name}: {header_score}")
+            entries = q.contributions(name)
+            if entries is None:
+                lines.append("  no contributions recorded")
+                continue
+            failing = [
+                (index, entry)
+                for index, entry in enumerate(entries)
+                if entry.failing > 0 and entry.checked > 0
+            ]
+            if not failing:
+                lines.append("  no failing contributions")
+                continue
+            failing.sort(
+                key=lambda item: (
+                    -(item[1].failing / item[1].checked),
+                    -item[1].failing,
+                    item[0],
+                )
+            )
+            for _, entry in failing:
+                lines.append(f"  - {_format_contribution_explanation(entry)}")
+        return "\n".join(lines)
 
     def save(self, path: str | _os.PathLike[str]) -> ProfileReport:
         """Save the report to a file.

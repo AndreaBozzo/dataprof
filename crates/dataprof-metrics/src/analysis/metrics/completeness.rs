@@ -5,8 +5,9 @@
 
 use crate::core::config::IsoQualityConfig;
 use crate::core::errors::DataProfilerError;
+use crate::quality::{ContributionCoverage, ContributionRuleValue, QualityContribution};
 use crate::types::{ColumnProfile, RowCompletenessSummary};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Completeness metrics container
 #[derive(Debug)]
@@ -15,6 +16,7 @@ pub(crate) struct CompletenessMetrics {
     pub complete_records_ratio: f64,
     pub null_columns: Vec<String>,
     pub total_cells: usize,
+    pub contributions: Vec<QualityContribution>,
 }
 
 /// Calculator for completeness dimension metrics
@@ -37,28 +39,83 @@ impl<'a> CompletenessCalculator<'a> {
         self
     }
 
-    /// Percentage of records in which every field is present.
-    ///
-    /// Prefers the engine's row-level count, which is exact. Without one,
-    /// falls back to a lower bound derived from per-column null totals: it
-    /// assumes no two nulls share a record, so it understates completeness
-    /// whenever they do, and collapses to 0 once the null cells outnumber
-    /// the rows. See [`RowCompletenessSummary`] for why the bound is all the
-    /// column counters can support.
-    fn complete_records_ratio(&self, column_profiles: &[ColumnProfile]) -> f64 {
+    /// Build the table-wide `incomplete_rows` contribution from the exact row
+    /// tracker when available, otherwise from the per-column null lower bound.
+    fn incomplete_rows_contribution(
+        &self,
+        column_profiles: &[ColumnProfile],
+        null_cells: usize,
+    ) -> Option<QualityContribution> {
         if let Some(summary) = self.row_completeness {
-            if summary.rows_checked > 0 {
-                return summary.complete_rows as f64 / summary.rows_checked as f64 * 100.0;
+            if summary.rows_checked == 0 {
+                return None;
             }
-            return 100.0;
+            return Some(QualityContribution {
+                column: None,
+                component: "incomplete_rows".to_string(),
+                checked: summary.rows_checked,
+                failing: summary.rows_checked.saturating_sub(summary.complete_rows),
+                scored: true,
+                rule: BTreeMap::new(),
+                coverage: ContributionCoverage::Complete,
+            });
         }
 
         let total_rows = column_profiles.first().map(|p| p.total_count).unwrap_or(0);
         if total_rows == 0 {
-            return 100.0;
+            return None;
         }
-        let null_cells: usize = column_profiles.iter().map(|p| p.null_count).sum();
-        (total_rows.saturating_sub(null_cells) as f64 / total_rows as f64 * 100.0).max(0.0)
+        let mut rule = BTreeMap::new();
+        rule.insert(
+            "mode".to_string(),
+            ContributionRuleValue::Text("lower_bound".to_string()),
+        );
+        Some(QualityContribution {
+            column: None,
+            component: "incomplete_rows".to_string(),
+            checked: total_rows,
+            failing: null_cells.min(total_rows),
+            scored: true,
+            rule,
+            coverage: ContributionCoverage::Complete,
+        })
+    }
+
+    fn summarize(
+        &self,
+        contributions: Vec<QualityContribution>,
+        column_profiles: &[ColumnProfile],
+    ) -> CompletenessMetrics {
+        let (total_cells, null_cells) = contributions
+            .iter()
+            .filter(|c| c.component == "null_cells")
+            .fold((0usize, 0usize), |(checked, failing), c| {
+                (checked + c.checked, failing + c.failing)
+            });
+        let missing_values_ratio = if total_cells == 0 {
+            0.0
+        } else {
+            (null_cells as f64 / total_cells as f64) * 100.0
+        };
+        let complete_records_ratio = contributions
+            .iter()
+            .find(|c| c.component == "incomplete_rows")
+            .map_or(100.0, |c| {
+                if c.checked == 0 {
+                    100.0
+                } else {
+                    (c.checked.saturating_sub(c.failing) as f64 / c.checked as f64) * 100.0
+                }
+            });
+        let null_columns = self.identify_null_columns(column_profiles);
+
+        CompletenessMetrics {
+            missing_values_ratio,
+            complete_records_ratio,
+            null_columns,
+            total_cells,
+            contributions,
+        }
     }
 
     /// Calculate completeness dimension metrics
@@ -70,73 +127,50 @@ impl<'a> CompletenessCalculator<'a> {
     ) -> Result<CompletenessMetrics, DataProfilerError> {
         // Prefer ColumnProfile counters for missing_values_ratio when available,
         // because the reservoir sample does not include empty/null values.
-        let total_cells = if !column_profiles.is_empty() {
-            column_profiles.iter().map(|p| p.total_count).sum()
-        } else {
-            data.values().map(|v| v.len()).sum()
-        };
-        let missing_values_ratio = if !column_profiles.is_empty() {
-            let null_cells: usize = column_profiles.iter().map(|p| p.null_count).sum();
-            if total_cells == 0 {
-                0.0
-            } else {
-                (null_cells as f64 / total_cells as f64) * 100.0
+        if !column_profiles.is_empty() {
+            return self.calculate_from_profiles(column_profiles);
+        }
+
+        let mut column_names: Vec<&String> = data.keys().collect();
+        column_names.sort();
+        let mut contributions = Vec::new();
+        for name in column_names {
+            let values = &data[name];
+            if values.is_empty() {
+                continue;
             }
-        } else {
-            Self::calculate_missing_values_ratio(data)?
-        };
-        let complete_records_ratio = if !column_profiles.is_empty() {
-            self.complete_records_ratio(column_profiles)
-        } else {
-            Self::calculate_complete_records_ratio(data, total_rows)?
-        };
-        let null_columns = self.identify_null_columns(column_profiles);
-
-        Ok(CompletenessMetrics {
-            missing_values_ratio,
-            complete_records_ratio,
-            null_columns,
-            total_cells,
-        })
-    }
-
-    /// Calculate percentage of missing values across all cells
-    fn calculate_missing_values_ratio(
-        data: &HashMap<String, Vec<String>>,
-    ) -> Result<f64, DataProfilerError> {
-        let total_cells: usize = data.values().map(|v| v.len()).sum();
-        let null_cells: usize = data
-            .values()
-            .map(|v| v.iter().filter(|s| s.is_empty()).count())
-            .sum();
-
-        if total_cells == 0 {
-            Ok(0.0)
-        } else {
-            Ok((null_cells as f64 / total_cells as f64) * 100.0)
+            let nulls = values.iter().filter(|s| s.is_empty()).count();
+            contributions.push(QualityContribution {
+                column: Some(name.clone()),
+                component: "null_cells".to_string(),
+                checked: values.len(),
+                failing: nulls,
+                scored: true,
+                rule: BTreeMap::new(),
+                coverage: ContributionCoverage::Complete,
+            });
         }
-    }
-
-    /// Calculate percentage of rows with no null values
-    fn calculate_complete_records_ratio(
-        data: &HashMap<String, Vec<String>>,
-        total_rows: usize,
-    ) -> Result<f64, DataProfilerError> {
-        if total_rows == 0 {
-            return Ok(100.0);
-        }
-
-        let mut complete_rows = 0;
-        for row_idx in 0..total_rows {
-            let is_complete = data
-                .values()
-                .all(|column| column.get(row_idx).is_some_and(|v| !v.is_empty()));
-            if is_complete {
-                complete_rows += 1;
+        if total_rows > 0 {
+            let mut complete_rows = 0;
+            for row_idx in 0..total_rows {
+                let is_complete = data
+                    .values()
+                    .all(|column| column.get(row_idx).is_some_and(|v| !v.is_empty()));
+                if is_complete {
+                    complete_rows += 1;
+                }
             }
+            contributions.push(QualityContribution {
+                column: None,
+                component: "incomplete_rows".to_string(),
+                checked: total_rows,
+                failing: total_rows.saturating_sub(complete_rows),
+                scored: true,
+                rule: BTreeMap::new(),
+                coverage: ContributionCoverage::Complete,
+            });
         }
-
-        Ok((complete_rows as f64 / total_rows as f64) * 100.0)
+        Ok(self.summarize(contributions, column_profiles))
     }
 
     /// Compute completeness from global [`ColumnProfile`] counters (exact for streaming).
@@ -144,30 +178,34 @@ impl<'a> CompletenessCalculator<'a> {
     /// `missing_values_ratio` and `null_columns` are exact. So is
     /// `complete_records_ratio` when the engine supplied a row-level count
     /// via [`Self::with_row_completeness`]; otherwise it degrades to the
-    /// lower bound documented on [`Self::complete_records_ratio`].
+    /// lower bound documented on [`Self::incomplete_rows_contribution`].
     pub fn calculate_from_profiles(
         &self,
         column_profiles: &[ColumnProfile],
     ) -> Result<CompletenessMetrics, DataProfilerError> {
-        let total_cells: usize = column_profiles.iter().map(|p| p.total_count).sum();
-        let null_cells: usize = column_profiles.iter().map(|p| p.null_count).sum();
-
-        let missing_values_ratio = if total_cells == 0 {
-            0.0
-        } else {
-            (null_cells as f64 / total_cells as f64) * 100.0
-        };
-
-        let complete_records_ratio = self.complete_records_ratio(column_profiles);
-
-        let null_columns = self.identify_null_columns(column_profiles);
-
-        Ok(CompletenessMetrics {
-            missing_values_ratio,
-            complete_records_ratio,
-            null_columns,
-            total_cells,
-        })
+        let mut contributions = Vec::new();
+        let mut null_cells = 0usize;
+        for profile in column_profiles {
+            if profile.total_count == 0 {
+                continue;
+            }
+            null_cells += profile.null_count;
+            contributions.push(QualityContribution {
+                column: Some(profile.name.clone()),
+                component: "null_cells".to_string(),
+                checked: profile.total_count,
+                failing: profile.null_count,
+                scored: true,
+                rule: BTreeMap::new(),
+                coverage: ContributionCoverage::Complete,
+            });
+        }
+        if let Some(row_contribution) =
+            self.incomplete_rows_contribution(column_profiles, null_cells)
+        {
+            contributions.push(row_contribution);
+        }
+        Ok(self.summarize(contributions, column_profiles))
     }
 
     /// Identify columns with null percentage above ISO threshold

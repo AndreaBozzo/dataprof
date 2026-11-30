@@ -7,14 +7,17 @@ use super::utils::{extract_date, identifier_words};
 use crate::analysis::inference::is_null_like_token;
 use crate::core::config::IsoQualityConfig;
 use crate::core::errors::DataProfilerError;
-use crate::quality::{TimelinessClock, TimelinessClockMode};
+use crate::quality::{
+    ContributionCoverage, ContributionRuleValue, QualityContribution, TimelinessClock,
+    TimelinessClockMode,
+};
 use crate::stats::datetime::{
     DateTimeAccumulator, DualDate, TimelinessWindow, parse_dual_date, reads_month_first,
     resolve_slash_order,
 };
 use crate::types::{ColumnProfile, ColumnStats, SlashDateOrder};
 use chrono::{NaiveDate, Utc};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Start/end role-word pairs checked automatically when not overridden by
 /// `temporal_pairs`.
@@ -525,6 +528,7 @@ pub(crate) struct TimelinessMetrics {
     /// The start/end columns of each pair compared. A pair whose values do
     /// not come from the same rows is not compared, so it is not here.
     pub compared_pairs: Vec<(String, String)>,
+    pub contributions: Vec<QualityContribution>,
 }
 
 /// Whether the values held for two columns line up row by row, so that value
@@ -573,17 +577,33 @@ fn slash_order(
 
 /// Start/end ordering counts over the pairs that could be compared.
 struct TemporalOrdering {
-    violations: usize,
-    pairs_checked: usize,
     compared_pairs: Vec<(String, String)>,
+    contributions: Vec<QualityContribution>,
 }
 
-/// Per-value date counts over the temporal columns.
-struct DateSummary {
-    future_dates: usize,
-    stale_dates: usize,
-    valid_dates: usize,
+fn ordered_temporal_columns<'a>(
+    temporal_columns: &'a [String],
+    column_profiles: &[ColumnProfile],
+) -> Vec<&'a String> {
+    let mut ordered: Vec<&String> = Vec::with_capacity(temporal_columns.len());
+    for profile in column_profiles {
+        if let Some(name) = temporal_columns.iter().find(|col| **col == profile.name) {
+            ordered.push(name);
+        }
+    }
+    for name in temporal_columns {
+        if !ordered.iter().any(|existing| **existing == *name) {
+            ordered.push(name);
+        }
+    }
+    ordered
+}
+
+struct DateContributionCounts {
     checked: usize,
+    valid_dates: usize,
+    stale_dates: usize,
+    future_dates: usize,
     invalid_dates: usize,
 }
 
@@ -652,6 +672,166 @@ impl<'a> TimelinessCalculator<'a> {
         )
     }
 
+    fn push_date_contributions(
+        &self,
+        contributions: &mut Vec<QualityContribution>,
+        column_name: &str,
+        counts: DateContributionCounts,
+        sampled: bool,
+    ) {
+        let DateContributionCounts {
+            checked,
+            valid_dates,
+            stale_dates,
+            future_dates,
+            invalid_dates,
+        } = counts;
+        let coverage = |n: usize| {
+            if sampled {
+                ContributionCoverage::Sampled { sample_size: n }
+            } else {
+                ContributionCoverage::Complete
+            }
+        };
+        let reference = self.reference_date.to_string();
+        if valid_dates > 0 {
+            let mut rule = BTreeMap::new();
+            rule.insert(
+                "max_data_age_years".to_string(),
+                ContributionRuleValue::Float(self.thresholds.max_data_age_years),
+            );
+            rule.insert(
+                "reference_date".to_string(),
+                ContributionRuleValue::Text(reference.clone()),
+            );
+            contributions.push(QualityContribution {
+                column: Some(column_name.to_string()),
+                component: "stale_dates".to_string(),
+                checked: valid_dates,
+                failing: stale_dates,
+                scored: true,
+                rule,
+                coverage: coverage(valid_dates),
+            });
+        }
+        if checked > 0 {
+            let mut future_rule = BTreeMap::new();
+            future_rule.insert(
+                "reference_date".to_string(),
+                ContributionRuleValue::Text(reference),
+            );
+            contributions.push(QualityContribution {
+                column: Some(column_name.to_string()),
+                component: "future_dates".to_string(),
+                checked,
+                failing: future_dates,
+                scored: true,
+                rule: future_rule,
+                coverage: coverage(checked),
+            });
+
+            let mut invalid_rule = BTreeMap::new();
+            invalid_rule.insert(
+                "expected_type".to_string(),
+                ContributionRuleValue::Text("date".to_string()),
+            );
+            contributions.push(QualityContribution {
+                column: Some(column_name.to_string()),
+                component: "invalid_dates".to_string(),
+                checked,
+                failing: invalid_dates,
+                scored: true,
+                rule: invalid_rule,
+                coverage: coverage(checked),
+            });
+        }
+    }
+
+    fn push_ordering_contribution(
+        contributions: &mut Vec<QualityContribution>,
+        start_name: &str,
+        end_name: &str,
+        pairs_checked: usize,
+        violations: usize,
+        sampled: bool,
+    ) {
+        if pairs_checked == 0 {
+            return;
+        }
+        let mut rule = BTreeMap::new();
+        rule.insert(
+            "start".to_string(),
+            ContributionRuleValue::Text(start_name.to_string()),
+        );
+        rule.insert(
+            "end".to_string(),
+            ContributionRuleValue::Text(end_name.to_string()),
+        );
+        contributions.push(QualityContribution {
+            column: None,
+            component: "ordering".to_string(),
+            checked: pairs_checked,
+            failing: violations,
+            scored: true,
+            rule,
+            coverage: if sampled {
+                ContributionCoverage::Sampled {
+                    sample_size: pairs_checked,
+                }
+            } else {
+                ContributionCoverage::Complete
+            },
+        });
+    }
+
+    fn summarize(
+        contributions: Vec<QualityContribution>,
+        compared_pairs: Vec<(String, String)>,
+    ) -> TimelinessMetrics {
+        let (valid_dates, stale_dates) = contributions
+            .iter()
+            .filter(|c| c.component == "stale_dates")
+            .fold((0usize, 0usize), |(checked, failing), c| {
+                (checked + c.checked, failing + c.failing)
+            });
+        let (date_values_checked, future_dates_count) = contributions
+            .iter()
+            .filter(|c| c.component == "future_dates")
+            .fold((0usize, 0usize), |(checked, failing), c| {
+                (checked + c.checked, failing + c.failing)
+            });
+        let invalid_date_values: usize = contributions
+            .iter()
+            .filter(|c| c.component == "invalid_dates")
+            .map(|c| c.failing)
+            .sum();
+        let (temporal_pairs_checked, temporal_violations) = contributions
+            .iter()
+            .filter(|c| c.component == "ordering")
+            .fold((0usize, 0usize), |(checked, failing), c| {
+                (checked + c.checked, failing + c.failing)
+            });
+        let stale_data_ratio = if valid_dates == 0 {
+            0.0
+        } else {
+            (stale_dates as f64 / valid_dates as f64) * 100.0
+        };
+
+        TimelinessMetrics {
+            future_dates_count,
+            stale_data_ratio,
+            temporal_violations,
+            invalid_date_values,
+            date_values_checked,
+            temporal_pairs_checked,
+            valid_dates,
+            stale_dates,
+            temporal_column_pairs: compared_pairs.len(),
+            compared_pairs,
+            contributions,
+        }
+    }
+
     /// Calculate timeliness metrics directly from full-stream
     /// [`TimelinessTallies`] (#788 step 4).
     ///
@@ -663,6 +843,7 @@ impl<'a> TimelinessCalculator<'a> {
         tallies: &TimelinessTallies,
         temporal_columns: &[String],
         declared_pairs: &[(String, String)],
+        column_profiles: &[ColumnProfile],
     ) -> Result<Option<TimelinessMetrics>, DataProfilerError> {
         let window = self.window();
         if tallies.window != window {
@@ -670,13 +851,8 @@ impl<'a> TimelinessCalculator<'a> {
             return Ok(None);
         }
 
-        let mut future_count = 0usize;
-        let mut stale_dates = 0usize;
-        let mut valid_dates = 0usize;
-        let mut checked = 0usize;
-        let mut invalid_dates = 0usize;
-
-        for column_name in temporal_columns {
+        let mut contributions = Vec::new();
+        for column_name in ordered_temporal_columns(temporal_columns, column_profiles) {
             // A temporal column the engine did not tally would drop its dates
             // from every count: fall back to the sample instead.
             let Some(acc) = tallies.columns.get(column_name) else {
@@ -691,21 +867,20 @@ impl<'a> TimelinessCalculator<'a> {
                 );
                 return Ok(None);
             };
-            future_count += summary.future_dates;
-            stale_dates += summary.stale_dates;
-            valid_dates += summary.valid_dates;
-            checked += summary.checked;
-            invalid_dates += summary.invalid_dates;
+            self.push_date_contributions(
+                &mut contributions,
+                column_name,
+                DateContributionCounts {
+                    checked: summary.checked,
+                    valid_dates: summary.valid_dates,
+                    stale_dates: summary.stale_dates,
+                    future_dates: summary.future_dates,
+                    invalid_dates: summary.invalid_dates,
+                },
+                false,
+            );
         }
 
-        let stale_data_ratio = if valid_dates == 0 {
-            0.0
-        } else {
-            (stale_dates as f64 / valid_dates as f64) * 100.0
-        };
-
-        let mut violations = 0usize;
-        let mut pairs_checked = 0usize;
         let mut compared_pairs = Vec::new();
         for (start_name, end_name) in Self::column_pairs_with(
             |name| tallies.columns.contains_key(name),
@@ -737,23 +912,18 @@ impl<'a> TimelinessCalculator<'a> {
                 );
                 return Ok(None);
             };
-            pairs_checked += counts.pairs_checked;
-            violations += counts.violations_for(start_mf, end_mf);
+            Self::push_ordering_contribution(
+                &mut contributions,
+                start_name,
+                end_name,
+                counts.pairs_checked,
+                counts.violations_for(start_mf, end_mf),
+                false,
+            );
             compared_pairs.push((start_name.to_string(), end_name.to_string()));
         }
 
-        Ok(Some(TimelinessMetrics {
-            future_dates_count: future_count,
-            stale_data_ratio,
-            temporal_violations: violations,
-            invalid_date_values: invalid_dates,
-            date_values_checked: checked,
-            temporal_pairs_checked: pairs_checked,
-            valid_dates,
-            stale_dates,
-            temporal_column_pairs: compared_pairs.len(),
-            compared_pairs,
-        }))
+        Ok(Some(Self::summarize(contributions, compared_pairs)))
     }
 
     /// Calculate timeliness dimension metrics
@@ -764,31 +934,37 @@ impl<'a> TimelinessCalculator<'a> {
         declared_pairs: &[(String, String)],
         column_profiles: &[ColumnProfile],
     ) -> Result<TimelinessMetrics, DataProfilerError> {
-        let summary = self.calculate_date_summary(data, temporal_columns, column_profiles);
-        let stale_data_ratio = if summary.valid_dates == 0 {
-            0.0
-        } else {
-            (summary.stale_dates as f64 / summary.valid_dates as f64) * 100.0
-        };
+        self.calculate_with_coverage(
+            data,
+            temporal_columns,
+            declared_pairs,
+            column_profiles,
+            false,
+        )
+    }
+
+    /// Calculate timeliness dimension metrics over raw samples with explicit
+    /// sampled coverage provenance (for bifurcated fallback runs).
+    pub fn calculate_with_coverage(
+        &self,
+        data: &HashMap<String, Vec<String>>,
+        temporal_columns: &[String],
+        declared_pairs: &[(String, String)],
+        column_profiles: &[ColumnProfile],
+        sampled: bool,
+    ) -> Result<TimelinessMetrics, DataProfilerError> {
+        let mut contributions =
+            self.calculate_date_contributions(data, temporal_columns, column_profiles, sampled);
         let ordering = Self::count_temporal_violations(
             data,
             temporal_columns,
             declared_pairs,
             column_profiles,
+            sampled,
         )?;
+        contributions.extend(ordering.contributions);
 
-        Ok(TimelinessMetrics {
-            future_dates_count: summary.future_dates,
-            stale_data_ratio,
-            temporal_violations: ordering.violations,
-            invalid_date_values: summary.invalid_dates,
-            date_values_checked: summary.checked,
-            temporal_pairs_checked: ordering.pairs_checked,
-            valid_dates: summary.valid_dates,
-            stale_dates: summary.stale_dates,
-            temporal_column_pairs: ordering.compared_pairs.len(),
-            compared_pairs: ordering.compared_pairs,
-        })
+        Ok(Self::summarize(contributions, ordering.compared_pairs))
     }
 
     /// Assess every non-null value in the selected temporal columns.
@@ -796,25 +972,26 @@ impl<'a> TimelinessCalculator<'a> {
     /// `date_values_checked` is the complete denominator. Values that do not
     /// parse as real calendar dates remain visible as `invalid_date_values`
     /// instead of disappearing from both the metric and its score.
-    fn calculate_date_summary(
+    fn calculate_date_contributions(
         &self,
         data: &HashMap<String, Vec<String>>,
         temporal_columns: &[String],
         column_profiles: &[ColumnProfile],
-    ) -> DateSummary {
-        let mut future_count = 0;
-        let mut stale_dates = 0;
-        let mut valid_dates = 0;
-        let mut checked = 0;
-        let mut invalid_dates = 0;
-
+        sampled: bool,
+    ) -> Vec<QualityContribution> {
+        let mut contributions = Vec::new();
         let window = self.window();
         let threshold_date = window.stale_cutoff;
 
-        for column_name in temporal_columns {
+        for column_name in ordered_temporal_columns(temporal_columns, column_profiles) {
             let Some(column_data) = data.get(column_name) else {
                 continue;
             };
+            let mut future_count = 0usize;
+            let mut stale_dates = 0usize;
+            let mut valid_dates = 0usize;
+            let mut checked = 0usize;
+            let mut invalid_dates = 0usize;
             // Read the column's slash dates in the order its statistics record.
             let order = slash_order(column_name, column_data, column_profiles);
             for value in column_data {
@@ -838,15 +1015,21 @@ impl<'a> TimelinessCalculator<'a> {
                     invalid_dates += 1;
                 }
             }
+            self.push_date_contributions(
+                &mut contributions,
+                column_name,
+                DateContributionCounts {
+                    checked,
+                    valid_dates,
+                    stale_dates,
+                    future_dates: future_count,
+                    invalid_dates,
+                },
+                sampled,
+            );
         }
 
-        DateSummary {
-            future_dates: future_count,
-            stale_dates,
-            valid_dates,
-            checked,
-            invalid_dates,
-        }
+        contributions
     }
 
     /// The start/end column pairs to compare, like start_date/end_date or
@@ -988,9 +1171,9 @@ impl<'a> TimelinessCalculator<'a> {
         temporal_columns: &[String],
         declared_pairs: &[(String, String)],
         column_profiles: &[ColumnProfile],
+        sampled: bool,
     ) -> Result<TemporalOrdering, DataProfilerError> {
-        let mut violations = 0;
-        let mut pairs_checked = 0;
+        let mut contributions = Vec::new();
         let mut compared = Vec::new();
         let profile = |name: &str| column_profiles.iter().find(|profile| profile.name == name);
 
@@ -1017,6 +1200,8 @@ impl<'a> TimelinessCalculator<'a> {
             let start_order = slash_order(start_name, start_values, column_profiles);
             let end_order = slash_order(end_name, end_values, column_profiles);
 
+            let mut pair_checked = 0usize;
+            let mut pair_violations = 0usize;
             for (start_val, end_val) in start_values.iter().zip(end_values.iter()) {
                 if is_null_like_token(start_val.trim()) || is_null_like_token(end_val.trim()) {
                     continue;
@@ -1030,20 +1215,27 @@ impl<'a> TimelinessCalculator<'a> {
                 ) else {
                     continue;
                 };
-                pairs_checked += 1;
+                pair_checked += 1;
                 // Compare parsed dates. The previous string comparison only held
                 // for ISO values: `DD/MM/YYYY` and `MM/DD/YYYY` sort by day and
                 // month first, which both hid real inversions and invented ones.
                 if start_date > end_date {
-                    violations += 1;
+                    pair_violations += 1;
                 }
             }
+            Self::push_ordering_contribution(
+                &mut contributions,
+                start_name,
+                end_name,
+                pair_checked,
+                pair_violations,
+                sampled,
+            );
         }
 
         Ok(TemporalOrdering {
-            violations,
-            pairs_checked,
             compared_pairs: compared,
+            contributions,
         })
     }
 }

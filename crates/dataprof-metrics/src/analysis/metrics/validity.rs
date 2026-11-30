@@ -4,14 +4,16 @@
 //! without a dominant pattern are left unassessed rather than assumed valid.
 
 use crate::analysis::inference::{LexicalTally, is_null_like_token};
+use crate::quality::{ContributionCoverage, ContributionRuleValue, QualityContribution};
 use crate::types::{ColumnProfile, Locale, Pattern};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Debug, Default)]
 pub(crate) struct ValidityMetrics {
     pub valid_values_ratio: f64,
     pub invalid_values: usize,
     pub values_checked: usize,
+    pub contributions: Vec<QualityContribution>,
 }
 
 pub(crate) struct ValidityCalculator;
@@ -30,8 +32,7 @@ impl ValidityCalculator {
         data: &HashMap<String, Vec<String>>,
         column_profiles: &[ColumnProfile],
     ) -> ValidityMetrics {
-        let mut valid_values = 0;
-        let mut values_checked = 0;
+        let mut contributions = Vec::new();
 
         for profile in column_profiles {
             let Some(patterns) = profile.patterns.as_ref() else {
@@ -52,11 +53,28 @@ impl ValidityCalculator {
                 continue;
             }
 
-            values_checked += non_null;
-            valid_values += pattern.match_count.min(non_null);
+            let valid = pattern.match_count.min(non_null);
+            let failing = non_null.saturating_sub(valid);
+            let (pop_non_null, sampled, population) = super::sample_coverage(data, profile);
+            let past_sample =
+                pop_non_null > dataprof_core::COLUMN_SAMPLE_CAPACITY || sampled < population;
+            let coverage = if past_sample {
+                ContributionCoverage::Sampled {
+                    sample_size: non_null,
+                }
+            } else {
+                ContributionCoverage::Complete
+            };
+            contributions.push(Self::pattern_contribution(
+                &profile.name,
+                &pattern.name,
+                non_null,
+                failing,
+                coverage,
+            ));
         }
 
-        Self::metrics(valid_values, values_checked)
+        Self::metrics_from_contributions(contributions)
     }
 
     pub(crate) fn calculate_from_tallies(
@@ -64,8 +82,7 @@ impl ValidityCalculator {
         column_profiles: &[ColumnProfile],
         locale: Option<Locale>,
     ) -> ValidityMetrics {
-        let mut valid_values = 0;
-        let mut values_checked = 0;
+        let mut contributions = Vec::new();
         for profile in column_profiles {
             // Some([]) also means patterns were requested. A pattern below the
             // sample threshold may be dominant over all scanned values.
@@ -75,11 +92,49 @@ impl ValidityCalculator {
             if let Some(tally) = tallies.get(&profile.name)
                 && let Some(pattern) = Self::dominant_pattern(&tally.scan_patterns(locale))
             {
-                values_checked += tally.values_checked();
-                valid_values += pattern.match_count;
+                let checked = tally.values_checked();
+                if checked == 0 {
+                    continue;
+                }
+                let valid = pattern.match_count.min(checked);
+                let failing = checked.saturating_sub(valid);
+                contributions.push(Self::pattern_contribution(
+                    &profile.name,
+                    &pattern.name,
+                    checked,
+                    failing,
+                    ContributionCoverage::Complete,
+                ));
             }
         }
-        Self::metrics(valid_values, values_checked)
+        Self::metrics_from_contributions(contributions)
+    }
+
+    fn pattern_contribution(
+        column: &str,
+        pattern_name: &str,
+        checked: usize,
+        failing: usize,
+        coverage: ContributionCoverage,
+    ) -> QualityContribution {
+        let mut rule = BTreeMap::new();
+        rule.insert(
+            "pattern".to_string(),
+            ContributionRuleValue::Text(pattern_name.to_string()),
+        );
+        rule.insert(
+            "min_confidence".to_string(),
+            ContributionRuleValue::Float(0.5),
+        );
+        QualityContribution {
+            column: Some(column.to_string()),
+            component: "pattern_mismatch".to_string(),
+            checked,
+            failing,
+            scored: true,
+            rule,
+            coverage,
+        }
     }
 
     fn dominant_pattern(patterns: &[Pattern]) -> Option<&Pattern> {
@@ -94,8 +149,13 @@ impl ValidityCalculator {
             })
     }
 
-    fn metrics(valid_values: usize, values_checked: usize) -> ValidityMetrics {
-        let invalid_values = values_checked.saturating_sub(valid_values);
+    fn metrics_from_contributions(contributions: Vec<QualityContribution>) -> ValidityMetrics {
+        let (values_checked, invalid_values) = contributions
+            .iter()
+            .fold((0usize, 0usize), |(checked, failing), c| {
+                (checked + c.checked, failing + c.failing)
+            });
+        let valid_values = values_checked.saturating_sub(invalid_values);
         let valid_values_ratio = if values_checked == 0 {
             100.0
         } else {
@@ -106,6 +166,7 @@ impl ValidityCalculator {
             valid_values_ratio,
             invalid_values,
             values_checked,
+            contributions,
         }
     }
 }
@@ -174,6 +235,14 @@ mod tests {
             ValidityCalculator::calculate_from_tallies(&tallies, &columns, Some(Locale::Us));
         assert_eq!(localized.values_checked, 5);
         assert_eq!(localized.invalid_values, 1);
+        assert_eq!(localized.contributions.len(), 1);
+        assert_eq!(localized.contributions[0].component, "pattern_mismatch");
+        assert_eq!(localized.contributions[0].checked, 5);
+        assert_eq!(localized.contributions[0].failing, 1);
+        assert_eq!(
+            localized.contributions[0].coverage,
+            ContributionCoverage::Complete
+        );
         let unlocalized = ValidityCalculator::calculate_from_tallies(&tallies, &columns, None);
         assert_eq!(unlocalized.values_checked, 0);
         assert_eq!(

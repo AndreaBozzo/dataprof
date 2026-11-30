@@ -6,9 +6,11 @@
 use super::utils::is_likely_id_column;
 use crate::core::config::IsoQualityConfig;
 use crate::core::errors::DataProfilerError;
-use crate::quality::RowDuplicateSummary;
+use crate::quality::{
+    ContributionCoverage, ContributionRuleValue, QualityContribution, RowDuplicateSummary,
+};
 use crate::types::ColumnProfile;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Uniqueness metrics container
 #[derive(Debug)]
@@ -23,23 +25,26 @@ pub(crate) struct UniquenessMetrics {
     pub duplicate_rows_approximate: bool,
     /// The row tracker's exact limit, when a tracker counted the rows.
     pub duplicate_rows_exact_limit: Option<usize>,
+    pub contributions: Vec<QualityContribution>,
 }
 
-/// The key uniqueness component: its share, the column it describes and the
-/// values it was measured over.
+/// The key uniqueness component: its share, the column it describes, the
+/// values it was measured over, and how many repeated values it held.
 struct KeyUniqueness {
-    share: Option<f64>,
     column: Option<String>,
     values_checked: Option<usize>,
+    repeated: Option<usize>,
+    approximate: bool,
 }
 
 impl KeyUniqueness {
     /// No key signal: no column, so nothing was measured.
     fn none() -> Self {
         Self {
-            share: None,
             column: None,
             values_checked: None,
+            repeated: None,
+            approximate: false,
         }
     }
 }
@@ -59,6 +64,7 @@ impl<'a> UniquenessCalculator<'a> {
     /// `row_duplicates` carries full-stream duplicate counts from an
     /// engine's row tracker; when present it supersedes the sample-based
     /// duplicate scan (which only works on provably row-aligned samples).
+    #[cfg(test)]
     pub fn calculate(
         &self,
         data: &HashMap<String, Vec<String>>,
@@ -67,7 +73,30 @@ impl<'a> UniquenessCalculator<'a> {
         identifier_columns: &[String],
         row_duplicates: Option<RowDuplicateSummary>,
     ) -> Result<UniquenessMetrics, DataProfilerError> {
-        let (duplicate_rows, rows_checked, duplicate_rows_approximate, duplicate_rows_exact_limit) =
+        self.calculate_with_context(
+            data,
+            column_profiles,
+            total_rows,
+            identifier_columns,
+            row_duplicates,
+            false,
+        )
+    }
+
+    /// Calculate uniqueness dimension metrics with caller provenance (`is_bifurcated`)
+    /// so sample-scanned duplicate counts record sampled coverage matching
+    /// `sampled_dimensions`.
+    pub fn calculate_with_context(
+        &self,
+        data: &HashMap<String, Vec<String>>,
+        column_profiles: &[ColumnProfile],
+        total_rows: usize,
+        identifier_columns: &[String],
+        row_duplicates: Option<RowDuplicateSummary>,
+        is_bifurcated: bool,
+    ) -> Result<UniquenessMetrics, DataProfilerError> {
+        let from_tracker = row_duplicates.is_some_and(|summary| summary.rows_checked > 0);
+        let (dup_count, rows_scanned, duplicate_rows_approximate, duplicate_rows_exact_limit) =
             match row_duplicates {
                 Some(summary) if summary.rows_checked > 0 => (
                     summary.duplicate_rows,
@@ -85,15 +114,77 @@ impl<'a> UniquenessCalculator<'a> {
         let high_cardinality_warning =
             self.check_high_cardinality(column_profiles, total_rows, identifier_columns);
 
+        let mut contributions = Vec::new();
+        if rows_scanned > 0 {
+            let mut rule = BTreeMap::new();
+            if let Some(limit) = duplicate_rows_exact_limit {
+                rule.insert(
+                    "exact_limit".to_string(),
+                    ContributionRuleValue::from_usize(limit),
+                );
+            }
+            let exact = !duplicate_rows_approximate && (from_tracker || !is_bifurcated);
+            contributions.push(QualityContribution {
+                column: None,
+                component: "duplicate_rows".to_string(),
+                checked: rows_scanned,
+                failing: dup_count,
+                scored: true,
+                rule,
+                coverage: if exact {
+                    ContributionCoverage::Complete
+                } else {
+                    ContributionCoverage::Sampled {
+                        sample_size: rows_scanned,
+                    }
+                },
+            });
+        }
+        if let (Some(key_col), Some(values), Some(repeated)) =
+            (key.column.as_ref(), key.values_checked, key.repeated)
+            && values > 0
+        {
+            let mut rule = BTreeMap::new();
+            rule.insert(
+                "key_source".to_string(),
+                ContributionRuleValue::Text("declared".to_string()),
+            );
+            contributions.push(QualityContribution {
+                column: Some(key_col.clone()),
+                component: "key_duplicates".to_string(),
+                checked: values,
+                failing: repeated,
+                scored: true,
+                rule,
+                coverage: if key.approximate {
+                    ContributionCoverage::Sampled {
+                        sample_size: values,
+                    }
+                } else {
+                    ContributionCoverage::Complete
+                },
+            });
+        }
+
+        let (rows_checked, duplicate_rows) = contributions
+            .iter()
+            .find(|c| c.component == "duplicate_rows")
+            .map_or((0, 0), |c| (c.checked, c.failing));
+        let key_uniqueness = contributions
+            .iter()
+            .find(|c| c.component == "key_duplicates")
+            .map(|c| (c.checked.saturating_sub(c.failing) as f64 / c.checked as f64) * 100.0);
+
         Ok(UniquenessMetrics {
             duplicate_rows,
-            key_uniqueness: key.share,
+            key_uniqueness,
             high_cardinality_warning,
             rows_checked,
             key_column: key.column,
             key_values_checked: key.values_checked,
             duplicate_rows_approximate,
             duplicate_rows_exact_limit,
+            contributions,
         })
     }
 
@@ -180,11 +271,12 @@ impl<'a> UniquenessCalculator<'a> {
         // them: a null is completeness's finding, not a repeated key (#1005).
         // A key holding no value has no uniqueness to measure.
         let values = key_col.total_count.saturating_sub(key_col.null_count);
-        let share = (values > 0).then(|| unique_count as f64 / values as f64 * 100.0);
+        let repeated = (values > 0).then(|| values.saturating_sub(unique_count));
         Ok(KeyUniqueness {
-            share,
             column: Some(key_col.name.clone()),
             values_checked: Some(values),
+            repeated,
+            approximate: key_col.unique_count_is_approximate == Some(true),
         })
     }
 

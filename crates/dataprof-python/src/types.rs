@@ -1,14 +1,15 @@
 use pyo3::exceptions::PyAttributeError;
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PyList};
 
 use dataprof::{
-    AccuracyComparison, ColumnProfile, ColumnStats, DataSource, DateForms, DateStatistics,
-    JsonNumberReading, KeyColumnSource, KeyUniquenessUnits, NullTokenSet, OutlierSpread,
-    OutlierUnits, Pattern, PatternMatchCount, ProfileReport, QualityAnalysisStatus,
-    QualityAssessment, QualityDimension, QualityMetrics, QualityPolicy, QualityScores,
-    RangeRuleCount, SampledScoreEstimator, ScoreInterval, SemanticHintKind, ShapeMomentEstimator,
-    SourceIdentity, StatisticRounding, TextLengthUnit, TruncationReason, ValueFacts,
+    AccuracyComparison, ColumnProfile, ColumnStats, ContributionCoverage, ContributionRuleValue,
+    DataSource, DateForms, DateStatistics, JsonNumberReading, KeyColumnSource, KeyUniquenessUnits,
+    NullTokenSet, OutlierSpread, OutlierUnits, Pattern, PatternMatchCount, ProfileReport,
+    QualityAnalysisStatus, QualityAssessment, QualityContribution, QualityDimension,
+    QualityMetrics, QualityPolicy, QualityScores, RangeRuleCount, SampledScoreEstimator,
+    ScoreInterval, SemanticHintKind, ShapeMomentEstimator, SourceIdentity, StatisticRounding,
+    TextLengthUnit, TruncationReason, ValueFacts,
 };
 
 /// Python wrapper for Pattern metrics
@@ -365,6 +366,68 @@ impl PyColumnProfile {
     }
 }
 
+/// Python wrapper for one checked quality contribution.
+#[pyclass(name = "QualityContribution", from_py_object)]
+#[derive(Clone)]
+pub struct PyQualityContribution {
+    inner: QualityContribution,
+}
+
+impl From<QualityContribution> for PyQualityContribution {
+    fn from(inner: QualityContribution) -> Self {
+        Self { inner }
+    }
+}
+
+#[pymethods]
+impl PyQualityContribution {
+    #[getter]
+    fn column(&self) -> Option<&str> {
+        self.inner.column.as_deref()
+    }
+
+    #[getter]
+    fn component(&self) -> &str {
+        &self.inner.component
+    }
+
+    #[getter]
+    fn checked(&self) -> usize {
+        self.inner.checked
+    }
+
+    #[getter]
+    fn failing(&self) -> usize {
+        self.inner.failing
+    }
+
+    #[getter]
+    fn scored(&self) -> bool {
+        self.inner.scored
+    }
+
+    #[getter]
+    fn rule(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        contribution_rule_dict(py, &self.inner.rule)
+    }
+
+    #[getter]
+    fn coverage(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        contribution_coverage_py(py, self.inner.coverage)
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "QualityContribution(column={:?}, component={:?}, failing={}, checked={}, scored={})",
+            self.inner.column,
+            self.inner.component,
+            self.inner.failing,
+            self.inner.checked,
+            self.inner.scored
+        )
+    }
+}
+
 /// Python wrapper for quality dimensions informed by ISO 8000/25012 concepts.
 ///
 /// Exposes nested dimension accessors
@@ -491,6 +554,12 @@ impl PyDataQualityMetrics {
                     "total_cells".into(),
                     c.total_cells.into_pyobject(py)?.unbind().into_any(),
                 );
+                if let Some(contributions) = &c.contributions {
+                    m.insert(
+                        "contributions".into(),
+                        contributions_list(py, contributions)?,
+                    );
+                }
                 Ok(m)
             })
             .transpose()
@@ -537,6 +606,12 @@ impl PyDataQualityMetrics {
                     "values_checked".into(),
                     c.values_checked.into_pyobject(py)?.unbind().into_any(),
                 );
+                if let Some(contributions) = &c.contributions {
+                    m.insert(
+                        "contributions".into(),
+                        contributions_list(py, contributions)?,
+                    );
+                }
                 Ok(m)
             })
             .transpose()
@@ -612,6 +687,12 @@ impl PyDataQualityMetrics {
                         limit.into_pyobject(py)?.unbind().into_any(),
                     );
                 }
+                if let Some(contributions) = &u.contributions {
+                    m.insert(
+                        "contributions".into(),
+                        contributions_list(py, contributions)?,
+                    );
+                }
                 Ok(m)
             })
             .transpose()
@@ -678,6 +759,12 @@ impl PyDataQualityMetrics {
                         .unbind()
                         .into_any(),
                 );
+                if let Some(contributions) = &a.contributions {
+                    m.insert(
+                        "contributions".into(),
+                        contributions_list(py, contributions)?,
+                    );
+                }
                 Ok(m)
             })
             .transpose()
@@ -735,6 +822,12 @@ impl PyDataQualityMetrics {
                 if let Some(clock) = &t.clock {
                     m.insert("clock".into(), timeliness_clock_dict(py, clock)?);
                 }
+                if let Some(contributions) = &t.contributions {
+                    m.insert(
+                        "contributions".into(),
+                        contributions_list(py, contributions)?,
+                    );
+                }
                 Ok(m)
             })
             .transpose()
@@ -774,6 +867,12 @@ impl PyDataQualityMetrics {
                     "values_checked".into(),
                     v.values_checked.into_pyobject(py)?.unbind().into_any(),
                 );
+                if let Some(contributions) = &v.contributions {
+                    m.insert(
+                        "contributions".into(),
+                        contributions_list(py, contributions)?,
+                    );
+                }
                 Ok(m)
             })
             .transpose()
@@ -822,6 +921,12 @@ impl PyDataQualityMetrics {
                         .unbind()
                         .into_any(),
                 );
+                if let Some(contributions) = &p.contributions {
+                    m.insert(
+                        "contributions".into(),
+                        contributions_list(py, contributions)?,
+                    );
+                }
                 Ok(m)
             })
             .transpose()
@@ -846,6 +951,39 @@ impl PyDataQualityMetrics {
             .iter()
             .map(|d| d.to_string())
             .collect()
+    }
+
+    /// Per-component contributions for one dimension, or a dict of all seven
+    /// dimensions when `dimension` is omitted.
+    #[pyo3(signature = (dimension=None))]
+    fn contributions(&self, py: Python<'_>, dimension: Option<&str>) -> PyResult<Py<PyAny>> {
+        let for_dim = |dim: QualityDimension| -> Option<Vec<PyQualityContribution>> {
+            self.inner.dimension_contributions(dim).map(|entries| {
+                entries
+                    .iter()
+                    .cloned()
+                    .map(PyQualityContribution::from)
+                    .collect()
+            })
+        };
+        if let Some(name) = dimension {
+            let dim = QualityDimension::all()
+                .iter()
+                .copied()
+                .find(|d| d.to_string() == name)
+                .ok_or_else(|| {
+                    pyo3::exceptions::PyValueError::new_err(format!(
+                        "Unknown quality dimension {name:?}; expected one of: \
+                         completeness, consistency, uniqueness, accuracy, timeliness, validity, precision"
+                    ))
+                })?;
+            return Ok(for_dim(dim).into_pyobject(py)?.unbind().into_any());
+        }
+        let dict = PyDict::new(py);
+        for dim in QualityDimension::all() {
+            dict.set_item(dim.to_string(), for_dim(dim))?;
+        }
+        Ok(dict.unbind().into_any())
     }
 
     /// Per-dimension scores (0-100). A dimension maps to None when it was
@@ -1969,4 +2107,64 @@ fn timeliness_clock_dict(py: Python<'_>, clock: &dataprof::TimelinessClock) -> P
     let value = serde_json::to_string(clock)
         .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(format!("timeliness clock: {e}")))?;
     Ok(py.import("json")?.call_method1("loads", (value,))?.unbind())
+}
+
+fn contribution_rule_dict(
+    py: Python<'_>,
+    rule: &std::collections::BTreeMap<String, ContributionRuleValue>,
+) -> PyResult<Py<PyAny>> {
+    let rule_dict = PyDict::new(py);
+    for (key, value) in rule {
+        match value {
+            ContributionRuleValue::Bool(v) => rule_dict.set_item(key, *v)?,
+            ContributionRuleValue::Int(v) => rule_dict.set_item(key, *v)?,
+            ContributionRuleValue::Float(v) => rule_dict.set_item(key, *v)?,
+            ContributionRuleValue::Text(v) => rule_dict.set_item(key, v)?,
+            ContributionRuleValue::TextList(v) => rule_dict.set_item(key, v.as_slice())?,
+            other => {
+                let encoded = serde_json::to_string(other).map_err(|e| {
+                    pyo3::exceptions::PyRuntimeError::new_err(format!(
+                        "contribution rule value: {e}"
+                    ))
+                })?;
+                let loaded = py.import("json")?.call_method1("loads", (encoded,))?;
+                rule_dict.set_item(key, loaded)?;
+            }
+        }
+    }
+    Ok(rule_dict.unbind().into_any())
+}
+
+fn contribution_coverage_py(py: Python<'_>, coverage: ContributionCoverage) -> PyResult<Py<PyAny>> {
+    match coverage {
+        ContributionCoverage::Complete => Ok("complete".into_pyobject(py)?.unbind().into_any()),
+        ContributionCoverage::Sampled { sample_size } => {
+            let inner = PyDict::new(py);
+            inner.set_item("sample_size", sample_size)?;
+            let outer = PyDict::new(py);
+            outer.set_item("sampled", inner)?;
+            Ok(outer.unbind().into_any())
+        }
+    }
+}
+
+/// Convert a dimension's `contributions` list into Python dicts matching the
+/// serialized report schema.
+fn contributions_list(
+    py: Python<'_>,
+    contributions: &[QualityContribution],
+) -> PyResult<Py<PyAny>> {
+    let items = PyList::empty(py);
+    for entry in contributions {
+        let dict = PyDict::new(py);
+        dict.set_item("column", entry.column.as_deref())?;
+        dict.set_item("component", &entry.component)?;
+        dict.set_item("checked", entry.checked)?;
+        dict.set_item("failing", entry.failing)?;
+        dict.set_item("scored", entry.scored)?;
+        dict.set_item("rule", contribution_rule_dict(py, &entry.rule)?)?;
+        dict.set_item("coverage", contribution_coverage_py(py, entry.coverage)?)?;
+        items.append(dict)?;
+    }
+    Ok(items.unbind().into_any())
 }

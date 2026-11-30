@@ -129,6 +129,9 @@ class ProfileReport:
     def quality_summary(self) -> dict[str, Any]:
         """Single-row quality summary dict for easy aggregation."""
         ...
+    def explain(self, dimension: str | None = None) -> str:
+        """Explain each assessed quality dimension from its failing contributions."""
+        ...
     def save(self, path: str | PathLike[str]) -> ProfileReport:
         """Save report to file (.json, .csv, or .parquet), returning self for chaining."""
         ...
