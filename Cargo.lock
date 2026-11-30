@@ -1064,6 +1064,7 @@ dependencies = [
  "log",
  "rand 0.9.5",
  "regex",
+ "regex-syntax",
  "schemars",
  "serde",
  "serde_json",
