@@ -127,13 +127,15 @@ fn recompute_dimension_score(dimension: &str, entries: &[Value]) -> Option<f64> 
             let cell_score =
                 (100.0 - cell_failing as f64 / cell_checked as f64 * 100.0).clamp(0.0, 100.0);
             let (row_checked, row_failing) = sum_scored(entries, "incomplete_rows");
-            let row_score = if row_checked == 0 {
-                100.0
+            if row_checked == 0 {
+                Some(cell_score)
             } else {
-                ((row_checked.saturating_sub(row_failing)) as f64 / row_checked as f64 * 100.0)
-                    .clamp(0.0, 100.0)
-            };
-            Some(((cell_score + row_score) / 2.0).clamp(0.0, 100.0))
+                let row_score = ((row_checked.saturating_sub(row_failing)) as f64
+                    / row_checked as f64
+                    * 100.0)
+                    .clamp(0.0, 100.0);
+                Some(((cell_score + row_score) / 2.0).clamp(0.0, 100.0))
+            }
         }
         "consistency" => {
             let (values_checked, type_failing) = sum_scored(entries, "type_mismatch");

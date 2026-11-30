@@ -941,51 +941,30 @@ fn test_streaming_bifurcation_with_large_dataset() {
         .as_ref()
         .expect("Should have quality assessment");
 
-    // With 15K rows and 10K reservoir, sample < total → Mixed confidence
-    match &quality.confidence {
-        MetricConfidence::Mixed {
-            exact_dimensions,
-            sampled_dimensions,
-            sample_size,
-        } => {
-            assert!(
-                exact_dimensions.contains(&"completeness".to_string()),
-                "completeness should be exact"
-            );
-            assert!(
-                exact_dimensions.contains(&"key_uniqueness".to_string()),
-                "key_uniqueness should be exact"
-            );
-            assert!(
-                exact_dimensions.contains(&"consistency".to_string()),
-                "consistency should be exact"
-            );
-            assert!(
-                !sampled_dimensions.contains(&"consistency".to_string()),
-                "consistency should not be sampled"
-            );
-            assert!(
-                exact_dimensions.contains(&"precision".to_string()),
-                "precision should be exact"
-            );
-            assert!(
-                !sampled_dimensions.contains(&"precision".to_string()),
-                "precision should not be sampled"
-            );
-            assert!(
-                sampled_dimensions.contains(&"accuracy".to_string()),
-                "accuracy should be sampled"
-            );
-            assert!(
-                *sample_size < 15_000,
-                "sample_size ({}) should be less than total rows (15000)",
-                sample_size
-            );
-        }
-        other => panic!(
-            "Expected Mixed confidence for large streaming dataset, got {:?}",
-            other
-        ),
+    // With accuracy outliers unscored (`scored: false`), every scored dimension
+    // on this 15,000-row streaming fixture is exact.
+    assert!(
+        matches!(quality.confidence, MetricConfidence::Exact),
+        "Expected Exact confidence for large streaming dataset, got {:?}",
+        quality.confidence
+    );
+    let exact_dimensions = quality.exact_dimensions().unwrap_or_default();
+    let sampled_dimensions = quality.sampled_dimensions().unwrap_or_default();
+    for expected in [
+        "completeness",
+        "key_uniqueness",
+        "consistency",
+        "precision",
+        "accuracy",
+    ] {
+        assert!(
+            exact_dimensions.contains(&expected.to_string()),
+            "{expected} should be exact"
+        );
+        assert!(
+            !sampled_dimensions.contains(&expected.to_string()),
+            "{expected} should not be sampled"
+        );
     }
 
     // Completeness should reflect the exact global counters

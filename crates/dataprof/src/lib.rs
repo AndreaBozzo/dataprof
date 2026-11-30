@@ -17,7 +17,7 @@ pub use profiler::{
 pub use chrono::NaiveDate;
 pub use dataprof_core::{
     AccuracyComparison, AccuracyScoring, AnalysisOptions, BooleanStats, ChunkSize, ColumnProfile,
-    ColumnSchema, ColumnStats, CountMethod, CsvSourceMetadata, DATE_GAP_YEAR_LIMIT,
+    ColumnSchema, ColumnStats, CompletenessScoring, CountMethod, CsvSourceMetadata, DATE_GAP_YEAR_LIMIT,
     DataFrameLibrary, DataProfilerError, DataSource, DataType, DateForms, DateGap, DateStatistics,
     DateTimeStats, DelimiterDetection, ExactNumericStats, ExecutionMetadata, FileFormat,
     FrequencyItem, IsoQualityConfig, JsonNumberReading, KeyColumnSource, KeyUniquenessUnits,

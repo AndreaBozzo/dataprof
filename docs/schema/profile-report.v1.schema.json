@@ -439,6 +439,16 @@
       ],
       "type": "object"
     },
+    "CompletenessScoring": {
+      "description": "Which components participate in the completeness dimension score.",
+      "oneOf": [
+        {
+          "const": "cell_share",
+          "description": "Completeness is scored from cell share (`null_cells`) only;\n`incomplete_rows` (`complete_records_ratio`) stays reported as an\nunscored diagnostic (`scored: false`).",
+          "type": "string"
+        }
+      ]
+    },
     "CompositeKeySummary": {
       "description": "Duplicate evidence for one ordered group of key columns.",
       "properties": {
@@ -1526,6 +1536,10 @@
         "column_fingerprint": {
           "$ref": "#/$defs/ColumnFingerprintAlgorithm",
           "description": "Algorithm for `fingerprint` on a column. Absent in older reports."
+        },
+        "completeness_scoring": {
+          "$ref": "#/$defs/CompletenessScoring",
+          "description": "Which components participate in the completeness score (cell share only;\n`incomplete_rows` reported as an unscored diagnostic). Absent in older\nreports."
         },
         "date_forms": {
           "$ref": "#/$defs/DateForms",

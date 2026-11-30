@@ -1696,3 +1696,22 @@ rule applies, `dimension_scores.accuracy` is `null` and accuracy does not enter
 `accuracy_scoring` leaves `accuracy` and overall score drop rules
 `definition_not_comparable`. The field is additive and not `required`; an
 explicit `null` is malformed.
+
+## v1 additive change: `metric_semantics.completeness_scoring`
+
+`metric_semantics` gains one definition:
+
+| field | values | meaning |
+| --- | --- | --- |
+| `completeness_scoring` | `"cell_share"` | completeness is scored from cell share (`null_cells`) only; `incomplete_rows` (`complete_records_ratio`) is reported as an unscored diagnostic (`scored: false`) |
+
+Through 0.14, the completeness score averaged cell completeness
+(`100 - missing_values_ratio`) with fully-filled-row completeness
+(`complete_records_ratio`), so one optional column that was 60% empty dropped
+completeness to 67. Under `"cell_share"`, the completeness score is cell
+completeness alone (`100 - missing_values_ratio`), while
+`complete_records_ratio` and the table-wide `incomplete_rows` contribution
+(`scored: false`) remain reported for inspection. A quality gate comparing
+against a baseline without `completeness_scoring` leaves `completeness` and
+overall score drop rules `definition_not_comparable`. The field is additive and
+not `required`; an explicit `null` is malformed.

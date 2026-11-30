@@ -506,6 +506,7 @@ _METRIC_SEMANTICS = {
     "timeliness_staleness": ("declared_only",),
     "precision_scoring": ("diagnostic_literal_scale",),
     "accuracy_scoring": ("rules_only",),
+    "completeness_scoring": ("cell_share",),
     "column_fingerprint": ("xxh3_128_sum_v1",),
 }
 

@@ -36,9 +36,13 @@ fn csv(rows: usize, bad_every: usize) -> String {
 fn profile(rows: usize, bad_every: usize, cap: Option<u64>) -> ProfileReport {
     let mut file = tempfile::Builder::new().suffix(".csv").tempfile().unwrap();
     file.write_all(csv(rows, bad_every).as_bytes()).unwrap();
+    // Cap exact duplicate-row tracking at 24,000 so 25,000-row runs carry
+    // sampled uniqueness / overall bounds (narrow enough to settle a 5-point
+    // drop) while 2,000-row runs stay exact.
+    let profiler = Profiler::new().duplicate_rows_exact_limit(24_000);
     let profiler = match cap {
-        Some(cap) => Profiler::new().stop_when(StopCondition::MaxRows(cap)),
-        None => Profiler::new(),
+        Some(cap) => profiler.stop_when(StopCondition::MaxRows(cap)),
+        None => profiler,
     };
     profiler.analyze_file(file.path()).unwrap()
 }

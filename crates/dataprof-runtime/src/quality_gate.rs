@@ -4466,6 +4466,9 @@ enum Definition {
     /// Which components participate in the accuracy score (rules only;
     /// outliers reported as unscored diagnostics).
     AccuracyScoring,
+    /// Which components participate in the completeness score (cell share only;
+    /// `incomplete_rows` reported as an unscored diagnostic).
+    CompletenessScoring,
 }
 
 impl Definition {
@@ -4486,6 +4489,7 @@ impl Definition {
             Self::TimelinessStaleness => "timeliness_staleness",
             Self::PrecisionScoring => "precision_scoring",
             Self::AccuracyScoring => "accuracy_scoring",
+            Self::CompletenessScoring => "completeness_scoring",
         }
     }
 
@@ -4515,7 +4519,8 @@ impl Definition {
             | Self::AccuracyComparison
             | Self::TimelinessStaleness
             | Self::PrecisionScoring
-            | Self::AccuracyScoring => true,
+            | Self::AccuracyScoring
+            | Self::CompletenessScoring => true,
         }
     }
 
@@ -4542,6 +4547,7 @@ impl Definition {
             Self::TimelinessStaleness => agree(&a.timeliness_staleness, &b.timeliness_staleness),
             Self::PrecisionScoring => agree(&a.precision_scoring, &b.precision_scoring),
             Self::AccuracyScoring => agree(&a.accuracy_scoring, &b.accuracy_scoring),
+            Self::CompletenessScoring => agree(&a.completeness_scoring, &b.completeness_scoring),
         }
     }
 }
@@ -4624,6 +4630,7 @@ fn score_definitions(dimension: Option<QualityDimension>) -> &'static [Definitio
             Definition::TimelinessStaleness,
             Definition::PrecisionScoring,
             Definition::AccuracyScoring,
+            Definition::CompletenessScoring,
         ],
         Some(QualityDimension::Validity) => &[
             Definition::NullTokens,
@@ -4670,7 +4677,10 @@ fn score_definitions(dimension: Option<QualityDimension>) -> &'static [Definitio
             Definition::ValueFacts,
             Definition::TimelinessStaleness,
         ],
-        Some(_) => &[Definition::NullTokens],
+        Some(QualityDimension::Completeness) => &[
+            Definition::NullTokens,
+            Definition::CompletenessScoring,
+        ],
     }
 }
 

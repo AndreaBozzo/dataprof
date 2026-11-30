@@ -129,7 +129,8 @@ fn a_0_13_1_baseline_leaves_the_rules_reading_json_numbers_not_comparable() {
     }
     for dimension in DECIDED {
         let check = check(&result, CheckCode::MaxDimensionScoreDrop, Some(dimension));
-        if check.status != CheckStatus::Passed {
+        // 0.13.1 also predates `completeness_scoring` (cell share only vs cell+row average).
+        if not_comparable_on(check) != Some("completeness_scoring") {
             wrong.push(format!("{dimension}: {check:?}"));
         }
     }

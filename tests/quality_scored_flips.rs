@@ -6,8 +6,8 @@ use std::io::Write;
 
 use chrono::NaiveDate;
 use dataprof::{
-    AccuracyScoring, CheckCode, NotEvaluated, PrecisionScoring, ProfileReport, Profiler,
-    QualityDimension, QualityPolicy, ReportSide, TimelinessStaleness,
+    AccuracyScoring, CheckCode, CompletenessScoring, EngineType, NotEvaluated, PrecisionScoring,
+    ProfileReport, Profiler, QualityDimension, QualityPolicy, ReportSide, TimelinessStaleness,
 };
 use serde_json::Value;
 use tempfile::NamedTempFile;
@@ -535,6 +535,449 @@ fn accuracy_scoring_definition_guards_baseline_comparisons() {
             ),
             "expected definition_not_comparable(accuracy_scoring) for {key:?}, got {:?}",
             check.status
+        );
+    }
+}
+
+#[test]
+fn completeness_scores_cell_share_only_and_keeps_incomplete_rows_diagnostic() {
+    // cases.py: "healthy, optional column 60% empty" — 10 columns, coupon 60% null.
+    let mut csv = String::from("id,c0,c1,c2,c3,c4,c5,c6,c7,coupon\n");
+    for i in 0..1_000usize {
+        let coupon = if i % 10 < 6 { "" } else { "SAVE10" };
+        csv.push_str(&format!(
+            "{i},v{i},v{i},v{i},v{i},v{i},v{i},v{i},v{i},{coupon}\n"
+        ));
+    }
+    let file = write_csv(&csv);
+    let report = Profiler::new()
+        .reference_date(day(REFERENCE))
+        .analyze_file(file.path())
+        .unwrap();
+    let q = report.quality.as_ref().unwrap();
+    let c = q.metrics.completeness.as_ref().unwrap();
+    assert_eq!((c.missing_values_ratio * 100.0).round() / 100.0, 6.0);
+    assert_eq!((c.complete_records_ratio * 100.0).round() / 100.0, 40.0);
+    // Cell share only: 100 - 6 = 94.0 (not (94 + 40)/2 = 67.0).
+    assert_eq!(q.scores().dimension_scores["completeness"], Some(94.0));
+    let contribs = c.contributions.as_deref().unwrap();
+    let incomplete = contribs
+        .iter()
+        .find(|e| e.component == "incomplete_rows")
+        .expect("incomplete_rows contribution");
+    assert_eq!(
+        (incomplete.checked, incomplete.failing, incomplete.scored),
+        (1_000, 600, false)
+    );
+    let coupon = contribs
+        .iter()
+        .find(|e| e.component == "null_cells" && e.column.as_deref() == Some("coupon"))
+        .expect("coupon null_cells contribution");
+    assert_eq!(
+        (coupon.checked, coupon.failing, coupon.scored),
+        (1_000, 600, true)
+    );
+    assert_eq!(
+        report
+            .metric_semantics
+            .as_ref()
+            .and_then(|s| s.completeness_scoring),
+        Some(CompletenessScoring::CellShare)
+    );
+
+    // Gate failure messages do not cite unscored `incomplete_rows` as a deduction.
+    let gate = QualityPolicy::new()
+        .min_dimension_score(QualityDimension::Completeness, 99.0)
+        .evaluate(&report)
+        .unwrap();
+    let check = gate
+        .checks
+        .iter()
+        .find(|c| c.code == CheckCode::MinDimensionScore)
+        .unwrap();
+    assert!(check.message.contains("coupon"), "{}", check.message);
+    assert!(
+        !check.message.contains("incomplete rows"),
+        "{}",
+        check.message
+    );
+}
+
+#[test]
+fn completeness_scoring_definition_guards_baseline_comparisons() {
+    let csv = "id,c0,coupon\n1,a,\n2,b,SAVE10\n3,c,\n4,d,SAVE10\n";
+    let file = write_csv(csv);
+    let current = Profiler::new()
+        .reference_date(day(REFERENCE))
+        .analyze_file(file.path())
+        .unwrap();
+
+    let mut legacy_doc: Value = serde_json::to_value(&current).unwrap();
+    legacy_doc["metric_semantics"]
+        .as_object_mut()
+        .unwrap()
+        .remove("completeness_scoring");
+    legacy_doc["quality"]["metrics"]["completeness"]
+        .as_object_mut()
+        .unwrap()
+        .remove("contributions");
+    legacy_doc["quality"].as_object_mut().unwrap().remove("scores");
+    let legacy: ProfileReport = serde_json::from_value(legacy_doc).unwrap();
+
+    let policy = QualityPolicy::new()
+        .max_quality_score_drop(0.0)
+        .max_dimension_score_drop(QualityDimension::Completeness, 0.0);
+    let gate = policy
+        .evaluate_against(&current, &ReportSide::from_report(&legacy))
+        .unwrap();
+    for key in [
+        (CheckCode::MaxQualityScoreDrop, None),
+        (
+            CheckCode::MaxDimensionScoreDrop,
+            Some(QualityDimension::Completeness),
+        ),
+    ] {
+        let check = gate
+            .checks
+            .iter()
+            .find(|c| c.code == key.0 && c.dimension == key.1)
+            .unwrap();
+        assert!(
+            matches!(
+                check.not_evaluated(),
+                Some(NotEvaluated::DefinitionNotComparable { definition, .. })
+                    if definition == "completeness_scoring"
+            ),
+            "expected definition_not_comparable(completeness_scoring) for {key:?}, got {:?}",
+            check.status
+        );
+    }
+}
+
+#[test]
+fn proposal_6_severity_order_holds_for_step4_cases() {
+    // Proposal 6 severity-order guard across all cases fixed by step 4.
+    // The two 0.16.0 per-column-scoring cases (`corrupt, customer_id all C001`
+    // and `corrupt, order_id reused 40%`) stay out of this assertion.
+    let score_csv = |csv: &str| -> f64 {
+        let file = write_csv(csv);
+        let report = Profiler::new()
+            .reference_date(day(REFERENCE))
+            .analyze_file(file.path())
+            .unwrap();
+        let raw = report.quality.as_ref().unwrap().score().unwrap();
+        (raw * 100.0).round() / 100.0
+    };
+
+    let healthy_ref = {
+        let mut s = String::from("id,name,amount,ordered_at\n");
+        for i in 0..1_000usize {
+            s.push_str(&format!(
+                "{i},name{i},{}.{:02},2026-11-{:02}\n",
+                10 + i % 50,
+                i % 100,
+                1 + i % 20
+            ));
+        }
+        score_csv(&s)
+    };
+    let healthy_hire = {
+        let mut s = String::from("id,name,hire_date\n");
+        for i in 0..1_000usize {
+            s.push_str(&format!(
+                "{i},name{i},2019-{:02}-{:02}\n",
+                1 + i % 12,
+                1 + i % 28
+            ));
+        }
+        score_csv(&s)
+    };
+    let healthy_optional = {
+        let mut s = String::from("id,c0,c1,c2,c3,c4,c5,c6,c7,coupon\n");
+        for i in 0..1_000usize {
+            let coupon = if i % 10 < 6 { "" } else { "SAVE10" };
+            s.push_str(&format!(
+                "{i},v{i},v{i},v{i},v{i},v{i},v{i},v{i},v{i},{coupon}\n"
+            ));
+        }
+        score_csv(&s)
+    };
+    let healthy_heavy = {
+        let mut s = String::from("id,amount\n");
+        for i in 0..1_000usize {
+            let amt = if i % 10 == 0 {
+                format!("{}.00", 500 + i)
+            } else {
+                format!("{}.{:02}", 10 + i % 15, i % 100)
+            };
+            s.push_str(&format!("{i},{amt}\n"));
+        }
+        score_csv(&s)
+    };
+    let healthy_decimals = {
+        let choices = ["12.5", "12.25", "13", "12.125", "11.75"];
+        let mut s = String::from("id,weight_kg\n");
+        for i in 0..1_000usize {
+            s.push_str(&format!("{i},{}\n", choices[i % choices.len()]));
+        }
+        score_csv(&s)
+    };
+
+    let corrupt_err = {
+        let mut s = String::from("id,amount\n");
+        for i in 0..1_000usize {
+            if i % 10 < 3 {
+                s.push_str(&format!("{i},ERR\n"));
+            } else {
+                s.push_str(&format!("{i},{:.1}\n", i as f64 * 1.5));
+            }
+        }
+        score_csv(&s)
+    };
+    let corrupt_neg_age = {
+        let mut s = String::from("id,age\n");
+        for i in 0..1_000usize {
+            let age = if i % 5 == 0 { -5 } else { 30 };
+            s.push_str(&format!("{i},{age}\n"));
+        }
+        score_csv(&s)
+    };
+    let corrupt_dups = {
+        let mut s = String::from("id,name\n");
+        for i in 0..1_000usize {
+            let k = i % 500;
+            s.push_str(&format!("{k},name{k}\n"));
+        }
+        score_csv(&s)
+    };
+
+    assert_eq!(healthy_ref, 100.0);
+    assert_eq!(healthy_hire, 100.0);
+    assert_eq!(healthy_heavy, 100.0);
+    assert_eq!(healthy_decimals, 100.0);
+    assert!(healthy_optional >= 97.0, "optional={healthy_optional}");
+
+    let min_healthy = [
+        healthy_ref,
+        healthy_hire,
+        healthy_optional,
+        healthy_heavy,
+        healthy_decimals,
+    ]
+    .into_iter()
+    .fold(f64::INFINITY, f64::min);
+
+    for (name, score) in [
+        ("corrupt, 30% ERR in amount", corrupt_err),
+        ("corrupt, 20% negative age", corrupt_neg_age),
+        ("corrupt, every row twice", corrupt_dups),
+    ] {
+        assert!(
+            score < healthy_ref,
+            "{name} ({score}) must score below healthy reference ({healthy_ref})"
+        );
+        assert!(
+            score < min_healthy,
+            "{name} ({score}) must score below every healthy case (min={min_healthy})"
+        );
+    }
+}
+
+#[test]
+fn forty_thousand_row_parity_exercises_all_four_step4_changes() {
+    const ROWS: usize = 40_000;
+    let mut csv = String::with_capacity(ROWS * 36);
+    csv.push_str("hire_date,amount,age,coupon\n");
+    let mut jsonl = String::with_capacity(ROWS * 72);
+    let mut json_arr = String::with_capacity(ROWS * 74);
+    json_arr.push('[');
+
+    let mut hire_col = Vec::with_capacity(ROWS);
+    let mut amount_col = Vec::with_capacity(ROWS);
+    let mut age_col = Vec::with_capacity(ROWS);
+    let mut coupon_col: Vec<Option<String>> = Vec::with_capacity(ROWS);
+
+    for i in 0..ROWS {
+        let hire = if i % 2_000 == 1_999 {
+            "2019-13-45".to_string()
+        } else {
+            format!("2019-{:02}-{:02}", 1 + i % 12, 1 + i % 28)
+        };
+        let amount = if i % 100 == 0 {
+            format!("{}.50", 50_000 + i)
+        } else {
+            format!("{}.{:02}", 10 + i % 50, i % 100)
+        };
+        let age = if i % 10 == 0 {
+            "-5".to_string()
+        } else {
+            format!("{}", 20 + i % 60)
+        };
+        let coupon = if i % 10 < 6 {
+            None
+        } else {
+            Some("SAVE10".to_string())
+        };
+
+        let coupon_str = coupon.as_deref().unwrap_or("");
+        csv.push_str(&format!("{hire},{amount},{age},{coupon_str}\n"));
+        let json_coupon = match &coupon {
+            Some(v) => format!("\"{v}\""),
+            None => "null".to_string(),
+        };
+        let obj = format!(
+            "{{\"hire_date\":\"{hire}\",\"amount\":\"{amount}\",\"age\":\"{age}\",\"coupon\":{json_coupon}}}"
+        );
+        jsonl.push_str(&obj);
+        jsonl.push('\n');
+        if i > 0 {
+            json_arr.push(',');
+        }
+        json_arr.push_str(&obj);
+
+        hire_col.push(Some(hire));
+        amount_col.push(Some(amount));
+        age_col.push(Some(age));
+        coupon_col.push(coupon);
+    }
+    json_arr.push(']');
+
+    let csv_file = write_csv(&csv);
+    let mut jsonl_file = tempfile::Builder::new()
+        .suffix(".jsonl")
+        .tempfile()
+        .unwrap();
+    jsonl_file.write_all(jsonl.as_bytes()).unwrap();
+    jsonl_file.flush().unwrap();
+    let mut json_file = tempfile::Builder::new().suffix(".json").tempfile().unwrap();
+    json_file.write_all(json_arr.as_bytes()).unwrap();
+    json_file.flush().unwrap();
+
+    let mut reports: Vec<(&str, ProfileReport)> = vec![
+        (
+            "csv_auto",
+            Profiler::new()
+                .engine(EngineType::Auto)
+                .reference_date(day(REFERENCE))
+                .analyze_file(csv_file.path())
+                .unwrap(),
+        ),
+        (
+            "csv_incremental",
+            Profiler::new()
+                .engine(EngineType::Incremental)
+                .reference_date(day(REFERENCE))
+                .analyze_file(csv_file.path())
+                .unwrap(),
+        ),
+        (
+            "csv_columnar",
+            Profiler::new()
+                .engine(EngineType::Columnar)
+                .reference_date(day(REFERENCE))
+                .analyze_file(csv_file.path())
+                .unwrap(),
+        ),
+        (
+            "jsonl",
+            Profiler::new()
+                .reference_date(day(REFERENCE))
+                .analyze_file(jsonl_file.path())
+                .unwrap(),
+        ),
+        (
+            "json",
+            Profiler::new()
+                .reference_date(day(REFERENCE))
+                .analyze_file(json_file.path())
+                .unwrap(),
+        ),
+    ];
+
+    #[cfg(feature = "parquet")]
+    {
+        use arrow::array::{ArrayRef, StringArray};
+        use arrow::datatypes::{DataType, Field, Schema};
+        use arrow::record_batch::RecordBatch;
+        use std::sync::Arc;
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("hire_date", DataType::Utf8, true),
+            Field::new("amount", DataType::Utf8, true),
+            Field::new("age", DataType::Utf8, true),
+            Field::new("coupon", DataType::Utf8, true),
+        ]));
+        let to_arr = |col: &[Option<String>]| -> ArrayRef {
+            let arr: StringArray = col.iter().map(|v| v.as_deref()).collect();
+            Arc::new(arr)
+        };
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                to_arr(&hire_col),
+                to_arr(&amount_col),
+                to_arr(&age_col),
+                to_arr(&coupon_col),
+            ],
+        )
+        .unwrap();
+        let pq_file = tempfile::Builder::new()
+            .suffix(".parquet")
+            .tempfile()
+            .unwrap();
+        let writer_file = std::fs::File::create(pq_file.path()).unwrap();
+        let mut writer = parquet::arrow::ArrowWriter::try_new(writer_file, schema, None).unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+
+        reports.push((
+            "parquet_file",
+            Profiler::new()
+                .reference_date(day(REFERENCE))
+                .analyze_file(pq_file.path())
+                .unwrap(),
+        ));
+        let pq_bytes = std::fs::read(pq_file.path()).unwrap();
+        let pq_options = dataprof::AnalysisOptions::default().with_reference_date(Some(day(REFERENCE)));
+        reports.push((
+            "parquet_bytes",
+            dataprof::analyze_parquet_bytes_with_options(
+                pq_bytes.into(),
+                "step4.parquet",
+                &dataprof::ParquetConfig::default(),
+                &pq_options,
+            )
+            .unwrap(),
+        ));
+    }
+
+    let snapshot = |report: &ProfileReport| -> Value {
+        let doc = serde_json::to_value(report).unwrap();
+        serde_json::json!({
+            "scores": doc["quality"]["scores"],
+            "completeness": doc["quality"]["metrics"]["completeness"],
+            "consistency": doc["quality"]["metrics"]["consistency"],
+            "uniqueness": doc["quality"]["metrics"]["uniqueness"],
+            "accuracy": doc["quality"]["metrics"]["accuracy"],
+            "timeliness": doc["quality"]["metrics"]["timeliness"],
+            "precision": doc["quality"]["metrics"]["precision"],
+        })
+    };
+
+    let reference = snapshot(&reports[0].1);
+    // Sanity check all 4 step-4 properties on the reference 40k report.
+    assert_eq!(reference["scores"]["dimension_scores"]["timeliness"], 100.0);
+    assert_eq!(reference["scores"]["dimension_scores"]["precision"], Value::Null);
+    assert_eq!(reference["scores"]["dimension_scores"]["accuracy"], 90.0);
+    assert_eq!(reference["scores"]["dimension_scores"]["completeness"], 85.0);
+    assert_eq!(reference["precision"]["decimal_places_consistency"], 100.0);
+    assert_eq!(reference["completeness"]["complete_records_ratio"], 40.0);
+
+    for (label, report) in &reports[1..] {
+        assert_eq!(
+            snapshot(report),
+            reference,
+            "[{label}] quality scores or contributions diverged from csv_auto at 40k rows"
         );
     }
 }

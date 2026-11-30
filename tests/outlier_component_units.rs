@@ -22,7 +22,7 @@ struct Case {
     values: &'static [i64],
     /// Serialized `outlier_values_checked` and accuracy score; `None` for an
     /// unassessed dimension, which serializes no accuracy block.
-    expected: Option<(u64, f64)>,
+    expected: Option<(u64, Option<f64>)>,
 }
 
 const CASES: [Case; 3] = [
@@ -39,14 +39,16 @@ const CASES: [Case; 3] = [
         name: "untested, ruled",
         column: "discount_percent",
         values: &[10, 20, 150],
-        expected: Some((0, 66.67)),
+        expected: Some((0, Some(66.67))),
     },
     Case {
-        // Four values: tested, and 1,000,000 is outside the fences.
+        // Four values: tested, and 1,000,000 is outside the fences. Outliers
+        // are unscored diagnostics (`scored: false`), so accuracy has no score
+        // without a rule.
         name: "tested",
         column: "amount",
         values: &[1, 2, 3, 1_000_000],
-        expected: Some((4, 75.0)),
+        expected: Some((4, None)),
     },
 ];
 
@@ -136,7 +138,8 @@ fn an_untested_outlier_component_is_absent_on_every_path() {
                 quality["scores"]["dimension_scores"]["accuracy"].clone(),
             );
             let expected = match case.expected {
-                Some((tested, score)) => (Some(Value::from(tested)), Value::from(score)),
+                Some((tested, Some(score))) => (Some(Value::from(tested)), Value::from(score)),
+                Some((tested, None)) => (Some(Value::from(tested)), Value::Null),
                 None => (None, Value::Null),
             };
             if observed != expected {

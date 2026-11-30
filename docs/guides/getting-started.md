@@ -196,13 +196,12 @@ Measures how much data is present vs. missing.
   every row read
 - `null_columns` -- columns past the configured null threshold (50% by default)
 
-The completeness score is on the same 0–100 scale as the other dimensions. It
-combines cell completeness (`100 - missing_values_ratio`) and row completeness
-(`complete_records_ratio`), so inspect both underlying values when setting a
-quality gate. `complete_records_ratio` is deliberately strict: every column is
-treated as required, so a dataset with one sparse optional field reports a low
-figure by design. `null_columns` names the columns responsible — read it beside
-the ratio rather than reading the ratio alone.
+The completeness score is on the same 0–100 scale as the other dimensions and is
+computed from cell completeness (`100 - missing_values_ratio`, the `null_cells`
+contributions) alone. `complete_records_ratio` (`incomplete_rows`) is kept as an
+unscored diagnostic (`scored: false`) so one sparse optional column does not
+collapse the completeness score while row completeness stays visible.
+`null_columns` names the columns past the configured null threshold.
 
 ### Consistency
 

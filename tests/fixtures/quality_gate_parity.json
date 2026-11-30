@@ -44,7 +44,7 @@
               "comparison": "at_least",
               "value": 90.0
             },
-            "observed": 92.96,
+            "observed": 93.52,
             "scope": "full_source",
             "evidence": {
               "coverage": "complete"
@@ -365,7 +365,7 @@
               "comparison": "at_least",
               "value": 50.0
             },
-            "observed": 89.44,
+            "observed": 90.28,
             "scope": "full_source",
             "evidence": {
               "coverage": "incomplete",
@@ -460,7 +460,7 @@
               "comparison": "at_least",
               "value": 50.0
             },
-            "observed": 89.44,
+            "observed": 90.28,
             "scope": "observed",
             "evidence": {
               "coverage": "incomplete",
@@ -558,9 +558,10 @@
     },
     {
       "name": "a_sampled_score_is_decided_on_its_whole_source_interval",
-      "why": "The source was read in full and no row sampler ran, so the scan's own evidence is complete. Accuracy still came from the bounded reservoir; the report bounds each sampled score over the whole source, and a minimum below the whole interval passes. Completeness and consistency come from exact counters and are decided on their values.",
+      "why": "The source was read in full and no row sampler ran, so the scan's own evidence is complete. Duplicate rows exceeded the exact limit and switched to HyperLogLog; the report bounds each sampled score over the whole source, and a minimum below the whole interval passes. Completeness and consistency come from exact counters and are decided on their values.",
       "options": {
-        "input": "generated"
+        "input": "generated",
+        "duplicate_rows_exact_limit": 10000
       },
       "policy": {
         "min_quality_score": 1,
@@ -589,7 +590,7 @@
               "reason": "quality_sampled"
             },
             "bounds": {
-              "lower": 99.98,
+              "lower": 95.83,
               "upper": 100.0,
               "confidence_level": 0.999
             },
@@ -633,7 +634,8 @@
       "name": "a_minimum_inside_the_interval_is_not_decided",
       "why": "The same sampled score, against a minimum that falls inside its whole-source interval: the sample cannot settle it either way.",
       "options": {
-        "input": "generated"
+        "input": "generated",
+        "duplicate_rows_exact_limit": 10000
       },
       "policy": {
         "min_quality_score": 100
@@ -658,7 +660,7 @@
               "reason": "quality_sampled"
             },
             "bounds": {
-              "lower": 99.98,
+              "lower": 95.83,
               "upper": 100.0,
               "confidence_level": 0.999
             },
@@ -674,7 +676,8 @@
       "name": "a_sampled_metric_evaluates_the_observed_scope",
       "why": "The same sampled numbers are decidable as a statement about themselves.",
       "options": {
-        "input": "generated"
+        "input": "generated",
+        "duplicate_rows_exact_limit": 10000
       },
       "policy": {
         "min_quality_score": 1,

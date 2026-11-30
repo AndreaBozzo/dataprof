@@ -55,7 +55,7 @@ impl<'a> CompletenessCalculator<'a> {
                 component: "incomplete_rows".to_string(),
                 checked: summary.rows_checked,
                 failing: summary.rows_checked.saturating_sub(summary.complete_rows),
-                scored: true,
+                scored: false,
                 rule: BTreeMap::new(),
                 coverage: ContributionCoverage::Complete,
             });
@@ -75,7 +75,7 @@ impl<'a> CompletenessCalculator<'a> {
             component: "incomplete_rows".to_string(),
             checked: total_rows,
             failing: null_cells.min(total_rows),
-            scored: true,
+            scored: false,
             rule,
             coverage: ContributionCoverage::Complete,
         })
@@ -165,7 +165,7 @@ impl<'a> CompletenessCalculator<'a> {
                 component: "incomplete_rows".to_string(),
                 checked: total_rows,
                 failing: total_rows.saturating_sub(complete_rows),
-                scored: true,
+                scored: false,
                 rule: BTreeMap::new(),
                 coverage: ContributionCoverage::Complete,
             });

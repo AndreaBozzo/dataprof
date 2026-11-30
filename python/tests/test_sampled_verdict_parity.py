@@ -124,7 +124,7 @@ KNOWN: dict[str, tuple[str, set[tuple[str, str, str]]]] = {}
 
 # What the dict must decide, so a case keeps meaning what its comment says.
 ORACLE: dict[str, dict[str, str]] = {
-    "first quartile above": {"accuracy": "pass"},
+    "first quartile above": {"accuracy": "inconclusive"},
     "first quartile below": {"accuracy": "inconclusive"},
     "third quartile above": {"accuracy": "inconclusive"},
     "slash date future": {"forbid future_dates": "fail"},

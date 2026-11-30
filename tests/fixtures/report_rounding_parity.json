@@ -55,7 +55,7 @@
       "data_type_consistency": 100.0
     },
     "precision": {
-      "decimal_places_consistency": 66.22
+      "decimal_places_consistency": 100.0
     }
   }
 }

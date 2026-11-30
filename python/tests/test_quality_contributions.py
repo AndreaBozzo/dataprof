@@ -105,9 +105,9 @@ def _recompute_dimension_score(dimension: str, entries: list[dict[str, Any]]) ->
             return None
         cell_score = _clamp(100.0 - cell_failing / cell_checked * 100.0)
         row_checked, row_failing = _sum_scored(entries, "incomplete_rows")
-        row_score = (
-            100.0 if row_checked == 0 else _clamp((row_checked - row_failing) / row_checked * 100.0)
-        )
+        if row_checked == 0:
+            return cell_score
+        row_score = _clamp((row_checked - row_failing) / row_checked * 100.0)
         return _clamp((cell_score + row_score) / 2.0)
 
     if dimension == "consistency":

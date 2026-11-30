@@ -308,6 +308,18 @@ pub enum AccuracyScoring {
     RulesOnly,
 }
 
+/// Which components participate in the completeness dimension score.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum CompletenessScoring {
+    /// Completeness is scored from cell share (`null_cells`) only;
+    /// `incomplete_rows` (`complete_records_ratio`) stays reported as an
+    /// unscored diagnostic (`scored: false`).
+    CellShare,
+}
+
 /// High-level categories of analysis that can be selectively enabled.
 #[derive(
     Debug,

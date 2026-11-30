@@ -5,9 +5,15 @@ Rust twin: `tests/quality_scored_flips.rs`.
 
 from __future__ import annotations
 
+import csv
+import io
 import json
+import random
+from pathlib import Path
+from typing import Any
 
 import dataprof as dp
+import pytest
 
 REFERENCE = "2026-11-22"
 
@@ -272,3 +278,250 @@ def test_accuracy_scoring_definition_guards_baseline_comparisons() -> None:
             "reason": "definition_not_comparable",
             "definition": "accuracy_scoring",
         }
+
+
+def test_completeness_scores_cell_share_only_and_keeps_incomplete_rows_diagnostic() -> None:
+    # cases.py: "healthy, optional column 60% empty" — 10 columns, coupon 60% empty.
+    header = "id," + ",".join(f"c{j}" for j in range(8)) + ",coupon"
+    rows = [
+        ",".join([str(i)] + [f"v{i}"] * 8 + ["" if i % 10 < 6 else "SAVE10"])
+        for i in range(1_000)
+    ]
+    report = dp.profile((header + "\n" + "\n".join(rows) + "\n").encode(), format="csv")
+    assert report.quality is not None
+    assert report.quality.completeness is not None
+    assert report.quality.completeness["missing_values_ratio"] == 6.0
+    assert report.quality.completeness["complete_records_ratio"] == 40.0
+    # Cell share only: 100 - 6 = 94.0 (not (94 + 40)/2 = 67.0).
+    assert report.quality.dimension_scores()["completeness"] == 94.0
+    assert report.quality.overall_quality_score() == 97.5
+    contribs = report.quality.contributions("completeness") or []
+    incomplete = [c for c in contribs if c.component == "incomplete_rows"]
+    assert len(incomplete) == 1
+    assert (incomplete[0].checked, incomplete[0].failing, incomplete[0].scored) == (
+        1_000,
+        600,
+        False,
+    )
+    assert (report.metric_semantics or {}).get("completeness_scoring") == "cell_share"
+
+    # explain("completeness") lists scored null_cells before unscored incomplete_rows.
+    explanation = report.explain("completeness")
+    assert "coupon, 600 of 1000 null cells" in explanation
+    assert "(unscored)" in explanation
+    assert explanation.index("coupon, 600 of 1000 null cells") < explanation.index("(unscored)")
+
+    # Gate failure messages do not cite unscored incomplete_rows as a score deduction.
+    gate = report.check(min_dimension_scores={"completeness": 99.0})
+    assert gate.verdict == "fail"
+    assert any("coupon" in v.message for v in gate.violations)
+    assert not any("incomplete rows" in v.message for v in gate.violations)
+
+
+def test_completeness_scoring_definition_guards_baseline_comparisons() -> None:
+    current = dp.profile(b"id,c0,coupon\n1,a,\n2,b,SAVE10\n3,c,\n4,d,SAVE10\n", format="csv")
+    legacy_doc = json.loads(current.to_json())
+    legacy_doc["metric_semantics"].pop("completeness_scoring")
+    legacy_doc["quality"]["metrics"]["completeness"].pop("contributions")
+    legacy_doc["quality"].pop("scores")
+    legacy = dp.ProfileReport.from_json(json.dumps(legacy_doc))
+
+    gate = current.check(
+        baseline=legacy,
+        max_quality_score_drop=0.0,
+        max_dimension_score_drops={"completeness": 0.0},
+    )
+    by_key = {(c.code, c.dimension): c for c in gate.checks}
+    for key in (
+        ("max_quality_score_drop", None),
+        ("max_dimension_score_drop", "completeness"),
+    ):
+        check = by_key[key]
+        assert check.status == "not_evaluated"
+        assert check.reason == {
+            "reason": "definition_not_comparable",
+            "definition": "completeness_scoring",
+        }
+
+
+def test_proposal_6_severity_order_holds_for_step4_cases() -> None:
+    """Proposal 6 severity-order guard across all cases fixed by step 4.
+
+    The two 0.16.0 per-column-scoring cases (`corrupt, customer_id all C001` and
+    `corrupt, order_id reused 40%`) stay out of this assertion.
+    """
+    n = 1_000
+    rnd = random.Random(1)
+
+    def _csv(header: str, rows: list[str]) -> bytes:
+        return (header + "\n" + "\n".join(rows) + "\n").encode()
+
+    healthy_cases = {
+        "healthy reference": _csv(
+            "id,name,amount,ordered_at",
+            [f"{i},name{i},{10 + i % 50}.{i % 100:02d},2026-11-{1 + i % 20:02d}" for i in range(n)],
+        ),
+        "healthy, historical hire_date": _csv(
+            "id,name,hire_date",
+            [f"{i},name{i},2019-{1 + i % 12:02d}-{1 + i % 28:02d}" for i in range(n)],
+        ),
+        "healthy, optional column 60% empty": _csv(
+            "id," + ",".join(f"c{j}" for j in range(8)) + ",coupon",
+            [",".join([str(i)] + [f"v{i}"] * 8 + ["" if i % 10 < 6 else "SAVE10"]) for i in range(n)],
+        ),
+        "healthy, heavy-tailed amounts": _csv(
+            "id,amount",
+            [f"{i},{rnd.lognormvariate(3, 1.2):.2f}" for i in range(n)],
+        ),
+        "healthy, varying decimals": _csv(
+            "id,weight_kg",
+            [f"{i},{rnd.choice(['12.5', '12.25', '13', '12.125', '11.75'])}" for i in range(n)],
+        ),
+    }
+    corrupt_cases = {
+        "corrupt, 30% ERR in amount": _csv(
+            "id,amount",
+            [f"{i},{'ERR' if i % 10 < 3 else f'{i * 1.5:.1f}'}" for i in range(n)],
+        ),
+        "corrupt, 20% negative age": _csv(
+            "id,age",
+            [f"{i},{-5 if i % 5 == 0 else 30}" for i in range(n)],
+        ),
+        "corrupt, every row twice": _csv(
+            "id,name",
+            [f"{i % (n // 2)},name{i % (n // 2)}" for i in range(n)],
+        ),
+    }
+
+    healthy_scores = {
+        name: dp.profile(data, format="csv", reference_date=REFERENCE).to_dict()["quality"][
+            "overall_score"
+        ]
+        for name, data in healthy_cases.items()
+    }
+    corrupt_scores = {
+        name: dp.profile(data, format="csv", reference_date=REFERENCE).to_dict()["quality"][
+            "overall_score"
+        ]
+        for name, data in corrupt_cases.items()
+    }
+
+    ref = healthy_scores["healthy reference"]
+    assert ref == 100.0
+    for name in (
+        "healthy, historical hire_date",
+        "healthy, heavy-tailed amounts",
+        "healthy, varying decimals",
+    ):
+        assert healthy_scores[name] == ref, f"{name}: {healthy_scores[name]} != {ref}"
+    assert healthy_scores["healthy, optional column 60% empty"] == 97.5
+
+    min_healthy = min(healthy_scores.values())
+    for name, score in corrupt_scores.items():
+        assert score < ref, f"{name} ({score}) must score below healthy reference ({ref})"
+        assert score < min_healthy, (
+            f"{name} ({score}) must score below every healthy case (min={min_healthy})"
+        )
+
+
+def test_40k_output_contract_parity_across_every_route(tmp_path: Path) -> None:
+    """Output contract guard: 40,000 rows exercising all 4 step-4 changes agree on
+    serialized scores and contributions across CSV (every engine), JSON, JSONL,
+    Parquet file & bytes, Arrow table & stream, pandas, polars, and Python containers."""
+    rows = 40_000
+    columns: dict[str, list[str | None]] = {
+        "hire_date": [
+            "2019-13-45" if i % 2_000 == 1_999 else f"2019-{1 + i % 12:02d}-{1 + i % 28:02d}"
+            for i in range(rows)
+        ],
+        "amount": [
+            f"{50_000 + i}.50" if i % 100 == 0 else f"{10 + i % 50}.{i % 100:02d}"
+            for i in range(rows)
+        ],
+        "age": ["-5" if i % 10 == 0 else str(20 + i % 60) for i in range(rows)],
+        "coupon": [None if i % 10 < 6 else "SAVE10" for i in range(rows)],
+    }
+
+    headers = list(columns)
+    csv_buf = io.StringIO()
+    writer = csv.writer(csv_buf, lineterminator="\n")
+    writer.writerow(headers)
+    for i in range(rows):
+        writer.writerow(["" if columns[h][i] is None else columns[h][i] for h in headers])
+    csv_bytes = csv_buf.getvalue().encode("utf-8")
+    csv_path = tmp_path / "step4_40k.csv"
+    csv_path.write_bytes(csv_bytes)
+
+    records = [{h: columns[h][i] for h in headers} for i in range(rows)]
+    jsonl_path = tmp_path / "step4_40k.jsonl"
+    jsonl_path.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+    json_path = tmp_path / "step4_40k.json"
+    json_path.write_text(json.dumps(records), encoding="utf-8")
+
+    routes: list[tuple[str, dp.ProfileReport]] = [
+        ("csv_auto", dp.profile(str(csv_path), engine="auto", reference_date=REFERENCE)),
+        (
+            "csv_incremental",
+            dp.profile(str(csv_path), engine="incremental", reference_date=REFERENCE),
+        ),
+        ("csv_columnar", dp.profile(str(csv_path), engine="columnar", reference_date=REFERENCE)),
+        ("csv_bytes", dp.profile(csv_bytes, format="csv", reference_date=REFERENCE)),
+        ("jsonl", dp.profile(str(jsonl_path), reference_date=REFERENCE)),
+        ("json", dp.profile(str(json_path), reference_date=REFERENCE)),
+        ("dict", dp.profile(columns, reference_date=REFERENCE)),
+        ("list_of_dicts", dp.profile(records, reference_date=REFERENCE)),
+    ]
+
+    pa = pytest.importorskip("pyarrow")
+    pq = pytest.importorskip("pyarrow.parquet")
+    table = pa.table({h: pa.array(columns[h], type=pa.string()) for h in headers})
+    pq_path = tmp_path / "step4_40k.parquet"
+    pq.write_table(table, pq_path)
+    routes.append(("parquet_file", dp.profile(str(pq_path), reference_date=REFERENCE)))
+    routes.append(
+        ("parquet_bytes", dp.profile(pq_path.read_bytes(), format="parquet", reference_date=REFERENCE))
+    )
+    routes.append(("arrow_table", dp.profile(table, reference_date=REFERENCE)))
+    routes.append(("arrow_stream", dp.profile(table.to_reader(max_chunksize=4096), reference_date=REFERENCE)))
+
+    pd = pytest.importorskip("pandas")
+    routes.append(("pandas", dp.profile(pd.DataFrame(columns), reference_date=REFERENCE)))
+
+    pl = pytest.importorskip("polars")
+    routes.append(("polars", dp.profile(pl.DataFrame(columns), reference_date=REFERENCE)))
+
+    def _scores_and_exact_contribs(report: dp.ProfileReport) -> dict[str, Any]:
+        q = report.to_dict()["quality"]
+        return {
+            "overall_score": q["overall_score"],
+            "dimension_scores": q["dimension_scores"],
+            "assessed_dimensions": q["assessed_dimensions"],
+            "completeness": q["completeness"],
+            "consistency": q["consistency"],
+            "uniqueness": q["uniqueness"],
+            "timeliness": q["timeliness"],
+            "precision": q["precision"],
+            "accuracy_rules": [
+                c for c in q["accuracy"]["contributions"] if c["component"] != "outliers"
+            ],
+        }
+
+    ref_name, ref_report = routes[0]
+    ref_snap = _scores_and_exact_contribs(ref_report)
+    assert ref_snap["dimension_scores"]["timeliness"] == 100.0
+    assert ref_snap["dimension_scores"]["precision"] is None
+    assert ref_snap["dimension_scores"]["accuracy"] == 90.0
+    assert ref_snap["dimension_scores"]["completeness"] == 85.0
+    assert ref_snap["precision"]["decimal_places_consistency"] == 100.0
+    assert ref_snap["completeness"]["complete_records_ratio"] == 40.0
+
+    reservoir_accuracy: dict[str, Any] | None = None
+    for name, report in routes:
+        snap = _scores_and_exact_contribs(report)
+        assert snap == ref_snap, f"[{name}] diverged from [{ref_name}]"
+        if name not in {"csv_bytes", "dict", "list_of_dicts"}:
+            acc = report.to_dict()["quality"]["accuracy"]
+            if reservoir_accuracy is None:
+                reservoir_accuracy = acc
+            else:
+                assert acc == reservoir_accuracy, f"[{name}] reservoir accuracy diverged"

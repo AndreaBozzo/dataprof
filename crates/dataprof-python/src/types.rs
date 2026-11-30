@@ -3,8 +3,8 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
 use dataprof::{
-    AccuracyComparison, AccuracyScoring, ColumnProfile, ColumnStats, ContributionCoverage,
-    ContributionRuleValue, DataSource, DateForms, DateStatistics, JsonNumberReading,
+    AccuracyComparison, AccuracyScoring, ColumnProfile, ColumnStats, CompletenessScoring,
+    ContributionCoverage, ContributionRuleValue, DataSource, DateForms, DateStatistics, JsonNumberReading,
     KeyColumnSource, KeyUniquenessUnits, NullTokenSet, OutlierSpread, OutlierUnits, Pattern,
     PatternMatchCount, PrecisionScoring, ProfileReport, QualityAnalysisStatus, QualityAssessment,
     QualityContribution, QualityDimension, QualityMetrics, QualityPolicy, QualityScores,
@@ -1606,6 +1606,14 @@ impl PyProfileReport {
                 "accuracy_scoring",
                 match accuracy {
                     AccuracyScoring::RulesOnly => "rules_only",
+                },
+            )?;
+        }
+        if let Some(completeness) = semantics.completeness_scoring {
+            dict.set_item(
+                "completeness_scoring",
+                match completeness {
+                    CompletenessScoring::CellShare => "cell_share",
                 },
             )?;
         }

@@ -54,7 +54,12 @@ def test_a_0_13_1_baseline_leaves_the_accuracy_reading_rules_not_comparable(tmp_
         if (check := _find(result, code, dimension)).reason != unevaluated
     ]
     assert wrong == []
-    assert _find(result, "max_dimension_score_drop", "completeness").status == "passed"
+    completeness = _find(result, "max_dimension_score_drop", "completeness")
+    assert completeness.status == "not_evaluated"
+    assert completeness.reason == {
+        "reason": "definition_not_comparable",
+        "definition": "completeness_scoring",
+    }
     assert result.verdict == "inconclusive"
 
 

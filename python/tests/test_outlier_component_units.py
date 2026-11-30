@@ -28,13 +28,15 @@ except ImportError:
 #: Name, column, values, and the expected `outlier_values_checked` and accuracy
 #: score, or None for an unassessed dimension. The default `outlier_min_samples`
 #: is 4.
-CASES: list[tuple[str, str, list[int], tuple[int, float] | None]] = [
+CASES: list[tuple[str, str, list[int], tuple[int, float | None] | None]] = [
     # Too few values for the test and no rule: nothing measured.
     ("untested, no rule", "amount", [1, 2, 1_000_000], None),
     # Too few values, but the percentage rule applies: 1 violating value of 3.
     ("untested, ruled", "discount_percent", [10, 20, 150], (0, 66.67)),
-    # Four values: tested, and 1,000,000 is outside the fences.
-    ("tested", "amount", [1, 2, 3, 1_000_000], (4, 75.0)),
+    # Four values: tested, and 1,000,000 is outside the fences. Outliers are
+    # unscored diagnostics (`scored: false`), so accuracy has no score without
+    # a range or sign rule.
+    ("tested", "amount", [1, 2, 3, 1_000_000], (4, None)),
 ]
 
 Route = Callable[[str, list[int]], Any]

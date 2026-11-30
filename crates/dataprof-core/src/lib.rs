@@ -52,9 +52,10 @@ pub use profile::{
 };
 pub use progress::{ProgressEvent, ProgressSink};
 pub use quality::{
-    AccuracyComparison, AccuracyScoring, DateForms, DateStatistics, JsonNumberReading,
-    KeyColumnSource, KeyUniquenessUnits, MetricPack, OutlierSpread, OutlierUnits, PrecisionScoring,
-    QualityDimension, RangeRuleCount, SampledScoreEstimator, TimelinessStaleness, ValueFacts,
+    AccuracyComparison, AccuracyScoring, CompletenessScoring, DateForms, DateStatistics,
+    JsonNumberReading, KeyColumnSource, KeyUniquenessUnits, MetricPack, OutlierSpread,
+    OutlierUnits, PrecisionScoring, QualityDimension, RangeRuleCount, SampledScoreEstimator,
+    TimelinessStaleness, ValueFacts,
 };
 pub use sampling::{ChunkSize, ReservoirSampler, RowSampler, SamplingStrategy};
 pub use semantic::{SemanticHintBinding, SemanticHintKind, SemanticHints};

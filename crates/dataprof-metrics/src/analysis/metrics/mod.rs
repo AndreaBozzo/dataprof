@@ -827,10 +827,15 @@ impl MetricsCalculator {
             };
             // Range/sign rules are exact when tallies are supplied (#788 step 3).
             // Outliers are reported as unscored diagnostics (`scored: false`), so
-            // accuracy's score depends only on range and sign rules: when tallies
-            // are supplied, accuracy's score is exact (and when no range or sign
-            // rules apply, accuracy is diagnostic-only with no score).
+            // accuracy's score depends only on range and sign rules: when rules
+            // apply and tallies are supplied, accuracy is exact. When no rules
+            // apply and a numeric column exceeds the column sample, accuracy
+            // holds only sample-dependent diagnostic outliers, so list it as
+            // sampled on every route (overall_score ignores it because accuracy
+            // has no score).
             let rules_sampled = self.lexical_tallies.is_none() && a.rule_values_checked > 0;
+            let outliers_sampled =
+                a.rule_values_checked == 0 && Self::outliers_past_sample(data, column_profiles);
             let metrics = AccuracyMetrics {
                 outlier_ratio: a.outlier_ratio,
                 outlier_values_checked: Some(a.outlier_values_checked),
@@ -841,12 +846,10 @@ impl MetricsCalculator {
                 rule_violating_values: a.rule_violating_values,
                 contributions: Some(a.contributions),
             };
-            if metrics.is_assessed() {
-                if rules_sampled {
-                    sampled_dimensions.push("accuracy".to_string());
-                } else {
-                    exact_dimensions.push("accuracy".to_string());
-                }
+            if rules_sampled || outliers_sampled {
+                sampled_dimensions.push("accuracy".to_string());
+            } else if metrics.is_assessed() {
+                exact_dimensions.push("accuracy".to_string());
             }
             Some(metrics)
         } else {
@@ -1006,22 +1009,6 @@ impl MetricsCalculator {
             Some(scores) => (Some(scores.bounds), scores.estimates),
             None => (None, None),
         };
-        // If accuracy was unassessed in the sample and the quartile bounds
-        // settled that the full source leaves it untested too (not open), drop
-        // it from `sampled_dimensions` so an unassessed settled dimension does
-        // not linger in provenance.
-        if metrics
-            .dimension_score(QualityDimension::Accuracy)
-            .is_none()
-            && !score_bounds.as_ref().is_some_and(|bounds| {
-                bounds
-                    .open_dimensions
-                    .iter()
-                    .any(|dimension| dimension == "accuracy")
-            })
-        {
-            sampled_dimensions.retain(|dimension| dimension != "accuracy");
-        }
 
         Ok(BifurcatedResult {
             metrics,
@@ -1033,22 +1020,14 @@ impl MetricsCalculator {
         })
     }
 
-    /// Score bounds, and the estimates that replace pooled scores, for an
-    /// assessment whose `sampled` components are estimates although `data`
-    /// holds every row: the uniform path's estimated duplicate-row or key
-    /// count (#1292). These are the bounds the bifurcated path attaches, so
-    /// retaining every row loses no decision the estimator bounds can make.
-    /// `(None, None)` when nothing is sampled.
-    #[allow(clippy::type_complexity)]
-    /// Components whose score depends on retained sample values.
+    /// Components whose measurement depends on retained sample values.
     ///
     /// Accuracy's outlier fences are unscored diagnostics (`scored: false`), so
-    /// only validity in retained-value mode remains sample-dependent.
-    ///
-    /// Listed once a column it reads holds more non-null values than the column
-    /// sample, decided from that count, so a route that happens to hold every
-    /// value (bytes, Python containers) lists the same components as a
-    /// streaming route for the same data (#1422).
+    /// when range/sign rules apply accuracy's score is exact from full-stream
+    /// tallies; when no rules apply and a numeric column exceeds the sample
+    /// capacity, diagnostic accuracy is listed as sampled on every route so
+    /// uniform and streaming routes agree (#1422). Validity is sample-dependent
+    /// only in retained-value mode.
     pub fn sample_dependent_components(
         &self,
         data: &HashMap<String, Vec<String>>,
@@ -1056,6 +1035,14 @@ impl MetricsCalculator {
         metrics: &QualityMetrics,
     ) -> Vec<String> {
         let mut components = Vec::new();
+        if metrics
+            .accuracy
+            .as_ref()
+            .is_some_and(|accuracy| accuracy.rule_values_checked == 0)
+            && Self::outliers_past_sample(data, column_profiles)
+        {
+            components.push("accuracy".to_string());
+        }
         if metrics
             .validity
             .as_ref()
@@ -1066,6 +1053,22 @@ impl MetricsCalculator {
             components.push("validity".to_string());
         }
         components
+    }
+
+    /// Whether a numeric column reaches past the column sample, or kept fewer
+    /// values than it holds, making diagnostic outlier fences sample-dependent.
+    fn outliers_past_sample(
+        data: &HashMap<String, Vec<String>>,
+        column_profiles: &[ColumnProfile],
+    ) -> bool {
+        column_profiles.iter().any(|profile| {
+            if !matches!(profile.data_type, DataType::Integer | DataType::Float) {
+                return false;
+            }
+            let (non_null, sampled, population) = sample_coverage(data, profile);
+            non_null > 0
+                && (non_null > dataprof_core::COLUMN_SAMPLE_CAPACITY || sampled < population)
+        })
     }
 
     fn calculate_validity(
@@ -1102,6 +1105,13 @@ impl MetricsCalculator {
         })
     }
 
+    /// Score bounds, and the estimates that replace pooled scores, for an
+    /// assessment whose `sampled` components are estimates although `data`
+    /// holds every row: the uniform path's estimated duplicate-row or key
+    /// count (#1292). These are the bounds the bifurcated path attaches, so
+    /// retaining every row loses no decision the estimator bounds can make.
+    /// `(None, None)` when nothing is sampled.
+    #[allow(clippy::type_complexity)]
     pub fn score_bounds_for(
         &self,
         data: &HashMap<String, Vec<String>>,

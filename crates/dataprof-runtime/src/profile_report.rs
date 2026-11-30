@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use dataprof_core::{
-    AccuracyComparison, AccuracyScoring, AnalysisOptions, ColumnProfile, CsvSourceMetadata,
-    DataSource, DateForms, DateStatistics, ExecutionMetadata, FileFormat, JsonNumberReading,
+    AccuracyComparison, AccuracyScoring, AnalysisOptions, ColumnProfile, CompletenessScoring,
+    CsvSourceMetadata, DataSource, DateForms, DateStatistics, ExecutionMetadata, FileFormat, JsonNumberReading,
     KeyColumnSource, KeyUniquenessUnits, Locale, MetricPack, NullTokenSet, OutlierSpread,
     OutlierUnits, PatternMatchCount, PrecisionScoring, QualityScoreWeights, RangeRuleCount,
     SampledScoreEstimator, SemanticHintBinding, ShapeMomentEstimator, StatisticRounding,
@@ -315,6 +315,16 @@ pub struct MetricSemantics {
     )]
     #[schemars(with = "AccuracyScoring")]
     pub accuracy_scoring: Option<AccuracyScoring>,
+    /// Which components participate in the completeness score (cell share only;
+    /// `incomplete_rows` reported as an unscored diagnostic). Absent in older
+    /// reports.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    #[schemars(with = "CompletenessScoring")]
+    pub completeness_scoring: Option<CompletenessScoring>,
     /// Algorithm for `fingerprint` on a column. Absent in older reports.
     #[serde(
         default,
@@ -358,6 +368,7 @@ impl MetricSemantics {
             timeliness_staleness: Some(TimelinessStaleness::DeclaredOnly),
             precision_scoring: Some(PrecisionScoring::DiagnosticLiteralScale),
             accuracy_scoring: Some(AccuracyScoring::RulesOnly),
+            completeness_scoring: Some(CompletenessScoring::CellShare),
             column_fingerprint: Some(ColumnFingerprintAlgorithm::Xxh3_128SumV1),
         }
     }
@@ -387,6 +398,7 @@ impl MetricSemantics {
             timeliness_staleness,
             precision_scoring,
             accuracy_scoring,
+            completeness_scoring,
             column_fingerprint,
         } = self;
         text_length_unit.is_some()
@@ -408,6 +420,7 @@ impl MetricSemantics {
             && timeliness_staleness.is_some()
             && precision_scoring.is_some()
             && accuracy_scoring.is_some()
+            && completeness_scoring.is_some()
             && column_fingerprint.is_some()
     }
 }
@@ -1940,6 +1953,7 @@ mod tests {
             "timeliness_staleness": "declared_only",
             "precision_scoring": "diagnostic_literal_scale",
             "accuracy_scoring": "rules_only",
+            "completeness_scoring": "cell_share",
             "column_fingerprint": "xxh3_128_sum_v1",
         });
         assert_eq!(document["metric_semantics"], recorded);

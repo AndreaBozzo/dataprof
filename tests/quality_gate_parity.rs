@@ -86,6 +86,13 @@ fn profile(paths: &HashMap<&str, PathBuf>, options: &Value) -> ProfileReport {
             max_rows.as_u64().expect("max_rows is a whole number"),
         ));
     }
+    if let Some(limit) = options.get("duplicate_rows_exact_limit") {
+        profiler = profiler.duplicate_rows_exact_limit(
+            limit
+                .as_u64()
+                .expect("duplicate_rows_exact_limit is a whole number") as usize,
+        );
+    }
     profiler
         .analyze_file(path)
         .expect("the fixture CSV profiles")

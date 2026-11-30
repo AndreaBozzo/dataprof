@@ -80,10 +80,12 @@ def test_a_0_13_1_baseline_leaves_the_rules_reading_json_numbers_not_comparable(
         if ((check := _find(result, code, dimension)).reason or {}).get("reason")
         != "definition_not_comparable"
     ]
+    # 0.13.1 also predates `completeness_scoring` (cell share only vs cell+row average).
     wrong += [
         (dimension, check.to_dict())
         for dimension in DECIDED
-        if (check := _find(result, "max_dimension_score_drop", dimension)).status != "passed"
+        if (check := _find(result, "max_dimension_score_drop", dimension)).reason
+        != {"reason": "definition_not_comparable", "definition": "completeness_scoring"}
     ]
     assert wrong == []
     assert result.verdict == "inconclusive"
