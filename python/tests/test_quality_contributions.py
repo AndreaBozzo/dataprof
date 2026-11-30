@@ -459,9 +459,9 @@ def test_40k_parity_across_all_routes_and_recompute(tmp_path: Path) -> None:
 
 
 def test_40k_sampled_coverage_matches_sampled_dimensions_on_every_route(tmp_path: Path) -> None:
-    """Past the 10,000-value column sample, `outliers` reports `sampled` coverage while
-    scan-tallied `pattern_mismatch` reports `complete` coverage on every route, agreeing
-    with `sampled_dimensions` / `exact_dimensions` (#1422, #1442)."""
+    """Past the 10,000-value column sample, unscored `outliers` still reports `sampled`
+    coverage while scan-tallied `pattern_mismatch` reports `complete` coverage, and
+    no scored dimension is sampled on any route."""
     columns: dict[str, list[str | None]] = {
         "amount": [str(10 + (i % 50)) if i % 100 else "99999" for i in range(ROWS)],
         "email": ["bad" if i % 20 == 0 else f"user{i}@example.com" for i in range(ROWS)],
@@ -473,9 +473,10 @@ def test_40k_sampled_coverage_matches_sampled_dimensions_on_every_route(tmp_path
         assert report.quality is not None
         sampled_dims = set(report.quality_sampled_dimensions or [])
         exact_dims = set(report.to_dict()["quality"]["exact_dimensions"])
-        assert "accuracy" in sampled_dims, f"[{name}] accuracy not in sampled_dimensions"
+        assert sampled_dims == set(), f"[{name}] unexpected sampled_dimensions={sampled_dims}"
+        assert "accuracy" in exact_dims, f"[{name}] accuracy not in exact_dimensions"
         assert "validity" in exact_dims, f"[{name}] validity not in exact_dimensions"
-        assert "validity" not in sampled_dims, f"[{name}] validity unexpectedly sampled"
+        assert report.quality.dimension_scores()["accuracy"] is None
 
         acc_out = [
             c for c in (report.quality.contributions("accuracy") or []) if c.component == "outliers"
@@ -487,6 +488,7 @@ def test_40k_sampled_coverage_matches_sampled_dimensions_on_every_route(tmp_path
         ]
         assert len(acc_out) == 1
         assert len(val_pat) == 1
+        assert acc_out[0].scored is False
         assert isinstance(acc_out[0].coverage, dict) and "sampled" in acc_out[0].coverage, (
             f"[{name}] expected sampled coverage for outliers, got {acc_out[0].coverage!r}"
         )
@@ -514,8 +516,8 @@ def test_40k_sampled_coverage_matches_sampled_dimensions_on_every_route(tmp_path
 
 
 def test_40k_mixed_population_sampled_recompute_on_every_route(tmp_path: Path) -> None:
-    """A sampled dimension mixing unequal column populations recomputes from
-    serialized `contributions` alone (with no `column_profiles`) on every route."""
+    """Unscored `outliers` preserves per-column complete vs sampled coverage metadata
+    across unequal populations and recomputes to None without `column_profiles`."""
     sparse_amount: list[str | None] = [None] * ROWS
     for i in range(1_000):
         sparse_amount[i] = "99999" if i < 150 else str(10 + (i % 20))
@@ -534,7 +536,7 @@ def test_40k_mixed_population_sampled_recompute_on_every_route(tmp_path: Path) -
     for name, run in routes.items():
         report = run()
         assert report.quality is not None
-        assert "accuracy" in set(report.quality_sampled_dimensions or [])
+        assert set(report.quality_sampled_dimensions or []) == set()
 
         # Strip `column_profiles` from both serialized dialects and recompute strictly
         # from `contributions`.
@@ -548,21 +550,17 @@ def test_40k_mixed_population_sampled_recompute_on_every_route(tmp_path: Path) -
         assert entries == summary_entries, f"[{name}] json vs dict accuracy contributions differ"
 
         reported = doc["quality"]["scores"]["dimension_scores"]["accuracy"]
-        assert reported == summary["quality"]["dimension_scores"]["accuracy"]
-        recomputed = _recompute_dimension_score("accuracy", entries)
-        assert recomputed is not None
-        assert _r2(recomputed) == reported, (
-            f"[{name}] recomputed={_r2(recomputed)} != reported={reported}\nentries={entries}"
-        )
+        assert reported is None
+        assert summary["quality"]["dimension_scores"]["accuracy"] is None
+        assert _recompute_dimension_score("accuracy", entries) is None
 
         by_col = {e["column"]: e for e in entries}
+        assert by_col["sparse_amount"]["scored"] is False
+        assert by_col["dense_amount"]["scored"] is False
         assert by_col["sparse_amount"]["coverage"] == "complete"
         dense_cov = by_col["dense_amount"]["coverage"]
         assert isinstance(dense_cov, dict) and "sampled" in dense_cov
         if name in {"dict", "list_of_dicts", "csv_bytes"}:
-            # Full-data routes hold all values of the column (`sample_size == population`,
-            # scale 1.0); `csv_bytes` retains non-nulls (30,000), while container routes
-            # retain all rows including nulls (40,000) or non-nulls depending on packing.
             sample_size = dense_cov["sampled"]["sample_size"]
             population = dense_cov["sampled"]["population"]
             assert sample_size == population
@@ -571,12 +569,6 @@ def test_40k_mixed_population_sampled_recompute_on_every_route(tmp_path: Path) -
         else:
             assert dense_cov["sampled"] == {"sample_size": 10_000, "population": 30_000}
             assert "sampled: 10000 of 30000" in report.explain("accuracy")
-            # Confirm unweighted pooling misses the reported score on every reservoir route.
-            raw_checked, raw_failing = _sum_scored(entries, "outliers")
-            unweighted = _clamp(100.0 - raw_failing / raw_checked * 100.0)
-            assert _r2(unweighted) != reported, (
-                f"[{name}] unweighted {_r2(unweighted)} unexpectedly equaled reported {reported}"
-            )
             if reservoir_baseline is None:
                 reservoir_baseline = entries
             else:

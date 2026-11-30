@@ -544,6 +544,8 @@ fn gate_failure_messages_name_top_three_failing_contributions_without_changing_v
             obj.remove("contributions");
         }
     }
+    // Pre-contributions reports computed scores from legacy metrics directly.
+    legacy["quality"].as_object_mut().unwrap().remove("scores");
     let legacy_report: ProfileReport = serde_json::from_value(legacy).unwrap();
     let legacy_result = QualityPolicy::new()
         .min_dimension_score(QualityDimension::Timeliness, 90.0)
@@ -601,9 +603,9 @@ fn recompute_sampled_mixed_population_from_contributions_alone() {
     let entries = doc["quality"]["metrics"]["accuracy"]["contributions"]
         .as_array()
         .expect("accuracy contributions array");
-    let reported = doc["quality"]["scores"]["dimension_scores"]["accuracy"]
-        .as_f64()
-        .expect("reported accuracy score");
+    // Outliers are unscored diagnostics (`scored: false`), so `dimension_scores.accuracy` is `null`
+    // while `coverage` still records the exact vs sampled populations.
+    assert!(doc["quality"]["scores"]["dimension_scores"]["accuracy"].is_null());
 
     let sparse = entries
         .iter()
@@ -613,31 +615,63 @@ fn recompute_sampled_mixed_population_from_contributions_alone() {
         .iter()
         .find(|e| e["column"].as_str() == Some("dense_amount"))
         .expect("dense_amount contribution");
+    assert_eq!(sparse["scored"], json!(false));
+    assert_eq!(dense["scored"], json!(false));
     assert_eq!(sparse["coverage"], json!("complete"));
     assert_eq!(
         dense["coverage"],
         json!({"sampled": {"sample_size": 10_000, "population": 30_000}})
     );
 
-    // Recompute purely from serialized JSON `contributions` (no column_profiles).
-    let recomputed = recompute_dimension_score("accuracy", entries).expect("recomputed score");
-    assert_eq!(rounded_2(recomputed), reported);
-
-    // Recompute via `QualityMetrics::score_dimension_from_contributions` from typed entries.
+    // Recompute purely from serialized JSON `contributions` (no column_profiles) -> None.
+    assert_eq!(recompute_dimension_score("accuracy", entries), None);
     let typed: Vec<QualityContribution> =
         serde_json::from_value(Value::Array(entries.clone())).unwrap();
-    let typed_score =
-        QualityMetrics::score_dimension_from_contributions(QualityDimension::Accuracy, &typed)
-            .expect("typed recomputed score");
-    assert_eq!(rounded_2(typed_score), reported);
-
-    // Confirm unweighted pooling disagrees materially with the reported score.
-    let (raw_checked, raw_failing) = sum_scored(entries, "outliers");
-    let unweighted = (100.0 - raw_failing as f64 / raw_checked as f64 * 100.0).clamp(0.0, 100.0);
-    assert!(
-        (unweighted - reported).abs() > 0.5,
-        "expected mixed populations to separate unweighted ({unweighted}) from reported ({reported})"
+    assert_eq!(
+        QualityMetrics::score_dimension_from_contributions(QualityDimension::Accuracy, &typed),
+        None
     );
+
+    // Also verify population-weighted recomputation on scored mixed-population entries directly
+    // (using `validity` with one complete sparse column and one sampled dense column).
+    let mixed_validity = vec![
+        QualityContribution {
+            column: Some("sparse_email".to_string()),
+            component: "pattern_mismatch".to_string(),
+            checked: 1_000,
+            failing: 150,
+            scored: true,
+            rule: Default::default(),
+            coverage: dataprof::ContributionCoverage::Complete,
+        },
+        QualityContribution {
+            column: Some("dense_email".to_string()),
+            component: "pattern_mismatch".to_string(),
+            checked: 10_000,
+            failing: 100,
+            scored: true,
+            rule: Default::default(),
+            coverage: dataprof::ContributionCoverage::Sampled {
+                sample_size: 10_000,
+                population: 30_000,
+            },
+        },
+    ];
+    let mixed_json: Vec<Value> = mixed_validity
+        .iter()
+        .map(|c| serde_json::to_value(c).unwrap())
+        .collect();
+    let expected_weighted = 100.0 - 100.0 * (150.0 + 300.0) / (1_000.0 + 30_000.0);
+    let json_weighted = recompute_dimension_score("validity", &mixed_json).unwrap();
+    let typed_weighted = QualityMetrics::score_dimension_from_contributions(
+        QualityDimension::Validity,
+        &mixed_validity,
+    )
+    .unwrap();
+    assert!((json_weighted - expected_weighted).abs() < 1e-9);
+    assert!((typed_weighted - expected_weighted).abs() < 1e-9);
+    let unweighted = 100.0 - 100.0 * 250.0 / 11_000.0;
+    assert!((unweighted - typed_weighted).abs() > 0.5);
 
     // Round-trip preserves `population`, and missing `population` is rejected by Serde.
     let raw_json = serde_json::to_string(&report).unwrap();

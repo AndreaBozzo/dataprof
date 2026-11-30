@@ -199,3 +199,76 @@ def test_precision_scoring_definition_guards_baseline_comparisons() -> None:
             "reason": "definition_not_comparable",
             "definition": "precision_scoring",
         }
+
+
+def test_accuracy_outliers_are_diagnostic_only_and_rules_drive_score() -> None:
+    # cases.py: "healthy, heavy-tailed amounts" — outliers reported, not deducted.
+    heavy_rows = [
+        f"{i},{500 + i}.00" if i % 10 == 0 else f"{i},{10 + i % 15}.{i % 100:02d}"
+        for i in range(1_000)
+    ]
+    heavy = dp.profile(("id,amount\n" + "\n".join(heavy_rows) + "\n").encode(), format="csv")
+    assert heavy.quality is not None
+    assert heavy.quality.dimension_scores()["accuracy"] is None
+    assert "accuracy" not in heavy.quality.assessed_dimensions()
+    assert heavy.quality.overall_quality_score() == 100.0
+    assert heavy.quality.accuracy is not None
+    assert heavy.quality.accuracy["outlier_ratio"] > 0.0
+    assert heavy.quality.accuracy["outlier_values_checked"] > 0
+    contribs = heavy.quality.contributions("accuracy")
+    assert contribs and all(c.component == "outliers" and not c.scored for c in contribs)
+    assert (heavy.metric_semantics or {}).get("accuracy_scoring") == "rules_only"
+    explanation = heavy.explain("accuracy")
+    assert explanation.startswith("accuracy: unscored")
+    assert "(unscored)" in explanation
+
+    # cases.py: "corrupt, 20% negative age" — range rule scores 80.0.
+    age_rows = [f"{i},{-1 - i % 10}" if i % 5 == 0 else f"{i},{20 + i % 60}" for i in range(1_000)]
+    age_report = dp.profile(("id,age\n" + "\n".join(age_rows) + "\n").encode(), format="csv")
+    assert age_report.quality is not None
+    assert age_report.quality.dimension_scores()["accuracy"] == 80.0
+    a_contribs = age_report.quality.contributions("accuracy") or []
+    range_entries = [c for c in a_contribs if c.component == "range_rule" and c.column == "age"]
+    assert len(range_entries) == 1
+    assert (range_entries[0].checked, range_entries[0].failing, range_entries[0].scored) == (
+        1_000,
+        200,
+        True,
+    )
+    assert all(not c.scored for c in a_contribs if c.component == "outliers")
+    assert "age, 200 of 1000 values outside age range" in age_report.explain("accuracy")
+
+    # Gate failure messages must not cite unscored outliers as a score deduction.
+    heavy_with_null = dp.profile(
+        ("id,amount\n0,\n" + "\n".join(heavy_rows[1:]) + "\n").encode(), format="csv"
+    )
+    gate = heavy_with_null.check(min_quality_score=100.0)
+    assert gate.verdict == "fail"
+    assert not any("outlier" in v.message for v in gate.violations)
+
+
+def test_accuracy_scoring_definition_guards_baseline_comparisons() -> None:
+    rows = [f"{i},{10_000 if i == 0 else 10 + i % 5}" for i in range(20)]
+    current = dp.profile(("id,amount\n" + "\n".join(rows) + "\n").encode(), format="csv")
+    legacy_doc = json.loads(current.to_json())
+    legacy_doc["metric_semantics"].pop("accuracy_scoring")
+    legacy_doc["quality"]["metrics"]["accuracy"].pop("contributions")
+    legacy_doc["quality"]["scores"]["dimension_scores"]["accuracy"] = 95.0
+    legacy = dp.ProfileReport.from_json(json.dumps(legacy_doc))
+
+    gate = current.check(
+        baseline=legacy,
+        max_quality_score_drop=0.0,
+        max_dimension_score_drops={"accuracy": 0.0},
+    )
+    by_key = {(c.code, c.dimension): c for c in gate.checks}
+    for key in (
+        ("max_quality_score_drop", None),
+        ("max_dimension_score_drop", "accuracy"),
+    ):
+        check = by_key[key]
+        assert check.status == "not_evaluated"
+        assert check.reason == {
+            "reason": "definition_not_comparable",
+            "definition": "accuracy_scoring",
+        }

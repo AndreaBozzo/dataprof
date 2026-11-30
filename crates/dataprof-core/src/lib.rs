@@ -52,8 +52,8 @@ pub use profile::{
 };
 pub use progress::{ProgressEvent, ProgressSink};
 pub use quality::{
-    AccuracyComparison, DateForms, DateStatistics, JsonNumberReading, KeyColumnSource,
-    KeyUniquenessUnits, MetricPack, OutlierSpread, OutlierUnits, PrecisionScoring,
+    AccuracyComparison, AccuracyScoring, DateForms, DateStatistics, JsonNumberReading,
+    KeyColumnSource, KeyUniquenessUnits, MetricPack, OutlierSpread, OutlierUnits, PrecisionScoring,
     QualityDimension, RangeRuleCount, SampledScoreEstimator, TimelinessStaleness, ValueFacts,
 };
 pub use sampling::{ChunkSize, ReservoirSampler, RowSampler, SamplingStrategy};

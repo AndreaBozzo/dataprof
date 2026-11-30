@@ -1010,19 +1010,19 @@ mod tests {
             .build();
 
         let quality = report.quality.expect("quality assessment");
-        match &quality.confidence {
-            MetricConfidence::Mixed {
-                exact_dimensions,
-                sampled_dimensions,
-                ..
-            } => {
-                assert!(exact_dimensions.contains(&"consistency".to_string()));
-                assert!(exact_dimensions.contains(&"precision".to_string()));
-                assert!(!sampled_dimensions.contains(&"consistency".to_string()));
-                assert!(!sampled_dimensions.contains(&"precision".to_string()));
-            }
-            other => panic!("Expected Mixed confidence, got {:?}", other),
-        }
+        // With accuracy outliers unscored, no scored dimension in this fixture
+        // depends on the retained sample, so confidence is `Exact`.
+        assert!(
+            matches!(quality.confidence, MetricConfidence::Exact),
+            "Expected Exact confidence, got {:?}",
+            quality.confidence
+        );
+        let exact_dimensions = quality.exact_dimensions().unwrap_or_default();
+        let sampled_dimensions = quality.sampled_dimensions().unwrap_or_default();
+        assert!(exact_dimensions.contains(&"consistency".to_string()));
+        assert!(exact_dimensions.contains(&"precision".to_string()));
+        assert!(!sampled_dimensions.contains(&"consistency".to_string()));
+        assert!(!sampled_dimensions.contains(&"precision".to_string()));
         assert_eq!(
             quality.metrics.consistency.as_ref().unwrap().values_checked,
             3

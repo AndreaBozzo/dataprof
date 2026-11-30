@@ -199,7 +199,7 @@ def test_a_setting_leaves_only_the_scores_it_moves_unevaluated():
 def test_a_baseline_that_predates_a_record_leaves_what_depends_on_it_unevaluated(
     tmp_path: Path,
 ):
-    report = dp.profile(CLEAN)
+    report = dp.profile({"id": [1, 2, 3, 4], "age": [10, 20, 30, 40]})
     summary = report.to_dict()
     # A summary from before 0.10 records no version, and so no hints.
     del summary["schema_version"]
@@ -230,23 +230,24 @@ def test_a_baseline_that_predates_a_record_leaves_what_depends_on_it_unevaluated
 
 
 def _reached_by(run: str, tmp_path: Path) -> dp.ProfileReport:
-    """A run each definition reaches (#1317): the clean frame, a column whose
+    """A run each definition reaches (#1317): a ruled frame, a column whose
     quartiles coincide, a JSON source, and more rows than a column's
     10,000-value quality sample."""
+    ruled = {"id": [1, 2, 3, 4], "age": [10, 20, 30, 40]}
     if run == "clean":
-        return dp.profile(CLEAN)
+        return dp.profile(ruled)
     if run == "flat":
-        return dp.profile({"id": [1, 2, 3, 4], "amount": [10, 10, 10, 10]})
+        return dp.profile({"id": [1, 2, 3, 4], "age": [10, 10, 10, 10]})
     if run == "spaced":
         return dp.profile(SPACED_DATETIMES)
     if run == "json":
         path = tmp_path / "clean.json"
         path.write_text(
-            json.dumps([{"id": i, "amount": a} for i, a in zip(CLEAN["id"], CLEAN["amount"])])
+            json.dumps([{"id": i, "age": a} for i, a in zip(ruled["id"], ruled["age"])])
         )
         return dp.profile(str(path))
     path = tmp_path / "sampled.csv"
-    path.write_text("id,amount\n" + "".join(f"{row},{row % 97}\n" for row in range(12_000)))
+    path.write_text("id,age\n" + "".join(f"{row},{10 + row % 97}\n" for row in range(12_000)))
     return dp.profile(str(path))
 
 
@@ -275,6 +276,9 @@ def test_a_baseline_without_a_score_definition_leaves_the_scores_reading_it_unev
     report = _reached_by(run, tmp_path)
     summary = report.to_dict()
     del summary["metric_semantics"][definition]
+    if definition == "sampled_score_estimator":
+        # Simulate a pre-0.15 sampled baseline where accuracy was sampled.
+        summary["quality"]["sampled_dimensions"] = ["accuracy"]
     result = report.check(
         baseline=dp.ProfileReport.from_dict(summary),
         max_quality_score_drop=0,
@@ -302,7 +306,7 @@ def test_a_definition_no_run_can_reach_does_not_hold_a_score_open(definition: st
     # holds a JSON number, scores a sample or tests a column whose quartiles
     # coincide, so a baseline without these definitions decides every score
     # that reads them (#1317).
-    report = dp.profile(CLEAN)
+    report = dp.profile({"id": [1, 2, 3, 4], "age": [10, 20, 30, 40]})
     summary = report.to_dict()
     del summary["metric_semantics"][definition]
     result = report.check(
@@ -383,7 +387,7 @@ def test_a_truncated_scan_scored_in_full_does_not_reach_the_sample_definitions(
     # scores that read it. How much of the source the scan read does not
     # decide whether those definitions move them (#1317).
     path = tmp_path / "rows.csv"
-    path.write_text("id,amount\n" + "".join(f"{i},{i * 2}\n" for i in range(200)))
+    path.write_text("id,age\n" + "".join(f"{i},{10 + i % 80}\n" for i in range(200)))
     truncated = dp.profile(str(path), max_rows=50)
     summary = truncated.to_dict()
     del summary["metric_semantics"][definition]

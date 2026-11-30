@@ -49,7 +49,7 @@ score improvement has missed the row loss.
 `amount_eur` values are placeholders (`pending`, `TBD`, `see invoice`,
 `awaiting PO`). Past the 80% numeric threshold, type inference gives up and calls
 the column `string`. Consistency now scores that column on its dominant lexical
-class, so it contributes 6 of 10 values and the file scores **97.9/100** rather
+class, so it contributes 6 of 10 values and the file scores **97.5/100** rather
 than the 100.0/100 it reported before #544 was fixed. That is still high enough
 to read as clean, which is the point of the scenario: the finding is in
 `to_llm_context()`'s per-column flag —

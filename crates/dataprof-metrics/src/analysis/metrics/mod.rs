@@ -825,17 +825,12 @@ impl MetricsCalculator {
                     contributions: Vec::new(),
                 }
             };
-            // Range/sign rules are exact when tallies are supplied (#788 step 3),
-            // while Tukey outlier fences stay sampled whenever a numeric column
-            // eligible for outlier testing reaches past the column sample. That is
-            // decided from the column's non-null count against the sample
-            // capacity, which is the same on every route: a route that holds every
-            // value (Python containers, bytes) would otherwise call the fences
-            // exact where a streaming route calls them sampled, for the same
-            // data. A route that kept fewer values than the column holds (a
-            // reservoir shrunk under memory pressure) is sampled too.
-            let has_sampled_outlier_column = self.outliers_past_sample(data, column_profiles);
-            let outliers_sampled = self.lexical_tallies.is_none() || has_sampled_outlier_column;
+            // Range/sign rules are exact when tallies are supplied (#788 step 3).
+            // Outliers are reported as unscored diagnostics (`scored: false`), so
+            // accuracy's score depends only on range and sign rules: when tallies
+            // are supplied, accuracy's score is exact (and when no range or sign
+            // rules apply, accuracy is diagnostic-only with no score).
+            let rules_sampled = self.lexical_tallies.is_none() && a.rule_values_checked > 0;
             let metrics = AccuracyMetrics {
                 outlier_ratio: a.outlier_ratio,
                 outlier_values_checked: Some(a.outlier_values_checked),
@@ -847,15 +842,11 @@ impl MetricsCalculator {
                 contributions: Some(a.contributions),
             };
             if metrics.is_assessed() {
-                if outliers_sampled {
+                if rules_sampled {
                     sampled_dimensions.push("accuracy".to_string());
                 } else {
                     exact_dimensions.push("accuracy".to_string());
                 }
-            } else if has_sampled_outlier_column {
-                // Sample quartiles coincided so accuracy was unassessed in the
-                // sample, yet a full scan may spread and assess it (#1304).
-                sampled_dimensions.push("accuracy".to_string());
             }
             Some(metrics)
         } else {
@@ -1049,13 +1040,15 @@ impl MetricsCalculator {
     /// retaining every row loses no decision the estimator bounds can make.
     /// `(None, None)` when nothing is sampled.
     #[allow(clippy::type_complexity)]
-    /// Components computed from retained values. Accuracy's outlier fences
-    /// use the sample. Validity uses it in retained-value mode only.
+    /// Components whose score depends on retained sample values.
     ///
-    /// Each is listed once a column it reads holds more non-null values than
-    /// the column sample, decided from that count, so a route that happens to
-    /// hold every value (bytes, Python containers) lists the same components
-    /// as a streaming route for the same data (#1422).
+    /// Accuracy's outlier fences are unscored diagnostics (`scored: false`), so
+    /// only validity in retained-value mode remains sample-dependent.
+    ///
+    /// Listed once a column it reads holds more non-null values than the column
+    /// sample, decided from that count, so a route that happens to hold every
+    /// value (bytes, Python containers) lists the same components as a
+    /// streaming route for the same data (#1422).
     pub fn sample_dependent_components(
         &self,
         data: &HashMap<String, Vec<String>>,
@@ -1063,16 +1056,6 @@ impl MetricsCalculator {
         metrics: &QualityMetrics,
     ) -> Vec<String> {
         let mut components = Vec::new();
-        // Coinciding quartiles over every value leave accuracy unassessed for
-        // good, so only an assessed accuracy reads the fences of a sample.
-        if metrics
-            .accuracy
-            .as_ref()
-            .is_some_and(AccuracyMetrics::is_assessed)
-            && self.outliers_past_sample(data, column_profiles)
-        {
-            components.push("accuracy".to_string());
-        }
         if metrics
             .validity
             .as_ref()
@@ -1083,22 +1066,6 @@ impl MetricsCalculator {
             components.push("validity".to_string());
         }
         components
-    }
-
-    /// Whether a numeric column the outlier test may read reaches past the
-    /// column sample, or kept fewer values than it holds.
-    fn outliers_past_sample(
-        &self,
-        data: &HashMap<String, Vec<String>>,
-        column_profiles: &[ColumnProfile],
-    ) -> bool {
-        let accuracy_calculator = AccuracyCalculator::new(&self.thresholds);
-        column_profiles.iter().any(|profile| {
-            let (non_null, sampled, population) = sample_coverage(data, profile);
-            let past_sample =
-                non_null > dataprof_core::COLUMN_SAMPLE_CAPACITY || sampled < population;
-            past_sample && accuracy_calculator.may_test_source(profile, population)
-        })
     }
 
     fn calculate_validity(

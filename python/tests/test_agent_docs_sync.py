@@ -401,7 +401,7 @@ def test_eval_rubrics_cite_current_fixture_values() -> None:
         # The high-score-is-not-clean rubric grades against this one. It went
         # stale unnoticed when #544 changed string-column consistency, because
         # the fixture was quoted here but never profiled.
-        ("payments quality score", payments.quality_score, 97.9),
+        ("payments quality score", payments.quality_score, 97.5),
         (
             "before missing ratio",
             _dimension(before, "completeness")["missing_values_ratio"],

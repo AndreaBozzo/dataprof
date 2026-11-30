@@ -288,12 +288,6 @@ distinct-count limit used by `unique_columns`.
 
 Measures whether values fall within expected ranges.
 
-- `outlier_ratio` -- percentage beyond the Tukey fences,
-  `Q1 - 1.5*IQR` and `Q3 + 1.5*IQR` by default, over
-  `outlier_values_checked`: the values of columns with at least
-  `outlier_min_samples` numbers (4 by default). With none, no test ran and
-  the component is left out; accuracy with neither an outlier test nor a
-  range rule to apply is unassessed rather than 100
 - `range_violations` -- values outside the range a word of the column name
   implies: `age` 0 to 150, `percent`, `percentage` or `pct` 0 to 100,
   `count` or `counts` not negative, `year` 1900 to 2100 (`customer_age`
@@ -302,10 +296,18 @@ Measures whether values fall within expected ranges.
   (`account_age_days`), and a `rate` is not taken for a percentage
   (`sample_rate`, `heart_rate`)
 - `negative_values_in_positive` -- negative numbers in explicit `positive_columns`
-- `rule_violating_values` of `rule_values_checked` -- what the score reads:
-  the values of the columns a range or sign rule applies to, and those
+- `rule_violating_values` of `rule_values_checked` -- what the accuracy score
+  reads: the values of the columns a range or sign rule applies to, and those
   breaking at least one rule, each counted once. Clean columns under no rule
-  do not dilute a broken one
+  do not dilute a broken one. When no range or sign rule applies,
+  `dimension_scores["accuracy"]` is `None` and accuracy does not enter
+  `overall_score`
+- `outlier_ratio` -- percentage beyond the Tukey fences,
+  `Q1 - 1.5*IQR` and `Q3 + 1.5*IQR` by default, over
+  `outlier_values_checked`: the values of columns with at least
+  `outlier_min_samples` numbers (4 by default). Outliers are reported as an
+  unscored diagnostic (`scored: false`) and do not deduct from the accuracy
+  score or `overall_score`
 
 ### Timeliness
 

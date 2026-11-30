@@ -16,19 +16,20 @@ pub use profiler::{
 /// needs no `chrono` dependency of its own.
 pub use chrono::NaiveDate;
 pub use dataprof_core::{
-    AccuracyComparison, AnalysisOptions, BooleanStats, ChunkSize, ColumnProfile, ColumnSchema,
-    ColumnStats, CountMethod, CsvSourceMetadata, DATE_GAP_YEAR_LIMIT, DataFrameLibrary,
-    DataProfilerError, DataSource, DataType, DateForms, DateGap, DateStatistics, DateTimeStats,
-    DelimiterDetection, ExactNumericStats, ExecutionMetadata, FileFormat, FrequencyItem,
-    IsoQualityConfig, JsonNumberReading, KeyColumnSource, KeyUniquenessUnits, LexicalClass, Locale,
-    MetricPack, NULL_MARKERS, NativeType, NullTokenSet, NumericStats, OutlierSpread, OutlierUnits,
-    ParquetMetadata, Pattern, PatternCategory, PatternMatchCount, PrecisionScoring, ProgressEvent,
-    ProgressSink, QualityDimension, QualityScoreWeights, Quartiles, QueryEngine, RangeRuleCount,
-    RecoveryEvent, RecoveryKind, RowCountEstimate, SampledScoreEstimator, SamplingStrategy,
-    SchemaResult, SemanticHintBinding, SemanticHintKind, SemanticHints, ShapeMomentEstimator,
-    SlashDateOrder, StatisticRounding, StopCondition, StopEvaluator, StructureColumnSummary,
-    StructureReport, TextLengthUnit, TextStats, TimelinessStaleness, TruncationReason,
-    TypeHomogeneity, ValueFacts, validate_unique_column_names,
+    AccuracyComparison, AccuracyScoring, AnalysisOptions, BooleanStats, ChunkSize, ColumnProfile,
+    ColumnSchema, ColumnStats, CountMethod, CsvSourceMetadata, DATE_GAP_YEAR_LIMIT,
+    DataFrameLibrary, DataProfilerError, DataSource, DataType, DateForms, DateGap, DateStatistics,
+    DateTimeStats, DelimiterDetection, ExactNumericStats, ExecutionMetadata, FileFormat,
+    FrequencyItem, IsoQualityConfig, JsonNumberReading, KeyColumnSource, KeyUniquenessUnits,
+    LexicalClass, Locale, MetricPack, NULL_MARKERS, NativeType, NullTokenSet, NumericStats,
+    OutlierSpread, OutlierUnits, ParquetMetadata, Pattern, PatternCategory, PatternMatchCount,
+    PrecisionScoring, ProgressEvent, ProgressSink, QualityDimension, QualityScoreWeights,
+    Quartiles, QueryEngine, RangeRuleCount, RecoveryEvent, RecoveryKind, RowCountEstimate,
+    SampledScoreEstimator, SamplingStrategy, SchemaResult, SemanticHintBinding, SemanticHintKind,
+    SemanticHints, ShapeMomentEstimator, SlashDateOrder, StatisticRounding, StopCondition,
+    StopEvaluator, StructureColumnSummary, StructureReport, TextLengthUnit, TextStats,
+    TimelinessStaleness, TruncationReason, TypeHomogeneity, ValueFacts,
+    validate_unique_column_names,
 };
 pub use dataprof_csv::{
     CsvParserConfig, analyze_csv_file, analyze_csv_file_with_options, analyze_csv_from_reader,

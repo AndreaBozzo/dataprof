@@ -1677,3 +1677,22 @@ and precision does not enter `overall_score`. A quality gate comparing against
 a baseline without `precision_scoring` leaves `precision` and overall score
 drop rules `definition_not_comparable`. The field is additive and not
 `required`; an explicit `null` is malformed.
+
+## v1 additive change: `metric_semantics.accuracy_scoring`
+
+`metric_semantics` gains one definition:
+
+| field | values | meaning |
+| --- | --- | --- |
+| `accuracy_scoring` | `"rules_only"` | `outliers` is reported as an unscored diagnostic (`scored: false`); the accuracy score is computed from `range_rule` and `sign_rule` contributions only |
+
+Through 0.14, statistical IQR outliers deducted directly from `accuracy` and
+`overall_score`, penalizing healthy heavy-tailed distributions. Under
+`"rules_only"`, `outliers` remains reported in `quality.accuracy` (`outlier_ratio`,
+`outlier_values_checked`, and `contributions` with `scored: false`), while the
+accuracy score reads only `range_rule` and `sign_rule`. When no range or sign
+rule applies, `dimension_scores.accuracy` is `null` and accuracy does not enter
+`overall_score`. A quality gate comparing against a baseline without
+`accuracy_scoring` leaves `accuracy` and overall score drop rules
+`definition_not_comparable`. The field is additive and not `required`; an
+explicit `null` is malformed.

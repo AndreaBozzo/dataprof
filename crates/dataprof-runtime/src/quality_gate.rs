@@ -3104,12 +3104,21 @@ impl QualityPolicy {
                     .filter(|definition| definition.reaches(&facts)),
             )
         };
+        let set_gap = || {
+            setting_gap(
+                &delta.configuration,
+                identifiers,
+                dimension,
+                self.timeliness_clock,
+                score_reads_clock(delta, dimension),
+            )
+        };
         let reason = if let Some(gap) = pack_gap(delta, dimension) {
             Some(gap)
         } else if change.a.is_none() && change.b.is_none() {
             Some(NotEvaluated::NotAssessed)
         } else if (change.b.is_none() || change.a.is_none())
-            && let Some(gap) = def_gap()
+            && let Some(gap) = def_gap().or_else(set_gap)
         {
             Some(gap)
         } else if change.b.is_none() {
@@ -3119,17 +3128,11 @@ impl QualityPolicy {
         } else if schema_changed {
             Some(NotEvaluated::SchemaChanged)
         } else if dimensions_changed {
-            def_gap().or(Some(NotEvaluated::DimensionsChanged))
+            def_gap()
+                .or_else(set_gap)
+                .or(Some(NotEvaluated::DimensionsChanged))
         } else {
-            def_gap().or_else(|| {
-                setting_gap(
-                    &delta.configuration,
-                    identifiers,
-                    dimension,
-                    self.timeliness_clock,
-                    score_reads_clock(delta, dimension),
-                )
-            })
+            def_gap().or_else(set_gap)
         };
         if let Some(reason) = reason {
             return not_evaluated_change(check, reason, subject);
@@ -4460,6 +4463,9 @@ enum Definition {
     /// How precision reads decimal scale (literal fractional digits) and
     /// whether it is scored (diagnostic-only, excluded from `overall_score`).
     PrecisionScoring,
+    /// Which components participate in the accuracy score (rules only;
+    /// outliers reported as unscored diagnostics).
+    AccuracyScoring,
 }
 
 impl Definition {
@@ -4479,6 +4485,7 @@ impl Definition {
             Self::ValueFacts => "value_facts",
             Self::TimelinessStaleness => "timeliness_staleness",
             Self::PrecisionScoring => "precision_scoring",
+            Self::AccuracyScoring => "accuracy_scoring",
         }
     }
 
@@ -4507,7 +4514,8 @@ impl Definition {
             | Self::KeyColumnSource
             | Self::AccuracyComparison
             | Self::TimelinessStaleness
-            | Self::PrecisionScoring => true,
+            | Self::PrecisionScoring
+            | Self::AccuracyScoring => true,
         }
     }
 
@@ -4533,6 +4541,7 @@ impl Definition {
             Self::ValueFacts => agree(&a.value_facts, &b.value_facts),
             Self::TimelinessStaleness => agree(&a.timeliness_staleness, &b.timeliness_staleness),
             Self::PrecisionScoring => agree(&a.precision_scoring, &b.precision_scoring),
+            Self::AccuracyScoring => agree(&a.accuracy_scoring, &b.accuracy_scoring),
         }
     }
 }
@@ -4614,6 +4623,7 @@ fn score_definitions(dimension: Option<QualityDimension>) -> &'static [Definitio
             Definition::ValueFacts,
             Definition::TimelinessStaleness,
             Definition::PrecisionScoring,
+            Definition::AccuracyScoring,
         ],
         Some(QualityDimension::Validity) => &[
             Definition::NullTokens,
@@ -4630,6 +4640,7 @@ fn score_definitions(dimension: Option<QualityDimension>) -> &'static [Definitio
             Definition::SampledScoreEstimator,
             Definition::OutlierSpread,
             Definition::ValueFacts,
+            Definition::AccuracyScoring,
         ],
         Some(QualityDimension::Uniqueness) => &[
             Definition::NullTokens,

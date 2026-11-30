@@ -3,13 +3,14 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
 use dataprof::{
-    AccuracyComparison, ColumnProfile, ColumnStats, ContributionCoverage, ContributionRuleValue,
-    DataSource, DateForms, DateStatistics, JsonNumberReading, KeyColumnSource, KeyUniquenessUnits,
-    NullTokenSet, OutlierSpread, OutlierUnits, Pattern, PatternMatchCount, PrecisionScoring,
-    ProfileReport, QualityAnalysisStatus, QualityAssessment, QualityContribution, QualityDimension,
-    QualityMetrics, QualityPolicy, QualityScores, RangeRuleCount, SampledScoreEstimator,
-    ScoreInterval, SemanticHintKind, ShapeMomentEstimator, SourceIdentity, StatisticRounding,
-    TextLengthUnit, TimelinessStaleness, TruncationReason, ValueFacts,
+    AccuracyComparison, AccuracyScoring, ColumnProfile, ColumnStats, ContributionCoverage,
+    ContributionRuleValue, DataSource, DateForms, DateStatistics, JsonNumberReading,
+    KeyColumnSource, KeyUniquenessUnits, NullTokenSet, OutlierSpread, OutlierUnits, Pattern,
+    PatternMatchCount, PrecisionScoring, ProfileReport, QualityAnalysisStatus, QualityAssessment,
+    QualityContribution, QualityDimension, QualityMetrics, QualityPolicy, QualityScores,
+    RangeRuleCount, SampledScoreEstimator, ScoreInterval, SemanticHintKind, ShapeMomentEstimator,
+    SourceIdentity, StatisticRounding, TextLengthUnit, TimelinessStaleness, TruncationReason,
+    ValueFacts,
 };
 
 /// Python wrapper for Pattern metrics
@@ -1597,6 +1598,14 @@ impl PyProfileReport {
                 "precision_scoring",
                 match precision {
                     PrecisionScoring::DiagnosticLiteralScale => "diagnostic_literal_scale",
+                },
+            )?;
+        }
+        if let Some(accuracy) = semantics.accuracy_scoring {
+            dict.set_item(
+                "accuracy_scoring",
+                match accuracy {
+                    AccuracyScoring::RulesOnly => "rules_only",
                 },
             )?;
         }

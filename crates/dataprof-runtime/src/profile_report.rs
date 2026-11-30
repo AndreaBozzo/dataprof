@@ -2,10 +2,10 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use dataprof_core::{
-    AccuracyComparison, AnalysisOptions, ColumnProfile, CsvSourceMetadata, DataSource, DateForms,
-    DateStatistics, ExecutionMetadata, FileFormat, JsonNumberReading, KeyColumnSource,
-    KeyUniquenessUnits, Locale, MetricPack, NullTokenSet, OutlierSpread, OutlierUnits,
-    PatternMatchCount, PrecisionScoring, QualityScoreWeights, RangeRuleCount,
+    AccuracyComparison, AccuracyScoring, AnalysisOptions, ColumnProfile, CsvSourceMetadata,
+    DataSource, DateForms, DateStatistics, ExecutionMetadata, FileFormat, JsonNumberReading,
+    KeyColumnSource, KeyUniquenessUnits, Locale, MetricPack, NullTokenSet, OutlierSpread,
+    OutlierUnits, PatternMatchCount, PrecisionScoring, QualityScoreWeights, RangeRuleCount,
     SampledScoreEstimator, SemanticHintBinding, ShapeMomentEstimator, StatisticRounding,
     TextLengthUnit, TimelinessStaleness, ValueFacts,
 };
@@ -306,6 +306,15 @@ pub struct MetricSemantics {
     )]
     #[schemars(with = "PrecisionScoring")]
     pub precision_scoring: Option<PrecisionScoring>,
+    /// Which components participate in the accuracy score (rules only;
+    /// outliers reported as unscored diagnostics). Absent in older reports.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    #[schemars(with = "AccuracyScoring")]
+    pub accuracy_scoring: Option<AccuracyScoring>,
     /// Algorithm for `fingerprint` on a column. Absent in older reports.
     #[serde(
         default,
@@ -348,6 +357,7 @@ impl MetricSemantics {
             value_facts: Some(ValueFacts::ScanTallies),
             timeliness_staleness: Some(TimelinessStaleness::DeclaredOnly),
             precision_scoring: Some(PrecisionScoring::DiagnosticLiteralScale),
+            accuracy_scoring: Some(AccuracyScoring::RulesOnly),
             column_fingerprint: Some(ColumnFingerprintAlgorithm::Xxh3_128SumV1),
         }
     }
@@ -376,6 +386,7 @@ impl MetricSemantics {
             value_facts,
             timeliness_staleness,
             precision_scoring,
+            accuracy_scoring,
             column_fingerprint,
         } = self;
         text_length_unit.is_some()
@@ -396,6 +407,7 @@ impl MetricSemantics {
             && value_facts.is_some()
             && timeliness_staleness.is_some()
             && precision_scoring.is_some()
+            && accuracy_scoring.is_some()
             && column_fingerprint.is_some()
     }
 }
@@ -1927,6 +1939,7 @@ mod tests {
             "value_facts": "scan_tallies",
             "timeliness_staleness": "declared_only",
             "precision_scoring": "diagnostic_literal_scale",
+            "accuracy_scoring": "rules_only",
             "column_fingerprint": "xxh3_128_sum_v1",
         });
         assert_eq!(document["metric_semantics"], recorded);

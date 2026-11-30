@@ -6,8 +6,8 @@ use std::io::Write;
 
 use chrono::NaiveDate;
 use dataprof::{
-    CheckCode, NotEvaluated, PrecisionScoring, ProfileReport, Profiler, QualityDimension,
-    QualityPolicy, ReportSide, TimelinessStaleness,
+    AccuracyScoring, CheckCode, NotEvaluated, PrecisionScoring, ProfileReport, Profiler,
+    QualityDimension, QualityPolicy, ReportSide, TimelinessStaleness,
 };
 use serde_json::Value;
 use tempfile::NamedTempFile;
@@ -368,6 +368,172 @@ fn precision_scoring_definition_guards_baseline_comparisons() {
                     if definition == "precision_scoring"
             ),
             "expected definition_not_comparable(precision_scoring) for {key:?}, got {:?}",
+            check.status
+        );
+    }
+}
+
+#[test]
+fn accuracy_outliers_are_diagnostic_only_and_rules_drive_score() {
+    // cases.py: "healthy, heavy-tailed amounts" — outliers reported, not deducted.
+    let mut heavy_csv = String::from("id,amount\n");
+    for i in 0..1_000usize {
+        let amount = if i % 10 == 0 {
+            format!("{}.00", 500 + i)
+        } else {
+            format!("{}.{:02}", 10 + i % 15, i % 100)
+        };
+        heavy_csv.push_str(&format!("{i},{amount}\n"));
+    }
+    let heavy_file = write_csv(&heavy_csv);
+    let heavy = Profiler::new()
+        .reference_date(day(REFERENCE))
+        .analyze_file(heavy_file.path())
+        .unwrap();
+    let hq = heavy.quality.as_ref().unwrap();
+    let ha = hq.metrics.accuracy.as_ref().unwrap();
+    assert!(ha.outlier_values_checked.unwrap_or(0) > 0);
+    assert!(ha.outlier_ratio > 0.0);
+    let h_contribs = ha.contributions.as_deref().unwrap();
+    assert!(
+        h_contribs
+            .iter()
+            .all(|c| c.component == "outliers" && !c.scored)
+    );
+    assert_eq!(hq.scores().dimension_scores["accuracy"], None);
+    assert!(
+        !hq.metrics
+            .assessed_dimensions()
+            .contains(&QualityDimension::Accuracy)
+    );
+    assert_eq!(hq.score(), Some(100.0));
+    assert_eq!(
+        heavy
+            .metric_semantics
+            .as_ref()
+            .and_then(|s| s.accuracy_scoring),
+        Some(AccuracyScoring::RulesOnly)
+    );
+
+    // cases.py: "corrupt, 20% negative age" — range rule scores 80.0.
+    let mut age_csv = String::from("id,age\n");
+    for i in 0..1_000usize {
+        let age = if i % 5 == 0 {
+            -1 - (i % 10) as i64
+        } else {
+            20 + (i % 60) as i64
+        };
+        age_csv.push_str(&format!("{i},{age}\n"));
+    }
+    let age_file = write_csv(&age_csv);
+    let age_report = Profiler::new()
+        .reference_date(day(REFERENCE))
+        .analyze_file(age_file.path())
+        .unwrap();
+    let aq = age_report.quality.as_ref().unwrap();
+    assert_eq!(aq.scores().dimension_scores["accuracy"], Some(80.0));
+    let a_contribs = aq
+        .metrics
+        .accuracy
+        .as_ref()
+        .unwrap()
+        .contributions
+        .as_deref()
+        .unwrap();
+    let range = a_contribs
+        .iter()
+        .find(|c| c.component == "range_rule" && c.column.as_deref() == Some("age"))
+        .expect("range_rule contribution");
+    assert_eq!(
+        (range.checked, range.failing, range.scored),
+        (1_000, 200, true)
+    );
+    assert!(
+        a_contribs
+            .iter()
+            .filter(|c| c.component == "outliers")
+            .all(|c| !c.scored)
+    );
+
+    // Gate failure messages do not present unscored `outliers` as a score deduction.
+    let mut failing_csv = String::from("id,amount\n");
+    for i in 0..100usize {
+        let id = if i < 10 { String::new() } else { i.to_string() };
+        let amount = if i % 10 == 0 {
+            format!("{}.00", 5000 + i)
+        } else {
+            format!("{}.00", 10 + i % 5)
+        };
+        failing_csv.push_str(&format!("{id},{amount}\n"));
+    }
+    let failing_file = write_csv(&failing_csv);
+    let failing_report = Profiler::new()
+        .reference_date(day(REFERENCE))
+        .analyze_file(failing_file.path())
+        .unwrap();
+    let gate = QualityPolicy::new()
+        .min_quality_score(99.9)
+        .evaluate(&failing_report)
+        .unwrap();
+    let check = gate
+        .checks
+        .iter()
+        .find(|c| c.code == CheckCode::MinQualityScore)
+        .unwrap();
+    assert!(!check.message.contains("outlier"), "{}", check.message);
+}
+
+#[test]
+fn accuracy_scoring_definition_guards_baseline_comparisons() {
+    let mut csv = String::from("id,amount\n");
+    for i in 0..20usize {
+        let amount = if i == 0 { 10_000 } else { 10 + (i % 5) };
+        csv.push_str(&format!("{i},{amount}\n"));
+    }
+    let file = write_csv(&csv);
+    let current = Profiler::new()
+        .reference_date(day(REFERENCE))
+        .analyze_file(file.path())
+        .unwrap();
+
+    // Simulate a 0.14 baseline where outliers were scored and `accuracy_scoring` was absent.
+    let mut legacy_doc: Value = serde_json::to_value(&current).unwrap();
+    legacy_doc["metric_semantics"]
+        .as_object_mut()
+        .unwrap()
+        .remove("accuracy_scoring");
+    legacy_doc["quality"]["metrics"]["accuracy"]
+        .as_object_mut()
+        .unwrap()
+        .remove("contributions");
+    legacy_doc["quality"]["scores"]["dimension_scores"]["accuracy"] = serde_json::json!(95.0);
+    let legacy: ProfileReport = serde_json::from_value(legacy_doc).unwrap();
+
+    let policy = QualityPolicy::new()
+        .max_quality_score_drop(0.0)
+        .max_dimension_score_drop(QualityDimension::Accuracy, 0.0);
+    let gate = policy
+        .evaluate_against(&current, &ReportSide::from_report(&legacy))
+        .unwrap();
+    for key in [
+        (CheckCode::MaxQualityScoreDrop, None),
+        (
+            CheckCode::MaxDimensionScoreDrop,
+            Some(QualityDimension::Accuracy),
+        ),
+    ] {
+        let check = gate
+            .checks
+            .iter()
+            .find(|c| c.code == key.0 && c.dimension == key.1)
+            .unwrap();
+        assert!(
+            matches!(
+                check.not_evaluated(),
+                Some(NotEvaluated::DefinitionNotComparable { definition, .. })
+                    if definition == "accuracy_scoring"
+            ),
+            "expected definition_not_comparable(accuracy_scoring) for {key:?}, got {:?}",
             check.status
         );
     }

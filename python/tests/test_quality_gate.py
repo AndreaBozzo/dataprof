@@ -391,7 +391,9 @@ def _large_report(tmp_path: Path):
     path = tmp_path / "wide.csv"
     rows = "\n".join(f"K-{n},{n % 7}" for n in range(12_000))
     path.write_text(f"key,bucket\n{rows}\n", encoding="utf-8")
-    return dp.profile_file(path)
+    # Cap the exact duplicate-row set so uniqueness is estimated past the cap
+    # while the scan itself remains complete (source_exhausted, not row-sampled).
+    return dp.profile_file(path, duplicate_rows_exact_limit=100)
 
 
 def test_a_fully_read_large_file_is_gated_on_its_whole_source_interval(tmp_path: Path):

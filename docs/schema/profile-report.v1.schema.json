@@ -76,6 +76,16 @@
       ],
       "type": "object"
     },
+    "AccuracyScoring": {
+      "description": "Which components participate in the accuracy dimension score.",
+      "oneOf": [
+        {
+          "const": "rules_only",
+          "description": "Outliers (`outliers`) are reported as unscored diagnostics\n(`scored: false`); the accuracy score is computed from `range_rule` and\n`sign_rule` contributions only.",
+          "type": "string"
+        }
+      ]
+    },
     "AnalysisSettings": {
       "description": "The analysis settings a report was profiled with that change what its\nscores measure on unchanged data and are recorded nowhere else in it.\n\n[`MetricSemantics`] records how a release defines its measurements; this\nrecords what the caller chose. The score weights live in the quality\nassessment and the semantic hints in the hint bindings, so they are not\nrepeated here. Later releases add fields, which older readers ignore, and a\nfield missing from a stored report means the release did not record it.",
       "properties": {
@@ -1508,6 +1518,10 @@
         "accuracy_comparison": {
           "$ref": "#/$defs/AccuracyComparison",
           "description": "How the accuracy score compares a value with its outlier fences and\nits range and sign bounds.\n\nAbsent means not recorded: through 0.13 both comparisons went through\nthe value's nearest `f64`."
+        },
+        "accuracy_scoring": {
+          "$ref": "#/$defs/AccuracyScoring",
+          "description": "Which components participate in the accuracy score (rules only;\noutliers reported as unscored diagnostics). Absent in older reports."
         },
         "column_fingerprint": {
           "$ref": "#/$defs/ColumnFingerprintAlgorithm",

@@ -95,8 +95,8 @@ def test_a_baseline_from_the_same_build_decides_the_rules_reading_json_numbers(
     baseline = _profile(tmp_path)
     result = _profile(tmp_path).check(baseline=baseline, **POLICY)
     for check in result.checks:
-        if check.dimension == "precision":
-            # Precision is diagnostic-only (no dimension score on either side).
+        if check.dimension in ("precision", "accuracy"):
+            # Precision and rule-free accuracy are diagnostic-only (no score on either side).
             assert check.status == "not_evaluated"
             assert check.reason == {"reason": "not_assessed"}
         else:

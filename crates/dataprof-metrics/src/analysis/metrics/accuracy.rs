@@ -253,7 +253,7 @@ impl<'a> AccuracyCalculator<'a> {
     ) -> AccuracyMetrics {
         let (outlier_values_checked, outliers) = contributions
             .iter()
-            .filter(|c| c.component == "outliers" && c.scored)
+            .filter(|c| c.component == "outliers")
             .fold((0usize, 0usize), |(checked, failing), c| {
                 (checked + c.checked, failing + c.failing)
             });
@@ -445,7 +445,7 @@ impl<'a> AccuracyCalculator<'a> {
             component: "outliers".to_string(),
             checked: values.len(),
             failing: outliers,
-            scored: true,
+            scored: false,
             rule,
             coverage,
         })
@@ -458,39 +458,6 @@ impl<'a> AccuracyCalculator<'a> {
     /// outside it.
     pub fn is_ruled(column_name: &str, positive_columns: &[String]) -> bool {
         RangeRules::for_column(column_name).applies(is_positive(column_name, positive_columns))
-    }
-
-    /// Count statistical outliers and the numeric values they were drawn from.
-    pub(crate) fn count_outliers(
-        &self,
-        data: &HashMap<String, Vec<String>>,
-        column_profiles: &[ColumnProfile],
-    ) -> Result<(usize, usize), DataProfilerError> {
-        let mut total_numeric_values = 0;
-        let mut total_outliers = 0;
-
-        for profile in column_profiles {
-            let Some(column_data) = data.get(&profile.name) else {
-                continue;
-            };
-            let Some(values) = self.outlier_test_values(profile, column_data) else {
-                continue;
-            };
-            let sorted = sorted_numbers(&values);
-            // A column whose quartiles coincide has no spread to fence: every
-            // value off that one quartile would be an outlier, so a column of
-            // 75% zeros and 25% fives would fail a quarter of its values. It
-            // is not tested, as a column below `outlier_min_samples` is not
-            // (#1304).
-            if quartiles_coincide(&sorted) {
-                continue;
-            }
-
-            total_outliers += self.count_column_outliers(&values, &sorted);
-            total_numeric_values += values.len();
-        }
-
-        Ok((total_outliers, total_numeric_values))
     }
 
     /// The numbers of `column_data` the outlier test reads, or `None` when
@@ -518,63 +485,6 @@ impl<'a> AccuracyCalculator<'a> {
         (values.len() >= self.thresholds.outlier_min_samples).then_some(values)
     }
 
-    /// Whether a scan of `population` non-null values of `profile` may run
-    /// the outlier test: the column is numeric and the source holds enough
-    /// values to reach `outlier_min_samples`, whatever its sample holds. A
-    /// minimum above the sample size leaves the sample untested while the
-    /// source is tested.
-    pub(crate) fn may_test_source(&self, profile: &ColumnProfile, population: usize) -> bool {
-        matches!(profile.data_type, DataType::Integer | DataType::Float)
-            && population >= self.thresholds.outlier_min_samples
-    }
-
-    /// The fewest and the most of `values` outside the Tukey fences drawn
-    /// from the quartiles `q1` and `q3`, which need not be the quartiles of
-    /// `values`: the score bounds count a sample against the widest and the
-    /// narrowest fences the source's quartiles allow (#1304).
-    ///
-    /// A scan compares by exact differences when any value is held exactly,
-    /// as [`count_column_outliers`](Self::count_column_outliers) does. A
-    /// sample holding such a value settles that for the source. A sample of
-    /// floats alone does not: the source may hold an exact value the sample
-    /// missed. Both comparisons count then, and the range covers them.
-    pub(crate) fn count_outside_fences(
-        &self,
-        values: &[ParsedNumber],
-        q1: ParsedNumber,
-        q3: ParsedNumber,
-    ) -> (usize, usize) {
-        let exact = ExactTukey::from_quartiles(&q1, &q3, self.thresholds.outlier_iqr_multiplier)
-            .count_outliers(values);
-        if values
-            .iter()
-            .any(|number| !matches!(number, ParsedNumber::Float(_)))
-        {
-            return (exact, exact);
-        }
-        let nearest = self.count_outside_nearest_fences(values, q1, q3);
-        (exact.min(nearest), exact.max(nearest))
-    }
-
-    /// Values outside the fences drawn from `q1` and `q3`, each compared
-    /// through its nearest `f64`.
-    fn count_outside_nearest_fences(
-        &self,
-        values: &[ParsedNumber],
-        q1: ParsedNumber,
-        q3: ParsedNumber,
-    ) -> usize {
-        let k = self.thresholds.outlier_iqr_multiplier;
-        let (q1, q3) = (q1.to_f64(), q3.to_f64());
-        let iqr = q3 - q1;
-        let (lower_bound, upper_bound) = (q1 - k * iqr, q3 + k * iqr);
-        values
-            .iter()
-            .map(|number| number.to_f64())
-            .filter(|&value| value < lower_bound || value > upper_bound)
-            .count()
-    }
-
     /// Count one column's outliers and return `(outliers, finite_fences)`.
     fn count_column_outliers_with_fences(
         &self,
@@ -590,15 +500,6 @@ impl<'a> AccuracyCalculator<'a> {
         }
         let numeric: Vec<f64> = values.iter().map(|number| number.to_f64()).collect();
         self.count_outliers_preparsed_with_fences(&numeric)
-    }
-
-    /// Count one column's outliers as its `outlier_count` does: a column
-    /// holding a value exactly, an integer past 2^53 or a decimal past `f64`,
-    /// takes its fences from exact differences between values, where the
-    /// `f64` fences snap to a grid coarser than its spread (#1181). `sorted`
-    /// is `values` in ascending order.
-    fn count_column_outliers(&self, values: &[ParsedNumber], sorted: &[ParsedNumber]) -> usize {
-        self.count_column_outliers_with_fences(values, sorted).0
     }
 
     /// Count IQR outliers in a pre-parsed numeric vector using the Tukey rule

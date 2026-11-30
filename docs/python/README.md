@@ -707,9 +707,10 @@ A dimension's evidence is present only when it assessed something. `None` covers
 both "not computed" and "computed with nothing to divide by": no cells, no
 non-null values, no numeric values, no dates, no confidently detected pattern.
 A dimension holding only unscored diagnostic contributions (such as `precision`,
-whose `decimal_scale` contribution has `scored=False`) still exposes its
-evidence block and `contributions(dim)`, while its `dimension_scores()` entry is
-`None` and it sits outside `assessed_dimensions()`.
+or `accuracy` when only `outliers` ran with no range or sign rules) still
+exposes its evidence block and `contributions(dim)`, while its
+`dimension_scores()` entry is `None` and it sits outside
+`assessed_dimensions()`.
 
 `assessed_dimensions()` narrows the scored dimensions to those carrying nonzero
 weight in the overall score. A dimension given a weight of `0.0` still holds

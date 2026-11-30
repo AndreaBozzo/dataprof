@@ -142,8 +142,11 @@ fn a_baseline_from_the_same_build_decides_the_rules_reading_json_numbers() {
     let baseline = profile();
     let result = gate(&profile(), &baseline);
     for check in &result.checks {
-        if check.dimension == Some(QualityDimension::Precision) {
-            // Precision is diagnostic-only (no dimension score on either side).
+        if matches!(
+            check.dimension,
+            Some(QualityDimension::Precision | QualityDimension::Accuracy)
+        ) {
+            // Precision and rule-free accuracy are diagnostic-only (no score on either side).
             assert_eq!(
                 check.status,
                 CheckStatus::NotEvaluated(NotEvaluated::NotAssessed),

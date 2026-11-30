@@ -296,6 +296,18 @@ pub enum PrecisionScoring {
     DiagnosticLiteralScale,
 }
 
+/// Which components participate in the accuracy dimension score.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum AccuracyScoring {
+    /// Outliers (`outliers`) are reported as unscored diagnostics
+    /// (`scored: false`); the accuracy score is computed from `range_rule` and
+    /// `sign_rule` contributions only.
+    RulesOnly,
+}
+
 /// High-level categories of analysis that can be selectively enabled.
 #[derive(
     Debug,
