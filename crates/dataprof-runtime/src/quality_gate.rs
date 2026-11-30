@@ -4677,10 +4677,9 @@ fn score_definitions(dimension: Option<QualityDimension>) -> &'static [Definitio
             Definition::ValueFacts,
             Definition::TimelinessStaleness,
         ],
-        Some(QualityDimension::Completeness) => &[
-            Definition::NullTokens,
-            Definition::CompletenessScoring,
-        ],
+        Some(QualityDimension::Completeness) => {
+            &[Definition::NullTokens, Definition::CompletenessScoring]
+        }
     }
 }
 

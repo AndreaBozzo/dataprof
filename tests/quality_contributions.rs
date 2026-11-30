@@ -130,10 +130,9 @@ fn recompute_dimension_score(dimension: &str, entries: &[Value]) -> Option<f64> 
             if row_checked == 0 {
                 Some(cell_score)
             } else {
-                let row_score = ((row_checked.saturating_sub(row_failing)) as f64
-                    / row_checked as f64
-                    * 100.0)
-                    .clamp(0.0, 100.0);
+                let row_score =
+                    ((row_checked.saturating_sub(row_failing)) as f64 / row_checked as f64 * 100.0)
+                        .clamp(0.0, 100.0);
                 Some(((cell_score + row_score) / 2.0).clamp(0.0, 100.0))
             }
         }

@@ -4,13 +4,13 @@ use pyo3::types::{PyDict, PyList};
 
 use dataprof::{
     AccuracyComparison, AccuracyScoring, ColumnProfile, ColumnStats, CompletenessScoring,
-    ContributionCoverage, ContributionRuleValue, DataSource, DateForms, DateStatistics, JsonNumberReading,
-    KeyColumnSource, KeyUniquenessUnits, NullTokenSet, OutlierSpread, OutlierUnits, Pattern,
-    PatternMatchCount, PrecisionScoring, ProfileReport, QualityAnalysisStatus, QualityAssessment,
-    QualityContribution, QualityDimension, QualityMetrics, QualityPolicy, QualityScores,
-    RangeRuleCount, SampledScoreEstimator, ScoreInterval, SemanticHintKind, ShapeMomentEstimator,
-    SourceIdentity, StatisticRounding, TextLengthUnit, TimelinessStaleness, TruncationReason,
-    ValueFacts,
+    ContributionCoverage, ContributionRuleValue, DataSource, DateForms, DateStatistics,
+    JsonNumberReading, KeyColumnSource, KeyUniquenessUnits, NullTokenSet, OutlierSpread,
+    OutlierUnits, Pattern, PatternMatchCount, PrecisionScoring, ProfileReport,
+    QualityAnalysisStatus, QualityAssessment, QualityContribution, QualityDimension,
+    QualityMetrics, QualityPolicy, QualityScores, RangeRuleCount, SampledScoreEstimator,
+    ScoreInterval, SemanticHintKind, ShapeMomentEstimator, SourceIdentity, StatisticRounding,
+    TextLengthUnit, TimelinessStaleness, TruncationReason, ValueFacts,
 };
 
 /// Python wrapper for Pattern metrics

@@ -621,7 +621,10 @@ fn completeness_scoring_definition_guards_baseline_comparisons() {
         .as_object_mut()
         .unwrap()
         .remove("contributions");
-    legacy_doc["quality"].as_object_mut().unwrap().remove("scores");
+    legacy_doc["quality"]
+        .as_object_mut()
+        .unwrap()
+        .remove("scores");
     let legacy: ProfileReport = serde_json::from_value(legacy_doc).unwrap();
 
     let policy = QualityPolicy::new()
@@ -938,7 +941,8 @@ fn forty_thousand_row_parity_exercises_all_four_step4_changes() {
                 .unwrap(),
         ));
         let pq_bytes = std::fs::read(pq_file.path()).unwrap();
-        let pq_options = dataprof::AnalysisOptions::default().with_reference_date(Some(day(REFERENCE)));
+        let pq_options =
+            dataprof::AnalysisOptions::default().with_reference_date(Some(day(REFERENCE)));
         reports.push((
             "parquet_bytes",
             dataprof::analyze_parquet_bytes_with_options(
@@ -967,9 +971,15 @@ fn forty_thousand_row_parity_exercises_all_four_step4_changes() {
     let reference = snapshot(&reports[0].1);
     // Sanity check all 4 step-4 properties on the reference 40k report.
     assert_eq!(reference["scores"]["dimension_scores"]["timeliness"], 100.0);
-    assert_eq!(reference["scores"]["dimension_scores"]["precision"], Value::Null);
+    assert_eq!(
+        reference["scores"]["dimension_scores"]["precision"],
+        Value::Null
+    );
     assert_eq!(reference["scores"]["dimension_scores"]["accuracy"], 90.0);
-    assert_eq!(reference["scores"]["dimension_scores"]["completeness"], 85.0);
+    assert_eq!(
+        reference["scores"]["dimension_scores"]["completeness"],
+        85.0
+    );
     assert_eq!(reference["precision"]["decimal_places_consistency"], 100.0);
     assert_eq!(reference["completeness"]["complete_records_ratio"], 40.0);
 

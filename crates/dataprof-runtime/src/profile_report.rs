@@ -3,11 +3,11 @@ use std::sync::OnceLock;
 
 use dataprof_core::{
     AccuracyComparison, AccuracyScoring, AnalysisOptions, ColumnProfile, CompletenessScoring,
-    CsvSourceMetadata, DataSource, DateForms, DateStatistics, ExecutionMetadata, FileFormat, JsonNumberReading,
-    KeyColumnSource, KeyUniquenessUnits, Locale, MetricPack, NullTokenSet, OutlierSpread,
-    OutlierUnits, PatternMatchCount, PrecisionScoring, QualityScoreWeights, RangeRuleCount,
-    SampledScoreEstimator, SemanticHintBinding, ShapeMomentEstimator, StatisticRounding,
-    TextLengthUnit, TimelinessStaleness, ValueFacts,
+    CsvSourceMetadata, DataSource, DateForms, DateStatistics, ExecutionMetadata, FileFormat,
+    JsonNumberReading, KeyColumnSource, KeyUniquenessUnits, Locale, MetricPack, NullTokenSet,
+    OutlierSpread, OutlierUnits, PatternMatchCount, PrecisionScoring, QualityScoreWeights,
+    RangeRuleCount, SampledScoreEstimator, SemanticHintBinding, ShapeMomentEstimator,
+    StatisticRounding, TextLengthUnit, TimelinessStaleness, ValueFacts,
 };
 use dataprof_metrics::{
     AccuracyMetrics, CompletenessMetrics, ConsistencyMetrics, MetricConfidence, PrecisionMetrics,
