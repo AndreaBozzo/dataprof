@@ -1464,6 +1464,10 @@ fn make_compatibility_defaults_optional(document: &mut serde_json::Value) {
             "/$defs/QualityAssessment/required",
             "columns_without_value_checks",
         ),
+        // Written only alongside Exact/NotAssessed confidence when unscored
+        // diagnostic dimensions came from a retained sample.
+        ("/$defs/QualityAssessment/required", "exact_dimensions"),
+        ("/$defs/QualityAssessment/required", "sampled_dimensions"),
         // Written always since 0.13 (#1005), absent before.
         ("/$defs/AccuracyMetrics/required", "rule_values_checked"),
         ("/$defs/AccuracyMetrics/required", "rule_violating_values"),

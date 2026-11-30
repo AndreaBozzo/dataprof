@@ -459,9 +459,9 @@ def test_40k_parity_across_all_routes_and_recompute(tmp_path: Path) -> None:
 
 
 def test_40k_sampled_coverage_matches_sampled_dimensions_on_every_route(tmp_path: Path) -> None:
-    """Past the 10,000-value column sample, unscored `outliers` still reports `sampled`
-    coverage while scan-tallied `pattern_mismatch` reports `complete` coverage, and
-    no scored dimension is sampled on any route."""
+    """Past the 10,000-value column sample, unscored `outliers` reports `sampled`
+    coverage and lists `accuracy` in `sampled_dimensions`, while score confidence
+    stays `Exact` and scan-tallied `pattern_mismatch` reports `complete` coverage."""
     columns: dict[str, list[str | None]] = {
         "amount": [str(10 + (i % 50)) if i % 100 else "99999" for i in range(ROWS)],
         "email": ["bad" if i % 20 == 0 else f"user{i}@example.com" for i in range(ROWS)],
@@ -473,9 +473,13 @@ def test_40k_sampled_coverage_matches_sampled_dimensions_on_every_route(tmp_path
         assert report.quality is not None
         sampled_dims = set(report.quality_sampled_dimensions or [])
         exact_dims = set(report.to_dict()["quality"]["exact_dimensions"])
-        assert sampled_dims == set(), f"[{name}] unexpected sampled_dimensions={sampled_dims}"
-        assert "accuracy" in exact_dims, f"[{name}] accuracy not in exact_dimensions"
+        assert sampled_dims == {"accuracy"}, (
+            f"[{name}] unexpected sampled_dimensions={sampled_dims}"
+        )
+        assert "accuracy" not in exact_dims, f"[{name}] sampled accuracy in exact_dimensions"
         assert "validity" in exact_dims, f"[{name}] validity not in exact_dimensions"
+        assert json.loads(report.to_json())["quality"]["confidence"] == "Exact"
+        assert report.quality_score_bounds is None
         assert report.quality.dimension_scores()["accuracy"] is None
 
         acc_out = [
@@ -536,11 +540,13 @@ def test_40k_mixed_population_sampled_recompute_on_every_route(tmp_path: Path) -
     for name, run in routes.items():
         report = run()
         assert report.quality is not None
-        assert set(report.quality_sampled_dimensions or []) == set()
+        assert set(report.quality_sampled_dimensions or []) == {"accuracy"}
+        assert report.quality_score_bounds is None
 
         # Strip `column_profiles` from both serialized dialects and recompute strictly
         # from `contributions`.
         doc = json.loads(report.to_json())
+        assert doc["quality"]["confidence"] == "Exact"
         summary = report.to_dict()
         doc.pop("column_profiles", None)
         summary.pop("columns", None)

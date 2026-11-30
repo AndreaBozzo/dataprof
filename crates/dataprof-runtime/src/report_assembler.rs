@@ -507,9 +507,16 @@ impl ReportAssembler {
                     .confidence
                     .clone()
                     .unwrap_or_else(|| self.mixed_confidence(&result));
+                let mut assessment = QualityAssessment::new(result.metrics, confidence);
+                if self.confidence.is_none() {
+                    assessment = assessment.with_dimension_provenance(
+                        result.exact_dimensions,
+                        result.sampled_dimensions,
+                    );
+                }
                 (
                     Some(
-                        QualityAssessment::new(result.metrics, confidence)
+                        assessment
                             .with_score_bounds(result.score_bounds)
                             .with_estimated_scores(result.estimated_scores)
                             .with_columns_without_value_checks(Some(columns_without_value_checks(
@@ -536,10 +543,14 @@ impl ReportAssembler {
             self.row_duplicates,
         ) {
             Ok(metrics) => {
-                let confidence = self
-                    .confidence
-                    .clone()
-                    .unwrap_or_else(|| self.uniform_confidence(&calculator, &metrics, data));
+                let (confidence, provenance) = match self.confidence.clone() {
+                    Some(explicit) => (explicit, None),
+                    None => {
+                        let (confidence, exact, sampled) =
+                            self.uniform_confidence(&calculator, &metrics, data);
+                        (confidence, Some((exact, sampled)))
+                    }
+                };
                 // An estimated component is bounded as the bifurcated path
                 // bounds it, so the scores it reaches still decide (#1292).
                 let bounds = match &confidence {
@@ -559,9 +570,13 @@ impl ReportAssembler {
                     Ok(bounds) => bounds,
                     Err(error) => return Self::failed(error),
                 };
+                let mut assessment = QualityAssessment::new(metrics, confidence);
+                if let Some((exact, sampled)) = provenance {
+                    assessment = assessment.with_dimension_provenance(exact, sampled);
+                }
                 (
                     Some(
-                        QualityAssessment::new(metrics, confidence)
+                        assessment
                             .with_score_bounds(score_bounds)
                             .with_estimated_scores(estimated_scores)
                             .with_columns_without_value_checks(Some(columns_without_value_checks(
@@ -575,7 +590,7 @@ impl ReportAssembler {
         }
     }
 
-    /// Exact, unless a count the uniform path read is an estimate.
+    /// Exact, unless a scored count the uniform path read is an estimate.
     ///
     /// The quality sample holds every row here, but two counts come from
     /// estimators rather than the sample: the row tracker's duplicate rows
@@ -586,14 +601,16 @@ impl ReportAssembler {
     /// duplicate count as a witnessed failure; the estimated component is
     /// listed as sampled instead, as the streaming path lists it.
     ///
-    /// The outlier fences are listed as sampled past the column sample too,
-    /// so this path and the streaming route record the same coverage (#1422).
+    /// Diagnostic outlier fences are listed in `sampled_dimensions` past the
+    /// column sample too, so this path and the streaming route record the same
+    /// coverage (#1422), while score confidence stays `Exact` when every
+    /// sampled component is unscored.
     fn uniform_confidence(
         &self,
         calculator: &MetricsCalculator,
         metrics: &dataprof_metrics::QualityMetrics,
         data: &HashMap<String, Vec<String>>,
-    ) -> MetricConfidence {
+    ) -> (MetricConfidence, Vec<String>, Vec<String>) {
         let mut estimated = calculator.sample_dependent_components(data, &self.columns, metrics);
         if let Some(uniqueness) = metrics.uniqueness.as_ref() {
             if uniqueness.rows_checked > 0 && uniqueness.duplicate_rows_approximate {
@@ -609,32 +626,40 @@ impl ReportAssembler {
                 estimated.push("key_uniqueness".to_string());
             }
         }
-        if estimated.is_empty() {
-            return MetricConfidence::Exact;
-        }
-        let exact = QualityAssessment::new(metrics.clone(), MetricConfidence::Exact)
+        let all_components = QualityAssessment::new(metrics.clone(), MetricConfidence::Exact)
             .exact_dimensions()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|component| !estimated.contains(component))
-            .collect();
-        MetricConfidence::Mixed {
-            exact_dimensions: exact,
-            sampled_dimensions: estimated,
-            sample_size: data.values().map(Vec::len).max().unwrap_or(0),
+            .unwrap_or_default();
+        if estimated.is_empty() {
+            return (MetricConfidence::Exact, all_components, Vec::new());
         }
+        let exact: Vec<String> = all_components
+            .iter()
+            .filter(|component| !estimated.contains(*component))
+            .cloned()
+            .collect();
+        let sampled: Vec<String> = all_components
+            .into_iter()
+            .filter(|component| estimated.contains(component))
+            .collect();
+        let sample_size = data.values().map(Vec::len).max().unwrap_or(0);
+        let confidence = MetricConfidence::from_dimension_provenance(
+            metrics,
+            exact.clone(),
+            sampled.clone(),
+            sample_size,
+            false,
+        );
+        (confidence, exact, sampled)
     }
 
     fn mixed_confidence(&self, result: &BifurcatedResult) -> MetricConfidence {
-        if !self.execution.sampling_applied && result.sampled_dimensions.is_empty() {
-            MetricConfidence::Exact
-        } else {
-            MetricConfidence::Mixed {
-                exact_dimensions: result.exact_dimensions.clone(),
-                sampled_dimensions: result.sampled_dimensions.clone(),
-                sample_size: result.sample_size,
-            }
-        }
+        MetricConfidence::from_dimension_provenance(
+            &result.metrics,
+            result.exact_dimensions.clone(),
+            result.sampled_dimensions.clone(),
+            result.sample_size,
+            self.execution.sampling_applied,
+        )
     }
 }
 

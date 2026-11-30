@@ -491,8 +491,12 @@ def test_40k_output_contract_parity_across_every_route(tmp_path: Path) -> None:
     routes.append(("polars", dp.profile(pl.DataFrame(columns), reference_date=REFERENCE)))
 
     def _scores_and_exact_contribs(report: dp.ProfileReport) -> dict[str, Any]:
+        doc = json.loads(report.to_json())
         q = report.to_dict()["quality"]
         return {
+            "confidence": doc["quality"]["confidence"],
+            "exact_dimensions": q.get("exact_dimensions"),
+            "sampled_dimensions": report.quality_sampled_dimensions,
             "overall_score": q["overall_score"],
             "dimension_scores": q["dimension_scores"],
             "assessed_dimensions": q["assessed_dimensions"],
@@ -508,6 +512,8 @@ def test_40k_output_contract_parity_across_every_route(tmp_path: Path) -> None:
 
     ref_name, ref_report = routes[0]
     ref_snap = _scores_and_exact_contribs(ref_report)
+    assert ref_snap["confidence"] == "Exact"
+    assert ref_snap["sampled_dimensions"] == []
     assert ref_snap["dimension_scores"]["timeliness"] == 100.0
     assert ref_snap["dimension_scores"]["precision"] is None
     assert ref_snap["dimension_scores"]["accuracy"] == 90.0
@@ -525,3 +531,185 @@ def test_40k_output_contract_parity_across_every_route(tmp_path: Path) -> None:
                 reservoir_accuracy = acc
             else:
                 assert acc == reservoir_accuracy, f"[{name}] reservoir accuracy diverged"
+
+
+def test_confidence_tracks_scored_dimensions_only(tmp_path: Path) -> None:
+    rows = 12_000
+    csv_path = tmp_path / "confidence_12k.csv"
+    lines = ["id,amount"] + [
+        f"{i},{50_000 + i}.50" if i % 100 == 0 else f"{i},{10 + i % 50}.{i % 100:02d}"
+        for i in range(rows)
+    ]
+    csv_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    # Only unscored accuracy is sampled: score confidence stays `Exact`,
+    # while `sampled_dimensions` records `["accuracy"]`.
+    report = dp.profile(str(csv_path), engine="incremental")
+    doc = json.loads(report.to_json())
+    summary = report.to_dict()["quality"]
+    assert doc["quality"]["confidence"] == "Exact"
+    assert report.quality_sampled_dimensions == ["accuracy"]
+    assert summary["sampled_dimensions"] == ["accuracy"]
+    assert "accuracy" not in summary["exact_dimensions"]
+    for dim in ("completeness", "consistency", "duplicate_rows", "precision"):
+        assert dim in summary["exact_dimensions"]
+    assert report.quality_score_bounds is None
+    assert summary["dimension_scores"]["accuracy"] is None
+
+    # Both JSON and dict round-trips preserve confidence and the dimension lists.
+    from_json = dp.ProfileReport.from_json(report.to_json())
+    assert json.loads(from_json.to_json())["quality"]["confidence"] == "Exact"
+    assert from_json.quality_sampled_dimensions == ["accuracy"]
+    assert from_json.to_dict()["quality"]["exact_dimensions"] == summary["exact_dimensions"]
+
+    from_dict = dp.ProfileReport.from_dict(report.to_dict())
+    assert from_dict.quality_sampled_dimensions == ["accuracy"]
+    assert from_dict.to_dict()["quality"]["exact_dimensions"] == summary["exact_dimensions"]
+
+    # Once a scored dimension is sampled (`duplicate_rows` past its exact limit),
+    # confidence becomes `Mixed` and keeps both sampled dimensions listed.
+    mixed = dp.profile(str(csv_path), engine="incremental", duplicate_rows_exact_limit=100)
+    mixed_doc = json.loads(mixed.to_json())
+    assert isinstance(mixed_doc["quality"]["confidence"], dict)
+    assert "Mixed" in mixed_doc["quality"]["confidence"]
+    assert set(mixed.quality_sampled_dimensions or []) >= {"duplicate_rows", "accuracy"}
+    assert mixed.quality_score_bounds is not None
+
+
+def test_full_source_gate_stays_decided_when_only_unscored_accuracy_is_sampled(
+    tmp_path: Path,
+) -> None:
+    rows = 12_000
+    csv_path = tmp_path / "gate_12k.csv"
+    lines = ["id,amount"] + [
+        f"{i},"
+        if i % 100 == 0
+        else (f"{i},{50_000 + i}.50" if i % 200 == 1 else f"{i},{10 + i % 50}.{i % 100:02d}")
+        for i in range(rows)
+    ]
+    csv_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    report = dp.profile(str(csv_path), engine="incremental")
+    assert json.loads(report.to_json())["quality"]["confidence"] == "Exact"
+    assert report.quality_sampled_dimensions == ["accuracy"]
+
+    pass_gate = report.check(
+        scope="full_source",
+        min_quality_score=90.0,
+        min_dimension_scores={"completeness": 90.0, "consistency": 90.0},
+    )
+    assert pass_gate.verdict == "pass"
+    for check in pass_gate.checks:
+        assert check.status == "passed"
+        assert check.evidence == {"coverage": "complete"}
+        assert check.bounds is None
+
+    fail_gate = report.check(
+        scope="full_source",
+        min_quality_score=100.0,
+        min_dimension_scores={"completeness": 100.0},
+    )
+    assert fail_gate.verdict == "fail"
+    for check in fail_gate.checks:
+        assert check.status == "failed"
+        assert check.evidence == {"coverage": "complete"}
+        assert check.bounds is None
+
+
+def test_40k_unscored_accuracy_provenance_and_confidence_match_every_route(
+    tmp_path: Path,
+) -> None:
+    """At 40,000 rows with unscored accuracy sampled, every route produces identical
+    `confidence == 'Exact'`, `exact_dimensions`, and `sampled_dimensions == ['accuracy']`."""
+    rows = 40_000
+    columns: dict[str, list[str | None]] = {
+        "hire_date": [f"2019-{1 + i % 12:02d}-{1 + i % 28:02d}" for i in range(rows)],
+        "amount": [
+            f"{50_000 + i}.50" if i % 100 == 0 else f"{10 + i % 50}.{i % 100:02d}"
+            for i in range(rows)
+        ],
+        "coupon": [None if i % 10 < 6 else "SAVE10" for i in range(rows)],
+    }
+
+    headers = list(columns)
+    csv_buf = io.StringIO()
+    writer = csv.writer(csv_buf, lineterminator="\n")
+    writer.writerow(headers)
+    for i in range(rows):
+        writer.writerow(["" if columns[h][i] is None else columns[h][i] for h in headers])
+    csv_bytes = csv_buf.getvalue().encode("utf-8")
+    csv_path = tmp_path / "unscored_acc_40k.csv"
+    csv_path.write_bytes(csv_bytes)
+
+    records = [{h: columns[h][i] for h in headers} for i in range(rows)]
+    jsonl_path = tmp_path / "unscored_acc_40k.jsonl"
+    jsonl_path.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+    json_path = tmp_path / "unscored_acc_40k.json"
+    json_path.write_text(json.dumps(records), encoding="utf-8")
+
+    routes: list[tuple[str, dp.ProfileReport]] = [
+        ("csv_auto", dp.profile(str(csv_path), engine="auto", reference_date=REFERENCE)),
+        (
+            "csv_incremental",
+            dp.profile(str(csv_path), engine="incremental", reference_date=REFERENCE),
+        ),
+        ("csv_columnar", dp.profile(str(csv_path), engine="columnar", reference_date=REFERENCE)),
+        ("csv_bytes", dp.profile(csv_bytes, format="csv", reference_date=REFERENCE)),
+        ("jsonl", dp.profile(str(jsonl_path), reference_date=REFERENCE)),
+        ("json", dp.profile(str(json_path), reference_date=REFERENCE)),
+        ("dict", dp.profile(columns, reference_date=REFERENCE)),
+        ("list_of_dicts", dp.profile(records, reference_date=REFERENCE)),
+    ]
+
+    pa = pytest.importorskip("pyarrow")
+    pq = pytest.importorskip("pyarrow.parquet")
+    table = pa.table({h: pa.array(columns[h], type=pa.string()) for h in headers})
+    pq_path = tmp_path / "unscored_acc_40k.parquet"
+    pq.write_table(table, pq_path)
+    routes.append(("parquet_file", dp.profile(str(pq_path), reference_date=REFERENCE)))
+    routes.append(
+        (
+            "parquet_bytes",
+            dp.profile(pq_path.read_bytes(), format="parquet", reference_date=REFERENCE),
+        )
+    )
+    routes.append(("arrow_table", dp.profile(table, reference_date=REFERENCE)))
+    routes.append(
+        (
+            "arrow_stream",
+            dp.profile(table.to_reader(max_chunksize=4096), reference_date=REFERENCE),
+        )
+    )
+
+    pd = pytest.importorskip("pandas")
+    routes.append(("pandas", dp.profile(pd.DataFrame(columns), reference_date=REFERENCE)))
+
+    pl = pytest.importorskip("polars")
+    routes.append(("polars", dp.profile(pl.DataFrame(columns), reference_date=REFERENCE)))
+
+    expected = {
+        "confidence": "Exact",
+        "exact_dimensions": [
+            "completeness",
+            "consistency",
+            "duplicate_rows",
+            "timeliness",
+            "validity",
+            "precision",
+        ],
+        "sampled_dimensions": ["accuracy"],
+        "score_bounds": None,
+        "accuracy_score": None,
+    }
+
+    for name, report in routes:
+        doc = json.loads(report.to_json())
+        summary = report.to_dict()["quality"]
+        got = {
+            "confidence": doc["quality"]["confidence"],
+            "exact_dimensions": summary.get("exact_dimensions"),
+            "sampled_dimensions": report.quality_sampled_dimensions,
+            "score_bounds": report.quality_score_bounds,
+            "accuracy_score": summary["dimension_scores"]["accuracy"],
+        }
+        assert got == expected, f"[{name}] {got} != {expected}"

@@ -834,8 +834,9 @@ impl MetricsCalculator {
             // sampled on every route (overall_score ignores it because accuracy
             // has no score).
             let rules_sampled = self.lexical_tallies.is_none() && a.rule_values_checked > 0;
-            let outliers_sampled =
-                a.rule_values_checked == 0 && Self::outliers_past_sample(data, column_profiles);
+            let outliers_sampled = a.rule_values_checked == 0
+                && a.outlier_values_checked > 0
+                && Self::outliers_past_sample(data, column_profiles);
             let metrics = AccuracyMetrics {
                 outlier_ratio: a.outlier_ratio,
                 outlier_values_checked: Some(a.outlier_values_checked),
@@ -1038,7 +1039,9 @@ impl MetricsCalculator {
         if metrics
             .accuracy
             .as_ref()
-            .is_some_and(|accuracy| accuracy.rule_values_checked == 0)
+            .is_some_and(|accuracy| {
+                accuracy.rule_values_checked == 0 && accuracy.outliers_measured()
+            })
             && Self::outliers_past_sample(data, column_profiles)
         {
             components.push("accuracy".to_string());
