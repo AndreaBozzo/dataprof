@@ -67,14 +67,40 @@ def reports(tmp_path_factory) -> list[tuple[str, dp.ProfileReport]]:
     jsonl = root / "dates.jsonl"
     jsonl.write_bytes(_jsonl_bytes())
     reference = "2024-06-01"
-    opts = {"reference_date": reference, "duplicate_rows_exact_limit": 100}
+    exact_limit = 100
     out = [
-        ("csv file", dp.profile(str(csv), **opts)),
-        ("csv bytes", dp.profile(_csv_bytes(), format="csv", **opts)),
-        ("jsonl file", dp.profile(str(jsonl), **opts)),
+        (
+            "csv file",
+            dp.profile(str(csv), reference_date=reference, duplicate_rows_exact_limit=exact_limit),
+        ),
+        (
+            "csv bytes",
+            dp.profile(
+                _csv_bytes(),
+                format="csv",
+                reference_date=reference,
+                duplicate_rows_exact_limit=exact_limit,
+            ),
+        ),
+        (
+            "jsonl file",
+            dp.profile(
+                str(jsonl), reference_date=reference, duplicate_rows_exact_limit=exact_limit
+            ),
+        ),
     ]
     for engine in ("incremental", "columnar"):
-        out.append((f"csv {engine}", dp.profile(str(csv), engine=engine, **opts)))
+        out.append(
+            (
+                f"csv {engine}",
+                dp.profile(
+                    str(csv),
+                    engine=engine,
+                    reference_date=reference,
+                    duplicate_rows_exact_limit=exact_limit,
+                ),
+            )
+        )
     return out
 
 
