@@ -144,7 +144,8 @@ fn recompute_dimension_score(dimension: &str, entries: &[Value]) -> Option<f64> 
                 / values_checked as f64
                 * 100.0;
             let fmt_failing = sum_scored(entries, "mixed_date_formats").1
-                + sum_scored(entries, "mixed_decimal_separators").1;
+                + sum_scored(entries, "mixed_decimal_separators").1
+                + sum_scored(entries, "invalid_dates").1;
             let enc_failing = sum_scored(entries, "encoding_artifacts").1;
             let violation_ratio = (fmt_failing + enc_failing) as f64 / values_checked as f64;
             Some((type_score - violation_ratio * 100.0).clamp(0.0, 100.0))
@@ -324,6 +325,7 @@ fn recompute_scores_from_serialized_contributions_across_all_dimensions() {
         ("consistency", "mixed_date_formats"),
         ("consistency", "mixed_decimal_separators"),
         ("consistency", "encoding_artifacts"),
+        ("consistency", "invalid_dates"),
         ("uniqueness", "duplicate_rows"),
         ("uniqueness", "key_duplicates"),
         ("accuracy", "outliers"),
@@ -331,7 +333,6 @@ fn recompute_scores_from_serialized_contributions_across_all_dimensions() {
         ("accuracy", "sign_rule"),
         ("timeliness", "stale_dates"),
         ("timeliness", "future_dates"),
-        ("timeliness", "invalid_dates"),
         ("timeliness", "ordering"),
         ("validity", "pattern_mismatch"),
         ("precision", "decimal_scale"),
@@ -472,6 +473,7 @@ fn gate_failure_messages_name_top_three_failing_contributions_without_changing_v
     }
     let file = write_csv(&csv);
     let report = Profiler::new()
+        .temporal_columns(vec!["hire_date".to_string()])
         .reference_date(NaiveDate::from_ymd_opt(2026, 6, 10).unwrap())
         .analyze_file(file.path())
         .unwrap();

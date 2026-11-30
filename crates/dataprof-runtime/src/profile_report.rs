@@ -6,7 +6,8 @@ use dataprof_core::{
     DateStatistics, ExecutionMetadata, FileFormat, JsonNumberReading, KeyColumnSource,
     KeyUniquenessUnits, Locale, MetricPack, NullTokenSet, OutlierSpread, OutlierUnits,
     PatternMatchCount, QualityScoreWeights, RangeRuleCount, SampledScoreEstimator,
-    SemanticHintBinding, ShapeMomentEstimator, StatisticRounding, TextLengthUnit, ValueFacts,
+    SemanticHintBinding, ShapeMomentEstimator, StatisticRounding, TextLengthUnit,
+    TimelinessStaleness, ValueFacts,
 };
 use dataprof_metrics::{
     AccuracyMetrics, CompletenessMetrics, ConsistencyMetrics, MetricConfidence, PrecisionMetrics,
@@ -284,6 +285,17 @@ pub struct MetricSemantics {
     )]
     #[schemars(with = "ValueFacts")]
     pub value_facts: Option<ValueFacts>,
+    /// Which columns timeliness checks for stale dates, and where unparseable
+    /// dates on inferred `Date` columns are scored. Absent for reports through
+    /// 0.14, which checked staleness and invalid dates on every inferred date
+    /// column under timeliness.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    #[schemars(with = "TimelinessStaleness")]
+    pub timeliness_staleness: Option<TimelinessStaleness>,
     /// Algorithm for `fingerprint` on a column. Absent in older reports.
     #[serde(
         default,
@@ -324,6 +336,7 @@ impl MetricSemantics {
             outlier_spread: Some(OutlierSpread::NonzeroIqr),
             date_forms: Some(DateForms::SpacedIsoDatetimes),
             value_facts: Some(ValueFacts::ScanTallies),
+            timeliness_staleness: Some(TimelinessStaleness::DeclaredOnly),
             column_fingerprint: Some(ColumnFingerprintAlgorithm::Xxh3_128SumV1),
         }
     }
@@ -350,6 +363,7 @@ impl MetricSemantics {
             outlier_spread,
             date_forms,
             value_facts,
+            timeliness_staleness,
             column_fingerprint,
         } = self;
         text_length_unit.is_some()
@@ -368,6 +382,7 @@ impl MetricSemantics {
             && outlier_spread.is_some()
             && date_forms.is_some()
             && value_facts.is_some()
+            && timeliness_staleness.is_some()
             && column_fingerprint.is_some()
     }
 }
@@ -1897,6 +1912,7 @@ mod tests {
             "outlier_spread": "nonzero_iqr",
             "date_forms": "spaced_iso_datetimes",
             "value_facts": "scan_tallies",
+            "timeliness_staleness": "declared_only",
             "column_fingerprint": "xxh3_128_sum_v1",
         });
         assert_eq!(document["metric_semantics"], recorded);

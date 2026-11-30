@@ -1637,3 +1637,24 @@ The field is additive and not `required`, so saved reports without
 `contributions` remain valid and load with `contributions` absent (`None` in
 Python, `None` in Rust), distinct from an empty list. An explicit `null` for
 `contributions` is malformed and rejected by both readers.
+
+## v1 additive change: `metric_semantics.timeliness_staleness`
+
+`metric_semantics` gains one definition:
+
+| field | values | meaning |
+| --- | --- | --- |
+| `timeliness_staleness` | `"declared_only"` | `stale_dates` counts only on declared `temporal_columns`, and unparseable dates (`invalid_dates`) on inferred `date` columns are scored under consistency |
+
+Through 0.14, timeliness checked every inferred date column for staleness and
+scored unparseable dates on inferred date columns under timeliness, so
+historical date columns such as `hire_date` scored 0. Under `"declared_only"`,
+inferred `date` columns are still checked for future dates and start/end
+ordering under timeliness, while staleness runs only on declared
+`temporal_columns` and unparseable dates on inferred `date` columns emit
+`invalid_dates` under consistency (and count in `consistency.format_violations`).
+Unparseable dates on declared non-`date` temporal columns remain under
+timeliness. A quality gate comparing against a baseline without
+`timeliness_staleness` leaves `timeliness`, `consistency`, and overall score
+drop rules `definition_not_comparable`. The field is additive and not
+`required`; an explicit `null` is malformed.

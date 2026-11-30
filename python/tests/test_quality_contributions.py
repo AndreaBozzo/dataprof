@@ -118,6 +118,7 @@ def _recompute_dimension_score(dimension: str, entries: list[dict[str, Any]]) ->
         fmt_failing = (
             _sum_scored(entries, "mixed_date_formats")[1]
             + _sum_scored(entries, "mixed_decimal_separators")[1]
+            + _sum_scored(entries, "invalid_dates")[1]
         )
         enc_failing = _sum_scored(entries, "encoding_artifacts")[1]
         violation_ratio = (fmt_failing + enc_failing) / values_checked
@@ -604,7 +605,9 @@ def test_python_contributions_api_and_explain() -> None:
         )
         + "\n"
     ).encode()
-    report = dp.profile(csv_bytes, format="csv", reference_date=REFERENCE)
+    report = dp.profile(
+        csv_bytes, format="csv", temporal_columns=["hire_date"], reference_date=REFERENCE
+    )
     assert report.quality is not None
 
     # `report.quality.contributions(dim)` returns read-only QualityContribution objects.

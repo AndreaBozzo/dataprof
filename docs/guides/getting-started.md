@@ -309,11 +309,13 @@ Measures whether values fall within expected ranges.
 
 ### Timeliness
 
-Measures whether confidently inferred date/time values are current and
-consistent. Inferred date columns participate automatically. Pass
-`temporal_columns=["created_at", "updated_at"]` in Python or call
-`.temporal_columns(...)` on the Rust profiler to add columns whose dates cannot
-be inferred confidently, such as mixed-format strings. Pass
+Measures whether date/time values are current and ordered consistently. Inferred
+date columns participate automatically for future dates and start/end ordering.
+Pass `temporal_columns=["created_at", "updated_at"]` in Python or call
+`.temporal_columns(...)` on the Rust profiler to declare columns whose dates
+should also be checked for staleness (`stale_dates`), or whose dates cannot be
+inferred confidently, such as mixed-format strings. Unparseable dates on
+inferred `date` columns are scored under consistency (`invalid_dates`). Pass
 `temporal_pairs=[("valid_from", "valid_until")]` in Python or call
 `.temporal_pairs(...)` on the Rust profiler to compare start/end pairs that no
 role word below pairs by name. Dates are judged against today's UTC date unless
@@ -321,7 +323,8 @@ role word below pairs by name. Dates are judged against today's UTC date unless
 one; the report records the clock it used in `quality.timeliness.clock`.
 
 - `future_dates_count` -- dates that are in the future
-- `stale_data_ratio` -- percentage of temporal data that appears outdated (0–100)
+- `stale_data_ratio` -- percentage of valid dates older than
+  `max_data_age_years` on declared `temporal_columns` (0-100)
 - `temporal_violations` -- rows where an end date precedes its start date.
   Columns pair by a word of their names: `start` with `end`, `created` with
   `updated`, `begin_date` with `end_date`, `from_date` with `to_date`

@@ -33,18 +33,25 @@ fn parquet_fixture(values: &[String]) -> NamedTempFile {
 /// Every engine over the CSV, then every other format.
 #[allow(dead_code)]
 pub fn reports(values: &[String]) -> Vec<(String, ProfileReport)> {
-    reports_with(values, StopCondition::Never, None)
+    reports_with(values, StopCondition::Never, None, &[])
 }
 #[allow(dead_code)]
 pub fn reports_with_stop(values: &[String], stop: StopCondition) -> Vec<(String, ProfileReport)> {
-    reports_with(values, stop, None)
+    reports_with(values, stop, None, &[])
 }
 #[allow(dead_code)]
 pub fn reports_with_locale(
     values: &[String],
     locale: Option<Locale>,
 ) -> Vec<(String, ProfileReport)> {
-    reports_with(values, StopCondition::Never, locale)
+    reports_with(values, StopCondition::Never, locale, &[])
+}
+#[allow(dead_code)]
+pub fn reports_with_temporal_columns(
+    values: &[String],
+    temporal_columns: &[&str],
+) -> Vec<(String, ProfileReport)> {
+    reports_with(values, StopCondition::Never, None, temporal_columns)
 }
 
 /// Values are written with CSV quoting and JSON escaping, so a value holding a
@@ -53,6 +60,7 @@ fn reports_with(
     values: &[String],
     stop: StopCondition,
     locale: Option<Locale>,
+    temporal_columns: &[&str],
 ) -> Vec<(String, ProfileReport)> {
     let mut writer = csv::WriterBuilder::new()
         .terminator(csv::Terminator::Any(b'\n'))
@@ -63,16 +71,24 @@ fn reports_with(
     }
     let csv = text_fixture(".csv", &writer.into_inner().unwrap());
     let profiler = || {
-        let profiler = Profiler::new().stop_when(stop.clone());
-        match locale {
-            Some(locale) => profiler.locale(locale),
-            None => profiler,
+        let mut profiler = Profiler::new().stop_when(stop.clone());
+        if let Some(locale) = locale {
+            profiler = profiler.locale(locale);
         }
+        if !temporal_columns.is_empty() {
+            profiler = profiler.temporal_columns(
+                temporal_columns
+                    .iter()
+                    .map(|name| (*name).to_string())
+                    .collect(),
+            );
+        }
+        profiler
     };
     let mut reports = Vec::new();
-    // The standalone CSV API has no locale option; it runs in every case
-    // without one.
-    if locale.is_none() {
+    // The standalone CSV API has no locale or temporal_columns option; it runs
+    // in every case without them.
+    if locale.is_none() && temporal_columns.is_empty() {
         reports.push((
             "standard".to_string(),
             analyze_csv_file(

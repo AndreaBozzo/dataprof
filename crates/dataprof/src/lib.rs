@@ -27,7 +27,7 @@ pub use dataprof_core::{
     RecoveryKind, RowCountEstimate, SampledScoreEstimator, SamplingStrategy, SchemaResult,
     SemanticHintBinding, SemanticHintKind, SemanticHints, ShapeMomentEstimator, SlashDateOrder,
     StatisticRounding, StopCondition, StopEvaluator, StructureColumnSummary, StructureReport,
-    TextLengthUnit, TextStats, TruncationReason, TypeHomogeneity, ValueFacts,
+    TextLengthUnit, TextStats, TimelinessStaleness, TruncationReason, TypeHomogeneity, ValueFacts,
     validate_unique_column_names,
 };
 pub use dataprof_csv::{

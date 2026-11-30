@@ -17,8 +17,13 @@ def test_every_accepted_date_form_keeps_its_count_on_every_route(tmp_path):
         for invalid in forms["invalid"]:
             for route, run in _routes(tmp_path).items():
                 report = run("dates", [valid] * 20 + [invalid])
-                metrics = (report.to_dict().get("quality") or {}).get("timeliness") or {}
-                actual = metrics.get("invalid_date_values")
+                contribs = ((report.to_dict().get("quality") or {}).get("consistency") or {}).get(
+                    "contributions"
+                ) or []
+                invalid_entries = [c for c in contribs if c.get("component") == "invalid_dates"]
+                actual = invalid_entries[0]["failing"] if invalid_entries else None
                 if actual != 1:
-                    wrong.append(f"[{route}] {valid!r}/{invalid!r}: invalid dates={actual}")
+                    wrong.append(
+                        f"[{route}] {valid!r}/{invalid!r}: consistency invalid_dates={actual}"
+                    )
     assert not wrong, "\n".join(wrong)

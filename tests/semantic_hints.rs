@@ -176,7 +176,7 @@ fn inferred_date_columns_are_assessed_without_a_hint() {
 }
 
 #[test]
-fn invalid_calendar_date_is_visible_and_lowers_timeliness() {
+fn invalid_calendar_date_is_visible_and_lowers_consistency() {
     let csv = write_csv(
         "observed_on\n2024-01-01\n2024-02-02\n2024-03-03\n2024-04-04\n2024-05-05\n2024-06-06\n2024-07-07\n2024-08-08\n2024-13-45\n",
     );
@@ -196,8 +196,20 @@ fn invalid_calendar_date_is_visible_and_lowers_timeliness() {
     let metrics = &report.quality.as_ref().expect("quality").metrics;
     let timeliness = metrics.timeliness.as_ref().expect("timeliness metrics");
     assert_eq!(timeliness.date_values_checked, 9);
-    assert_eq!(timeliness.invalid_date_values, 1);
-    assert!(metrics.timeliness_score().expect("timeliness score") < 100.0);
+    assert_eq!(timeliness.invalid_date_values, 0);
+    assert_eq!(metrics.timeliness_score(), Some(100.0));
+
+    let consistency = metrics.consistency.as_ref().expect("consistency metrics");
+    let invalid_entry = consistency
+        .contributions
+        .as_deref()
+        .and_then(|entries| entries.iter().find(|e| e.component == "invalid_dates"))
+        .expect("invalid_dates contribution in consistency");
+    assert_eq!(invalid_entry.column.as_deref(), Some("observed_on"));
+    assert_eq!(invalid_entry.checked, 9);
+    assert_eq!(invalid_entry.failing, 1);
+    assert!(invalid_entry.scored);
+    assert!(metrics.consistency_score().expect("consistency score") < 100.0);
 }
 
 #[test]

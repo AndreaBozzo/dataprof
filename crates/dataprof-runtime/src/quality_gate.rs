@@ -4445,6 +4445,10 @@ enum Definition {
     /// carry `score_bounds` intervals (#788): consistency, accuracy,
     /// precision, timeliness and validity.
     ValueFacts,
+    /// Which columns timeliness checks for stale dates (declared
+    /// `temporal_columns` only) and where unparseable dates on inferred
+    /// `Date` columns are scored (consistency): timeliness and consistency.
+    TimelinessStaleness,
 }
 
 impl Definition {
@@ -4462,6 +4466,7 @@ impl Definition {
             Self::SampledScoreEstimator => "sampled_score_estimator",
             Self::DateForms => "date_forms",
             Self::ValueFacts => "value_facts",
+            Self::TimelinessStaleness => "timeliness_staleness",
         }
     }
 
@@ -4488,7 +4493,8 @@ impl Definition {
             | Self::KeyUniquenessUnits
             | Self::OutlierUnits
             | Self::KeyColumnSource
-            | Self::AccuracyComparison => true,
+            | Self::AccuracyComparison
+            | Self::TimelinessStaleness => true,
         }
     }
 
@@ -4512,6 +4518,7 @@ impl Definition {
             }
             Self::DateForms => agree(&a.date_forms, &b.date_forms),
             Self::ValueFacts => agree(&a.value_facts, &b.value_facts),
+            Self::TimelinessStaleness => agree(&a.timeliness_staleness, &b.timeliness_staleness),
         }
     }
 }
@@ -4591,6 +4598,7 @@ fn score_definitions(dimension: Option<QualityDimension>) -> &'static [Definitio
             Definition::OutlierSpread,
             Definition::DateForms,
             Definition::ValueFacts,
+            Definition::TimelinessStaleness,
         ],
         Some(QualityDimension::Validity) => &[
             Definition::NullTokens,
@@ -4620,6 +4628,7 @@ fn score_definitions(dimension: Option<QualityDimension>) -> &'static [Definitio
             Definition::SampledScoreEstimator,
             Definition::DateForms,
             Definition::ValueFacts,
+            Definition::TimelinessStaleness,
         ],
         Some(QualityDimension::Precision) => &[
             Definition::NullTokens,
@@ -4632,6 +4641,7 @@ fn score_definitions(dimension: Option<QualityDimension>) -> &'static [Definitio
             Definition::SampledScoreEstimator,
             Definition::DateForms,
             Definition::ValueFacts,
+            Definition::TimelinessStaleness,
         ],
         Some(_) => &[Definition::NullTokens],
     }

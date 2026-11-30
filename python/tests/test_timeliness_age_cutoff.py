@@ -16,9 +16,14 @@ def test_every_route_compares_whole_dates_for_staleness(tmp_path: Path):
         str(today),
     ]
     wrong = []
-    for route, run in _routes(tmp_path).items():
-        report = run("date-cutoff", values).to_dict()
+    for route, run in _routes(tmp_path, temporal_columns=["event"]).items():
+        report = run("date-cutoff-declared", values).to_dict()
         metrics = report["quality"]["timeliness"]
         if metrics["date_values_checked"] != 4 or metrics["stale_data_ratio"] != 25.0:
-            wrong.append(f"[{route}] {metrics}")
+            wrong.append(f"[{route}] declared: {metrics}")
+    for route, run in _routes(tmp_path).items():
+        report = run("date-cutoff-inferred", values).to_dict()
+        metrics = report["quality"]["timeliness"]
+        if metrics["date_values_checked"] != 4 or metrics["stale_data_ratio"] != 0.0:
+            wrong.append(f"[{route}] inferred: {metrics}")
     assert not wrong, "\n".join(wrong)

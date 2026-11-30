@@ -703,8 +703,17 @@ fn collect_shares(
             }
         }
         if wants(QualityDimension::Timeliness) && temporal_columns.contains(&profile.name) {
-            let metrics = timeliness.calculate(&single, temporal_columns, &[], column_profiles)?;
-            stale.push(counts(metrics.stale_dates, metrics.valid_dates, 1));
+            let metrics = timeliness.calculate_with_declared_and_coverage(
+                &single,
+                temporal_columns,
+                &semantic_hints.temporal_columns,
+                &[],
+                column_profiles,
+                false,
+            )?;
+            if metrics.valid_dates > 0 {
+                stale.push(counts(metrics.stale_dates, metrics.valid_dates, 1));
+            }
             // A value is either a date, which may be in the future, or invalid.
             date_failures.push(counts(
                 metrics.future_dates_count + metrics.invalid_date_values,

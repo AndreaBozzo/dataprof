@@ -437,6 +437,7 @@ impl MetricsCalculator {
                 && let Some(exact) = calculator.calculate_from_tallies(
                     tallies,
                     &temporal_columns,
+                    &semantic_hints.temporal_columns,
                     &semantic_hints.temporal_pairs,
                     column_profiles,
                 )? {
@@ -444,11 +445,13 @@ impl MetricsCalculator {
             } else {
                 // Retained-value mode, or tallies without the requested
                 // date window, temporal column, or row pairing.
-                calculator.calculate(
+                calculator.calculate_with_declared_and_coverage(
                     data,
                     &temporal_columns,
+                    &semantic_hints.temporal_columns,
                     &semantic_hints.temporal_pairs,
                     column_profiles,
+                    false,
                 )?
             };
             Some(TimelinessMetrics {
@@ -864,6 +867,7 @@ impl MetricsCalculator {
                 timeliness_calculator.calculate_from_tallies(
                     tallies,
                     &temporal_columns,
+                    &semantic_hints.temporal_columns,
                     &semantic_hints.temporal_pairs,
                     column_profiles,
                 )?
@@ -875,9 +879,10 @@ impl MetricsCalculator {
                 (exact, true)
             } else {
                 let t = if !data.is_empty() {
-                    timeliness_calculator.calculate_with_coverage(
+                    timeliness_calculator.calculate_with_declared_and_coverage(
                         data,
                         &temporal_columns,
+                        &semantic_hints.temporal_columns,
                         &semantic_hints.temporal_pairs,
                         column_profiles,
                         true,

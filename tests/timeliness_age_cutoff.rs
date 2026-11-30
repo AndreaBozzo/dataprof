@@ -13,11 +13,20 @@ fn every_path_compares_whole_dates_for_staleness() {
         today.to_string(),
     ];
     let mut wrong = Vec::new();
-    for (route, report) in profiling_routes::reports(&values) {
+    for (route, report) in profiling_routes::reports_with_temporal_columns(&values, &["event"]) {
         let metrics = report.quality.unwrap().metrics.timeliness.unwrap();
         if metrics.stale_data_ratio != 25.0 || metrics.date_values_checked != 4 {
             wrong.push(format!(
-                "[{route}] checked={}, ratio={}",
+                "[{route}] declared: checked={}, ratio={}",
+                metrics.date_values_checked, metrics.stale_data_ratio
+            ));
+        }
+    }
+    for (route, report) in profiling_routes::reports(&values) {
+        let metrics = report.quality.unwrap().metrics.timeliness.unwrap();
+        if metrics.stale_data_ratio != 0.0 || metrics.date_values_checked != 4 {
+            wrong.push(format!(
+                "[{route}] inferred: checked={}, ratio={}",
                 metrics.date_values_checked, metrics.stale_data_ratio
             ));
         }

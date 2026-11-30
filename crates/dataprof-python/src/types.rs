@@ -9,7 +9,7 @@ use dataprof::{
     QualityAnalysisStatus, QualityAssessment, QualityContribution, QualityDimension,
     QualityMetrics, QualityPolicy, QualityScores, RangeRuleCount, SampledScoreEstimator,
     ScoreInterval, SemanticHintKind, ShapeMomentEstimator, SourceIdentity, StatisticRounding,
-    TextLengthUnit, TruncationReason, ValueFacts,
+    TextLengthUnit, TimelinessStaleness, TruncationReason, ValueFacts,
 };
 
 /// Python wrapper for Pattern metrics
@@ -1581,6 +1581,14 @@ impl PyProfileReport {
                 "value_facts",
                 match facts {
                     ValueFacts::ScanTallies => "scan_tallies",
+                },
+            )?;
+        }
+        if let Some(staleness) = semantics.timeliness_staleness {
+            dict.set_item(
+                "timeliness_staleness",
+                match staleness {
+                    TimelinessStaleness::DeclaredOnly => "declared_only",
                 },
             )?;
         }

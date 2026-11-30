@@ -1569,6 +1569,10 @@
           "$ref": "#/$defs/TextLengthUnit",
           "description": "Unit of `min_length`, `max_length` and `avg_length` on text columns.\n\nAbsent means not recorded; an explicit null is malformed, so neither\nthe reader nor the schema accepts one."
         },
+        "timeliness_staleness": {
+          "$ref": "#/$defs/TimelinessStaleness",
+          "description": "Which columns timeliness checks for stale dates, and where unparseable\ndates on inferred `Date` columns are scored. Absent for reports through\n0.14, which checked staleness and invalid dates on every inferred date\ncolumn under timeliness."
+        },
         "value_facts": {
           "$ref": "#/$defs/ValueFacts",
           "description": "Which values are counted by column type inference and quality checks,\nand which dimensions carry `score_bounds` intervals. Absent for reports\nthrough 0.14, which used retained samples for several of these checks."
@@ -3736,6 +3740,16 @@
         "temporal_pairs_checked"
       ],
       "type": "object"
+    },
+    "TimelinessStaleness": {
+      "description": "Which columns timeliness checks for stale dates, and where unparseable\ndates in inferred date columns are scored, as recorded in a report's metric\nsemantics.\n\nThrough 0.14, timeliness checked every inferred date column for staleness\n(so historical columns such as `hire_date` scored 0) and scored unparseable\ndates on inferred date columns under timeliness rather than consistency.\nReports from those releases omit this definition.",
+      "oneOf": [
+        {
+          "const": "declared_only",
+          "description": "Staleness (`stale_dates`) counts only on declared `temporal_columns`.\nFuture dates and start/end ordering stay on inferred and declared\ntemporal columns; unparseable dates (`invalid_dates`) on inferred\n`Date` columns are scored under consistency.",
+          "type": "string"
+        }
+      ]
     },
     "TruncationReason": {
       "description": "Reason why profiling was truncated before exhausting the source.",

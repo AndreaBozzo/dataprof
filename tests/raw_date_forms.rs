@@ -22,11 +22,13 @@ fn every_accepted_date_form_keeps_its_count_on_every_route() {
                 let actual = report
                     .quality
                     .as_ref()
-                    .and_then(|q| q.metrics.timeliness.as_ref())
-                    .map(|m| m.invalid_date_values);
+                    .and_then(|q| q.metrics.consistency.as_ref())
+                    .and_then(|m| m.contributions.as_deref())
+                    .and_then(|entries| entries.iter().find(|e| e.component == "invalid_dates"))
+                    .map(|e| e.failing);
                 if actual != Some(1) {
                     wrong.push(format!(
-                        "[{route}] {valid:?}/{invalid:?}: invalid dates={actual:?}"
+                        "[{route}] {valid:?}/{invalid:?}: consistency invalid_dates={actual:?}"
                     ));
                 }
             }
