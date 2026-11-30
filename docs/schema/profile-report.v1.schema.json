@@ -548,7 +548,7 @@
           "type": "string"
         },
         {
-          "description": "Computed over a bounded sample or approximate estimator of `sample_size`\nvalues or rows drawn from `population` source units.\n\nWhen `sample_size < population`, a sampled dimension's reported score\nscales each column's checked and failing counts by\n`population / sample_size` (#1293), matching [`bounds::score_bounds`].",
+          "description": "Computed over a bounded sample or approximate estimator of `sample_size`\nvalues or rows drawn from `population` source units.\n\nWhen `sample_size < population`, a sampled dimension's reported score\nscales each column's checked and failing counts by\n`population / sample_size` (#1293), matching the interval estimate in\n`analysis::metrics::bounds`.",
           "properties": {
             "sampled": {
               "properties": {

@@ -19,7 +19,8 @@ pub enum ContributionCoverage {
     ///
     /// When `sample_size < population`, a sampled dimension's reported score
     /// scales each column's checked and failing counts by
-    /// `population / sample_size` (#1293), matching [`bounds::score_bounds`].
+    /// `population / sample_size` (#1293), matching the interval estimate in
+    /// `analysis::metrics::bounds`.
     Sampled {
         sample_size: usize,
         population: usize,
