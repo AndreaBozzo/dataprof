@@ -87,7 +87,7 @@ use crate::core::config::IsoQualityConfig;
 use crate::core::errors::DataProfilerError;
 use crate::quality::TimelinessClockMode;
 use crate::types::{
-    AccuracyMetrics, ColumnProfile, CompletenessMetrics, ConsistencyMetrics, DataType,
+    AccuracyMetrics, ColumnProfile, ColumnStats, CompletenessMetrics, ConsistencyMetrics, DataType,
     PrecisionMetrics, QualityDimension, QualityMetrics, RowCompletenessSummary,
     RowDuplicateSummary, TimelinessMetrics, UniquenessMetrics, ValidityMetrics,
 };
@@ -835,7 +835,7 @@ impl MetricsCalculator {
             // has no score).
             let rules_sampled = self.lexical_tallies.is_none() && a.rule_values_checked > 0;
             let outliers_sampled =
-                a.rule_values_checked == 0 && Self::outliers_past_sample(data, column_profiles);
+                a.rule_values_checked == 0 && self.outliers_past_sample(data, column_profiles);
             let metrics = AccuracyMetrics {
                 outlier_ratio: a.outlier_ratio,
                 outlier_values_checked: Some(a.outlier_values_checked),
@@ -1039,7 +1039,7 @@ impl MetricsCalculator {
             .accuracy
             .as_ref()
             .is_some_and(|accuracy| accuracy.rule_values_checked == 0)
-            && Self::outliers_past_sample(data, column_profiles)
+            && self.outliers_past_sample(data, column_profiles)
         {
             components.push("accuracy".to_string());
         }
@@ -1055,9 +1055,24 @@ impl MetricsCalculator {
         components
     }
 
+    fn is_proven_constant_numeric(profile: &ColumnProfile) -> bool {
+        if profile.unique_count == Some(1) && profile.unique_count_is_approximate != Some(true) {
+            return true;
+        }
+        matches!(
+            &profile.stats,
+            ColumnStats::Numeric(stats) if stats.min.is_finite() && stats.min == stats.max
+        )
+    }
+
     /// Whether a numeric column reaches past the column sample, or kept fewer
     /// values than it holds, making diagnostic outlier fences sample-dependent.
+    ///
+    /// A column proven constant over the full source (exact `unique_count == 1`
+    /// or exact `min == max`) always has coinciding quartiles (`IQR == 0`), so
+    /// the outlier test can never run on it on any route.
     fn outliers_past_sample(
+        &self,
         data: &HashMap<String, Vec<String>>,
         column_profiles: &[ColumnProfile],
     ) -> bool {
@@ -1065,8 +1080,11 @@ impl MetricsCalculator {
             if !matches!(profile.data_type, DataType::Integer | DataType::Float) {
                 return false;
             }
+            if Self::is_proven_constant_numeric(profile) {
+                return false;
+            }
             let (non_null, sampled, population) = sample_coverage(data, profile);
-            non_null > 0
+            non_null >= self.thresholds.outlier_min_samples
                 && (non_null > dataprof_core::COLUMN_SAMPLE_CAPACITY || sampled < population)
         })
     }

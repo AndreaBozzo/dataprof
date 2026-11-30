@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use chrono::NaiveDate;
 use dataprof::{
-    CheckCode, CheckStatus, EngineType, MetricConfidence, MetricPack, ProfileReport, Profiler,
-    QualityDimension, QualityPolicy, ReportDelta, ReportSide, ValueFacts,
+    CheckCode, CheckStatus, EngineType, EvidenceGap, MetricConfidence, MetricPack, ProfileReport,
+    Profiler, QualityDimension, QualityPolicy, ReportDelta, ReportSide, ValueFacts,
 };
 use serde_json::{Value, json};
 use tempfile::NamedTempFile;
@@ -360,11 +360,18 @@ fn exact_dimensions_carry_no_interval_and_no_sampled_evidence_beside_sampled_one
     for (label, report) in &reports {
         let quality = report.quality.as_ref().expect("quality");
         // With accuracy outliers unscored (`scored: false`), every scored
-        // dimension on this 40k fixture is exact across all routes.
+        // dimension on this 40k fixture is exact (`confidence == Exact`,
+        // `score_bounds == None`), while unscored diagnostic accuracy stays in
+        // `sampled_dimensions` across all routes.
+        assert!(
+            matches!(quality.confidence, MetricConfidence::Exact),
+            "[{label}] expected Exact score confidence, got {:?}",
+            quality.confidence
+        );
         assert_eq!(
             quality.sampled_dimensions().unwrap_or_default(),
-            Vec::<String>::new(),
-            "[{label}] sampled_dimensions must be empty"
+            vec!["accuracy".to_string()],
+            "[{label}] sampled_dimensions must list diagnostic accuracy"
         );
         assert_eq!(
             quality.exact_dimensions().unwrap_or_default(),
@@ -372,7 +379,6 @@ fn exact_dimensions_carry_no_interval_and_no_sampled_evidence_beside_sampled_one
                 "completeness".to_string(),
                 "consistency".to_string(),
                 "duplicate_rows".to_string(),
-                "accuracy".to_string(),
                 "timeliness".to_string(),
                 "validity".to_string(),
                 "precision".to_string(),
@@ -384,7 +390,8 @@ fn exact_dimensions_carry_no_interval_and_no_sampled_evidence_beside_sampled_one
             "[{label}] expected no score_bounds when no scored dimension is sampled"
         );
 
-        // `compare()` marks every dimension Complete (never `quality_sampled`).
+        // `compare()` marks overall and every exact dimension Complete, and
+        // marks sampled diagnostic accuracy as `quality_sampled`.
         let side = ReportSide::from_report(report);
         let delta = ReportDelta::between_sides(&side, &side);
         assert_eq!(
@@ -393,9 +400,14 @@ fn exact_dimensions_carry_no_interval_and_no_sampled_evidence_beside_sampled_one
             "[{label}] overall evidence"
         );
         for change in &delta.dimensions {
+            let expected_gap = if change.dimension == QualityDimension::Accuracy {
+                Some(EvidenceGap::QualitySampled)
+            } else {
+                None
+            };
             assert_eq!(
                 change.score.evidence.a.gap(),
-                None,
+                expected_gap,
                 "[{label}] {} compare evidence",
                 change.dimension
             );
@@ -463,23 +475,26 @@ fn quality_only_parquet_union_bound_split_matches_csv_and_omits_validity() {
 
     // Quality-only Parquet skips patterns, so validity is unassessed and
     // absent from exact_dimensions and sampled_dimensions. With accuracy
-    // outliers unscored, no scored dimension is sampled and score_bounds is None.
+    // outliers unscored, diagnostic accuracy stays in sampled_dimensions while
+    // score confidence stays Exact and score_bounds is None.
     let pq_q = pq_quality.quality.as_ref().unwrap();
     assert!(
         pq_q.unlisted_components().is_empty(),
         "unassessed dimensions must not read as unlisted: {:?}",
         pq_q.unlisted_components()
     );
+    assert!(matches!(pq_q.confidence, MetricConfidence::Exact));
     assert_eq!(
         pq_q.sampled_dimensions().unwrap_or_default(),
-        Vec::<String>::new()
+        vec!["accuracy".to_string()]
     );
     assert!(pq_q.score_bounds().is_none());
 
     let pq_f = pq_full.quality.as_ref().unwrap();
+    assert!(matches!(pq_f.confidence, MetricConfidence::Exact));
     assert_eq!(
         pq_f.sampled_dimensions().unwrap_or_default(),
-        Vec::<String>::new()
+        vec!["accuracy".to_string()]
     );
     assert!(
         pq_f.exact_dimensions()

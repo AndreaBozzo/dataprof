@@ -419,6 +419,15 @@ where
     Vec::deserialize(deserializer).map(Some)
 }
 
+/// Only an absent string list means the report did not record it; an explicit
+/// `null` is malformed.
+fn present_string_list<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Vec::deserialize(deserializer).map(Some)
+}
+
 /// Only an absent `clock` means the report did not record one.
 fn present_clock<'de, D>(deserializer: D) -> Result<Option<TimelinessClock>, D::Error>
 where
@@ -1385,9 +1394,34 @@ impl QualityMetrics {
             QualityDimension::Precision => self.precision.is_some(),
         }
     }
+
+    /// True when the dimension that owns `component` carries a score
+    /// (`dimension_score(dim).is_some()`). Unknown labels from a newer release
+    /// count as scored so score confidence is never downgraded to `Exact` for
+    /// an unrecognized sampled component.
+    pub fn component_is_scored(&self, component: &str) -> bool {
+        let dimension = match component {
+            "completeness" => QualityDimension::Completeness,
+            "consistency" => QualityDimension::Consistency,
+            "duplicate_rows" | "key_uniqueness" => QualityDimension::Uniqueness,
+            "accuracy" => QualityDimension::Accuracy,
+            "timeliness" => QualityDimension::Timeliness,
+            "validity" => QualityDimension::Validity,
+            "precision" => QualityDimension::Precision,
+            _ => return true,
+        };
+        self.dimension_score(dimension).is_some()
+    }
 }
 
-/// Confidence level for quality metrics.
+/// Confidence level for quality scores.
+///
+/// Describes whether the **scored** dimensions came from every scanned row
+/// (`Exact`) or whether at least one scored dimension (or the row scan itself)
+/// was sampled (`Mixed` / `Approximate`). Per-dimension provenance for every
+/// reported dimension, scored or diagnostic-only, is recorded in
+/// [`QualityAssessment::exact_dimensions`] and
+/// [`QualityAssessment::sampled_dimensions`].
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum MetricConfidence {
     Exact,
@@ -1412,6 +1446,36 @@ pub enum MetricConfidence {
     /// provenance as `Exact` would let a decision about the whole source rest
     /// on numbers that may have come from a sample.
     Unrecorded,
+}
+
+impl MetricConfidence {
+    /// Classify score confidence from per-dimension provenance lists.
+    ///
+    /// `exact_dimensions` and `sampled_dimensions` record where every reported
+    /// dimension's numbers came from, scored or diagnostic. Score confidence
+    /// considers only **scored** dimensions (`metrics.component_is_scored`):
+    /// when the scan did not sample rows (`!sampling_applied`) and no scored
+    /// component is in `sampled_dimensions`, confidence is [`Self::Exact`].
+    pub fn from_dimension_provenance(
+        metrics: &QualityMetrics,
+        exact_dimensions: Vec<String>,
+        sampled_dimensions: Vec<String>,
+        sample_size: usize,
+        sampling_applied: bool,
+    ) -> Self {
+        let scored_sampled = sampled_dimensions
+            .iter()
+            .any(|component| metrics.component_is_scored(component));
+        if !sampling_applied && !scored_sampled {
+            Self::Exact
+        } else {
+            Self::Mixed {
+                exact_dimensions,
+                sampled_dimensions,
+                sample_size,
+            }
+        }
+    }
 }
 
 /// Aggregate scores retained alongside rounded metric inputs in saved reports.
@@ -1634,6 +1698,18 @@ pub struct QualityAssessment {
     /// which did not record it.
     #[schemars(with = "Vec<ColumnWithoutValueChecks>")]
     columns_without_value_checks: Option<Vec<ColumnWithoutValueChecks>>,
+    /// Exact component labels recorded alongside `Exact` or `NotAssessed`
+    /// score confidence when one or more unscored diagnostic dimensions came
+    /// from a retained sample. Absent when every listed dimension was exact or
+    /// when `confidence` is `Mixed` (which carries both lists itself).
+    #[schemars(with = "Vec<String>")]
+    exact_dimensions: Option<Vec<String>>,
+    /// Sampled component labels recorded alongside `Exact` or `NotAssessed`
+    /// score confidence when one or more unscored diagnostic dimensions came
+    /// from a retained sample. Absent when every listed dimension was exact or
+    /// when `confidence` is `Mixed` (which carries both lists itself).
+    #[schemars(with = "Vec<String>")]
+    sampled_dimensions: Option<Vec<String>>,
 }
 
 impl Serialize for QualityAssessment {
@@ -1647,6 +1723,10 @@ impl Serialize for QualityAssessment {
             score_bounds: Option<&'a ScoreBounds>,
             #[serde(skip_serializing_if = "Option::is_none")]
             columns_without_value_checks: Option<&'a [ColumnWithoutValueChecks]>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            exact_dimensions: Option<&'a [String]>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            sampled_dimensions: Option<&'a [String]>,
         }
         Document {
             metrics: &self.metrics,
@@ -1654,6 +1734,8 @@ impl Serialize for QualityAssessment {
             scores: self.scores(),
             score_bounds: self.score_bounds(),
             columns_without_value_checks: self.columns_without_value_checks(),
+            exact_dimensions: self.exact_dimensions.as_deref(),
+            sampled_dimensions: self.sampled_dimensions.as_deref(),
         }
         .serialize(serializer)
     }
@@ -1671,6 +1753,10 @@ impl<'de> Deserialize<'de> for QualityAssessment {
             score_bounds: Option<ScoreBounds>,
             #[serde(default, deserialize_with = "present_or_missing")]
             columns_without_value_checks: Option<Vec<ColumnWithoutValueChecks>>,
+            #[serde(default, deserialize_with = "present_string_list")]
+            exact_dimensions: Option<Vec<String>>,
+            #[serde(default, deserialize_with = "present_string_list")]
+            sampled_dimensions: Option<Vec<String>>,
         }
         let document = Document::deserialize(deserializer)?;
         if document
@@ -1732,6 +1818,8 @@ impl<'de> Deserialize<'de> for QualityAssessment {
             score_bounds: document.score_bounds,
             bounds_inputs,
             columns_without_value_checks: document.columns_without_value_checks,
+            exact_dimensions: document.exact_dimensions,
+            sampled_dimensions: document.sampled_dimensions,
         })
     }
 }
@@ -1766,7 +1854,34 @@ impl QualityAssessment {
             score_bounds: None,
             bounds_inputs: None,
             columns_without_value_checks: None,
+            exact_dimensions: None,
+            sampled_dimensions: None,
         }
+    }
+
+    /// Record per-dimension provenance alongside an `Exact` or `NotAssessed`
+    /// score confidence when one or more unscored diagnostic dimensions came
+    /// from a retained sample.
+    ///
+    /// When `sampled_dimensions` is empty, or when `confidence` is `Mixed`
+    /// (which already stores both lists), no extra lists are stored.
+    pub fn with_dimension_provenance(
+        mut self,
+        exact_dimensions: Vec<String>,
+        sampled_dimensions: Vec<String>,
+    ) -> Self {
+        if matches!(
+            self.confidence,
+            MetricConfidence::Exact | MetricConfidence::NotAssessed
+        ) && !sampled_dimensions.is_empty()
+        {
+            self.exact_dimensions = Some(exact_dimensions);
+            self.sampled_dimensions = Some(sampled_dimensions);
+        } else {
+            self.exact_dimensions = None;
+            self.sampled_dimensions = None;
+        }
+        self
     }
 
     /// Record which columns the value-level checks skipped, as
@@ -1885,7 +2000,9 @@ impl QualityAssessment {
     /// exactly while the key scan reads the sample.
     pub fn sampled_dimensions(&self) -> Option<Vec<String>> {
         match &self.confidence {
-            MetricConfidence::Exact | MetricConfidence::NotAssessed => Some(Vec::new()),
+            MetricConfidence::Exact | MetricConfidence::NotAssessed => {
+                Some(self.sampled_dimensions.clone().unwrap_or_default())
+            }
             MetricConfidence::Mixed {
                 sampled_dimensions, ..
             } => Some(sampled_dimensions.clone()),
@@ -1900,7 +2017,8 @@ impl QualityAssessment {
     /// counterpart of [`Self::sampled_dimensions`], in the same labels.
     ///
     /// For [`MetricConfidence::Mixed`] it is the recorded list. An exact or
-    /// not-assessed assessment lists every component carrying signal in a
+    /// not-assessed assessment returns its recorded list when diagnostic
+    /// components were sampled, or every component carrying signal in a
     /// dimension that assessed something, which is what its document keeps,
     /// and an approximate one none. `None` when the assessment does not
     /// record its coverage. The flat summary writes it beside the sampled
@@ -1909,7 +2027,19 @@ impl QualityAssessment {
     pub fn exact_dimensions(&self) -> Option<Vec<String>> {
         match &self.confidence {
             MetricConfidence::Exact | MetricConfidence::NotAssessed => {
-                Some(self.metrics.recorded_signal_components())
+                if let Some(exact) = &self.exact_dimensions {
+                    Some(exact.clone())
+                } else if let Some(sampled) = &self.sampled_dimensions {
+                    Some(
+                        self.metrics
+                            .recorded_signal_components()
+                            .into_iter()
+                            .filter(|label| !sampled.contains(label))
+                            .collect(),
+                    )
+                } else {
+                    Some(self.metrics.recorded_signal_components())
+                }
             }
             MetricConfidence::Mixed {
                 exact_dimensions, ..
@@ -1928,17 +2058,21 @@ impl QualityAssessment {
     /// uniqueness components unconditionally. So a report this build or an
     /// earlier one wrote returns an empty list. A non-empty list
     /// comes from a document written another way, by a later release or by
-    /// hand, and the coverage of what it names is not recorded (#749). Only
-    /// [`MetricConfidence::Mixed`] lists components; the other variants
-    /// answer for every component at once.
+    /// hand, and the coverage of what it names is not recorded (#749).
     pub fn unlisted_components(&self) -> Vec<String> {
-        let MetricConfidence::Mixed {
-            exact_dimensions,
-            sampled_dimensions,
-            ..
-        } = &self.confidence
-        else {
-            return Vec::new();
+        let (exact_dimensions, sampled_dimensions) = match &self.confidence {
+            MetricConfidence::Mixed {
+                exact_dimensions,
+                sampled_dimensions,
+                ..
+            } => (exact_dimensions, sampled_dimensions),
+            MetricConfidence::Exact | MetricConfidence::NotAssessed => {
+                match (&self.exact_dimensions, &self.sampled_dimensions) {
+                    (Some(exact), Some(sampled)) => (exact, sampled),
+                    _ => return Vec::new(),
+                }
+            }
+            _ => return Vec::new(),
         };
         self.metrics
             .recorded_signal_components()

@@ -942,7 +942,8 @@ fn test_streaming_bifurcation_with_large_dataset() {
         .expect("Should have quality assessment");
 
     // With accuracy outliers unscored (`scored: false`), every scored dimension
-    // on this 15,000-row streaming fixture is exact.
+    // on this 15,000-row streaming fixture is exact, so score confidence stays
+    // `Exact` while unscored diagnostic accuracy remains in `sampled_dimensions`.
     assert!(
         matches!(quality.confidence, MetricConfidence::Exact),
         "Expected Exact confidence for large streaming dataset, got {:?}",
@@ -950,13 +951,7 @@ fn test_streaming_bifurcation_with_large_dataset() {
     );
     let exact_dimensions = quality.exact_dimensions().unwrap_or_default();
     let sampled_dimensions = quality.sampled_dimensions().unwrap_or_default();
-    for expected in [
-        "completeness",
-        "key_uniqueness",
-        "consistency",
-        "precision",
-        "accuracy",
-    ] {
+    for expected in ["completeness", "key_uniqueness", "consistency", "precision"] {
         assert!(
             exact_dimensions.contains(&expected.to_string()),
             "{expected} should be exact"
@@ -966,6 +961,14 @@ fn test_streaming_bifurcation_with_large_dataset() {
             "{expected} should not be sampled"
         );
     }
+    assert!(
+        sampled_dimensions.contains(&"accuracy".to_string()),
+        "unscored diagnostic accuracy should be sampled"
+    );
+    assert!(
+        !exact_dimensions.contains(&"accuracy".to_string()),
+        "sampled accuracy should not be listed as exact"
+    );
 
     // Completeness should reflect the exact global counters
     // ~1% nulls in amount column (every 100th row), 0 nulls in id/category

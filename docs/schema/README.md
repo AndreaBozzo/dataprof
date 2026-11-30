@@ -1501,23 +1501,28 @@ start/end pairs row by row over every scanned row (#787, #1305). Thus
 `rule_violating_values`, `range_violations`, `negative_values_in_positive`,
 `numeric_values_checked`), value-driven `semantic_hint_bindings` and
 `timeliness` cover every value read on every route. `exact_dimensions` and
-`sampled_dimensions` list only assessed components (plus unassessed `accuracy`
-when a sampled numeric column leaves its quartile spread open). `score_bounds`
-carries intervals only for dimensions that remain sampled (the outlier
-component of `accuracy`, approximate `uniqueness` past its exact limit, and the
-wide-table `timeliness` pair fallback). Exact dimensions carry `null` in
-`score_bounds.dimension_scores`. A fully read source with no sampled assessed
-dimension omits `score_bounds`. One timeliness exception remains: when a selected
-start/end pair or temporal column has no full-read count (a table with more
-than 256 unrelated `start*` by `end*` name combinations, where an unrelated
-pair is not followed row by row), timeliness reads the retained sample and
-stays in `sampled_dimensions`. Read `exact_dimensions` and
-`sampled_dimensions` to learn which dimensions a report counted over every
-value. Validity selects its dominant built-in pattern from validated matches
-and overlap counts over every scanned value. It is assessed when the pattern
-pack is enabled and a pattern meets the confidence threshold. The patterns
-listed on individual columns and accuracy's outlier fences still read the
-retained values.
+`sampled_dimensions` record where every reported dimension's numbers came from,
+scored or diagnostic-only (including unscored `precision` in `exact_dimensions`
+and diagnostic-only `accuracy` outliers in `sampled_dimensions` past the column
+sample). `MetricConfidence` describes the **score**: it is computed from scored
+dimensions only, so an unscored diagnostic in `sampled_dimensions` never turns
+an `Exact` score confidence to `Mixed`; canonical JSON records `exact_dimensions`
+and `sampled_dimensions` beside `Exact` (or `NotAssessed`) when unscored
+diagnostics were sampled. `score_bounds` carries intervals only for scored
+dimensions that remain sampled (approximate `uniqueness` past its exact limit,
+the wide-table `timeliness` pair fallback, and retained-value-mode dimensions).
+Exact dimensions carry `null` in `score_bounds.dimension_scores`. A fully read
+source with no sampled scored dimension omits `score_bounds`. One timeliness
+exception remains: when a selected start/end pair or temporal column has no
+full-read count (a table with more than 256 unrelated `start*` by `end*` name
+combinations, where an unrelated pair is not followed row by row), timeliness
+reads the retained sample and stays in `sampled_dimensions`. Read
+`exact_dimensions` and `sampled_dimensions` to learn which dimensions a report
+counted over every value. Validity selects its dominant built-in pattern from
+validated matches and overlap counts over every scanned value. It is assessed
+when the pattern pack is enabled and a pattern meets the confidence threshold.
+Column patterns also read the scan tally (#1444); accuracy's outlier fences
+still read the retained values.
 
 Counted over every value, one stray zero-padded number would retype a column
 of quantities on every route, where before only a sample that held it did.

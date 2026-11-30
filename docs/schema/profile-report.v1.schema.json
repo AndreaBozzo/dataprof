@@ -1412,7 +1412,7 @@
       ]
     },
     "MetricConfidence": {
-      "description": "Confidence level for quality metrics.",
+      "description": "Confidence level for quality scores.\n\nDescribes whether the **scored** dimensions came from every scanned row\n(`Exact`) or whether at least one scored dimension (or the row scan itself)\nwas sampled (`Mixed` / `Approximate`). Per-dimension provenance for every\nreported dimension, scored or diagnostic-only, is recorded in\n[`QualityAssessment::exact_dimensions`] and\n[`QualityAssessment::sampled_dimensions`].",
       "oneOf": [
         {
           "enum": [
@@ -3011,8 +3011,22 @@
         "confidence": {
           "$ref": "#/$defs/MetricConfidence"
         },
+        "exact_dimensions": {
+          "description": "Exact component labels recorded alongside `Exact` or `NotAssessed`\nscore confidence when one or more unscored diagnostic dimensions came\nfrom a retained sample. Absent when every listed dimension was exact or\nwhen `confidence` is `Mixed` (which carries both lists itself).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "metrics": {
           "$ref": "#/$defs/QualityMetrics"
+        },
+        "sampled_dimensions": {
+          "description": "Sampled component labels recorded alongside `Exact` or `NotAssessed`\nscore confidence when one or more unscored diagnostic dimensions came\nfrom a retained sample. Absent when every listed dimension was exact or\nwhen `confidence` is `Mixed` (which carries both lists itself).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "score_bounds": {
           "anyOf": [

@@ -6,8 +6,9 @@ use std::io::Write;
 
 use chrono::NaiveDate;
 use dataprof::{
-    AccuracyScoring, CheckCode, CompletenessScoring, EngineType, NotEvaluated, PrecisionScoring,
-    ProfileReport, Profiler, QualityDimension, QualityPolicy, ReportSide, TimelinessStaleness,
+    AccuracyScoring, CheckCode, CheckStatus, CompletenessScoring, EngineType, Evidence,
+    MetricConfidence, NotEvaluated, PolicyScope, PrecisionScoring, ProfileReport, Profiler,
+    QualityDimension, QualityPolicy, ReportSide, TimelinessStaleness, Verdict,
 };
 use serde_json::Value;
 use tempfile::NamedTempFile;
@@ -957,7 +958,11 @@ fn forty_thousand_row_parity_exercises_all_four_step4_changes() {
 
     let snapshot = |report: &ProfileReport| -> Value {
         let doc = serde_json::to_value(report).unwrap();
+        let quality = report.quality.as_ref().unwrap();
         serde_json::json!({
+            "confidence": doc["quality"]["confidence"],
+            "exact_dimensions": quality.exact_dimensions(),
+            "sampled_dimensions": quality.sampled_dimensions(),
             "scores": doc["quality"]["scores"],
             "completeness": doc["quality"]["metrics"]["completeness"],
             "consistency": doc["quality"]["metrics"]["consistency"],
@@ -970,6 +975,8 @@ fn forty_thousand_row_parity_exercises_all_four_step4_changes() {
 
     let reference = snapshot(&reports[0].1);
     // Sanity check all 4 step-4 properties on the reference 40k report.
+    assert_eq!(reference["confidence"], "Exact");
+    assert_eq!(reference["sampled_dimensions"], serde_json::json!([]));
     assert_eq!(reference["scores"]["dimension_scores"]["timeliness"], 100.0);
     assert_eq!(
         reference["scores"]["dimension_scores"]["precision"],
@@ -987,7 +994,320 @@ fn forty_thousand_row_parity_exercises_all_four_step4_changes() {
         assert_eq!(
             snapshot(report),
             reference,
-            "[{label}] quality scores or contributions diverged from csv_auto at 40k rows"
+            "[{label}] quality scores, provenance, or contributions diverged from csv_auto at 40k rows"
         );
+    }
+}
+
+#[test]
+fn confidence_tracks_scored_dimensions_only() {
+    const ROWS: usize = 12_000;
+    let mut csv = String::with_capacity(ROWS * 16);
+    csv.push_str("id,amount\n");
+    for i in 0..ROWS {
+        let amount = if i % 100 == 0 {
+            format!("{}.50", 50_000 + i)
+        } else {
+            format!("{}.{:02}", 10 + i % 50, i % 100)
+        };
+        csv.push_str(&format!("{i},{amount}\n"));
+    }
+    let file = write_csv(&csv);
+
+    // Only unscored accuracy is sampled (no range/sign rule, numeric columns > 10k):
+    // confidence describes the score and stays `Exact`, while provenance lists
+    // `accuracy` in `sampled_dimensions` and omits it from `exact_dimensions`.
+    let report = Profiler::new()
+        .engine(EngineType::Incremental)
+        .analyze_file(file.path())
+        .unwrap();
+    let quality = report.quality.as_ref().unwrap();
+    assert!(
+        matches!(quality.confidence, MetricConfidence::Exact),
+        "expected Exact when only unscored accuracy is sampled, got {:?}",
+        quality.confidence
+    );
+    assert_eq!(
+        quality.sampled_dimensions(),
+        Some(vec!["accuracy".to_string()])
+    );
+    let exact = quality.exact_dimensions().unwrap();
+    for dim in ["completeness", "consistency", "duplicate_rows", "precision"] {
+        assert!(
+            exact.contains(&dim.to_string()),
+            "missing {dim} in {exact:?}"
+        );
+    }
+    assert!(!exact.contains(&"accuracy".to_string()));
+    assert!(quality.score_bounds().is_none());
+    assert_eq!(quality.scores().dimension_scores["accuracy"], None);
+
+    // Canonical JSON round-trip preserves `Exact` confidence AND the lists.
+    let json = serde_json::to_string(&report).unwrap();
+    let doc: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(doc["quality"]["confidence"], "Exact");
+    assert_eq!(
+        doc["quality"]["sampled_dimensions"],
+        serde_json::json!(["accuracy"])
+    );
+    let restored: ProfileReport = serde_json::from_str(&json).unwrap();
+    let r_quality = restored.quality.as_ref().unwrap();
+    assert!(matches!(r_quality.confidence, MetricConfidence::Exact));
+    assert_eq!(r_quality.sampled_dimensions(), quality.sampled_dimensions());
+    assert_eq!(r_quality.exact_dimensions(), quality.exact_dimensions());
+
+    // Once a scored dimension is sampled (`duplicate_rows` past its exact limit),
+    // score confidence becomes `Mixed` and keeps both sampled dimensions listed.
+    let mixed_report = Profiler::new()
+        .engine(EngineType::Incremental)
+        .duplicate_rows_exact_limit(100)
+        .analyze_file(file.path())
+        .unwrap();
+    let mixed_quality = mixed_report.quality.as_ref().unwrap();
+    assert!(
+        matches!(mixed_quality.confidence, MetricConfidence::Mixed { .. }),
+        "expected Mixed when scored duplicate_rows is sampled, got {:?}",
+        mixed_quality.confidence
+    );
+    let mixed_sampled = mixed_quality.sampled_dimensions().unwrap();
+    assert!(mixed_sampled.contains(&"duplicate_rows".to_string()));
+    assert!(mixed_sampled.contains(&"accuracy".to_string()));
+    assert!(mixed_quality.score_bounds().is_some());
+}
+
+#[test]
+fn full_source_gate_stays_decided_when_only_unscored_accuracy_is_sampled() {
+    const ROWS: usize = 12_000;
+    let mut csv = String::with_capacity(ROWS * 16);
+    csv.push_str("id,amount\n");
+    for i in 0..ROWS {
+        let amount = if i % 100 == 0 {
+            String::new()
+        } else if i % 200 == 1 {
+            format!("{}.50", 50_000 + i)
+        } else {
+            format!("{}.{:02}", 10 + i % 50, i % 100)
+        };
+        csv.push_str(&format!("{i},{amount}\n"));
+    }
+    let file = write_csv(&csv);
+    let report = Profiler::new()
+        .engine(EngineType::Incremental)
+        .analyze_file(file.path())
+        .unwrap();
+    let quality = report.quality.as_ref().unwrap();
+    assert!(matches!(quality.confidence, MetricConfidence::Exact));
+    assert_eq!(
+        quality.sampled_dimensions(),
+        Some(vec!["accuracy".to_string()])
+    );
+
+    // Passing thresholds under full_source stay conclusively Passed (not inconclusive).
+    let pass_gate = QualityPolicy::new()
+        .scope(PolicyScope::FullSource)
+        .min_quality_score(90.0)
+        .min_dimension_score(QualityDimension::Completeness, 90.0)
+        .min_dimension_score(QualityDimension::Consistency, 90.0)
+        .evaluate(&report)
+        .unwrap();
+    assert_eq!(pass_gate.verdict, Verdict::Pass, "{pass_gate:?}");
+    for check in &pass_gate.checks {
+        assert_eq!(check.status, CheckStatus::Passed, "{check:?}");
+        assert_eq!(check.evidence, Evidence::Complete, "{check:?}");
+        assert!(check.bounds.is_none(), "{check:?}");
+    }
+
+    // Failing thresholds under full_source stay conclusively Failed (not inconclusive).
+    let fail_gate = QualityPolicy::new()
+        .scope(PolicyScope::FullSource)
+        .min_quality_score(100.0)
+        .min_dimension_score(QualityDimension::Completeness, 100.0)
+        .evaluate(&report)
+        .unwrap();
+    assert_eq!(fail_gate.verdict, Verdict::Fail, "{fail_gate:?}");
+    for check in &fail_gate.checks {
+        assert_eq!(check.status, CheckStatus::Failed, "{check:?}");
+        assert_eq!(check.evidence, Evidence::Complete, "{check:?}");
+        assert!(check.bounds.is_none(), "{check:?}");
+    }
+}
+
+#[test]
+fn forty_thousand_row_unscored_accuracy_provenance_and_confidence_match_every_route() {
+    const ROWS: usize = 40_000;
+    let mut csv = String::with_capacity(ROWS * 30);
+    csv.push_str("hire_date,amount,coupon\n");
+    let mut jsonl = String::with_capacity(ROWS * 64);
+    let mut json_arr = String::with_capacity(ROWS * 66);
+    json_arr.push('[');
+
+    let mut hire_col = Vec::with_capacity(ROWS);
+    let mut amount_col = Vec::with_capacity(ROWS);
+    let mut coupon_col: Vec<Option<String>> = Vec::with_capacity(ROWS);
+
+    for i in 0..ROWS {
+        let hire = format!("2019-{:02}-{:02}", 1 + i % 12, 1 + i % 28);
+        let amount = if i % 100 == 0 {
+            format!("{}.50", 50_000 + i)
+        } else {
+            format!("{}.{:02}", 10 + i % 50, i % 100)
+        };
+        let coupon = if i % 10 < 6 {
+            None
+        } else {
+            Some("SAVE10".to_string())
+        };
+        let coupon_str = coupon.as_deref().unwrap_or("");
+        csv.push_str(&format!("{hire},{amount},{coupon_str}\n"));
+        let json_coupon = match &coupon {
+            Some(v) => format!("\"{v}\""),
+            None => "null".to_string(),
+        };
+        let obj = format!(
+            "{{\"hire_date\":\"{hire}\",\"amount\":\"{amount}\",\"coupon\":{json_coupon}}}"
+        );
+        jsonl.push_str(&obj);
+        jsonl.push('\n');
+        if i > 0 {
+            json_arr.push(',');
+        }
+        json_arr.push_str(&obj);
+
+        hire_col.push(Some(hire));
+        amount_col.push(Some(amount));
+        coupon_col.push(coupon);
+    }
+    json_arr.push(']');
+
+    let csv_file = write_csv(&csv);
+    let mut jsonl_file = tempfile::Builder::new()
+        .suffix(".jsonl")
+        .tempfile()
+        .unwrap();
+    jsonl_file.write_all(jsonl.as_bytes()).unwrap();
+    jsonl_file.flush().unwrap();
+    let mut json_file = tempfile::Builder::new().suffix(".json").tempfile().unwrap();
+    json_file.write_all(json_arr.as_bytes()).unwrap();
+    json_file.flush().unwrap();
+
+    let mut reports: Vec<(&str, ProfileReport)> = vec![
+        (
+            "csv_auto",
+            Profiler::new()
+                .engine(EngineType::Auto)
+                .reference_date(day(REFERENCE))
+                .analyze_file(csv_file.path())
+                .unwrap(),
+        ),
+        (
+            "csv_incremental",
+            Profiler::new()
+                .engine(EngineType::Incremental)
+                .reference_date(day(REFERENCE))
+                .analyze_file(csv_file.path())
+                .unwrap(),
+        ),
+        (
+            "csv_columnar",
+            Profiler::new()
+                .engine(EngineType::Columnar)
+                .reference_date(day(REFERENCE))
+                .analyze_file(csv_file.path())
+                .unwrap(),
+        ),
+        (
+            "jsonl",
+            Profiler::new()
+                .reference_date(day(REFERENCE))
+                .analyze_file(jsonl_file.path())
+                .unwrap(),
+        ),
+        (
+            "json",
+            Profiler::new()
+                .reference_date(day(REFERENCE))
+                .analyze_file(json_file.path())
+                .unwrap(),
+        ),
+    ];
+
+    #[cfg(feature = "parquet")]
+    {
+        use arrow::array::{ArrayRef, StringArray};
+        use arrow::datatypes::{DataType, Field, Schema};
+        use arrow::record_batch::RecordBatch;
+        use std::sync::Arc;
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("hire_date", DataType::Utf8, true),
+            Field::new("amount", DataType::Utf8, true),
+            Field::new("coupon", DataType::Utf8, true),
+        ]));
+        let to_arr = |col: &[Option<String>]| -> ArrayRef {
+            let arr: StringArray = col.iter().map(|v| v.as_deref()).collect();
+            Arc::new(arr)
+        };
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![to_arr(&hire_col), to_arr(&amount_col), to_arr(&coupon_col)],
+        )
+        .unwrap();
+        let pq_file = tempfile::Builder::new()
+            .suffix(".parquet")
+            .tempfile()
+            .unwrap();
+        let writer_file = std::fs::File::create(pq_file.path()).unwrap();
+        let mut writer = parquet::arrow::ArrowWriter::try_new(writer_file, schema, None).unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+
+        reports.push((
+            "parquet_file",
+            Profiler::new()
+                .reference_date(day(REFERENCE))
+                .analyze_file(pq_file.path())
+                .unwrap(),
+        ));
+        let pq_bytes = std::fs::read(pq_file.path()).unwrap();
+        let pq_options =
+            dataprof::AnalysisOptions::default().with_reference_date(Some(day(REFERENCE)));
+        reports.push((
+            "parquet_bytes",
+            dataprof::analyze_parquet_bytes_with_options(
+                pq_bytes.into(),
+                "unscored_acc.parquet",
+                &dataprof::ParquetConfig::default(),
+                &pq_options,
+            )
+            .unwrap(),
+        ));
+    }
+
+    let expected = serde_json::json!({
+        "confidence": "Exact",
+        "exact_dimensions": [
+            "completeness",
+            "consistency",
+            "duplicate_rows",
+            "timeliness",
+            "validity",
+            "precision",
+        ],
+        "sampled_dimensions": ["accuracy"],
+        "score_bounds": Value::Null,
+        "accuracy_score": Value::Null,
+    });
+
+    for (label, report) in &reports {
+        let doc = serde_json::to_value(report).unwrap();
+        let quality = report.quality.as_ref().unwrap();
+        let got = serde_json::json!({
+            "confidence": doc["quality"]["confidence"],
+            "exact_dimensions": quality.exact_dimensions(),
+            "sampled_dimensions": quality.sampled_dimensions(),
+            "score_bounds": doc["quality"].get("score_bounds").cloned().unwrap_or(Value::Null),
+            "accuracy_score": doc["quality"]["scores"]["dimension_scores"]["accuracy"],
+        });
+        assert_eq!(got, expected, "[{label}] provenance/confidence diverged");
     }
 }
