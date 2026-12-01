@@ -390,8 +390,9 @@ fn exact_dimensions_carry_no_interval_and_no_sampled_evidence_beside_sampled_one
             "[{label}] expected no score_bounds when no scored dimension is sampled"
         );
 
-        // `compare()` marks overall and every exact dimension Complete, and
-        // marks sampled diagnostic accuracy as `quality_sampled`.
+        // `compare()` reads the coverage behind each score, so the overall
+        // score and every dimension are complete: accuracy is listed as sampled
+        // for its unscored outlier fences, which no score reads.
         let side = ReportSide::from_report(report);
         let delta = ReportDelta::between_sides(&side, &side);
         assert_eq!(
@@ -400,11 +401,9 @@ fn exact_dimensions_carry_no_interval_and_no_sampled_evidence_beside_sampled_one
             "[{label}] overall evidence"
         );
         for change in &delta.dimensions {
-            let expected_gap = if change.dimension == QualityDimension::Accuracy {
-                Some(EvidenceGap::QualitySampled)
-            } else {
-                None
-            };
+            // Accuracy's sampled outlier fences are unscored, so no score
+            // here rests on the sample: every dimension's evidence is complete.
+            let expected_gap: Option<EvidenceGap> = None;
             assert_eq!(
                 change.score.evidence.a.gap(),
                 expected_gap,

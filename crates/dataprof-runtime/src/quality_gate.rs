@@ -5378,7 +5378,7 @@ fn quality_evidence(quality: Option<&QualityAssessment>, provenance: Provenance)
         return Evidence::Complete;
     };
     sampled_component_evidence(
-        quality.sampled_dimensions().as_deref(),
+        quality.score_sampled_dimensions().as_deref(),
         &quality.unlisted_components(),
         &quality.metrics.assessed_dimensions(),
         overall_left_open(

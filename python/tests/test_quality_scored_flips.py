@@ -520,7 +520,9 @@ def test_40k_output_contract_parity_across_every_route(tmp_path: Path) -> None:
     ref_name, ref_report = routes[0]
     ref_snap = _scores_and_exact_contribs(ref_report)
     assert ref_snap["confidence"] == "Exact"
-    assert ref_snap["sampled_dimensions"] == []
+    # The age rule scores accuracy exactly; its outlier fences come from the
+    # column sample, so accuracy is listed as sampled while confidence stays exact.
+    assert ref_snap["sampled_dimensions"] == ["accuracy"]
     assert ref_snap["dimension_scores"]["timeliness"] == 100.0
     assert ref_snap["dimension_scores"]["precision"] is None
     assert ref_snap["dimension_scores"]["accuracy"] == 90.0
@@ -744,3 +746,47 @@ def test_wide_integers_with_equal_f64_extrema_keep_accuracy_sampled(tmp_path: Pa
         assert quality["sampled_dimensions"] == ["accuracy"], (route, quality["sampled_dimensions"])
         confidence = json.loads(report.to_json())["quality"]["confidence"]
         assert confidence == "Exact", (route, confidence)
+
+
+def test_exact_accuracy_rules_keep_the_score_exact_while_outlier_diagnostics_are_sampled(
+    tmp_path: Path,
+) -> None:
+    """A range rule keeps accuracy scored and exact while its outlier fences are sampled.
+
+    The lists record the sampling (accuracy is sampled), the summary marks it as
+    diagnostic only, and no score reads it: confidence stays exact, no bounds
+    are drawn, and a ``full_source`` gate on accuracy stays decided.
+    """
+    rows = ["age,amount"]
+    rows += [f"{18 + (i * 7) % 70},{1 + (i * 13) % 997}.{i % 100:02d}" for i in range(40_000)]
+    path = tmp_path / "rules_past_sample.csv"
+    path.write_text("\n".join(rows) + "\n")
+    report = dp.profile(str(path))
+
+    contributions = report.to_dict()["quality"]["accuracy"]["contributions"]
+    assert any(
+        c["component"] == "range_rule" and c["scored"] and c["coverage"] == "complete"
+        for c in contributions
+    ), contributions
+    assert any(
+        c["component"] == "outliers" and not c["scored"] and c["coverage"] != "complete"
+        for c in contributions
+    ), contributions
+
+    quality = report.to_dict()["quality"]
+    assert quality["sampled_dimensions"] == ["accuracy"]
+    assert "accuracy" not in quality["exact_dimensions"]
+    assert quality["diagnostic_sampled_dimensions"] == ["accuracy"]
+    assert json.loads(report.to_json())["quality"]["confidence"] == "Exact"
+    assert quality.get("score_bounds") is None
+    assert quality["dimension_scores"]["accuracy"] is not None
+
+    gate = report.check(
+        scope="full_source",
+        min_quality_score=50.0,
+        min_dimension_scores={"accuracy": 50.0},
+    )
+    assert gate.verdict == "pass", gate
+    for check in gate.checks:
+        assert check.status == "passed", check
+        assert check.evidence == {"coverage": "complete"}, check

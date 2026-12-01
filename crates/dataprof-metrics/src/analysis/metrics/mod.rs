@@ -825,17 +825,16 @@ impl MetricsCalculator {
                     contributions: Vec::new(),
                 }
             };
-            // Range/sign rules are exact when tallies are supplied (#788 step 3).
-            // Outliers are reported as unscored diagnostics (`scored: false`), so
-            // accuracy's score depends only on range and sign rules: when rules
-            // apply and tallies are supplied, accuracy is exact. When no rules
-            // apply and a numeric column exceeds the column sample, accuracy
-            // holds only sample-dependent diagnostic outliers, so list it as
-            // sampled on every route (overall_score ignores it because accuracy
-            // has no score).
+            // The lists record where accuracy's numbers came from, scored or
+            // not. Range and sign rules are exact when tallies are supplied
+            // (#788 step 3); the outlier fences are unscored diagnostics read
+            // from the column sample, so a numeric column past the sample lists
+            // accuracy as sampled on every route, rules or not. Whether that
+            // sampling reaches the score is read from the contributions
+            // (`QualityMetrics::component_samples_score`), so exact rules keep an
+            // exact score.
             let rules_sampled = self.lexical_tallies.is_none() && a.rule_values_checked > 0;
-            let outliers_sampled =
-                a.rule_values_checked == 0 && self.outliers_past_sample(data, column_profiles);
+            let outliers_sampled = self.outliers_past_sample(data, column_profiles);
             let metrics = AccuracyMetrics {
                 outlier_ratio: a.outlier_ratio,
                 outlier_values_checked: Some(a.outlier_values_checked),
@@ -1022,11 +1021,11 @@ impl MetricsCalculator {
 
     /// Components whose measurement depends on retained sample values.
     ///
-    /// Accuracy's outlier fences are unscored diagnostics (`scored: false`), so
-    /// when range/sign rules apply accuracy's score is exact from full-stream
-    /// tallies; when no rules apply and a numeric column exceeds the sample
-    /// capacity, diagnostic accuracy is listed as sampled on every route so
-    /// uniform and streaming routes agree (#1422). Validity is sample-dependent
+    /// Accuracy's outlier fences are unscored diagnostics (`scored: false`)
+    /// read from the column sample: when a numeric column exceeds the sample
+    /// capacity, accuracy is listed as sampled on every route, rules or not, so
+    /// uniform and streaming routes agree (#1422). Its range and sign rules
+    /// stay exact from full-stream tallies, which the contributions record. Validity is sample-dependent
     /// only in retained-value mode.
     pub fn sample_dependent_components(
         &self,
@@ -1038,7 +1037,7 @@ impl MetricsCalculator {
         if metrics
             .accuracy
             .as_ref()
-            .is_some_and(|accuracy| accuracy.rule_values_checked == 0)
+            .is_some_and(AccuracyMetrics::is_assessed)
             && self.outliers_past_sample(data, column_profiles)
         {
             components.push("accuracy".to_string());

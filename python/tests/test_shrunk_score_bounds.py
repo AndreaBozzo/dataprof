@@ -293,10 +293,9 @@ def test_40k_sampled_routes_agree_on_bounds_and_omit_exact_dimension_intervals(
                     f"[{name}] exact {dim} compare evidence="
                     f"{delta['dimensions'][dim]['evidence']['a']}"
                 )
-        if delta["dimensions"]["accuracy"]["evidence"]["a"] != {
-            "coverage": "incomplete",
-            "reason": "quality_sampled",
-        }:
+        # Accuracy is listed as sampled for its unscored outlier fences, which
+        # no score reads, so its compare evidence is complete like the rest.
+        if delta["dimensions"]["accuracy"]["evidence"]["a"] != {"coverage": "complete"}:
             wrong.append(
                 f"[{name}] sampled accuracy compare evidence="
                 f"{delta['dimensions']['accuracy']['evidence']['a']}"

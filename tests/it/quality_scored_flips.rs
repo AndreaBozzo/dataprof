@@ -975,8 +975,14 @@ fn forty_thousand_row_parity_exercises_all_four_step4_changes() {
 
     let reference = snapshot(&reports[0].1);
     // Sanity check all 4 step-4 properties on the reference 40k report.
+    // The age rule scores accuracy exactly; its outlier fences come from the
+    // column sample, so accuracy is listed as sampled while confidence stays
+    // exact.
     assert_eq!(reference["confidence"], "Exact");
-    assert_eq!(reference["sampled_dimensions"], serde_json::json!([]));
+    assert_eq!(
+        reference["sampled_dimensions"],
+        serde_json::json!(["accuracy"])
+    );
     assert_eq!(reference["scores"]["dimension_scores"]["timeliness"], 100.0);
     assert_eq!(
         reference["scores"]["dimension_scores"]["precision"],
@@ -1348,4 +1354,71 @@ fn wide_integers_with_equal_f64_extrema_keep_accuracy_sampled() {
         "exact extrema differ, so the outlier diagnostics are sample-dependent"
     );
     assert!(matches!(quality.confidence, MetricConfidence::Exact));
+}
+
+/// A range rule keeps accuracy scored and exact while its unscored outlier
+/// fences come from the column sample. The lists record that sampling
+/// (accuracy is sampled), but it does not reach the score: confidence stays
+/// exact, no score bounds are drawn, and a `full_source` gate on accuracy and
+/// on the overall score stays decided.
+#[test]
+fn exact_accuracy_rules_keep_the_score_exact_while_outlier_diagnostics_are_sampled() {
+    const ROWS: usize = 40_000;
+    let mut csv = String::with_capacity(ROWS * 16);
+    csv.push_str("age,amount\n");
+    for i in 0..ROWS {
+        let age = 18 + (i * 7) % 70;
+        let amount = format!("{}.{:02}", 1 + (i * 13) % 997, i % 100);
+        csv.push_str(&format!("{age},{amount}\n"));
+    }
+    let file = write_csv(&csv);
+    let report = Profiler::new().analyze_file(file.path()).unwrap();
+    let quality = report.quality.as_ref().unwrap();
+
+    let accuracy = quality.metrics.accuracy.as_ref().unwrap();
+    let contributions = accuracy.contributions.as_deref().unwrap();
+    assert!(
+        contributions.iter().any(|c| c.component == "range_rule"
+            && c.scored
+            && matches!(c.coverage, dataprof::ContributionCoverage::Complete)),
+        "the age rule is scored over every value: {contributions:?}"
+    );
+    assert!(
+        contributions.iter().any(|c| c.component == "outliers"
+            && !c.scored
+            && !matches!(c.coverage, dataprof::ContributionCoverage::Complete)),
+        "the outlier fences come from the sample: {contributions:?}"
+    );
+
+    assert_eq!(
+        quality.sampled_dimensions(),
+        Some(vec!["accuracy".to_string()])
+    );
+    assert!(
+        !quality
+            .exact_dimensions()
+            .unwrap()
+            .contains(&"accuracy".to_string())
+    );
+    assert_eq!(quality.score_sampled_dimensions(), Some(Vec::new()));
+    assert!(matches!(quality.confidence, MetricConfidence::Exact));
+    assert!(quality.score_bounds().is_none());
+    assert!(
+        quality
+            .metrics
+            .dimension_score(QualityDimension::Accuracy)
+            .is_some()
+    );
+
+    let gate = QualityPolicy::new()
+        .scope(PolicyScope::FullSource)
+        .min_quality_score(50.0)
+        .min_dimension_score(QualityDimension::Accuracy, 50.0)
+        .evaluate(&report)
+        .unwrap();
+    assert_eq!(gate.verdict, Verdict::Pass, "{gate:?}");
+    for check in &gate.checks {
+        assert_eq!(check.status, CheckStatus::Passed, "{check:?}");
+        assert_eq!(check.evidence, Evidence::Complete, "{check:?}");
+    }
 }

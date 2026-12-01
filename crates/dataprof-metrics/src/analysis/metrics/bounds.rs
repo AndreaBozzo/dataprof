@@ -165,6 +165,9 @@ pub(crate) fn score_bounds(
     row_duplicates: Option<RowDuplicateSummary>,
     exact_accuracy_rules: bool,
 ) -> Result<Option<SampledScores>, DataProfilerError> {
+    // Bound only the sampling that reaches a score: exact accuracy rules keep
+    // an exact accuracy score when its unscored outlier fences are sampled.
+    let sampled = &metrics.score_sampled(sampled);
     if sampled.is_empty() {
         return Ok(None);
     }
@@ -1057,11 +1060,7 @@ mod tests {
         assert!(bounded.estimates.is_none());
         let bounds = bounded.bounds;
 
-        for dimension in [
-            QualityDimension::Accuracy,
-            QualityDimension::Timeliness,
-            QualityDimension::Validity,
-        ] {
+        for dimension in [QualityDimension::Timeliness, QualityDimension::Validity] {
             let score = result
                 .metrics
                 .dimension_score(dimension)
@@ -1073,10 +1072,13 @@ mod tests {
                 "{dimension}: score {score} against {bound:?}"
             );
         }
-        // Exact dimensions carry no interval in `dimension_scores`.
+        // Exact dimensions carry no interval in `dimension_scores`. Accuracy is
+        // listed as sampled, but its rules are exact from the tallies and its
+        // sampled outlier fences are unscored, so no score reads the sample.
         for exact_dim in [
             QualityDimension::Completeness,
             QualityDimension::Consistency,
+            QualityDimension::Accuracy,
             QualityDimension::Precision,
         ] {
             assert!(

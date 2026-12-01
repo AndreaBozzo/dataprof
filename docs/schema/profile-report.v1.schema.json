@@ -2678,6 +2678,16 @@
             }
           ]
         },
+        "diagnostic_sampled_dimensions": {
+          "description": "Labels of `sampled_dimensions` whose sampling no score reads: a\nscored dimension whose sampled numbers are all unscored diagnostics,\nsuch as accuracy with exact range and sign rules beside sampled\noutlier fences. The full document tells this from its contributions;\nthe summary carries none. Absent when empty, and in summaries written\nbefore it existed, where every sampled label of a scored dimension\nreaches its score.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "dimension_scores": {
           "properties": {
             "accuracy": {

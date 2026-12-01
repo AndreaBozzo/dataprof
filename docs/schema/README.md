@@ -1502,13 +1502,20 @@ start/end pairs row by row over every scanned row (#787, #1305). Thus
 `numeric_values_checked`), value-driven `semantic_hint_bindings` and
 `timeliness` cover every value read on every route. `exact_dimensions` and
 `sampled_dimensions` record where every reported dimension's numbers came from,
-scored or diagnostic-only (including unscored `precision` in `exact_dimensions`
-and diagnostic-only `accuracy` outliers in `sampled_dimensions` past the column
-sample). `MetricConfidence` describes the **score**: it is computed from scored
-dimensions only, so an unscored diagnostic in `sampled_dimensions` never turns
-an `Exact` score confidence to `Mixed`; canonical JSON records `exact_dimensions`
-and `sampled_dimensions` beside `Exact` (or `NotAssessed`) when unscored
-diagnostics were sampled. `score_bounds` carries intervals only for scored
+scored or diagnostic-only (including unscored `precision` in `exact_dimensions`,
+and `accuracy` in `sampled_dimensions` when a numeric column passes the column
+sample, whose outlier fences come from that sample, with or without range and
+sign rules). `MetricConfidence` describes the **score**: it is computed from the
+sampling that reaches a score, so an unscored diagnostic in `sampled_dimensions`
+never turns an `Exact` score confidence to `Mixed`. Accuracy is the one dimension
+whose score and diagnostics are sampled apart: with exact range and sign rules,
+its scored contributions are `complete` while its `outliers` contribution is
+`sampled`, and its score is exact. The flat summary (`to_dict()`), which carries
+no contributions, records such labels in `diagnostic_sampled_dimensions`, so a
+gate or a comparison against a summary reads the score as exact too; the field is
+absent when empty and in summaries written before it. Canonical JSON records
+`exact_dimensions` and `sampled_dimensions` beside `Exact` (or `NotAssessed`)
+when unscored diagnostics were sampled. `score_bounds` carries intervals only for scored
 dimensions that remain sampled (approximate `uniqueness` past its exact limit,
 the wide-table `timeliness` pair fallback, and retained-value-mode dimensions).
 Exact dimensions carry `null` in `score_bounds.dimension_scores`. A fully read

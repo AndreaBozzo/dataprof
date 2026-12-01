@@ -1412,6 +1412,45 @@ impl QualityMetrics {
         };
         self.dimension_score(dimension).is_some()
     }
+
+    /// True when the sampling that put `component` in `sampled_dimensions`
+    /// reaches its score.
+    ///
+    /// The lists record where every listed component's numbers came from,
+    /// scored or diagnostic, and they are the record every reader trusts
+    /// (#749): a scored listed component samples its score, and an unscored
+    /// one never does. Accuracy is the one dimension whose score and whose
+    /// diagnostics are sampled apart: its range and sign rules can be exact
+    /// while its unscored outlier fences come from the column sample. So for
+    /// accuracy the scored contributions decide: it samples its score when one
+    /// of them is not [`ContributionCoverage::Complete`], or when none is
+    /// recorded (a report written before contributions).
+    pub fn component_samples_score(&self, component: &str) -> bool {
+        if !self.component_is_scored(component) {
+            return false;
+        }
+        if component != "accuracy" {
+            return true;
+        }
+        let Some(contributions) = self.dimension_contributions(QualityDimension::Accuracy) else {
+            return true;
+        };
+        let mut scored = contributions.iter().filter(|c| c.scored).peekable();
+        if scored.peek().is_none() {
+            return true;
+        }
+        scored.any(|c| !matches!(c.coverage, ContributionCoverage::Complete))
+    }
+
+    /// The labels of `sampled` whose sampling reaches the score
+    /// ([`Self::component_samples_score`]), in their order.
+    pub fn score_sampled(&self, sampled: &[String]) -> Vec<String> {
+        sampled
+            .iter()
+            .filter(|component| self.component_samples_score(component))
+            .cloned()
+            .collect()
+    }
 }
 
 /// Confidence level for quality scores.
@@ -1453,9 +1492,10 @@ impl MetricConfidence {
     ///
     /// `exact_dimensions` and `sampled_dimensions` record where every reported
     /// dimension's numbers came from, scored or diagnostic. Score confidence
-    /// considers only **scored** dimensions (`metrics.component_is_scored`):
-    /// when the scan did not sample rows (`!sampling_applied`) and no scored
-    /// component is in `sampled_dimensions`, confidence is [`Self::Exact`].
+    /// considers only sampling that reaches a score
+    /// ([`QualityMetrics::component_samples_score`]): when the scan did not
+    /// sample rows (`!sampling_applied`) and no listed component samples a
+    /// score, confidence is [`Self::Exact`].
     pub fn from_dimension_provenance(
         metrics: &QualityMetrics,
         exact_dimensions: Vec<String>,
@@ -1465,7 +1505,7 @@ impl MetricConfidence {
     ) -> Self {
         let scored_sampled = sampled_dimensions
             .iter()
-            .any(|component| metrics.component_is_scored(component));
+            .any(|component| metrics.component_samples_score(component));
         if !sampling_applied && !scored_sampled {
             Self::Exact
         } else {
@@ -2011,6 +2051,30 @@ impl QualityAssessment {
             MetricConfidence::Approximate { .. } => Some(self.metrics.recorded_signal_components()),
             MetricConfidence::Unrecorded => None,
         }
+    }
+
+    /// [`Self::sampled_dimensions`] without the labels whose sampling stays
+    /// in unscored diagnostics ([`QualityMetrics::component_samples_score`]):
+    /// the coverage a decision about a score reads. A check about a
+    /// diagnostic, such as an outlier finding, reads the full list.
+    pub fn score_sampled_dimensions(&self) -> Option<Vec<String>> {
+        self.sampled_dimensions()
+            .map(|sampled| self.metrics.score_sampled(&sampled))
+    }
+
+    /// The labels of [`Self::sampled_dimensions`] whose dimension carries a
+    /// score that the sampling does not reach: accuracy with exact range and
+    /// sign rules and sampled outlier fences. The flat summary records them
+    /// beside the sampled list, since it carries no contributions to tell.
+    pub fn diagnostic_sampled_dimensions(&self) -> Vec<String> {
+        self.sampled_dimensions()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|component| {
+                self.metrics.component_is_scored(component)
+                    && !self.metrics.component_samples_score(component)
+            })
+            .collect()
     }
 
     /// Labels of the metric components computed from every scanned row: the

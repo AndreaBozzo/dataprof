@@ -1139,6 +1139,15 @@ struct PythonQualityDocument {
     /// Uniqueness appears here as `key_uniqueness` and `duplicate_rows`.
     #[serde(skip_serializing_if = "Option::is_none")]
     sampled_dimensions: Option<Vec<String>>,
+    /// Labels of `sampled_dimensions` whose sampling no score reads: a
+    /// scored dimension whose sampled numbers are all unscored diagnostics,
+    /// such as accuracy with exact range and sign rules beside sampled
+    /// outlier fences. The full document tells this from its contributions;
+    /// the summary carries none. Absent when empty, and in summaries written
+    /// before it existed, where every sampled label of a scored dimension
+    /// reaches its score.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    diagnostic_sampled_dimensions: Option<Vec<String>>,
     /// Where the scores over every scanned row lie, when some were computed over a
     /// retained sample. Additive field, absent when every score is exact and
     /// on documents written before it existed.
@@ -1333,6 +1342,10 @@ impl PythonProfileReportDocument {
                 }
                 if let Some(sampled) = assessment.sampled_dimensions() {
                     document["sampled_dimensions"] = serde_json::to_value(sampled)?;
+                }
+                let diagnostic = assessment.diagnostic_sampled_dimensions();
+                if !diagnostic.is_empty() {
+                    document["diagnostic_sampled_dimensions"] = serde_json::to_value(diagnostic)?;
                 }
                 if let Some(bounds) = assessment.score_bounds() {
                     document["score_bounds"] = serde_json::to_value(bounds)?;

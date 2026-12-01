@@ -478,8 +478,13 @@ fn a_baseline_without_a_score_definition_leaves_the_scores_reading_it_unevaluate
             .remove(definition)
             .unwrap_or_else(|| panic!("reports record {definition}"));
         if definition == "sampled_score_estimator" {
-            // Simulate a pre-0.15 sampled baseline where accuracy was sampled.
+            // Simulate a pre-0.15 sampled baseline where accuracy was sampled,
+            // written before summaries recorded diagnostic-only sampling.
             summary["quality"]["sampled_dimensions"] = json!(["accuracy"]);
+            summary["quality"]
+                .as_object_mut()
+                .unwrap()
+                .remove("diagnostic_sampled_dimensions");
         }
         let baseline = ReportSide::from_summary_json(&summary.to_string()).unwrap();
         let dimension = |name: &str| match name {

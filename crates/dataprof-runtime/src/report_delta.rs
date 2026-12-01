@@ -936,7 +936,7 @@ impl ReportSide {
         let scan = scan_evidence(&report.execution);
         let quality = report.quality.as_ref();
         let scores = quality.map(|assessment| assessment.scores());
-        let sampled = quality.map(|assessment| assessment.sampled_dimensions());
+        let sampled = quality.map(|assessment| assessment.score_sampled_dimensions());
         let assessed = quality
             .map(|assessment| assessment.metrics.assessed_dimensions())
             .unwrap_or_default();
@@ -1369,7 +1369,15 @@ impl ReportSide {
             let Some(quality) = quality else {
                 return Evidence::Complete;
             };
-            let sampled = quality.sampled_dimensions.as_deref();
+            let score_sampled: Option<Vec<String>> =
+                quality.sampled_dimensions.as_ref().map(|sampled| {
+                    sampled
+                        .iter()
+                        .filter(|label| !quality.diagnostic_sampled_dimensions.contains(label))
+                        .cloned()
+                        .collect()
+                });
+            let sampled = score_sampled.as_deref();
             match (provenance, &assessed) {
                 // Without the weights, a sampled component may or may not
                 // reach the overall score; only "nothing was sampled" settles it.
@@ -1769,6 +1777,12 @@ struct SummaryQuality {
     /// Absent in a summary written before dataprof recorded it, which reads
     /// as unrecorded coverage, never as "nothing was sampled".
     sampled_dimensions: Option<Vec<String>>,
+    /// Sampled labels whose sampling no score reads (exact accuracy rules
+    /// beside sampled outlier fences). Absent when there are none, and in a
+    /// summary written before it existed, where every sampled label of a
+    /// scored dimension reaches its score.
+    #[serde(default)]
+    diagnostic_sampled_dimensions: Vec<String>,
     // Which dimensions carry signal, read as the full document reads them:
     // a dimension's block is present, and the uniqueness facts that decide
     // its two components. The values themselves are not read here.
