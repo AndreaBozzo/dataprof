@@ -882,9 +882,12 @@ assess it, so a source whose only numeric columns are shorter than
 where 0.12 scored it 100. The overall score then renormalizes over the other
 dimensions, as for any unassessed one.
 
-A report that records no `outlier_units` reads back with it unknown, and a
-quality gate leaves the accuracy and overall score rules over it
-`definition_not_comparable`. `outlier_values_checked` is absent on documents
+A report that records no `outlier_units` reads back with it unknown. Through
+0.14 a quality gate left the accuracy and overall score rules over it
+`definition_not_comparable`; since outliers are reported unscored
+(`accuracy_scoring: "rules_only"`), neither `outlier_units` nor
+`outlier_spread` holds a score open, and `accuracy_scoring` separates a
+baseline that scored them. `outlier_values_checked` is absent on documents
 written before it; those are assessed and scored as their release did. The
 field is additive and not `required`, so stored v1 reports remain valid; an
 explicit `null` for `outlier_units` is malformed, as for `text_length_unit`.

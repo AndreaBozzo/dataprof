@@ -1413,7 +1413,7 @@ class ProfileReport:
             targets = [(dimension, score)]
         else:
             targets = [
-                (name, scores[name])
+                (name, scores.get(name))
                 for name in _QUALITY_DIMENSIONS
                 if scores.get(name) is not None or q.contributions(name) is not None
             ]

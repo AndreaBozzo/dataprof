@@ -441,9 +441,8 @@ fn a_baseline_without_a_score_definition_leaves_the_scores_reading_it_unevaluate
     // not, so only the one removed separates it from the report (#1005). The
     // overall score and the dimension reading it go unevaluated; the other
     // dimensions are still decided. Each run is one the definition reaches
-    // (#1317): a JSON source, a column whose quartiles coincide, a sample.
+    // (#1317): a JSON source, a sample.
     let clean = profile("id,age\n1,10\n2,20\n3,30\n4,40\n");
-    let flat = profile("id,age\n1,10\n2,10\n3,10\n4,10\n");
     let json = profile_json(
         r#"[{"id":1,"age":10},{"id":2,"age":20},{"id":3,"age":30},{"id":4,"age":40}]"#,
     );
@@ -457,8 +456,6 @@ fn a_baseline_without_a_score_definition_leaves_the_scores_reading_it_unevaluate
         ("date_forms", "timeliness", "uniqueness", &spaced),
         ("range_rule_count", "accuracy", "uniqueness", &clean),
         ("key_uniqueness_units", "uniqueness", "accuracy", &clean),
-        ("outlier_units", "accuracy", "uniqueness", &clean),
-        ("outlier_spread", "accuracy", "uniqueness", &flat),
         ("key_column_source", "uniqueness", "accuracy", &clean),
         ("accuracy_comparison", "accuracy", "uniqueness", &clean),
         ("json_number_reading", "uniqueness", "completeness", &json),
@@ -519,6 +516,51 @@ fn a_baseline_without_a_score_definition_leaves_the_scores_reading_it_unevaluate
                 check(&result, CheckCode::MaxDimensionScoreDrop, Some(decided)).status,
                 CheckStatus::Passed,
                 "{definition}: {decided}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_outlier_definition_holds_no_score_open_now_outliers_are_unscored() {
+    // Outliers are reported, not scored (`accuracy_scoring: rules_only`), so a
+    // baseline without `outlier_units` or `outlier_spread` decides every
+    // score, even on a column whose quartiles coincide. A baseline that scored
+    // outliers lacks `accuracy_scoring`, which holds those scores open itself.
+    let clean = profile(
+        "id,age
+1,10
+2,20
+3,30
+4,40
+",
+    );
+    let flat = profile(
+        "id,age
+1,10
+2,10
+3,10
+4,10
+",
+    );
+    for (definition, report) in [("outlier_units", &clean), ("outlier_spread", &flat)] {
+        let mut summary: Value = serde_json::from_str(&report.summary_json().unwrap()).unwrap();
+        summary["metric_semantics"]
+            .as_object_mut()
+            .unwrap()
+            .remove(definition)
+            .unwrap_or_else(|| panic!("reports record {definition}"));
+        let baseline = ReportSide::from_summary_json(&summary.to_string()).unwrap();
+        let result = QualityPolicy::new()
+            .max_quality_score_drop(0.0)
+            .max_dimension_score_drop(QualityDimension::Accuracy, 0.0)
+            .evaluate_against(report, &baseline)
+            .unwrap();
+        for check in &result.checks {
+            assert_eq!(
+                check.status,
+                CheckStatus::Passed,
+                "{definition}: {check:#?}"
             );
         }
     }

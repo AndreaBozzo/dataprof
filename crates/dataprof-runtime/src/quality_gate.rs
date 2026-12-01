@@ -4432,10 +4432,6 @@ enum Definition {
     RangeRuleCount,
     /// What key uniqueness divides by, behind the uniqueness score.
     KeyUniquenessUnits,
-    /// What the outlier ratio is measured over, behind the accuracy score.
-    OutlierUnits,
-    /// Which columns the outlier test runs on, behind the accuracy score.
-    OutlierSpread,
     /// Which column key uniqueness may measure, behind the uniqueness score.
     KeyColumnSource,
     /// How values meet outlier fences and rule bounds, behind the accuracy
@@ -4477,8 +4473,6 @@ impl Definition {
             Self::PatternMatchCount => "pattern_match_count",
             Self::RangeRuleCount => "range_rule_count",
             Self::KeyUniquenessUnits => "key_uniqueness_units",
-            Self::OutlierUnits => "outlier_units",
-            Self::OutlierSpread => "outlier_spread",
             Self::KeyColumnSource => "key_column_source",
             Self::AccuracyComparison => "accuracy_comparison",
             Self::JsonNumberReading => "json_number_reading",
@@ -4500,7 +4494,6 @@ impl Definition {
         match self {
             Self::SampledScoreEstimator => facts.part_of_source,
             Self::JsonNumberReading => facts.json_numbers,
-            Self::OutlierSpread => facts.coinciding_quartiles,
             Self::DateForms => facts.spaced_datetimes,
             Self::ValueFacts => {
                 facts.retyped_columns
@@ -4513,7 +4506,6 @@ impl Definition {
             | Self::PatternMatchCount
             | Self::RangeRuleCount
             | Self::KeyUniquenessUnits
-            | Self::OutlierUnits
             | Self::KeyColumnSource
             | Self::AccuracyComparison
             | Self::TimelinessStaleness
@@ -4533,8 +4525,6 @@ impl Definition {
             Self::PatternMatchCount => agree(&a.pattern_match_count, &b.pattern_match_count),
             Self::RangeRuleCount => agree(&a.range_rule_count, &b.range_rule_count),
             Self::KeyUniquenessUnits => agree(&a.key_uniqueness_units, &b.key_uniqueness_units),
-            Self::OutlierUnits => agree(&a.outlier_units, &b.outlier_units),
-            Self::OutlierSpread => agree(&a.outlier_spread, &b.outlier_spread),
             Self::KeyColumnSource => agree(&a.key_column_source, &b.key_column_source),
             Self::AccuracyComparison => agree(&a.accuracy_comparison, &b.accuracy_comparison),
             Self::JsonNumberReading => agree(&a.json_number_reading, &b.json_number_reading),
@@ -4561,9 +4551,6 @@ struct RunFacts {
     part_of_source: bool,
     /// The source may hold a JSON number, which `json_number_reading` reads.
     json_numbers: bool,
-    /// The outlier test may have run on a column whose quartiles coincide,
-    /// which `outlier_spread` stops testing.
-    coinciding_quartiles: bool,
     /// A scored column may hold a spaced ISO datetime with a fraction or an
     /// offset, which `date_forms` reads as a date and earlier releases as
     /// text.
@@ -4591,8 +4578,6 @@ impl RunFacts {
             part_of_source: !(sides.a.sample_evidence(dimension).is_complete()
                 && sides.b.sample_evidence(dimension).is_complete()),
             json_numbers: sides.a.may_read_json_numbers() || sides.b.may_read_json_numbers(),
-            coinciding_quartiles: sides.a.may_test_coinciding_quartiles()
-                || sides.b.may_test_coinciding_quartiles(),
             spaced_datetimes: sides.a.may_hold_spaced_datetimes()
                 || sides.b.may_hold_spaced_datetimes(),
             retyped_columns: sides.a.may_type_columns_otherwise()
@@ -4618,12 +4603,10 @@ fn score_definitions(dimension: Option<QualityDimension>) -> &'static [Definitio
             Definition::PatternMatchCount,
             Definition::RangeRuleCount,
             Definition::KeyUniquenessUnits,
-            Definition::OutlierUnits,
             Definition::KeyColumnSource,
             Definition::AccuracyComparison,
             Definition::JsonNumberReading,
             Definition::SampledScoreEstimator,
-            Definition::OutlierSpread,
             Definition::DateForms,
             Definition::ValueFacts,
             Definition::TimelinessStaleness,
@@ -4640,11 +4623,9 @@ fn score_definitions(dimension: Option<QualityDimension>) -> &'static [Definitio
         Some(QualityDimension::Accuracy) => &[
             Definition::NullTokens,
             Definition::RangeRuleCount,
-            Definition::OutlierUnits,
             Definition::AccuracyComparison,
             Definition::JsonNumberReading,
             Definition::SampledScoreEstimator,
-            Definition::OutlierSpread,
             Definition::ValueFacts,
             Definition::AccuracyScoring,
         ],

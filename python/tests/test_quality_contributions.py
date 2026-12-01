@@ -692,3 +692,14 @@ def test_python_contributions_api_and_explain() -> None:
     assert "timeliness 0.0: hire_date, 15 of 15 dates older than 5 years" in (
         by_code["min_quality_score"].message
     )
+
+
+def test_explain_survives_a_restored_report_missing_a_score_key() -> None:
+    """A restored report whose scores omit a dimension still explains its contributions."""
+    report = dp.profile(b"id,a\n1,\n2,x\n3,y\n", format="csv", reference_date=REFERENCE)
+    document = report.to_dict()
+    del document["quality"]["dimension_scores"]["completeness"]
+    restored = dp.ProfileReport.from_dict(document)
+
+    text = restored.explain()
+    assert "completeness" in text

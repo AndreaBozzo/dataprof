@@ -1420,22 +1420,18 @@ unevaluated, with one of these reasons:
   `pattern_match_count` also for
   validity and the overall score, `range_rule_count` also for accuracy and the
   overall score, `key_uniqueness_units` also for uniqueness and the overall
-  score, `outlier_units` also for accuracy and the overall score,
-  `key_column_source` also for uniqueness and the overall score,
+  score, `key_column_source` also for uniqueness and the overall score,
   `accuracy_comparison` also for accuracy and the overall score,
   `json_number_reading` also for consistency, precision, uniqueness, accuracy,
   the overall score and the distinct count, `sampled_score_estimator` also for
   consistency, accuracy, timeliness, validity, precision and the overall
-  score, `outlier_spread` also for accuracy and the overall score,
-  `date_forms` also for consistency, timeliness and the overall score), when
+  score, `date_forms` also for consistency, timeliness and the overall score), when
   the two reports do not both record it identically. A
-  baseline saved before 0.13 records neither. The last four are compared
+  baseline saved before 0.13 records neither. The last three are compared
   only on runs they can move: `json_number_reading` when either source may
   hold a JSON number (JSON, JSONL, a database, or a format not recorded),
   `sampled_score_estimator` when either score was computed over a sample of
-  the values the scan read, `outlier_spread` when either side has a
-  numeric column whose exact quartiles coincide or were not recorded, or an
-  accuracy score over such a sample, and `date_forms` when either side has a
+  the values the scan read, and `date_forms` when either side has a
   date column, a text column with a value of 20 characters or more, a column
   named by `temporal_columns` or `temporal_pairs`, or a column whose type or
   lengths were not recorded. A scan that stopped early

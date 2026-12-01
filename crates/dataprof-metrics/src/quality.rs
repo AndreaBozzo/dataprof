@@ -1881,11 +1881,21 @@ impl QualityAssessment {
         let measured = QualityDimension::all()
             .into_iter()
             .any(|dimension| metrics.dimension_score(dimension).is_some());
-        let confidence = if measured {
-            confidence
-        } else {
-            MetricConfidence::NotAssessed
+        // With no score, a `Mixed` confidence becomes `NotAssessed`; the
+        // lists it carried still say where the diagnostics came from.
+        let (confidence, provenance) = match confidence {
+            MetricConfidence::Mixed {
+                exact_dimensions,
+                sampled_dimensions,
+                ..
+            } if !measured => (
+                MetricConfidence::NotAssessed,
+                (!sampled_dimensions.is_empty()).then_some((exact_dimensions, sampled_dimensions)),
+            ),
+            confidence if measured => (confidence, None),
+            _ => (MetricConfidence::NotAssessed, None),
         };
+        let (exact_dimensions, sampled_dimensions) = provenance.unzip();
         Self {
             metrics,
             confidence,
@@ -1894,8 +1904,8 @@ impl QualityAssessment {
             score_bounds: None,
             bounds_inputs: None,
             columns_without_value_checks: None,
-            exact_dimensions: None,
-            sampled_dimensions: None,
+            exact_dimensions,
+            sampled_dimensions,
         }
     }
 
@@ -2713,6 +2723,32 @@ mod tests {
         assert!((metrics.missing_values_ratio() - 5.0).abs() < 0.01);
         assert!(metrics.completeness_score().is_none());
         assert!(metrics.assessed_dimensions().is_empty());
+    }
+
+    #[test]
+    fn an_unmeasured_mixed_confidence_keeps_its_provenance_lists() {
+        // No dimension carries a score, so `Mixed` becomes `NotAssessed`; the
+        // lists still record that the diagnostics came from a sample.
+        let assessment = QualityAssessment::new(
+            QualityMetrics::default(),
+            MetricConfidence::Mixed {
+                exact_dimensions: vec!["precision".to_string()],
+                sampled_dimensions: vec!["accuracy".to_string()],
+                sample_size: 10_000,
+            },
+        );
+        assert!(matches!(
+            assessment.confidence,
+            MetricConfidence::NotAssessed
+        ));
+        assert_eq!(
+            assessment.sampled_dimensions(),
+            Some(vec!["accuracy".to_string()])
+        );
+        assert_eq!(
+            assessment.exact_dimensions(),
+            Some(vec!["precision".to_string()])
+        );
     }
 
     #[test]

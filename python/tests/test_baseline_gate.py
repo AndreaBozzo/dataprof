@@ -258,8 +258,6 @@ def _reached_by(run: str, tmp_path: Path) -> dp.ProfileReport:
         ("date_forms", "timeliness", "uniqueness", "spaced"),
         ("range_rule_count", "accuracy", "uniqueness", "clean"),
         ("key_uniqueness_units", "uniqueness", "accuracy", "clean"),
-        ("outlier_units", "accuracy", "uniqueness", "clean"),
-        ("outlier_spread", "accuracy", "uniqueness", "flat"),
         ("key_column_source", "uniqueness", "accuracy", "clean"),
         ("accuracy_comparison", "accuracy", "uniqueness", "clean"),
         ("json_number_reading", "uniqueness", "completeness", "json"),
@@ -289,6 +287,27 @@ def test_a_baseline_without_a_score_definition_leaves_the_scores_reading_it_unev
     assert _find(result, "max_dimension_score_drop", reads).reason == unevaluated
     assert _find(result, "max_dimension_score_drop", other).status == "passed"
     assert _find(result, "max_dimension_score_drop", "completeness").status == "passed"
+
+
+@pytest.mark.parametrize(
+    ("definition", "run"), [("outlier_units", "clean"), ("outlier_spread", "flat")]
+)
+def test_an_outlier_definition_holds_no_score_open_now_outliers_are_unscored(
+    definition: str, run: str, tmp_path: Path
+):
+    # Outliers are reported, not scored, so a baseline without these
+    # definitions decides every score; a baseline that scored outliers lacks
+    # `accuracy_scoring`, which holds those scores open itself.
+    report = _reached_by(run, tmp_path)
+    summary = report.to_dict()
+    del summary["metric_semantics"][definition]
+    result = report.check(
+        baseline=dp.ProfileReport.from_dict(summary),
+        max_quality_score_drop=0,
+        max_dimension_score_drops={"accuracy": 0},
+    )
+    for check in result.checks:
+        assert check.status == "passed", (definition, check)
 
 
 @pytest.mark.parametrize(
