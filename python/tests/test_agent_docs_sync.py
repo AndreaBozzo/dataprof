@@ -19,6 +19,7 @@ Run after building the extension:
 from __future__ import annotations
 
 import ast
+import importlib
 import inspect
 import json
 import re
@@ -123,8 +124,24 @@ def _docs() -> list[tuple[str, str]]:
 
 
 def _resolve(receiver: str, attribute: str) -> Any:
-    """Return the documented attribute, or raise AttributeError."""
-    return getattr(RECEIVERS[receiver], attribute)
+    """Return the documented attribute, or raise AttributeError.
+
+    A subpackage such as `dataprof.check` is an attribute of `dataprof` only once
+    something has imported it, so it is imported here rather than relying on an
+    earlier test having done so.
+    """
+    target = RECEIVERS[receiver]
+    try:
+        return getattr(target, attribute)
+    except AttributeError:
+        if target is not dataprof:
+            raise
+        try:
+            return importlib.import_module(f"dataprof.{attribute}")
+        except ModuleNotFoundError as error:
+            if error.name != f"dataprof.{attribute}":
+                raise
+            raise AttributeError(attribute) from None
 
 
 def _dimension(report: ProfileReport, name: str) -> dict[str, Any]:
