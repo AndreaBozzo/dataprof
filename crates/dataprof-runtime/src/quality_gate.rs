@@ -1485,7 +1485,8 @@ impl QualityPolicy {
     /// (#1025), needing no baseline.
     ///
     /// A declared [`DataType::String`] also accepts an inferred
-    /// [`DataType::Identifier`] (a string column carrying an identifier hint);
+    /// [`DataType::Identifier`] (the type of every non-nested column named in
+    /// `identifier_columns`, whatever its values);
     /// a declared [`DataType::Identifier`] requires [`DataType::Identifier`]
     /// exactly. An absent column is [`NotEvaluated::ColumnNotProfiled`], and a
     /// column with no non-null values (all null or zero rows) is
@@ -3498,22 +3499,32 @@ impl QualityPolicy {
             .native_type
             .as_ref()
             .is_some_and(NativeType::declares_fixed_type);
-        let type_sampled = !schema_settled
-            && report
+        // A report that records `value_facts` typed the column from every
+        // value read (#788). Before that, `type_homogeneity` classified the
+        // values the type was inferred from: short of the non-null count it
+        // says a sample typed the column, and absent it says nothing, which
+        // is not read as complete.
+        let classification = if schema_settled
+            || report
                 .metric_semantics
                 .as_ref()
                 .and_then(|semantics| semantics.value_facts)
-                != Some(ValueFacts::ScanTallies)
-            && profile
-                .type_homogeneity
-                .is_some_and(|forms| forms.classified_count() < non_null);
-        check.evidence = if type_sampled {
-            scan.and(Evidence::Incomplete {
-                reason: EvidenceGap::QualitySampled,
-            })
+                == Some(ValueFacts::ScanTallies)
+        {
+            Evidence::Complete
         } else {
-            scan
+            match profile.type_homogeneity {
+                Some(forms) if forms.classified_count() >= non_null => Evidence::Complete,
+                Some(_) => Evidence::Incomplete {
+                    reason: EvidenceGap::QualitySampled,
+                },
+                None => Evidence::Incomplete {
+                    reason: EvidenceGap::CoverageUnrecorded,
+                },
+            }
         };
+        let type_sampled = classification.gap() == Some(EvidenceGap::QualitySampled);
+        check.evidence = scan.and(classification);
         check.observed = Some(MetricValue::Type(profile.data_type.name()));
 
         let matches = profile.data_type == *expected
@@ -3549,6 +3560,13 @@ impl QualityPolicy {
             }
             CheckStatus::Failed => {
                 format!("this column is {reading}, expected {expected_name}")
+            }
+            CheckStatus::NotEvaluated(_)
+                if classification.gap() == Some(EvidenceGap::CoverageUnrecorded) =>
+            {
+                format!(
+                    "this column was {reading}, and the report does not record whether every                      value read was classified; a retained sample may have typed it"
+                )
             }
             CheckStatus::NotEvaluated(_) if type_sampled => {
                 format!(
@@ -7669,6 +7687,50 @@ mod tests {
         assert_eq!(observed.verdict, Verdict::Pass);
 
         // With a declared fixed schema type, even a sampled pre-0.15 classification settles.
+        report.column_profiles[0].native_type = Some(NativeType::new(NativeType::ARROW, "int64"));
+        let declared = QualityPolicy::new()
+            .column_type("x", DataType::Integer)
+            .evaluate(&report)
+            .unwrap();
+        assert_eq!(declared.verdict, Verdict::Pass);
+    }
+
+    /// A report that records neither `value_facts` nor `type_homogeneity`
+    /// says nothing about which values typed the column, so a complete scan
+    /// does not settle the type under `full_source` (review of #1454).
+    #[test]
+    fn column_type_unrecorded_classification_is_coverage_unrecorded_under_full_source() {
+        let mut report = numeric_report(
+            DataType::Integer,
+            dataprof_core::NumericStats::empty(),
+            ExecutionMetadata::new(20_000, 1, 1),
+        );
+        report.column_profiles[0].total_count = 20_000;
+        report.column_profiles[0].type_homogeneity = None;
+        report.metric_semantics = None;
+
+        for expected in [DataType::Integer, DataType::Float] {
+            let full = QualityPolicy::new()
+                .column_type("x", expected.clone())
+                .evaluate(&report)
+                .unwrap();
+            assert_eq!(
+                full.checks[0].status,
+                CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete {
+                    gap: EvidenceGap::CoverageUnrecorded
+                }),
+                "{expected:?}: {}",
+                full.checks[0].message
+            );
+        }
+
+        let observed = QualityPolicy::new()
+            .scope(PolicyScope::Observed)
+            .column_type("x", DataType::Float)
+            .evaluate(&report)
+            .unwrap();
+        assert_eq!(observed.verdict, Verdict::Fail);
+
         report.column_profiles[0].native_type = Some(NativeType::new(NativeType::ARROW, "int64"));
         let declared = QualityPolicy::new()
             .column_type("x", DataType::Integer)
