@@ -122,14 +122,68 @@ def test_the_check_carries_both_counts_and_the_relative_change():
         assert check["baseline"]["change"] == 100.0
 
 
-def test_a_different_column_set_or_an_unrecorded_count_is_never_decided():
+#: Current data against a baseline of 100 rows of ``id,v``, with the
+#: (drop, growth) statuses and the columns added and removed (#1459).
+COLUMN_SET_CASES: list[tuple[str, bytes, tuple[str, str], list[str], list[str]]] = [
+    ("blank line", b"\n", ("failed", "passed"), [], ["id", "v"]),
+    (
+        "renamed column, half the rows",
+        b"id,amount\n" + b"".join(f"{i},{i}\n".encode() for i in range(50)),
+        ("failed", "passed"),
+        ["amount"],
+        ["v"],
+    ),
+    (
+        "added column, half the rows",
+        b"id,v,extra\n" + b"".join(f"{i},{i},x\n".encode() for i in range(50)),
+        ("failed", "passed"),
+        ["extra"],
+        [],
+    ),
+    (
+        "added column, twice the rows",
+        b"id,v,extra\n" + b"".join(f"{i},{i},x\n".encode() for i in range(200)),
+        ("passed", "failed"),
+        ["extra"],
+        [],
+    ),
+]
+
+
+def test_a_different_column_set_still_decides_both_rules(tmp_path: Path):
+    """Rows are counted the same way whatever the columns are (#1459)."""
+    wrong = []
+    for form, to_baseline in BASELINE_FORMS.items():
+        baseline = to_baseline(dp.profile(_csv(100), format="csv"))
+        for case, data, expected, added, removed in COLUMN_SET_CASES:
+            source = tmp_path / "current.csv"
+            source.write_bytes(data)
+            for route, report in (
+                ("file", dp.profile(str(source))),
+                ("bytes", dp.profile(data, format="csv")),
+            ):
+                result = report.check(baseline=baseline, **POLICY)
+                got = _statuses(result)
+                if got != expected:
+                    wrong.append(f"{case} ({route}, {form} baseline): {got}")
+                schema = result.to_dict()["baseline"]["schema"]
+                if (schema["added"], schema["removed"]) != (added, removed):
+                    wrong.append(f"{case} ({route}, {form} baseline): schema {schema}")
+    assert not wrong, "\n".join(wrong)
+
+
+def test_a_different_column_set_still_leaves_the_score_rule_unevaluated():
+    baseline = dp.profile(_columns(100))
+    added = dp.profile({**_columns(10), "w": [1] * 10})
+    result = added.check(baseline=baseline, max_quality_score_drop=5, **POLICY)
+    assert _status(result, "max_quality_score_drop") == "schema_changed"
+    assert _statuses(result) == ("failed", "passed")
+    assert result.verdict == "fail"
+
+
+def test_an_unrecorded_count_is_never_decided():
     baseline = dp.profile(_columns(100))
     wrong = []
-    added = dp.profile({**_columns(100), "w": [1] * 100})
-    got = _statuses(added.check(baseline=baseline, **POLICY))
-    if got != ("schema_changed", "schema_changed"):
-        wrong.append(f"added column: {got}")
-
     summary = baseline.to_dict()
     del summary["execution"]["rows_processed"]
     got = _statuses(
