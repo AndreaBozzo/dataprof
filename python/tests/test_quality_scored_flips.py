@@ -1,6 +1,6 @@
 """Guards for quality step 4 (`scored` flips and column restrictions).
 
-Rust twin: `tests/quality_scored_flips.rs`.
+Rust twin: `tests/it/quality_scored_flips.rs`.
 """
 
 from __future__ import annotations
