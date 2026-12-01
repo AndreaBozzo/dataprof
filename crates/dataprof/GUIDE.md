@@ -323,8 +323,16 @@ baseline. Read the [`SchemaChange`], per-column and quality changes, and
 the recorded settings and metric semantics before interpreting differences.
 A delta describes what changed. A policy sets the acceptable limits.
 
+Each [`ColumnChange`] also carries `statistics`, keyed by [`ColumnStatistic`]:
+the null and distinct counts, and `min`, `max`, `mean` and `std_dev` for a
+numeric column. Each [`StatisticChange`] holds both sides, `delta` (`b - a`),
+`rel_pct` and the evidence behind each side, so a unit error that multiplies
+every value shows up even when the null rate and the quality score do not
+move. `min` and `max` compare exact decimal strings where both reports
+recorded them.
+
 ```rust,no_run
-use dataprof::{Profiler, ReportDelta};
+use dataprof::{ColumnStatistic, Profiler, ReportDelta};
 
 # fn main() -> Result<(), dataprof::DataProfilerError> {
 let profiler = Profiler::new();
@@ -335,6 +343,13 @@ println!("Added columns: {:?}", delta.schema.added);
 for column in &delta.columns {
     if let Some(points) = column.null_pct_delta {
         println!("{}: null percentage changed by {points} points", column.name);
+    }
+    if let Some(pct) = column
+        .statistics
+        .get(&ColumnStatistic::Mean)
+        .and_then(|change| change.rel_pct)
+    {
+        println!("{}: mean changed by {pct}%", column.name);
     }
 }
 # Ok(())
