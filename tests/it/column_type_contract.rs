@@ -653,6 +653,18 @@ fn partial_scan_decides_declared_non_text_parquet_columns_under_full_source() {
         CheckStatus::Failed
     );
 
+    let dict_native = report
+        .column_profiles
+        .iter()
+        .find(|profile| profile.name == "dict_text")
+        .and_then(|profile| profile.native_type.as_ref())
+        .map(|native| native.name.clone());
+    assert!(
+        dict_native
+            .as_deref()
+            .is_some_and(|name| name.starts_with("dictionary<values=string")),
+        "dict_text must be read as an Arrow dictionary of strings: {dict_native:?}"
+    );
     // Arrow text and dictionary-of-text columns are re-inferred, so FullSource leaves them unevaluated.
     let text_full = QualityPolicy::new()
         .column_type("text_digits", DataType::Integer)
@@ -721,7 +733,7 @@ fn document_shape_and_deterministic_check_order() {
     assert_eq!(z["column"], "z_col");
     assert_eq!(
         z["expected"],
-        json!({"comparison": "equals", "value": "integer"})
+        json!({"comparison": "is_type", "value": "integer"})
     );
     assert_eq!(z["observed"], "integer");
     assert_eq!(z["status"], "passed");
@@ -729,7 +741,7 @@ fn document_shape_and_deterministic_check_order() {
     let z_check = check_for(&forward, "z_col");
     assert!(matches!(
         z_check.expected,
-        Expectation::Equals {
+        Expectation::IsType {
             value: MetricValue::Type("integer"),
             ..
         }

@@ -20,6 +20,7 @@ import dataprof
 from dataprof import profile_file
 from dataprof._gate import (
     _check_summary,
+    _column_types,
     _float_bound_is_exact,
     _Policy,
     _PolicyFieldError,
@@ -699,6 +700,11 @@ def _policy(args: argparse.Namespace) -> dict[str, Any]:
                 "max_null_count_increase",
                 "max_distinct_drop",
             ):
+                if key == "column_types":
+                    # Each flag's name is checked before a later flag for the
+                    # same column replaces it.
+                    for column, type_name in value:
+                        _column_types({column: type_name})
                 value = dict(value)
             policy[key] = value
     if args.unique_key is not None:

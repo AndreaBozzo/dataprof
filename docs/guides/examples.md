@@ -525,7 +525,7 @@ declare `column_types` directly (no baseline needed):
 ```python
 import dataprof as dp
 
-report = dp.profile({"id": [1, 2, 3], "amount": ["10.50", "N/A", "25.00"]})
+report = dp.profile({"id": [1, 2, 3], "amount": ["10.50", "pending", "25.00"]})
 result = report.check(column_types={"id": "integer", "amount": "float"})
 for check in result:
     print(check.code, check.column, check.status, check.observed)

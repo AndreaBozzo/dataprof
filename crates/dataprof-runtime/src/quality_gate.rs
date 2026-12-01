@@ -708,10 +708,11 @@ pub enum Expectation {
         /// The threshold.
         value: MetricValue,
     },
-    /// The observed value must equal `value`.
+    /// The observed column type must be `value`, or one that refines it:
+    /// a declared `string` accepts an inferred `identifier`.
     #[non_exhaustive]
-    Equals {
-        /// The expected value.
+    IsType {
+        /// The declared type.
         value: MetricValue,
     },
     /// The metric must have been analyzed. No number is compared.
@@ -757,7 +758,7 @@ impl fmt::Display for Expectation {
         match self {
             Self::AtLeast { value } => write!(f, "at least {value}"),
             Self::AtMost { value } => write!(f, "at most {value}"),
-            Self::Equals { value } => write!(f, "equal to {value}"),
+            Self::IsType { value } => write!(f, "of type {value}"),
             Self::Analyzed => write!(f, "analyzed"),
             Self::ChangeAtLeast { value } => write!(f, "a change of at least {value}"),
             Self::ChangeAtMost { value } => write!(f, "a change of at most {value}"),
@@ -3467,7 +3468,7 @@ impl QualityPolicy {
             finding: None,
             findings: Vec::new(),
             key: None,
-            expected: Expectation::Equals {
+            expected: Expectation::IsType {
                 value: MetricValue::Type(expected.name()),
             },
             observed: None,
@@ -7638,7 +7639,7 @@ mod tests {
         assert_eq!(check["code"], "column_type");
         assert_eq!(
             check["expected"],
-            serde_json::json!({"comparison": "equals", "value": "float"})
+            serde_json::json!({"comparison": "is_type", "value": "float"})
         );
         assert_eq!(check["observed"], "float");
         assert!(

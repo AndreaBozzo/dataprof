@@ -28,10 +28,6 @@ except ImportError:
         allow_module_level=True,
     )
 
-pa = pytest.importorskip("pyarrow")
-pq = pytest.importorskip("pyarrow.parquet")
-pd = pytest.importorskip("pandas")
-
 
 def _check(result: QualityGateResult, column: str) -> QualityCheck:
     matches = [c for c in result.checks if c.code == "column_type" and c.column == column]
@@ -40,6 +36,9 @@ def _check(result: QualityGateResult, column: str) -> QualityCheck:
 
 
 def test_pass_fail_all_null_not_profiled_across_every_python_route(tmp_path: Path):
+    pa = pytest.importorskip("pyarrow")
+    pq = pytest.importorskip("pyarrow.parquet")
+    pd = pytest.importorskip("pandas")
     rows = [
         {
             "id": 1,
@@ -234,7 +233,7 @@ def test_pass_fail_all_null_not_profiled_across_every_python_route(tmp_path: Pat
             if chk.reason != want_reason:
                 wrong.append(f"{route} [{col}]: reason {chk.reason!r} != {want_reason!r}")
 
-        if _check(live_mixed, "id").expected != {"comparison": "equals", "value": "integer"}:
+        if _check(live_mixed, "id").expected != {"comparison": "is_type", "value": "integer"}:
             wrong.append(f"{route} [id]: expected={_check(live_mixed, 'id').expected!r}")
         if "all-null" not in _check(live_mixed, "empty_col").message:
             wrong.append(
@@ -250,6 +249,9 @@ def test_pass_fail_all_null_not_profiled_across_every_python_route(tmp_path: Pat
 
 
 def test_identifier_satisfies_string_and_identifier_requires_identifier(tmp_path: Path):
+    pa = pytest.importorskip("pyarrow")
+    pq = pytest.importorskip("pyarrow.parquet")
+    pd = pytest.importorskip("pandas")
     csv_path = tmp_path / "ids.csv"
     csv_path.write_text("code,label\nA-1,alpha\nA-2,beta\nA-3,gamma\n", encoding="utf-8")
     jsonl_path = tmp_path / "ids.jsonl"
@@ -306,6 +308,9 @@ def test_identifier_satisfies_string_and_identifier_requires_identifier(tmp_path
 
 
 def test_partial_scan_on_text_inferred_vs_declared_schema_columns(tmp_path: Path):
+    pa = pytest.importorskip("pyarrow")
+    pq = pytest.importorskip("pyarrow.parquet")
+    pd = pytest.importorskip("pandas")
     # Text-inferred CSV: truncated and sampled are both evidence_incomplete under full_source
     # (for both match and mismatch) and decided under observed.
     csv_path = tmp_path / "rows.csv"
@@ -418,6 +423,15 @@ def test_unknown_type_and_bad_policy_shapes(tmp_path: Path, capsys: pytest.Captu
     assert err["kind"] == "policy"
     assert "path" not in err
 
+    # An unknown name is refused even when a later flag names the same column.
+    code = entrypoint.main(
+        [str(csv_path), "--column-type", "id=decimal", "--column-type", "id=integer", "--json"]
+    )
+    assert code == 3
+    err = json.loads(capsys.readouterr().out)["error"]
+    assert err["kind"] == "policy"
+    assert "decimal" in err["message"]
+
     # CLI malformed syntax (no '=') -> exit 3, kind=argument.
     with pytest.raises(SystemExit) as excinfo:
         entrypoint.main([str(csv_path), "--column-type", "id", "--json"])
@@ -460,7 +474,7 @@ def test_cli_flag_and_policy_file_round_trip(tmp_path: Path, capsys: pytest.Capt
     assert doc["verdict"] == "pass"
     by_col = {c["column"]: c for c in doc["checks"]}
     assert by_col["id"]["code"] == "column_type"
-    assert by_col["id"]["expected"] == {"comparison": "equals", "value": "integer"}
+    assert by_col["id"]["expected"] == {"comparison": "is_type", "value": "integer"}
     assert by_col["id"]["observed"] == "integer"
 
     # CLI failure.
