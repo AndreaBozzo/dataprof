@@ -144,6 +144,21 @@
 //! the range, so under [`PolicyScope::FullSource`] the rule decides only on a
 //! scan that covered the column.
 //!
+//! # Value bounds
+//!
+//! [`QualityPolicy::min_value`] and [`QualityPolicy::max_value`] bound a
+//! numeric column's reported minimum and maximum (#908). Bounds are inclusive.
+//! A value read outside the bound fails under either scope and on any
+//! evidence: unread rows cannot undo a value already witnessed. A value within
+//! the bound passes on a complete scan or under [`PolicyScope::Observed`], and
+//! is [`NotEvaluated::EvidenceIncomplete`] under [`PolicyScope::FullSource`]
+//! when the scan left rows out. Integer and decimal columns carrying exact
+//! order statistics compare their exact string against the bound without
+//! rounding through `f64`; float columns compare at the 4-decimal precision
+//! the report serializes (`round_4`), so live and saved-and-loaded reports
+//! agree. Dates are out of scope here (`max_date_age` and `max_date_gap` cover
+//! date columns).
+//!
 //! # Forbidden findings
 //!
 //! [`QualityPolicy::forbid_findings`] turns a findings code into a rule: the
@@ -197,7 +212,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 
-use dataprof_core::serde_helpers::rounded_2;
+use dataprof_core::serde_helpers::{rounded_2, rounded_4};
 use dataprof_core::{
     ColumnProfile, ColumnStats, DataType, DateStatistics, ExecutionMetadata, MetricPack,
     NativeType, QualityDimension, SlashDateOrder,
@@ -237,7 +252,8 @@ pub enum PolicyError {
     /// a finite number. Quality scores and null percentages are percentages,
     /// not 0..1 ratios. A row count growth threshold has no upper end, so for
     /// [`CheckCode::MaxRowCountGrowth`] only a negative or non-finite value
-    /// is out of range.
+    /// is out of range. For [`CheckCode::MinValue`] and [`CheckCode::MaxValue`],
+    /// any finite number is valid and only a non-finite bound is rejected.
     #[non_exhaustive]
     ThresholdOutOfRange {
         /// The requirement that carried it.
@@ -245,6 +261,30 @@ pub enum PolicyError {
         /// The column or dimension the requirement names, when it names one.
         subject: Option<String>,
         /// The value as supplied.
+        value: f64,
+    },
+    /// `min_value` exceeds `max_value` on the same column, so no value can
+    /// satisfy both bounds.
+    #[non_exhaustive]
+    InvalidValueBounds {
+        /// The column whose bounds conflict.
+        column: String,
+        /// The minimum bound.
+        min: f64,
+        /// The maximum bound.
+        max: f64,
+    },
+    /// A whole-number value bound whose shortest decimal form is another
+    /// integer, such as `2^60` (`1152921504606846976`), which prints as
+    /// `1152921504606847000`. The gate compares exact extremes against the
+    /// shortest form, so this bound would be read as a different number.
+    #[non_exhaustive]
+    AmbiguousValueBound {
+        /// [`CheckCode::MinValue`] or [`CheckCode::MaxValue`].
+        code: CheckCode,
+        /// The column the bound is on.
+        column: String,
+        /// The bound as supplied.
         value: f64,
     },
     /// A key group is empty or names a column more than once.
@@ -272,12 +312,32 @@ impl fmt::Display for PolicyError {
                 }
                 if *code == CheckCode::MaxRowCountGrowth {
                     write!(f, "must be a percentage of at least 0, got {value}")
+                } else if matches!(*code, CheckCode::MinValue | CheckCode::MaxValue) {
+                    write!(f, "must be a finite number, got {value}")
                 } else {
                     write!(
                         f,
                         "must be a percentage between 0 and {PERCENTAGE_MAX}, got {value}"
                     )
                 }
+            }
+            Self::InvalidValueBounds { column, min, max } => {
+                write!(
+                    f,
+                    "value bounds for `{column}` cannot be satisfied: min_value ({min}) exceeds max_value ({max})"
+                )
+            }
+            Self::AmbiguousValueBound {
+                code,
+                column,
+                value,
+            } => {
+                write!(
+                    f,
+                    "{code} threshold for `{column}` is the integer {exact}, which the gate \
+                     compares as its shortest decimal form {value}; give a bound equal to that form",
+                    exact = *value as i128
+                )
             }
             Self::InvalidUniqueKey(columns) => {
                 write!(
@@ -495,6 +555,10 @@ pub enum CheckCode {
     /// The largest gap between a column's consecutive distinct days may be
     /// at most the threshold's number of days.
     MaxDateGap,
+    /// A numeric column's minimum value must be at least the threshold.
+    MinValue,
+    /// A numeric column's maximum value must be at most the threshold.
+    MaxValue,
     /// A metric must have been analyzed at all.
     RequireMetric,
     /// The overall quality score may drop at most the threshold's number of
@@ -543,6 +607,8 @@ impl fmt::Display for CheckCode {
             Self::UniqueKey => write!(f, "unique_key"),
             Self::MaxDateAge => write!(f, "max_date_age"),
             Self::MaxDateGap => write!(f, "max_date_gap"),
+            Self::MinValue => write!(f, "min_value"),
+            Self::MaxValue => write!(f, "max_value"),
             Self::RequireMetric => write!(f, "require_metric"),
             Self::MaxQualityScoreDrop => write!(f, "max_quality_score_drop"),
             Self::MaxDimensionScoreDrop => write!(f, "max_dimension_score_drop"),
@@ -578,6 +644,10 @@ pub enum MetricValue {
     /// A change in a count of rows or values, this report's minus the
     /// baseline's: negative when the count fell.
     CountChange(i64),
+    /// A numeric data value or value bound. Float observations are rounded to
+    /// 4 decimal places (`rounded_4`) before wrapping here; bounds and exact
+    /// extremes keep their finite `f64` representation.
+    Value(f64),
 }
 
 impl fmt::Display for MetricValue {
@@ -589,6 +659,7 @@ impl fmt::Display for MetricValue {
             Self::Percentage(value) => write!(f, "{value:.2}"),
             Self::Days(days) => write!(f, "{days}"),
             Self::CountChange(change) => write!(f, "{change}"),
+            Self::Value(value) => write!(f, "{value}"),
         }
     }
 }
@@ -1133,6 +1204,8 @@ pub struct QualityPolicy {
     unique_keys: BTreeSet<Vec<String>>,
     max_date_age: BTreeMap<String, u32>,
     max_date_gap: BTreeMap<String, u32>,
+    min_value: BTreeMap<String, f64>,
+    max_value: BTreeMap<String, f64>,
     require_metrics: Vec<RequiredMetric>,
     max_quality_score_drop: Option<f64>,
     max_dimension_score_drops: BTreeMap<String, (QualityDimension, f64)>,
@@ -1325,6 +1398,51 @@ impl QualityPolicy {
     /// years) is [`NotEvaluated::NotAssessed`].
     pub fn max_date_gap(mut self, column: impl Into<String>, days: u32) -> Self {
         self.max_date_gap.insert(column.into(), days);
+        self
+    }
+
+    /// Require the named numeric column's minimum value to be at least `min`
+    /// (inclusive) (#908).
+    ///
+    /// A value witnessed below `min` fails under either scope and on any
+    /// evidence: unread rows cannot undo a value that was already read. A
+    /// minimum at or above `min` passes on a complete scan or under
+    /// [`PolicyScope::Observed`], and is [`NotEvaluated::EvidenceIncomplete`]
+    /// under [`PolicyScope::FullSource`] when the scan left rows out.
+    ///
+    /// Integer and decimal columns carrying exact statistics (`stats.exact`)
+    /// compare their exact minimum string against `min` without rounding
+    /// through `f64`. Float columns compare at the 4-decimal precision the
+    /// report serializes (`round_4`), so a live report and one loaded back
+    /// from JSON agree (for example, `-0.00001` serializes as `0.0` and passes
+    /// `min_value(col, 0.0)`).
+    ///
+    /// Non-numeric columns (text, date, boolean, nested) and columns with no
+    /// numeric statistics (all null, zero rows, statistics skipped) are
+    /// [`NotEvaluated::NotAssessed`]; dates are out of scope here (use
+    /// [`max_date_age`](Self::max_date_age) or
+    /// [`max_date_gap`](Self::max_date_gap)). Exact extremes are compared
+    /// with the bound's shortest decimal form (`0.1` matches a decimal
+    /// `0.10`). A non-finite bound, a whole-number bound whose shortest form
+    /// is another integer (`2^60` prints as `1152921504606847000`), or a
+    /// `min_value` greater than [`max_value`](Self::max_value) on the same
+    /// column, is rejected by [`validate`](Self::validate).
+    pub fn min_value(mut self, column: impl Into<String>, min: f64) -> Self {
+        self.min_value.insert(column.into(), min);
+        self
+    }
+
+    /// Require the named numeric column's maximum value to be at most `max`
+    /// (inclusive) (#908).
+    ///
+    /// The upper-bound counterpart to [`min_value`](Self::min_value): a value
+    /// witnessed above `max` fails on any evidence, while a maximum at or
+    /// below `max` needs a complete scan under [`PolicyScope::FullSource`].
+    /// Integer and decimal columns compare `stats.exact.max` exactly; float
+    /// columns compare at the 4-decimal precision the report serializes
+    /// (`round_4`). Dates are out of scope here.
+    pub fn max_value(mut self, column: impl Into<String>, max: f64) -> Self {
+        self.max_value.insert(column.into(), max);
         self
     }
 
@@ -1605,6 +1723,49 @@ impl QualityPolicy {
                 value: percent,
             });
         }
+        for (column, min) in &self.min_value {
+            if !min.is_finite() {
+                return Err(PolicyError::ThresholdOutOfRange {
+                    code: CheckCode::MinValue,
+                    subject: Some(column.clone()),
+                    value: *min,
+                });
+            }
+        }
+        for (column, max) in &self.max_value {
+            if !max.is_finite() {
+                return Err(PolicyError::ThresholdOutOfRange {
+                    code: CheckCode::MaxValue,
+                    subject: Some(column.clone()),
+                    value: *max,
+                });
+            }
+        }
+        for (code, bounds) in [
+            (CheckCode::MinValue, &self.min_value),
+            (CheckCode::MaxValue, &self.max_value),
+        ] {
+            for (column, &value) in bounds {
+                if !bound_reads_as_itself(value) {
+                    return Err(PolicyError::AmbiguousValueBound {
+                        code,
+                        column: column.clone(),
+                        value,
+                    });
+                }
+            }
+        }
+        for (column, &min) in &self.min_value {
+            if let Some(&max) = self.max_value.get(column)
+                && min > max
+            {
+                return Err(PolicyError::InvalidValueBounds {
+                    column: column.clone(),
+                    min,
+                    max,
+                });
+            }
+        }
         if self.is_empty() {
             return Err(PolicyError::NoRequirements);
         }
@@ -1624,6 +1785,8 @@ impl QualityPolicy {
             && self.unique_keys.is_empty()
             && self.max_date_age.is_empty()
             && self.max_date_gap.is_empty()
+            && self.min_value.is_empty()
+            && self.max_value.is_empty()
             && self.require_metrics.is_empty()
             && self.require_columns.is_empty()
             && self.forbid_findings.is_empty()
@@ -2058,6 +2221,20 @@ impl QualityPolicy {
                 .iter()
                 .find(|candidate| &candidate.name == column);
             checks.push(self.date_gap_check(report, column, profile, scan, *days));
+        }
+        for (column, min) in &self.min_value {
+            let profile = report
+                .column_profiles
+                .iter()
+                .find(|candidate| &candidate.name == column);
+            checks.push(self.value_bound_check(column, profile, scan, ValueBoundKind::Min, *min));
+        }
+        for (column, max) in &self.max_value {
+            let profile = report
+                .column_profiles
+                .iter()
+                .find(|candidate| &candidate.name == column);
+            checks.push(self.value_bound_check(column, profile, scan, ValueBoundKind::Max, *max));
         }
         if !self.forbid_findings.is_empty() {
             let input = FindingsInput::from(report);
@@ -3033,6 +3210,168 @@ impl QualityPolicy {
                 gap.days, gap.from, gap.to
             ),
         };
+        check
+    }
+
+    /// Evaluate a declared lower or upper value bound on one numeric column.
+    ///
+    /// An extreme read outside the bound fails under either scope and on any
+    /// evidence, because unread rows cannot retract a witnessed value. An
+    /// extreme within the bound passes on a complete scan or under
+    /// [`PolicyScope::Observed`], and is [`NotEvaluated::EvidenceIncomplete`]
+    /// under [`PolicyScope::FullSource`] when the scan left rows out.
+    fn value_bound_check(
+        &self,
+        column: &str,
+        profile: Option<&ColumnProfile>,
+        scan: Evidence,
+        kind: ValueBoundKind,
+        bound: f64,
+    ) -> Check {
+        let bound = normalize_zero(bound);
+        let (code, expected) = match kind {
+            ValueBoundKind::Min => (
+                CheckCode::MinValue,
+                Expectation::AtLeast {
+                    value: MetricValue::Value(bound),
+                },
+            ),
+            ValueBoundKind::Max => (
+                CheckCode::MaxValue,
+                Expectation::AtMost {
+                    value: MetricValue::Value(bound),
+                },
+            ),
+        };
+        let mut check = Check {
+            code,
+            column: Some(column.to_string()),
+            dimension: None,
+            finding: None,
+            findings: Vec::new(),
+            key: None,
+            expected,
+            observed: None,
+            scope: self.scope,
+            evidence: scan,
+            bounds: None,
+            baseline: None,
+            status: CheckStatus::Passed,
+            message: String::new(),
+        };
+        let Some(profile) = profile else {
+            check.status = CheckStatus::NotEvaluated(NotEvaluated::ColumnNotProfiled);
+            check.message = "this column has no profile in the report".to_string();
+            return check;
+        };
+        let ColumnStats::Numeric(stats) = &profile.stats else {
+            check.status = CheckStatus::NotEvaluated(NotEvaluated::NotAssessed);
+            check.message = match profile.data_type {
+                DataType::Integer | DataType::Float => {
+                    "no numeric statistics were recorded for this column"
+                }
+                DataType::Date => "this column is typed as a date, so it has no numeric statistics",
+                DataType::Boolean => {
+                    "this column is typed as boolean, so it has no numeric statistics"
+                }
+                DataType::Nested => "this column is nested, so it has no numeric statistics",
+                DataType::String | DataType::Identifier => {
+                    "this column is not typed as numeric, so it has no numeric statistics"
+                }
+            }
+            .to_string();
+            return check;
+        };
+
+        // The exact extreme, when `observed` (an f64) cannot show it: past
+        // 2^53 a failing maximum would otherwise read as equal to its bound.
+        let mut exact_note = None;
+        let (violated, observed) = if let Some(exact) = stats.exact.as_ref() {
+            let exact_text = match kind {
+                ValueBoundKind::Min => exact.min.as_str(),
+                ValueBoundKind::Max => exact.max.as_str(),
+            };
+            let Some(ordering) = cmp_decimal_to_f64(exact_text, bound) else {
+                check.status = CheckStatus::NotEvaluated(NotEvaluated::NotAssessed);
+                check.message =
+                    "the exact extreme recorded for this column is not a valid decimal number"
+                        .to_string();
+                return check;
+            };
+            let violated = match kind {
+                ValueBoundKind::Min => ordering.is_lt(),
+                ValueBoundKind::Max => ordering.is_gt(),
+            };
+            let observed = exact_text
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .map(normalize_zero);
+            if observed.and_then(|v| cmp_decimal_to_f64(exact_text, v))
+                != Some(std::cmp::Ordering::Equal)
+            {
+                exact_note = Some(exact_text.trim().to_string());
+            }
+            (violated, observed.map(MetricValue::Value))
+        } else {
+            let raw = match kind {
+                ValueBoundKind::Min => stats.min,
+                ValueBoundKind::Max => stats.max,
+            };
+            if !raw.is_finite() {
+                check.status = CheckStatus::NotEvaluated(NotEvaluated::NotAssessed);
+                check.message = "the extreme recorded for this column is not finite".to_string();
+                return check;
+            }
+            let shown = normalize_zero(settled_rounded_4(raw));
+            let violated = match kind {
+                ValueBoundKind::Min => shown < bound,
+                ValueBoundKind::Max => shown > bound,
+            };
+            (violated, Some(MetricValue::Value(shown)))
+        };
+
+        check.observed = observed;
+        check.status = match (self.scope, scan.gap()) {
+            (PolicyScope::FullSource, Some(_)) if violated => CheckStatus::Failed,
+            (PolicyScope::FullSource, Some(gap)) => {
+                CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete { gap })
+            }
+            _ if violated => CheckStatus::Failed,
+            _ => CheckStatus::Passed,
+        };
+        check.message = match (kind, &check.status) {
+            (_, CheckStatus::NotApplicable) => NO_BASELINE,
+            (ValueBoundKind::Min, CheckStatus::Passed) => {
+                "this column's minimum value is within the lower bound"
+            }
+            (ValueBoundKind::Min, CheckStatus::Failed) => {
+                "a value below the lower bound was observed in this column"
+            }
+            (ValueBoundKind::Min, CheckStatus::NotEvaluated(_)) => {
+                "no value below the lower bound was observed in this column, and the rows that \
+                 were not read may hold one"
+            }
+            (ValueBoundKind::Max, CheckStatus::Passed) => {
+                "this column's maximum value is within the upper bound"
+            }
+            (ValueBoundKind::Max, CheckStatus::Failed) => {
+                "a value above the upper bound was observed in this column"
+            }
+            (ValueBoundKind::Max, CheckStatus::NotEvaluated(_)) => {
+                "no value above the upper bound was observed in this column, and the rows that \
+                 were not read may hold one"
+            }
+        }
+        .to_string();
+        if let Some(exact) = exact_note {
+            let extreme = match kind {
+                ValueBoundKind::Min => "minimum",
+                ValueBoundKind::Max => "maximum",
+            };
+            check.message = format!("{}; the exact {extreme} is {exact}", check.message);
+        }
         check
     }
 
@@ -4892,6 +5231,185 @@ fn check_percentage(
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ValueBoundKind {
+    Min,
+    Max,
+}
+
+/// A float extreme at the 4 decimals a report shows, the same whether the
+/// report is live or was read back from its JSON.
+///
+/// `rounded_4` is not idempotent at every magnitude: near `4e11` the scaled
+/// value can land on a half, so rounding the serialized maximum again moves
+/// it by one unit of the fourth decimal, and a bound equal to the shown value
+/// passed live and failed after a reload. Rounding until the value stops
+/// moving gives both sides the same number; it settles in one extra step on
+/// every value sampled, and the cap only guards the loop.
+fn settled_rounded_4(value: f64) -> f64 {
+    let mut shown = rounded_4(value);
+    for _ in 0..8 {
+        let again = rounded_4(shown);
+        if again == shown {
+            break;
+        }
+        shown = again;
+    }
+    shown
+}
+
+/// Whether a value bound's shortest decimal form, the number the exact
+/// comparison reads, is the bound itself. Only a whole number past `2^53`
+/// can differ: `2^60` is exact as an `f64` but prints as
+/// `1152921504606847000`. From `2^127` up no exact extreme reaches the
+/// bound's magnitude, so the difference cannot change a verdict.
+fn bound_reads_as_itself(value: f64) -> bool {
+    if !value.is_finite() || value.fract() != 0.0 || value.abs() >= 2f64.powi(127) {
+        return true;
+    }
+    cmp_decimal_to_f64(&(value as i128).to_string(), value) == Some(std::cmp::Ordering::Equal)
+}
+
+/// Turn `-0.0` into `+0.0` so serialized checks never emit `-0.0`.
+fn normalize_zero(value: f64) -> f64 {
+    if value == 0.0 { 0.0 } else { value }
+}
+
+/// A finite decimal number in canonical normalized scientific form, so two
+/// decimals of any width and scale compare exactly without rounding through
+/// `f64` or overflowing `i128`.
+#[derive(Debug, PartialEq, Eq)]
+struct NormalizedDecimal {
+    negative: bool,
+    /// Significant ASCII digits with no leading or trailing `'0'`.
+    /// Empty iff the value is zero (`negative == false`, `msb_exp == 0`).
+    digits: Vec<u8>,
+    /// Base-10 exponent of `digits[0]` (`floor(log10(|value|))`).
+    msb_exp: i128,
+}
+
+impl NormalizedDecimal {
+    fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        let (negative, rest) = match text.as_bytes().first()? {
+            b'-' => (true, &text[1..]),
+            b'+' => (false, &text[1..]),
+            _ => (false, text),
+        };
+        let (mantissa, exponent) = match rest.find(['e', 'E']) {
+            Some(pos) => {
+                let exp_text = &rest[pos + 1..];
+                if exp_text.is_empty()
+                    || exp_text
+                        .bytes()
+                        .any(|b| !matches!(b, b'0'..=b'9' | b'+' | b'-'))
+                {
+                    return None;
+                }
+                let exp = exp_text.parse::<i128>().ok()?;
+                (&rest[..pos], exp)
+            }
+            None => (rest, 0_i128),
+        };
+        let mut raw_digits = Vec::with_capacity(mantissa.len());
+        let mut seen_dot = false;
+        let mut frac_digits: i128 = 0;
+        for byte in mantissa.bytes() {
+            match byte {
+                b'0'..=b'9' => {
+                    raw_digits.push(byte);
+                    if seen_dot {
+                        frac_digits = frac_digits.checked_add(1)?;
+                    }
+                }
+                b'.' if !seen_dot => seen_dot = true,
+                _ => return None,
+            }
+        }
+        if raw_digits.is_empty() {
+            return None;
+        }
+        let Some(first_nz) = raw_digits.iter().position(|&b| b != b'0') else {
+            return Some(Self {
+                negative: false,
+                digits: Vec::new(),
+                msb_exp: 0,
+            });
+        };
+        let last_nz = raw_digits
+            .iter()
+            .rposition(|&b| b != b'0')
+            .expect("first_nz guarantees a non-zero digit");
+        let digits = raw_digits[first_nz..=last_nz].to_vec();
+        let leading_shift = (raw_digits.len() - 1 - first_nz) as i128;
+        let msb_exp = exponent
+            .checked_sub(frac_digits)?
+            .checked_add(leading_shift)?;
+        Some(Self {
+            negative,
+            digits,
+            msb_exp,
+        })
+    }
+
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+
+        match (self.digits.is_empty(), other.digits.is_empty()) {
+            (true, true) => Ordering::Equal,
+            (true, false) => {
+                if other.negative {
+                    Ordering::Greater
+                } else {
+                    Ordering::Less
+                }
+            }
+            (false, true) => {
+                if self.negative {
+                    Ordering::Less
+                } else {
+                    Ordering::Greater
+                }
+            }
+            (false, false) => {
+                if self.negative != other.negative {
+                    return if self.negative {
+                        Ordering::Less
+                    } else {
+                        Ordering::Greater
+                    };
+                }
+                let magnitude = self
+                    .msb_exp
+                    .cmp(&other.msb_exp)
+                    .then_with(|| self.digits.cmp(&other.digits));
+                if self.negative {
+                    magnitude.reverse()
+                } else {
+                    magnitude
+                }
+            }
+        }
+    }
+}
+
+/// Compare a canonical exact decimal string against a finite `f64` bound
+/// without rounding the exact string through `f64`.
+///
+/// The `f64` bound is formatted as its shortest round-tripping decimal
+/// (`format!("{bound:e}")`, matching JSON serialization and
+/// `ParsedNumber::exact_value`), so a decimal column holding `0.10` or `99.99`
+/// passes an equal bound written as `0.1` or `99.99`, while integers past
+/// `2^53` (such as `9007199254740993` vs `9007199254740992.0`) and wide
+/// decimals (such as `1000000000000000.01` vs `1000000000000000.0`) compare
+/// strictly at full decimal precision.
+fn cmp_decimal_to_f64(exact_text: &str, bound: f64) -> Option<std::cmp::Ordering> {
+    debug_assert!(bound.is_finite());
+    let left = NormalizedDecimal::parse(exact_text)?;
+    let right = NormalizedDecimal::parse(&format!("{bound:e}"))?;
+    Some(left.cmp(&right))
+}
+
 /// Quality first, then dimensions in their declared order, each at most once.
 fn required_metrics_in_order(requested: &[RequiredMetric]) -> Vec<RequiredMetric> {
     let mut ordered = Vec::new();
@@ -6713,5 +7231,182 @@ mod tests {
             Value::String("not_requested".to_string())
         );
         assert!(check.get("observed").is_none());
+    }
+
+    #[test]
+    fn exact_decimal_vs_f64_comparison_handles_wide_and_boundary_values() {
+        use std::cmp::Ordering;
+
+        assert_eq!(cmp_decimal_to_f64("0", 0.0), Some(Ordering::Equal));
+        assert_eq!(cmp_decimal_to_f64("-0.0", -0.0), Some(Ordering::Equal));
+        assert_eq!(
+            cmp_decimal_to_f64("9007199254740993", 9_007_199_254_740_992.0),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(
+            cmp_decimal_to_f64("9007199254740992", 9_007_199_254_740_992.0),
+            Some(Ordering::Equal)
+        );
+        assert_eq!(
+            cmp_decimal_to_f64("-9007199254740993", -9_007_199_254_740_992.0),
+            Some(Ordering::Less)
+        );
+        assert_eq!(
+            cmp_decimal_to_f64("1000000000000000.01", 1_000_000_000_000_000.0),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(
+            cmp_decimal_to_f64("999999999999999.99", 1_000_000_000_000_000.0),
+            Some(Ordering::Less)
+        );
+        assert_eq!(cmp_decimal_to_f64("0.1", 0.1), Some(Ordering::Equal));
+        assert_eq!(cmp_decimal_to_f64("99.99", 99.99), Some(Ordering::Equal));
+        assert_eq!(
+            cmp_decimal_to_f64("-999.99", -999.99),
+            Some(Ordering::Equal)
+        );
+        assert_eq!(
+            cmp_decimal_to_f64("0.000002", 0.000001),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(cmp_decimal_to_f64("-0.00001", 0.0), Some(Ordering::Less));
+        assert_eq!(
+            cmp_decimal_to_f64("12345678901234567890123456789012345678", 1e37),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(cmp_decimal_to_f64("not-a-number", 0.0), None);
+        assert_eq!(cmp_decimal_to_f64("", 0.0), None);
+    }
+
+    fn numeric_report(
+        data_type: DataType,
+        stats: dataprof_core::NumericStats,
+        execution: ExecutionMetadata,
+    ) -> ProfileReport {
+        ReportAssembler::new(source(), execution)
+            .columns(vec![ColumnProfile {
+                name: "x".to_string(),
+                data_type,
+                null_count: 0,
+                total_count: 2,
+                fingerprint: None,
+                unique_count: Some(2),
+                unique_count_is_approximate: Some(false),
+                unique_count_lower_bound: None,
+                invalid_count: Some(0),
+                type_homogeneity: None,
+                locale_number_count: None,
+                zero_padded_count: None,
+                pattern_values_checked: None,
+                native_type: None,
+                stats: ColumnStats::Numeric(stats),
+                patterns: None,
+            }])
+            .build()
+    }
+
+    #[test]
+    fn value_bounds_fail_on_witnessed_violation() {
+        let report = numeric_report(
+            DataType::Float,
+            dataprof_core::NumericStats {
+                min: -999.99,
+                max: 425.0,
+                ..dataprof_core::NumericStats::empty()
+            },
+            ExecutionMetadata::new(2, 1, 1),
+        );
+        let res = QualityPolicy::new()
+            .min_value("x", 0.0)
+            .max_value("x", 100.0)
+            .evaluate(&report)
+            .unwrap();
+        assert_eq!(res.verdict, Verdict::Fail);
+        assert_eq!(res.checks[0].status, CheckStatus::Failed);
+        assert_eq!(res.checks[1].status, CheckStatus::Failed);
+    }
+
+    #[test]
+    fn value_bounds_compare_exact_strings_past_f64_precision() {
+        let report = numeric_report(
+            DataType::Integer,
+            dataprof_core::NumericStats {
+                min: 9_007_199_254_740_992.0,
+                max: 9_007_199_254_740_992.0,
+                exact: Some(dataprof_core::ExactNumericStats {
+                    min: "9007199254740992".into(),
+                    max: "9007199254740993".into(),
+                    median: None,
+                    q1: None,
+                    q2: None,
+                    q3: None,
+                    mode: None,
+                }),
+                ..dataprof_core::NumericStats::empty()
+            },
+            ExecutionMetadata::new(2, 1, 1),
+        );
+        let res = QualityPolicy::new()
+            .max_value("x", 9_007_199_254_740_992.0)
+            .evaluate(&report)
+            .unwrap();
+        assert_eq!(res.verdict, Verdict::Fail);
+        assert_eq!(res.checks[0].status, CheckStatus::Failed);
+    }
+
+    #[test]
+    fn value_bounds_round_float_extremes_at_round_4() {
+        let report = numeric_report(
+            DataType::Float,
+            dataprof_core::NumericStats {
+                min: -0.00001,
+                max: 1.0,
+                ..dataprof_core::NumericStats::empty()
+            },
+            ExecutionMetadata::new(2, 1, 1),
+        );
+        let loaded: ProfileReport =
+            serde_json::from_str(&serde_json::to_string(&report).unwrap()).unwrap();
+        let live_res = QualityPolicy::new()
+            .min_value("x", 0.0)
+            .evaluate(&report)
+            .unwrap();
+        let loaded_res = QualityPolicy::new()
+            .min_value("x", 0.0)
+            .evaluate(&loaded)
+            .unwrap();
+        assert_eq!(live_res.verdict, Verdict::Pass);
+        assert_eq!(live_res, loaded_res);
+    }
+
+    #[test]
+    fn value_bounds_partial_scan_within_bound_is_evidence_incomplete() {
+        let report = numeric_report(
+            DataType::Float,
+            dataprof_core::NumericStats {
+                min: 10.0,
+                max: 50.0,
+                ..dataprof_core::NumericStats::empty()
+            },
+            ExecutionMetadata::new(2, 1, 1)
+                .with_truncation(dataprof_core::TruncationReason::MaxRows(2)),
+        );
+        let full = QualityPolicy::new()
+            .min_value("x", 0.0)
+            .evaluate(&report)
+            .unwrap();
+        assert_eq!(full.verdict, Verdict::Inconclusive);
+        assert_eq!(
+            full.checks[0].status,
+            CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete {
+                gap: EvidenceGap::Truncated
+            })
+        );
+        let observed = QualityPolicy::new()
+            .scope(PolicyScope::Observed)
+            .min_value("x", 0.0)
+            .evaluate(&report)
+            .unwrap();
+        assert_eq!(observed.verdict, Verdict::Pass);
     }
 }

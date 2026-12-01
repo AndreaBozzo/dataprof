@@ -483,6 +483,40 @@ The CLI offers `--max-date-age published_at=3` and
 `--max-date-gap published_at=1`; it uses today's UTC date and has no reference
 date flag.
 
+### Value bounds (catching sentinel values)
+
+A feed column whose missing values arrive as `-999.99` stays non-null and
+numeric, so null and schema checks pass it. Bound the column directly with
+`min_value` and `max_value`:
+
+```python
+import dataprof as dp
+
+report = dp.profile(
+    {
+        "date": ["2025-01-17", "2025-01-18", "2025-01-19"],
+        "value": [425.12, -999.99, 426.05],
+    }
+)
+result = report.check(min_value={"value": 0}, max_value={"value": 1000})
+for check in result:
+    print(check.code, check.status, check.observed)
+# min_value failed -999.99
+# max_value passed 426.05
+```
+
+Bounds are inclusive. A value witnessed outside a bound fails even on a sampled
+or truncated scan, because unread rows cannot retract it; a value within the
+bound needs a complete scan under `full_source`. Integer and decimal columns
+compare their exact extremes (`stats.exact`); float columns compare at the
+4-decimal precision the report serializes (so `-0.00001` shows as `0.0` and
+passes `min_value={"value": 0}`). Dates are out of scope here (`max_date_age`
+and `max_date_gap` cover date columns). Values the profiler does not read as numbers, such as
+`-999,99` with a decimal comma, are not in the extremes: add
+`forbid_findings=["locale_numbers"]` to catch them. On the command line, pass
+`--min-value value=0 --max-value value=1000` (or `min_value` / `max_value` in a
+policy file).
+
 ### Whole-row duplicates and unique keys
 
 In **0.14**, the whole-row tracker can keep a larger exact set. This does not

@@ -5,17 +5,26 @@ from __future__ import annotations
 import argparse
 import errno
 import json
+import math
 import os
 import stat
 import sys
 from argparse import ArgumentParser
 from collections.abc import Sequence
+from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, NoReturn
 
 import dataprof
 from dataprof import profile_file
-from dataprof._gate import _check_summary, _Policy, _PolicyFieldError, _summary_lines
+from dataprof._gate import (
+    _check_summary,
+    _float_bound_is_exact,
+    _Policy,
+    _PolicyFieldError,
+    _summary_lines,
+)
 
 _EXIT_CODES = {"pass": 0, "fail": 1, "inconclusive": 2}
 _ERROR_EXIT_CODE = 3
@@ -38,6 +47,8 @@ _POLICY_DEFAULTS: dict[str, Any] = {
     "unique_columns": None,
     "max_date_age": None,
     "max_date_gap": None,
+    "min_value": None,
+    "max_value": None,
     "require_metrics": None,
     "require_columns": None,
     "scope": "full_source",
@@ -86,6 +97,23 @@ def _named_count(text: str) -> tuple[str, int]:
         return name, int(value)
     except ValueError as exc:
         raise argparse.ArgumentTypeError("expected NAME=COUNT") from exc
+
+
+def _named_number(text: str) -> tuple[str, float]:
+    name, separator, value = text.rpartition("=")
+    if not separator or not name:
+        raise argparse.ArgumentTypeError("expected COLUMN=VALUE")
+    try:
+        number = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("expected COLUMN=VALUE") from exc
+    # A non-finite bound is refused by the policy with its own message.
+    if math.isfinite(number) and not _float_bound_is_exact(Fraction(value.strip()), number):
+        raise argparse.ArgumentTypeError(
+            f"{value} is compared as its shortest decimal form {number!r}; "
+            "give a bound equal to that form"
+        )
+    return name, number
 
 
 # The names profile_file() accepts for --engine/--format/--metric, mirroring
@@ -361,6 +389,22 @@ def _parser(argv: list[str] | None = None) -> _CheckArgumentParser:
         "(1 allows no missing day); repeatable",
     )
     parser.add_argument(
+        "--min-value",
+        dest="min_value",
+        type=_named_number,
+        action="append",
+        metavar="COLUMN=VALUE",
+        help="minimum numeric value allowed for a column (inclusive); repeatable",
+    )
+    parser.add_argument(
+        "--max-value",
+        dest="max_value",
+        type=_named_number,
+        action="append",
+        metavar="COLUMN=VALUE",
+        help="maximum numeric value allowed for a column (inclusive); repeatable",
+    )
+    parser.add_argument(
         "--require-metric",
         dest="require_metrics",
         action="append",
@@ -569,6 +613,17 @@ def _unique_policy_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
+def _json_floats(value: Any) -> Any:
+    """The value as plain ``json.loads`` would return it: decimals as floats."""
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, dict):
+        return {key: _json_floats(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_json_floats(item) for item in value]
+    return value
+
+
 def _policy(args: argparse.Namespace) -> dict[str, Any]:
     policy = dict(_POLICY_DEFAULTS)
     if args.policy is not None:
@@ -581,9 +636,12 @@ def _policy(args: argparse.Namespace) -> dict[str, Any]:
         except UnicodeDecodeError as exc:
             raise ValueError(f"policy file {args.policy} is not UTF-8: {exc}") from exc
         try:
+            # Decimal tokens stay exact so a value bound a float cannot hold
+            # is refused, as it is from a flag; every other key reads floats.
             document = json.loads(
                 text,
                 object_pairs_hook=_unique_policy_keys,
+                parse_float=Decimal,
             )
         except json.JSONDecodeError as exc:
             raise ValueError(f"policy file {args.policy} is not valid JSON: {exc}") from exc
@@ -601,7 +659,12 @@ def _policy(args: argparse.Namespace) -> dict[str, Any]:
             raise ValueError(
                 f"policy file {args.policy} has unknown policy keys: {', '.join(sorted(unknown))}"
             )
-        policy.update(document)
+        policy.update(
+            {
+                key: value if key in ("min_value", "max_value") else _json_floats(value)
+                for key, value in document.items()
+            }
+        )
     for key in policy:
         value = getattr(args, key)
         if value is not None:
@@ -611,6 +674,8 @@ def _policy(args: argparse.Namespace) -> dict[str, Any]:
                 "max_null_count",
                 "max_date_age",
                 "max_date_gap",
+                "min_value",
+                "max_value",
                 "max_dimension_score_drops",
                 "max_null_percentage_increase",
                 "max_null_count_increase",
@@ -794,6 +859,9 @@ def _policy_error(
         exc.key == "baseline"
         or getattr(args, exc.key, None) is not None
         or (exc.key == "unique_columns" and args.unique_key is not None)
+        or (
+            exc.key == "value_bounds" and (args.min_value is not None or args.max_value is not None)
+        )
     )
 
     if (

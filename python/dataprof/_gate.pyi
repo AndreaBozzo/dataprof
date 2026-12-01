@@ -90,6 +90,7 @@ def _summary_lines(
     result: QualityGateResult, *, version: str, baseline_path: object = ...
 ) -> list[str]: ...
 def _real_number(value: Any) -> float: ...
+def _float_bound_is_exact(value: Any, number: float) -> bool: ...
 
 class _PolicyFieldError(ValueError):
     key: str
@@ -112,6 +113,8 @@ class _Policy:
         max_null_count: Mapping[str, int] | int | None = ...,
         max_date_age: Mapping[str, int] | None = ...,
         max_date_gap: Mapping[str, int] | None = ...,
+        min_value: Mapping[str, float] | None = ...,
+        max_value: Mapping[str, float] | None = ...,
         unique_columns: _UniqueColumns | None = ...,
         baseline: Any = ...,
         allow_missing_baseline: bool = ...,
