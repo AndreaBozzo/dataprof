@@ -470,6 +470,8 @@ class ProfileReport:
         unique_keys: list[list[str]] = ...,
         max_date_age: list[tuple[str, int]] = ...,
         max_date_gap: list[tuple[str, int]] = ...,
+        min_value: list[tuple[str, float]] = ...,
+        max_value: list[tuple[str, float]] = ...,
         require_quality: bool = ...,
         require_dimensions: list[str] = ...,
         scope: str = ...,

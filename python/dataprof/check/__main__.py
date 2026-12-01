@@ -38,6 +38,8 @@ _POLICY_DEFAULTS: dict[str, Any] = {
     "unique_columns": None,
     "max_date_age": None,
     "max_date_gap": None,
+    "min_value": None,
+    "max_value": None,
     "require_metrics": None,
     "require_columns": None,
     "scope": "full_source",
@@ -86,6 +88,16 @@ def _named_count(text: str) -> tuple[str, int]:
         return name, int(value)
     except ValueError as exc:
         raise argparse.ArgumentTypeError("expected NAME=COUNT") from exc
+
+
+def _named_number(text: str) -> tuple[str, float]:
+    name, separator, value = text.rpartition("=")
+    if not separator or not name:
+        raise argparse.ArgumentTypeError("expected COLUMN=VALUE")
+    try:
+        return name, float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("expected COLUMN=VALUE") from exc
 
 
 # The names profile_file() accepts for --engine/--format/--metric, mirroring
@@ -361,6 +373,22 @@ def _parser(argv: list[str] | None = None) -> _CheckArgumentParser:
         "(1 allows no missing day); repeatable",
     )
     parser.add_argument(
+        "--min-value",
+        dest="min_value",
+        type=_named_number,
+        action="append",
+        metavar="COLUMN=VALUE",
+        help="minimum numeric value allowed for a column (inclusive); repeatable",
+    )
+    parser.add_argument(
+        "--max-value",
+        dest="max_value",
+        type=_named_number,
+        action="append",
+        metavar="COLUMN=VALUE",
+        help="maximum numeric value allowed for a column (inclusive); repeatable",
+    )
+    parser.add_argument(
         "--require-metric",
         dest="require_metrics",
         action="append",
@@ -611,6 +639,8 @@ def _policy(args: argparse.Namespace) -> dict[str, Any]:
                 "max_null_count",
                 "max_date_age",
                 "max_date_gap",
+                "min_value",
+                "max_value",
                 "max_dimension_score_drops",
                 "max_null_percentage_increase",
                 "max_null_count_increase",
@@ -794,6 +824,9 @@ def _policy_error(
         exc.key == "baseline"
         or getattr(args, exc.key, None) is not None
         or (exc.key == "unique_columns" and args.unique_key is not None)
+        or (
+            exc.key == "value_bounds" and (args.min_value is not None or args.max_value is not None)
+        )
     )
 
     if (

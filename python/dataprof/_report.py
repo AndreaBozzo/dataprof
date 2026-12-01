@@ -1012,6 +1012,8 @@ class ProfileReport:
         unique_columns: _UniqueColumns | None = None,
         max_date_age: _Mapping[str, int] | None = None,
         max_date_gap: _Mapping[str, int] | None = None,
+        min_value: _Mapping[str, float] | None = None,
+        max_value: _Mapping[str, float] | None = None,
         require_metrics: _Sequence[str] | None = None,
         scope: str = "full_source",
         baseline: ProfileReport | None = None,
@@ -1128,6 +1130,25 @@ class ProfileReport:
                 value; otherwise it is ``evidence_incomplete`` either way. A
                 column with no gap recorded (not typed as a date, all null, a
                 report from before 0.14) is ``not_assessed``.
+            min_value: Inclusive lower bound per numeric column:
+                ``{"amount": 0}``. One ``min_value`` check per named column,
+                in column-name order; there is no ``"*"`` form. An observed
+                minimum below the bound fails under either scope and on any
+                evidence; a minimum within the bound passes on a complete scan
+                or under ``"observed"`` scope, and is ``evidence_incomplete``
+                under ``"full_source"`` when the scan left rows out. Integer
+                and decimal columns with ``stats.exact`` compare their exact
+                minimum against the bound without rounding through ``f64``;
+                float columns compare at the 4-decimal precision the report
+                serializes (for example, ``-0.00001`` shows as ``0.0`` and
+                passes ``min_value=0``). Non-numeric columns (text, date,
+                boolean, nested) and columns with no numeric statistics are
+                ``not_assessed``; dates are out of scope here.
+            max_value: Inclusive upper bound per numeric column:
+                ``{"amount": 1e6}``. Upper-bound counterpart to
+                ``min_value``, with the same precision, evidence, and
+                non-numeric rules. Rejects non-finite bounds and
+                ``min_value > max_value`` on the same column.
             require_metrics: Metrics that must have been analyzed at all:
                 ``"quality"`` for the assessment as a whole, or a dimension
                 name. Without this, a report with no assessment leaves the
@@ -1280,6 +1301,8 @@ class ProfileReport:
                 unique_columns=unique_columns,
                 max_date_age=max_date_age,
                 max_date_gap=max_date_gap,
+                min_value=min_value,
+                max_value=max_value,
                 require_metrics=require_metrics,
                 scope=scope,
                 baseline=None if baseline is None else baseline._delta_input(),

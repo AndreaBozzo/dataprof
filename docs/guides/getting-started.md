@@ -170,7 +170,9 @@ In 0.14, add `max_row_count_drop=10` and `max_row_count_growth=20` to a
 baseline check for volume changes, and `max_date_age={"published_at": 3}` for
 freshness. `max_date_gap={"published_at": 1}` checks the largest internal gap
 between consecutive distinct days; it catches a missing period even when the
-newest date is fresh. See the [cookbook](examples.md#freshness-and-missing-days).
+newest date is fresh. `min_value={"amount": 0}` and `max_value={"amount": 1e6}`
+bound numeric column extremes (for example, catching `-999.99` sentinel values).
+See the [cookbook](examples.md#freshness-and-missing-days).
 
 ## Understanding Quality Metrics
 

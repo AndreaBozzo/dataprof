@@ -13,6 +13,7 @@ a failing gate is the caller's decision.
 from __future__ import annotations as _annotations
 
 import json as _json
+import math as _math
 from collections.abc import (
     Iterable as _Iterable,
     Iterator as _Iterator,
@@ -424,6 +425,31 @@ def _date_columns(code: str, value: _Any) -> dict[str, int]:
     return {str(column): _days(code, days, str(column)) for column, days in (value or {}).items()}
 
 
+def _value_bound(code: str, value: _Any, subject: str) -> float:
+    """Accept any finite real number as a column value bound."""
+    number = _real_number(value)
+    if not _math.isfinite(number):
+        raise _PolicyFieldError(
+            code,
+            f"{code} threshold for `{subject}` must be a finite number, got {value!r}",
+        )
+    return 0.0 if number == 0.0 else number
+
+
+def _value_bounds(code: str, value: _Any) -> dict[str, float]:
+    """Accept a mapping of numeric column names to finite value bounds."""
+    if value is not None and not isinstance(value, _Mapping):
+        raise _PolicyFieldError(
+            code, f"{code} must map column names to finite numbers, got {value!r}"
+        )
+    if "*" in (value or {}):
+        raise _PolicyFieldError(code, f"{code} names numeric columns; it has no '*' form")
+    return {
+        str(column): _value_bound(code, bound, str(column))
+        for column, bound in (value or {}).items()
+    }
+
+
 #: The largest count the Rust gate accepts (`usize` on the 64-bit wheels).
 _COUNT_MAX = (1 << 64) - 1
 
@@ -510,6 +536,8 @@ class _Policy:
         max_null_count: _Mapping[str, int] | int | None = None,
         max_date_age: _Mapping[str, int] | None = None,
         max_date_gap: _Mapping[str, int] | None = None,
+        min_value: _Mapping[str, float] | None = None,
+        max_value: _Mapping[str, float] | None = None,
         unique_columns: _UniqueColumns | None = None,
         baseline: _RustProfileReport | str | None = None,
         allow_missing_baseline: bool = False,
@@ -595,6 +623,15 @@ class _Policy:
 
         self.max_date_age = _date_columns("max_date_age", max_date_age)
         self.max_date_gap = _date_columns("max_date_gap", max_date_gap)
+        self.min_value = _value_bounds("min_value", min_value)
+        self.max_value = _value_bounds("max_value", max_value)
+        for column, low in self.min_value.items():
+            if column in self.max_value and low > self.max_value[column]:
+                raise _PolicyFieldError(
+                    "value_bounds",
+                    f"value bounds for `{column}` cannot be satisfied: "
+                    f"min_value ({low}) exceeds max_value ({self.max_value[column]})",
+                )
 
         self.max_quality_score_drop = (
             None
@@ -739,6 +776,8 @@ class _Policy:
             or self.unique_keys
             or self.max_date_age
             or self.max_date_gap
+            or self.min_value
+            or self.max_value
             or self.require_quality
             or self.require_dimensions
             or self.require_columns
@@ -793,6 +832,8 @@ class _Policy:
                 unique_keys=self.unique_keys,
                 max_date_age=list(self.max_date_age.items()),
                 max_date_gap=list(self.max_date_gap.items()),
+                min_value=list(self.min_value.items()),
+                max_value=list(self.max_value.items()),
                 require_quality=self.require_quality,
                 require_dimensions=sorted(self.require_dimensions),
                 scope=self.scope,

@@ -165,6 +165,15 @@ where
     serializer.serialize_f64(round_finite(*value, 100.0))
 }
 
+/// The value [`round_4`] would serialize, for code that compares against it.
+///
+/// Matches [`rounded_2`] for 4-decimal data values such as `min` and `max`:
+/// comparing a float column's extreme at this precision keeps a live report
+/// and the same report read back from JSON on the same side of a bound.
+pub fn rounded_4(value: f64) -> f64 {
+    round_finite(value, 10000.0)
+}
+
 /// Round f64 to 4 decimal places (statistics, data values, and `0..1` ratios).
 /// Returns null for NaN or infinite values.
 pub fn round_4<S>(value: &f64, serializer: S) -> Result<S::Ok, S::Error>
@@ -174,7 +183,7 @@ where
     if !value.is_finite() {
         return serializer.serialize_none();
     }
-    serializer.serialize_f64(round_finite(*value, 10000.0))
+    serializer.serialize_f64(rounded_4(*value))
 }
 
 /// Round `Option<f64>` to 2 decimal places (for `0..100` percentages).
@@ -200,7 +209,7 @@ where
 {
     match value {
         Some(v) if v.is_finite() => {
-            let rounded = round_finite(*v, 10000.0);
+            let rounded = rounded_4(*v);
             serializer.serialize_some(&rounded)
         }
         _ => serializer.serialize_none(),

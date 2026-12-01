@@ -1869,6 +1869,8 @@ impl PyProfileReport {
         unique_keys = Vec::new(),
         max_date_age = Vec::new(),
         max_date_gap = Vec::new(),
+        min_value = Vec::new(),
+        max_value = Vec::new(),
         require_quality = false,
         require_dimensions = Vec::new(),
         scope = "full_source",
@@ -1906,6 +1908,8 @@ impl PyProfileReport {
         unique_keys: Vec<Vec<String>>,
         max_date_age: Vec<(String, u32)>,
         max_date_gap: Vec<(String, u32)>,
+        min_value: Vec<(String, f64)>,
+        max_value: Vec<(String, f64)>,
         require_quality: bool,
         require_dimensions: Vec<String>,
         scope: &str,
@@ -1966,6 +1970,12 @@ impl PyProfileReport {
         }
         for (column, days) in max_date_gap {
             policy = policy.max_date_gap(column, days);
+        }
+        for (column, min) in min_value {
+            policy = policy.min_value(column, min);
+        }
+        for (column, max) in max_value {
+            policy = policy.max_value(column, max);
         }
         if require_quality {
             policy = policy.require_quality();

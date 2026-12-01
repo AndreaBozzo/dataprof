@@ -160,4 +160,5 @@ mod unknown_component_coverage;
 mod unlisted_component_coverage;
 mod unterminated_quote;
 mod us_phone_pattern;
+mod value_bounds;
 mod wide_integer_stats;
