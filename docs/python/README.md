@@ -1203,7 +1203,10 @@ are `not_assessed`; dates are out of scope here (`max_date_age` and
 `max_date_gap` cover date columns). A non-finite bound, a bound a float cannot
 hold exactly (an integer past 2**53, or a `Decimal` with more digits than a
 float keeps), or `min_value > max_value` on the same column, raises
-`ValueError`. The rule needs no quality assessment.
+`ValueError`. Values the profiler does not read as numbers are not in the
+minimum and maximum: a `-999,99` written with a decimal comma passes
+`min_value={"x": 0}`, so add `forbid_findings=["locale_numbers"]` when a
+feed may write one. The rule needs no quality assessment.
 A policy that cannot be evaluated as written -- a threshold
 outside the range, an unknown dimension, no requirement at all -- raises
 `ValueError` rather than failing the dataset: a misconfigured gate is not a

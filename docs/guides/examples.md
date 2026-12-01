@@ -511,7 +511,9 @@ bound needs a complete scan under `full_source`. Integer and decimal columns
 compare their exact extremes (`stats.exact`); float columns compare at the
 4-decimal precision the report serializes (so `-0.00001` shows as `0.0` and
 passes `min_value={"value": 0}`). Dates are out of scope here (`max_date_age`
-and `max_date_gap` cover date columns). On the command line, pass
+and `max_date_gap` cover date columns). Values the profiler does not read as numbers, such as
+`-999,99` with a decimal comma, are not in the extremes: add
+`forbid_findings=["locale_numbers"]` to catch them. On the command line, pass
 `--min-value value=0 --max-value value=1000` (or `min_value` / `max_value` in a
 policy file).
 
