@@ -19,7 +19,7 @@ class QualityCheck:
     message: str
     column: str | None
     dimension: str | None
-    observed: float | int | None
+    observed: float | int | str | None
     reason: dict[str, Any] | None
     bounds: dict[str, Any] | None
     baseline: dict[str, Any] | None
@@ -37,7 +37,7 @@ class QualityCheck:
         message: str,
         column: str | None = ...,
         dimension: str | None = ...,
-        observed: float | int | None = ...,
+        observed: float | int | str | None = ...,
         reason: dict[str, Any] | None = ...,
         bounds: dict[str, Any] | None = ...,
         baseline: dict[str, Any] | None = ...,
@@ -115,6 +115,7 @@ class _Policy:
         max_date_gap: Mapping[str, int] | None = ...,
         min_value: Mapping[str, float] | None = ...,
         max_value: Mapping[str, float] | None = ...,
+        column_types: Mapping[str, str] | None = ...,
         unique_columns: _UniqueColumns | None = ...,
         baseline: Any = ...,
         allow_missing_baseline: bool = ...,

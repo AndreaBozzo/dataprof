@@ -1871,6 +1871,7 @@ impl PyProfileReport {
         max_date_gap = Vec::new(),
         min_value = Vec::new(),
         max_value = Vec::new(),
+        column_types = Vec::new(),
         require_quality = false,
         require_dimensions = Vec::new(),
         scope = "full_source",
@@ -1910,6 +1911,7 @@ impl PyProfileReport {
         max_date_gap: Vec<(String, u32)>,
         min_value: Vec<(String, f64)>,
         max_value: Vec<(String, f64)>,
+        column_types: Vec<(String, String)>,
         require_quality: bool,
         require_dimensions: Vec<String>,
         scope: &str,
@@ -1976,6 +1978,15 @@ impl PyProfileReport {
         }
         for (column, max) in max_value {
             policy = policy.max_value(column, max);
+        }
+        for (column, type_name) in &column_types {
+            let expected = dataprof::DataType::from_name(type_name).ok_or_else(|| {
+                value_error(format!(
+                    "column_types for `{column}`: unknown type {type_name:?}. \
+                     Valid: string, identifier, integer, float, date, boolean, nested"
+                ))
+            })?;
+            policy = policy.column_type(column, expected);
         }
         if require_quality {
             policy = policy.require_quality();

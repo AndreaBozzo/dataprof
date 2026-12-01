@@ -1082,6 +1082,7 @@ if not result.passed:
 | `max_date_gap` | `dict[str, int]` | Days the largest gap between a column's consecutive distinct dates may span, so a daily file that lost a period from its middle fails: `{"published_at": 1}` allows no missing day. Names its columns; there is no `"*"` form (0.14+) |
 | `min_value` | `dict[str, float]` | Inclusive lower bound for a numeric column's reported minimum: `{"amount": 0}`. Names its columns; there is no `"*"` form (0.15+) |
 | `max_value` | `dict[str, float]` | Inclusive upper bound for a numeric column's reported maximum: `{"amount": 1e6}`. Names its columns; there is no `"*"` form (0.15+) |
+| `column_types` | `dict[str, str]` | Declared inferred type per column (`"string"`, `"identifier"`, `"integer"`, `"float"`, `"date"`, `"boolean"`, `"nested"`): `{"id": "integer"}`. Needs no baseline and has no `"*"` form (0.15+) |
 | `require_metrics` | `list[str]` | Metrics that must have been analyzed: `"quality"`, or a dimension name |
 | `scope` | `str` | `"full_source"` (default) or `"observed"` |
 | `baseline` | `ProfileReport` | A saved report to measure change from |
@@ -1210,6 +1211,26 @@ exactly. Values the profiler does not read as numbers are not in the
 minimum and maximum: a `-999,99` written with a decimal comma passes
 `min_value={"x": 0}`, so add `forbid_findings=["locale_numbers"]` when a
 feed may write one. The rule needs no quality assessment.
+
+`column_types` checks each named column's inferred type against a declared type
+contract, needing no baseline. Valid type names are `"string"`, `"identifier"`,
+`"integer"`, `"float"`, `"date"`, `"boolean"`, and `"nested"`; an unknown name
+raises `ValueError`. Exact match applies with one exception: a declared
+`"string"` also passes on an inferred `"identifier"` (a string column carrying
+an `identifier_columns` hint), whereas a declared `"identifier"` requires
+`"identifier"` exactly. An absent column is `column_not_profiled`, and an
+all-null or zero-row column is `not_assessed` because it establishes no type.
+The check's message names the type read and the column's `native_type` when
+recorded (for example, `"inferred as float from arrow decimal128(12, 2)"`).
+Under `"full_source"`, a column whose source declared a fixed non-text type
+(such as Arrow `int64`, `decimal128`, or `timestamp`, or pandas `int64`,
+`Int64`, or `datetime64`) decides on any scan, because unread rows cannot
+change its type. A column inferred from text (CSV, JSON, Arrow `string`, pandas
+`object` or `string`) decides only on a complete scan and is
+`evidence_incomplete` on a partial scan, for both match and mismatch. Under
+`"observed"`, the rule decides on what was read. The rule needs no quality
+assessment.
+
 A policy that cannot be evaluated as written -- a threshold
 outside the range, an unknown dimension, no requirement at all -- raises
 `ValueError` rather than failing the dataset: a misconfigured gate is not a
@@ -1837,6 +1858,8 @@ today's date, since the command line takes no reference date.
 `--min-value COLUMN=VALUE` and `--max-value COLUMN=VALUE` are repeatable and
 set inclusive numeric bounds per column (`min_value` and `max_value` in a
 policy file).
+`--column-type COLUMN=TYPE` is repeatable and requires a column's inferred type
+to match `TYPE` (`column_types` in a policy file).
 `--min-rows`, `--min-quality`, `--max-duplicate-rows`, and `--scope` cover the
 other policy keywords. Empty policies, unknown keywords, and duplicate JSON keys (including
 inside dimension or column mappings) are policy errors (exit 3).

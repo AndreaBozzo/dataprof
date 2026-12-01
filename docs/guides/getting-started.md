@@ -171,7 +171,9 @@ baseline check for volume changes, and `max_date_age={"published_at": 3}` for
 freshness. `max_date_gap={"published_at": 1}` checks the largest internal gap
 between consecutive distinct days; it catches a missing period even when the
 newest date is fresh. `min_value={"amount": 0}` and `max_value={"amount": 1e6}`
-bound numeric column extremes (for example, catching `-999.99` sentinel values).
+bound numeric column extremes (for example, catching `-999.99` sentinel values),
+and `column_types={"id": "integer", "amount": "float"}` checks each named
+column's inferred type against a declared contract.
 See the [cookbook](examples.md#freshness-and-missing-days).
 
 ## Understanding Quality Metrics

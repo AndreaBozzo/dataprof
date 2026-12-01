@@ -49,6 +49,7 @@ _POLICY_DEFAULTS: dict[str, Any] = {
     "max_date_gap": None,
     "min_value": None,
     "max_value": None,
+    "column_types": None,
     "require_metrics": None,
     "require_columns": None,
     "scope": "full_source",
@@ -114,6 +115,13 @@ def _named_number(text: str) -> tuple[str, float]:
             "give a bound equal to that form"
         )
     return name, number
+
+
+def _named_type(text: str) -> tuple[str, str]:
+    name, separator, data_type = text.rpartition("=")
+    if not separator or not name:
+        raise argparse.ArgumentTypeError("expected COLUMN=TYPE")
+    return name, data_type
 
 
 # The names profile_file() accepts for --engine/--format/--metric, mirroring
@@ -405,6 +413,15 @@ def _parser(argv: list[str] | None = None) -> _CheckArgumentParser:
         help="maximum numeric value allowed for a column (inclusive); repeatable",
     )
     parser.add_argument(
+        "--column-type",
+        dest="column_types",
+        type=_named_type,
+        action="append",
+        metavar="COLUMN=TYPE",
+        help="declared inferred type required for a column (string, identifier, integer, "
+        "float, date, boolean, nested); repeatable",
+    )
+    parser.add_argument(
         "--require-metric",
         dest="require_metrics",
         action="append",
@@ -676,6 +693,7 @@ def _policy(args: argparse.Namespace) -> dict[str, Any]:
                 "max_date_gap",
                 "min_value",
                 "max_value",
+                "column_types",
                 "max_dimension_score_drops",
                 "max_null_percentage_increase",
                 "max_null_count_increase",

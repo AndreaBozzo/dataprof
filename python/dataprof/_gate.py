@@ -25,7 +25,7 @@ from fractions import Fraction as _Fraction
 from typing import TYPE_CHECKING, Any as _Any, Literal as _Literal
 
 from ._dataprof import __version__ as _version, finding_codes as _finding_codes
-from ._report_schema import _QUALITY_DIMENSIONS
+from ._report_schema import _DATA_TYPES, _QUALITY_DIMENSIONS
 
 if TYPE_CHECKING:  # pragma: no cover - import cycle only matters to type checkers
     from ._dataprof import ProfileReport as _RustProfileReport
@@ -77,7 +77,7 @@ class QualityCheck:
     #: The quality dimension the requirement concerns, when it concerns one.
     dimension: str | None = None
     #: The value read from the report, ``None`` when nothing was read.
-    observed: float | int | None = None
+    observed: float | int | str | None = None
     #: Why the check was not evaluated, when it was not.
     reason: dict[str, _Any] | None = None
     #: Where the whole-source value lies, when ``observed`` came from a
@@ -482,6 +482,32 @@ def _value_bounds(code: str, value: _Any) -> dict[str, float]:
     }
 
 
+def _column_types(value: _Any) -> dict[str, str]:
+    """Accept a mapping of column names to DataType::name() spellings."""
+    if value is not None and not isinstance(value, _Mapping):
+        raise _PolicyFieldError(
+            "column_types",
+            f"column_types must map column names to type names, got {value!r}",
+        )
+    if "*" in (value or {}):
+        raise _PolicyFieldError("column_types", "column_types names columns; it has no '*' form")
+    result: dict[str, str] = {}
+    valid = ", ".join(_DATA_TYPES)
+    for column, type_name in (value or {}).items():
+        if not isinstance(column, str):
+            raise _PolicyFieldError(
+                "column_types",
+                f"column_types column names must be strings, got {column!r}",
+            )
+        if not isinstance(type_name, str) or type_name not in _DATA_TYPES:
+            raise _PolicyFieldError(
+                "column_types",
+                f"column_types for `{column}`: unknown type {type_name!r}. Valid: {valid}",
+            )
+        result[column] = type_name
+    return result
+
+
 #: The largest count the Rust gate accepts (`usize` on the 64-bit wheels).
 _COUNT_MAX = (1 << 64) - 1
 
@@ -570,6 +596,7 @@ class _Policy:
         max_date_gap: _Mapping[str, int] | None = None,
         min_value: _Mapping[str, float] | None = None,
         max_value: _Mapping[str, float] | None = None,
+        column_types: _Mapping[str, str] | None = None,
         unique_columns: _UniqueColumns | None = None,
         baseline: _RustProfileReport | str | None = None,
         allow_missing_baseline: bool = False,
@@ -657,6 +684,7 @@ class _Policy:
         self.max_date_gap = _date_columns("max_date_gap", max_date_gap)
         self.min_value = _value_bounds("min_value", min_value)
         self.max_value = _value_bounds("max_value", max_value)
+        self.column_types = _column_types(column_types)
         for column, low in self.min_value.items():
             if column in self.max_value and low > self.max_value[column]:
                 raise _PolicyFieldError(
@@ -810,6 +838,7 @@ class _Policy:
             or self.max_date_gap
             or self.min_value
             or self.max_value
+            or self.column_types
             or self.require_quality
             or self.require_dimensions
             or self.require_columns
@@ -866,6 +895,7 @@ class _Policy:
                 max_date_gap=list(self.max_date_gap.items()),
                 min_value=list(self.min_value.items()),
                 max_value=list(self.max_value.items()),
+                column_types=list(self.column_types.items()),
                 require_quality=self.require_quality,
                 require_dimensions=sorted(self.require_dimensions),
                 scope=self.scope,

@@ -517,6 +517,31 @@ and `max_date_gap` cover date columns). Values the profiler does not read as num
 `--min-value value=0 --max-value value=1000` (or `min_value` / `max_value` in a
 policy file).
 
+### Column type contracts
+
+To fail when a column's inferred type drifts from what downstream code expects,
+declare `column_types` directly (no baseline needed):
+
+```python
+import dataprof as dp
+
+report = dp.profile({"id": [1, 2, 3], "amount": ["10.50", "N/A", "25.00"]})
+result = report.check(column_types={"id": "integer", "amount": "float"})
+for check in result:
+    print(check.code, check.column, check.status, check.observed)
+# column_type amount failed string
+# column_type id passed integer
+```
+
+Valid type names are `"string"`, `"identifier"`, `"integer"`, `"float"`,
+`"date"`, `"boolean"`, and `"nested"`. A declared `"string"` also accepts an
+inferred `"identifier"`, while `"identifier"` requires `"identifier"` exactly.
+An all-null column is `not_assessed` because it establishes no type. On a
+partial scan under `full_source`, a declared non-text Arrow, Parquet, or pandas
+column still decides, whereas a text-inferred column is `evidence_incomplete`.
+On the command line, pass `--column-type id=integer --column-type amount=float`
+(or `column_types` in a policy file).
+
 ### Whole-row duplicates and unique keys
 
 In **0.14**, the whole-row tracker can keep a larger exact set. This does not

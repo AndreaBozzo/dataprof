@@ -159,6 +159,25 @@
 //! agree. Dates are out of scope here (`max_date_age` and `max_date_gap` cover
 //! date columns).
 //!
+//! # Column types
+//!
+//! [`QualityPolicy::column_type`] checks a named column's inferred [`DataType`]
+//! against a declared contract (#1025), needing no baseline. A declared
+//! [`DataType::String`] also accepts an inferred [`DataType::Identifier`],
+//! which is a string column carrying an identifier hint; a declared
+//! [`DataType::Identifier`] requires [`DataType::Identifier`] exactly. An
+//! absent column is [`NotEvaluated::ColumnNotProfiled`], and a column with no
+//! non-null values (all null or zero rows) is [`NotEvaluated::NotAssessed`]
+//! because it establishes no type.
+//!
+//! Under [`PolicyScope::FullSource`], a column whose source declared a fixed
+//! non-text type ([`NativeType::declares_fixed_type`]) decides on any scan
+//! because unread rows cannot change its type. A column inferred from text
+//! decides only when every row was read (and, on reports written before 0.15,
+//! classified without sampling), and is [`NotEvaluated::EvidenceIncomplete`]
+//! otherwise, for both match and mismatch. Under [`PolicyScope::Observed`], the
+//! rule decides on what was read.
+//!
 //! # Forbidden findings
 //!
 //! [`QualityPolicy::forbid_findings`] turns a findings code into a rule: the
@@ -215,7 +234,7 @@ use std::fmt;
 use dataprof_core::serde_helpers::{rounded_2, rounded_4};
 use dataprof_core::{
     ColumnProfile, ColumnStats, DataType, DateStatistics, ExecutionMetadata, MetricPack,
-    NativeType, QualityDimension, SlashDateOrder,
+    NativeType, QualityDimension, SlashDateOrder, ValueFacts,
 };
 use dataprof_metrics::{
     ContributionRuleValue, QualityAssessment, QualityContribution, ScoreBounds, ScoreInterval,
@@ -559,6 +578,8 @@ pub enum CheckCode {
     MinValue,
     /// A numeric column's maximum value must be at most the threshold.
     MaxValue,
+    /// A column's inferred type must match the declared type.
+    ColumnType,
     /// A metric must have been analyzed at all.
     RequireMetric,
     /// The overall quality score may drop at most the threshold's number of
@@ -609,6 +630,7 @@ impl fmt::Display for CheckCode {
             Self::MaxDateGap => write!(f, "max_date_gap"),
             Self::MinValue => write!(f, "min_value"),
             Self::MaxValue => write!(f, "max_value"),
+            Self::ColumnType => write!(f, "column_type"),
             Self::RequireMetric => write!(f, "require_metric"),
             Self::MaxQualityScoreDrop => write!(f, "max_quality_score_drop"),
             Self::MaxDimensionScoreDrop => write!(f, "max_dimension_score_drop"),
@@ -648,6 +670,9 @@ pub enum MetricValue {
     /// 4 decimal places (`rounded_4`) before wrapping here; bounds and exact
     /// extremes keep their finite `f64` representation.
     Value(f64),
+    /// A lowercase [`DataType`] name, as [`DataType::name`] spells it (for
+    /// example `"integer"`).
+    Type(&'static str),
 }
 
 impl fmt::Display for MetricValue {
@@ -660,6 +685,7 @@ impl fmt::Display for MetricValue {
             Self::Days(days) => write!(f, "{days}"),
             Self::CountChange(change) => write!(f, "{change}"),
             Self::Value(value) => write!(f, "{value}"),
+            Self::Type(name) => write!(f, "{name}"),
         }
     }
 }
@@ -679,6 +705,12 @@ pub enum Expectation {
     #[non_exhaustive]
     AtMost {
         /// The threshold.
+        value: MetricValue,
+    },
+    /// The observed value must equal `value`.
+    #[non_exhaustive]
+    Equals {
+        /// The expected value.
         value: MetricValue,
     },
     /// The metric must have been analyzed. No number is compared.
@@ -724,6 +756,7 @@ impl fmt::Display for Expectation {
         match self {
             Self::AtLeast { value } => write!(f, "at least {value}"),
             Self::AtMost { value } => write!(f, "at most {value}"),
+            Self::Equals { value } => write!(f, "equal to {value}"),
             Self::Analyzed => write!(f, "analyzed"),
             Self::ChangeAtLeast { value } => write!(f, "a change of at least {value}"),
             Self::ChangeAtMost { value } => write!(f, "a change of at most {value}"),
@@ -1206,6 +1239,7 @@ pub struct QualityPolicy {
     max_date_gap: BTreeMap<String, u32>,
     min_value: BTreeMap<String, f64>,
     max_value: BTreeMap<String, f64>,
+    column_types: BTreeMap<String, DataType>,
     require_metrics: Vec<RequiredMetric>,
     max_quality_score_drop: Option<f64>,
     max_dimension_score_drops: BTreeMap<String, (QualityDimension, f64)>,
@@ -1443,6 +1477,27 @@ impl QualityPolicy {
     /// (`round_4`). Dates are out of scope here.
     pub fn max_value(mut self, column: impl Into<String>, max: f64) -> Self {
         self.max_value.insert(column.into(), max);
+        self
+    }
+
+    /// Require the named column's inferred [`DataType`] to match `expected`
+    /// (#1025), needing no baseline.
+    ///
+    /// A declared [`DataType::String`] also accepts an inferred
+    /// [`DataType::Identifier`] (a string column carrying an identifier hint);
+    /// a declared [`DataType::Identifier`] requires [`DataType::Identifier`]
+    /// exactly. An absent column is [`NotEvaluated::ColumnNotProfiled`], and a
+    /// column with no non-null values (all null or zero rows) is
+    /// [`NotEvaluated::NotAssessed`] because it establishes no type.
+    ///
+    /// Under [`PolicyScope::FullSource`], a column whose source declared a
+    /// fixed non-text type ([`NativeType::declares_fixed_type`]) decides on
+    /// any scan; a text-inferred column decides only when every row was read
+    /// and classified without sampling, and is
+    /// [`NotEvaluated::EvidenceIncomplete`] otherwise. Under
+    /// [`PolicyScope::Observed`], the rule decides on what was read.
+    pub fn column_type(mut self, column: impl Into<String>, expected: DataType) -> Self {
+        self.column_types.insert(column.into(), expected);
         self
     }
 
@@ -1787,6 +1842,7 @@ impl QualityPolicy {
             && self.max_date_gap.is_empty()
             && self.min_value.is_empty()
             && self.max_value.is_empty()
+            && self.column_types.is_empty()
             && self.require_metrics.is_empty()
             && self.require_columns.is_empty()
             && self.forbid_findings.is_empty()
@@ -2235,6 +2291,13 @@ impl QualityPolicy {
                 .iter()
                 .find(|candidate| &candidate.name == column);
             checks.push(self.value_bound_check(column, profile, scan, ValueBoundKind::Max, *max));
+        }
+        for (column, expected) in &self.column_types {
+            let profile = report
+                .column_profiles
+                .iter()
+                .find(|candidate| &candidate.name == column);
+            checks.push(self.column_type_check(report, column, profile, scan, expected));
         }
         if !self.forbid_findings.is_empty() {
             let input = FindingsInput::from(report);
@@ -3372,6 +3435,133 @@ impl QualityPolicy {
             };
             check.message = format!("{}; the exact {extreme} is {exact}", check.message);
         }
+        check
+    }
+
+    /// Evaluate a declared column type contract on one named column (#1025).
+    ///
+    /// Uses the same populated condition (`null_count < total_count`) as
+    /// `ColumnSide::established_type`, so an all-null or zero-row column
+    /// establishes no type and is [`NotEvaluated::NotAssessed`]. A declared
+    /// [`DataType::String`] also accepts an inferred [`DataType::Identifier`];
+    /// every other declared type requires an exact match.
+    ///
+    /// Under [`PolicyScope::FullSource`], a type declared by a fixed non-text
+    /// source schema ([`NativeType::declares_fixed_type`]) decides on any
+    /// scan, whereas a type inferred from text needs a complete scan and
+    /// full-value classification.
+    fn column_type_check(
+        &self,
+        report: &ProfileReport,
+        column: &str,
+        profile: Option<&ColumnProfile>,
+        scan: Evidence,
+        expected: &DataType,
+    ) -> Check {
+        let mut check = Check {
+            code: CheckCode::ColumnType,
+            column: Some(column.to_string()),
+            dimension: None,
+            finding: None,
+            findings: Vec::new(),
+            key: None,
+            expected: Expectation::Equals {
+                value: MetricValue::Type(expected.name()),
+            },
+            observed: None,
+            scope: self.scope,
+            evidence: scan,
+            bounds: None,
+            baseline: None,
+            status: CheckStatus::Passed,
+            message: String::new(),
+        };
+        let Some(profile) = profile else {
+            check.status = CheckStatus::NotEvaluated(NotEvaluated::ColumnNotProfiled);
+            check.message = "this column has no profile in the report".to_string();
+            return check;
+        };
+        if !(profile.null_count < profile.total_count) {
+            check.status = CheckStatus::NotEvaluated(NotEvaluated::NotAssessed);
+            check.message = if profile.total_count == 0 {
+                "this column has no rows, so it establishes no type"
+            } else {
+                "an all-null column establishes no type"
+            }
+            .to_string();
+            return check;
+        }
+
+        let non_null = profile.total_count - profile.null_count;
+        let schema_settled = profile
+            .native_type
+            .as_ref()
+            .is_some_and(NativeType::declares_fixed_type);
+        let type_sampled = !schema_settled
+            && report
+                .metric_semantics
+                .as_ref()
+                .and_then(|semantics| semantics.value_facts)
+                != Some(ValueFacts::ScanTallies)
+            && profile
+                .type_homogeneity
+                .is_some_and(|forms| forms.classified_count() < non_null);
+        check.evidence = if type_sampled {
+            scan.and(Evidence::Incomplete {
+                reason: EvidenceGap::QualitySampled,
+            })
+        } else {
+            scan
+        };
+        check.observed = Some(MetricValue::Type(profile.data_type.name()));
+
+        let matches = profile.data_type == *expected
+            || (*expected == DataType::String && profile.data_type == DataType::Identifier);
+        let type_settled = check.evidence.gap().is_none() || schema_settled;
+        check.status = match (self.scope, check.evidence.gap()) {
+            (PolicyScope::FullSource, Some(gap)) if !type_settled => {
+                CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete { gap })
+            }
+            _ if matches => CheckStatus::Passed,
+            _ => CheckStatus::Failed,
+        };
+
+        let reading = match profile.native_type.as_ref() {
+            Some(native) => format!(
+                "inferred as {} from {} {}",
+                profile.data_type.name(),
+                native.system,
+                native.name
+            ),
+            None => format!("inferred as {}", profile.data_type.name()),
+        };
+        let expected_name = expected.name();
+        check.message = match check.status {
+            CheckStatus::NotApplicable => NO_BASELINE.to_string(),
+            CheckStatus::Passed
+                if *expected == DataType::String && profile.data_type == DataType::Identifier =>
+            {
+                format!("this column is {reading}, which satisfies {expected_name}")
+            }
+            CheckStatus::Passed => {
+                format!("this column is {reading}, matching {expected_name}")
+            }
+            CheckStatus::Failed => {
+                format!("this column is {reading}, expected {expected_name}")
+            }
+            CheckStatus::NotEvaluated(_) if type_sampled => {
+                format!(
+                    "this column was {reading} from a retained sample; values outside the sample \
+                     may change its inferred type"
+                )
+            }
+            CheckStatus::NotEvaluated(_) => {
+                format!(
+                    "this column was {reading} on the rows read; rows that were not read may \
+                     change its inferred type"
+                )
+            }
+        };
         check
     }
 
@@ -7408,5 +7598,81 @@ mod tests {
             .evaluate(&report)
             .unwrap();
         assert_eq!(observed.verdict, Verdict::Pass);
+    }
+
+    #[test]
+    fn column_type_serializes_equals_expectation_and_type_metric_value() {
+        let mut report = numeric_report(
+            DataType::Float,
+            dataprof_core::NumericStats::empty(),
+            ExecutionMetadata::new(2, 1, 1),
+        );
+        report.column_profiles[0].native_type =
+            Some(NativeType::new(NativeType::ARROW, "decimal128(12, 2)"));
+        let res = QualityPolicy::new()
+            .column_type("x", DataType::Float)
+            .evaluate(&report)
+            .unwrap();
+        assert_eq!(res.verdict, Verdict::Pass);
+        let doc = serde_json::to_value(&res).unwrap();
+        let check = &doc["checks"][0];
+        assert_eq!(check["code"], "column_type");
+        assert_eq!(
+            check["expected"],
+            serde_json::json!({"comparison": "equals", "value": "float"})
+        );
+        assert_eq!(check["observed"], "float");
+        assert!(
+            check["message"]
+                .as_str()
+                .unwrap()
+                .contains("inferred as float from arrow decimal128(12, 2)"),
+            "{}",
+            check["message"]
+        );
+    }
+
+    #[test]
+    fn column_type_pre_015_sampled_classification_is_quality_sampled_under_full_source() {
+        let mut report = numeric_report(
+            DataType::Integer,
+            dataprof_core::NumericStats::empty(),
+            ExecutionMetadata::new(20_000, 1, 1),
+        );
+        report.column_profiles[0].total_count = 20_000;
+        report.column_profiles[0].type_homogeneity = Some(dataprof_core::TypeHomogeneity {
+            numeric: 10_000,
+            date: 0,
+            boolean: 0,
+            text: 0,
+        });
+        report.metric_semantics = None;
+
+        let full = QualityPolicy::new()
+            .column_type("x", DataType::Integer)
+            .evaluate(&report)
+            .unwrap();
+        assert_eq!(full.verdict, Verdict::Inconclusive);
+        assert_eq!(
+            full.checks[0].status,
+            CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete {
+                gap: EvidenceGap::QualitySampled
+            })
+        );
+
+        let observed = QualityPolicy::new()
+            .scope(PolicyScope::Observed)
+            .column_type("x", DataType::Integer)
+            .evaluate(&report)
+            .unwrap();
+        assert_eq!(observed.verdict, Verdict::Pass);
+
+        // With a declared fixed schema type, even a sampled pre-0.15 classification settles.
+        report.column_profiles[0].native_type = Some(NativeType::new(NativeType::ARROW, "int64"));
+        let declared = QualityPolicy::new()
+            .column_type("x", DataType::Integer)
+            .evaluate(&report)
+            .unwrap();
+        assert_eq!(declared.verdict, Verdict::Pass);
     }
 }

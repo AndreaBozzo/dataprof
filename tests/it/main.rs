@@ -30,6 +30,7 @@ mod boolean_columns;
 mod column_native_type;
 mod column_order;
 mod column_selection_record;
+mod column_type_contract;
 mod columns_without_value_checks;
 mod common;
 mod compare_column_types;

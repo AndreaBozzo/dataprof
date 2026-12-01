@@ -242,6 +242,152 @@ impl NativeType {
             _ => false,
         }
     }
+
+    /// Whether this declares a column type that the profiler maps directly from
+    /// the schema without re-inferring from values (#1025).
+    ///
+    /// A text-typed column (Arrow `string`, `large_string`, `string_view`,
+    /// pandas `object` or `string`, database `TEXT` or `VARCHAR`) is re-inferred
+    /// from the values read, so unread rows in a partial scan may change its
+    /// inferred type. A schema-typed non-text column (such as Arrow `int64`,
+    /// `decimal128(12, 2)`, `timestamp[us, tz=UTC]`, `bool`, `list<...>`,
+    /// `binary`, or a dictionary or run-end encoding over one of those) keeps
+    /// its profiled type regardless of which rows were read.
+    ///
+    /// Extension types (`extension<...>`) and pandas `category` return `false`
+    /// because the declaration does not name the underlying value type.
+    /// Database `NUMERIC` and `DECIMAL`, and MySQL `BIGINT UNSIGNED`, return
+    /// `false` because database columns arrive as text and their inferred type
+    /// can shift between `integer` and `float` depending on the values read.
+    pub fn declares_fixed_type(&self) -> bool {
+        fn arrow_fixed(mut name: &str) -> bool {
+            // Strip physical encodings (`dictionary`, `run_end_encoded`),
+            // mirroring `logical_arrow_type`.
+            for _ in 0..8 {
+                if let Some(inner) = name
+                    .strip_prefix("dictionary<values=")
+                    .and_then(|s| s.strip_suffix('>'))
+                    .and_then(|s| s.rsplit_once(", indices="))
+                    .map(|(values, _)| values)
+                {
+                    name = inner;
+                    continue;
+                }
+                if let Some(inner) = name
+                    .strip_prefix("run_end_encoded<run_ends: ")
+                    .and_then(|s| s.strip_suffix('>'))
+                    .and_then(|s| s.split_once(", values: "))
+                    .map(|(_, values)| values)
+                {
+                    name = inner;
+                    continue;
+                }
+                break;
+            }
+            matches!(
+                name,
+                "bool"
+                    | "int8"
+                    | "int16"
+                    | "int32"
+                    | "int64"
+                    | "uint8"
+                    | "uint16"
+                    | "uint32"
+                    | "uint64"
+                    | "halffloat"
+                    | "float"
+                    | "double"
+                    | "date32[day]"
+                    | "date64[ms]"
+                    | "binary"
+                    | "large_binary"
+                    | "binary_view"
+            ) || [
+                "timestamp[",
+                "duration[",
+                "decimal32(",
+                "decimal64(",
+                "decimal128(",
+                "decimal256(",
+                "fixed_size_binary[",
+                "list<",
+                "large_list<",
+                "list_view<",
+                "large_list_view<",
+                "fixed_size_list<",
+                "struct<",
+                "map<",
+            ]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+        }
+
+        match self.system.as_str() {
+            Self::ARROW => arrow_fixed(&self.name),
+            Self::PANDAS => {
+                matches!(
+                    self.name.as_str(),
+                    "bool"
+                        | "boolean"
+                        | "int8"
+                        | "int16"
+                        | "int32"
+                        | "int64"
+                        | "uint8"
+                        | "uint16"
+                        | "uint32"
+                        | "uint64"
+                        | "Int8"
+                        | "Int16"
+                        | "Int32"
+                        | "Int64"
+                        | "UInt8"
+                        | "UInt16"
+                        | "UInt32"
+                        | "UInt64"
+                        | "float16"
+                        | "float32"
+                        | "float64"
+                        | "Float32"
+                        | "Float64"
+                ) || self.name.starts_with("datetime64[")
+                    || self.name.starts_with("timedelta64[")
+                    || self.name.strip_suffix("[pyarrow]").is_some_and(arrow_fixed)
+            }
+            Self::POSTGRESQL => matches!(
+                self.name.as_str(),
+                "INT2"
+                    | "INT4"
+                    | "INT8"
+                    | "FLOAT4"
+                    | "FLOAT8"
+                    | "BOOL"
+                    | "DATE"
+                    | "TIMESTAMP"
+                    | "TIMESTAMPTZ"
+            ),
+            Self::MYSQL => matches!(
+                self.name.as_str(),
+                "TINYINT"
+                    | "SMALLINT"
+                    | "MEDIUMINT"
+                    | "INT"
+                    | "BIGINT"
+                    | "TINYINT UNSIGNED"
+                    | "SMALLINT UNSIGNED"
+                    | "MEDIUMINT UNSIGNED"
+                    | "INT UNSIGNED"
+                    | "FLOAT"
+                    | "DOUBLE"
+                    | "BOOLEAN"
+                    | "DATE"
+                    | "DATETIME"
+                    | "TIMESTAMP"
+            ),
+            _ => false,
+        }
+    }
 }
 
 /// Quartile statistics for numeric distributions.
@@ -661,6 +807,111 @@ mod tests {
         let wrong: Vec<String> = cases
             .iter()
             .filter(|(system, name, want)| NativeType::new(*system, *name).declares_date() != *want)
+            .map(|(system, name, want)| format!("{system} {name}: expected {want}"))
+            .collect();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Every declaration that fixes the profiled type without re-inference,
+    /// and the text / untyped / ambiguous neighbours that do not (#1025).
+    #[test]
+    fn declares_fixed_type_separates_schema_typed_from_re_inferred() {
+        let cases = [
+            // Arrow non-text types mapped directly from schema
+            (NativeType::ARROW, "bool", true),
+            (NativeType::ARROW, "int8", true),
+            (NativeType::ARROW, "int64", true),
+            (NativeType::ARROW, "uint64", true),
+            (NativeType::ARROW, "halffloat", true),
+            (NativeType::ARROW, "float", true),
+            (NativeType::ARROW, "double", true),
+            (NativeType::ARROW, "decimal128(12, 2)", true),
+            (NativeType::ARROW, "date32[day]", true),
+            (NativeType::ARROW, "date64[ms]", true),
+            (NativeType::ARROW, "timestamp[us, tz=UTC]", true),
+            (NativeType::ARROW, "duration[ms]", true),
+            (NativeType::ARROW, "binary", true),
+            (NativeType::ARROW, "large_binary", true),
+            (NativeType::ARROW, "binary_view", true),
+            (NativeType::ARROW, "fixed_size_binary[16]", true),
+            (NativeType::ARROW, "list<item: int64>", true),
+            (NativeType::ARROW, "struct<a: int64, b: string>", true),
+            (NativeType::ARROW, "map<string, int64>", true),
+            (
+                NativeType::ARROW,
+                "dictionary<values=int64, indices=int32, ordered=0>",
+                true,
+            ),
+            (
+                NativeType::ARROW,
+                "run_end_encoded<run_ends: int32, values: double>",
+                true,
+            ),
+            // Arrow text, untyped, fallback-formatted, and extension types
+            (NativeType::ARROW, "string", false),
+            (NativeType::ARROW, "large_string", false),
+            (NativeType::ARROW, "string_view", false),
+            (
+                NativeType::ARROW,
+                "dictionary<values=string, indices=int32, ordered=0>",
+                false,
+            ),
+            (
+                NativeType::ARROW,
+                "run_end_encoded<run_ends: int32, values: string>",
+                false,
+            ),
+            (NativeType::ARROW, "null", false),
+            (NativeType::ARROW, "time32[s]", false),
+            (NativeType::ARROW, "time64[ns]", false),
+            (NativeType::ARROW, "month_day_nano_interval", false),
+            (NativeType::ARROW, "sparse_union<a: int32=0>", false),
+            (NativeType::ARROW, "extension<arrow.uuid>", false),
+            // pandas fixed vs text/object/category
+            (NativeType::PANDAS, "int64", true),
+            (NativeType::PANDAS, "Int64", true),
+            (NativeType::PANDAS, "float64", true),
+            (NativeType::PANDAS, "Float64", true),
+            (NativeType::PANDAS, "bool", true),
+            (NativeType::PANDAS, "boolean", true),
+            (NativeType::PANDAS, "datetime64[ns, UTC]", true),
+            (NativeType::PANDAS, "timedelta64[ns]", true),
+            (NativeType::PANDAS, "int64[pyarrow]", true),
+            (NativeType::PANDAS, "decimal128(12, 2)[pyarrow]", true),
+            (NativeType::PANDAS, "object", false),
+            (NativeType::PANDAS, "string", false),
+            (NativeType::PANDAS, "str", false),
+            (NativeType::PANDAS, "string[python]", false),
+            (NativeType::PANDAS, "string[pyarrow]", false),
+            (NativeType::PANDAS, "large_string[pyarrow]", false),
+            (NativeType::PANDAS, "category", false),
+            // PostgreSQL
+            (NativeType::POSTGRESQL, "INT4", true),
+            (NativeType::POSTGRESQL, "FLOAT8", true),
+            (NativeType::POSTGRESQL, "BOOL", true),
+            (NativeType::POSTGRESQL, "TIMESTAMPTZ", true),
+            (NativeType::POSTGRESQL, "NUMERIC", false),
+            (NativeType::POSTGRESQL, "TEXT", false),
+            (NativeType::POSTGRESQL, "VARCHAR", false),
+            (NativeType::POSTGRESQL, "JSONB", false),
+            // MySQL
+            (NativeType::MYSQL, "INT", true),
+            (NativeType::MYSQL, "BIGINT", true),
+            (NativeType::MYSQL, "INT UNSIGNED", true),
+            (NativeType::MYSQL, "DOUBLE", true),
+            (NativeType::MYSQL, "DATETIME", true),
+            (NativeType::MYSQL, "BIGINT UNSIGNED", false),
+            (NativeType::MYSQL, "DECIMAL", false),
+            (NativeType::MYSQL, "VARCHAR", false),
+            (NativeType::MYSQL, "TEXT", false),
+            // Unknown system
+            ("duckdb", "INTEGER", false),
+        ];
+        let wrong: Vec<String> = cases
+            .iter()
+            .filter(|(system, name, want)| {
+                NativeType::new(*system, *name).declares_fixed_type() != *want
+            })
             .map(|(system, name, want)| format!("{system} {name}: expected {want}"))
             .collect();
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));

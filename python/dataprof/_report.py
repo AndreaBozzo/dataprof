@@ -1014,6 +1014,7 @@ class ProfileReport:
         max_date_gap: _Mapping[str, int] | None = None,
         min_value: _Mapping[str, float] | None = None,
         max_value: _Mapping[str, float] | None = None,
+        column_types: _Mapping[str, str] | None = None,
         require_metrics: _Sequence[str] | None = None,
         scope: str = "full_source",
         baseline: ProfileReport | None = None,
@@ -1154,6 +1155,22 @@ class ProfileReport:
                 ``min_value``, with the same precision, evidence, and
                 non-numeric rules. Rejects non-finite bounds and
                 ``min_value > max_value`` on the same column.
+            column_types: Declared inferred type per named column:
+                ``{"id": "integer", "amount": "float"}``. One ``column_type``
+                check per named column, in column-name order; needs no
+                baseline and has no ``"*"`` form. Valid type names are
+                ``"string"``, ``"identifier"``, ``"integer"``, ``"float"``,
+                ``"date"``, ``"boolean"``, and ``"nested"``. A declared
+                ``"string"`` also accepts an inferred ``"identifier"``; a
+                declared ``"identifier"`` requires ``"identifier"`` exactly.
+                An absent column is ``column_not_profiled``, and a column
+                with no non-null values (all null or zero rows) is
+                ``not_assessed`` because it establishes no type. Under
+                ``"full_source"``, a column whose source declared a fixed
+                non-text type (such as Arrow ``int64`` or ``decimal128``)
+                decides on any scan, whereas a text-inferred column is
+                ``evidence_incomplete`` on a partial scan. Under
+                ``"observed"``, the rule decides on what was read.
             require_metrics: Metrics that must have been analyzed at all:
                 ``"quality"`` for the assessment as a whole, or a dimension
                 name. Without this, a report with no assessment leaves the
@@ -1308,6 +1325,7 @@ class ProfileReport:
                 max_date_gap=max_date_gap,
                 min_value=min_value,
                 max_value=max_value,
+                column_types=column_types,
                 require_metrics=require_metrics,
                 scope=scope,
                 baseline=None if baseline is None else baseline._delta_input(),
