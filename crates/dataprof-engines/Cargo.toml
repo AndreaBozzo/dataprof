@@ -9,6 +9,10 @@ repository.workspace = true
 description = "Streaming and adaptive profiling engines for dataprof"
 readme = "README.md"
 
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [features]
 default = []
 arrow = ["dep:dataprof-parquet", "dataprof-parquet/arrow"]

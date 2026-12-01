@@ -1,8 +1,13 @@
-//! Partial analysis APIs (#226)
+//! Schema inference, row counts, and structural summaries.
 //!
-//! Fast, lightweight alternatives to full profiling:
-//! - [`infer_schema`] — quick schema detection (column names + types)
-//! - [`quick_row_count`] — fast row counting / estimation
+//! Most callers use the [`dataprof` facade](https://docs.rs/dataprof) to
+//! profile a file or run a partial analysis. The facade re-exports
+//! [`infer_schema`], [`quick_row_count`], and [`analyze_structure`]
+//! without a feature flag. Its `parquet` feature adds Parquet inputs,
+//! and `async-streaming` re-exports async schema and row-count functions.
+
+#![cfg_attr(docsrs, feature(doc_cfg))]
+#![doc = include_str!("../README.md")]
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
@@ -2462,3 +2467,8 @@ mod async_tests {
         assert!(err.contains("random access"), "unexpected error: {err}");
     }
 }
+
+/// Compiles the README examples as doctests, without showing the README twice.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

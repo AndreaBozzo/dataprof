@@ -1,35 +1,17 @@
 # dataprof-engines
 
-Adaptive, incremental, and asynchronous profiling engines for the `dataprof`
-workspace.
+Incremental, adaptive, and async execution engines. Most callers use
+`Profiler` from the [`dataprof` facade](https://docs.rs/dataprof).
 
-This crate owns engine selection and execution strategies, including
-memory-mapped, incremental, async-streaming, and optional columnar paths. File
-format parsing, shared report types, and metric calculations remain in their
-own crates.
+```rust,no_run
+use dataprof_engines::streaming::IncrementalProfiler;
+use std::path::Path;
 
-## Public surface
-
-The principal engine types are `AdaptiveProfiler`, `IncrementalProfiler`, and,
-when enabled, `AsyncStreamingProfiler`.
-
-## Features
-
-- `arrow`: Arrow-backed columnar profiling.
-- `parquet`: synchronous Parquet engine support; enables `arrow`.
-- `async-streaming`: async sources and streaming analysis.
-- `parquet-async`: async Parquet integration; enables `async-streaming`.
-
-The default feature set is empty.
-
-## Development
-
-```bash
-cargo test -p dataprof-engines --all-features
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let report = IncrementalProfiler::new().analyze_file(Path::new("orders.csv"))?;
+    println!("Rows read: {}", report.execution.rows_processed);
+    Ok(())
+}
 ```
 
-Most users should depend on the high-level
-[`dataprof` facade](https://github.com/AndreaBozzo/dataprof/blob/HEAD/README.md).
-See the
-[workspace architecture](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/architecture/crate-redesign.md)
-for crate ownership details.
+[API reference](https://docs.rs/dataprof-engines)

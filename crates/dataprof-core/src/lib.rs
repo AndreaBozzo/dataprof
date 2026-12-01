@@ -1,3 +1,14 @@
+//! Shared profiling types, options, and errors.
+//!
+//! Most callers use the [`dataprof` facade](https://docs.rs/dataprof).
+//! It re-exports [`DataSource`], [`AnalysisOptions`], [`ColumnProfile`],
+//! [`ExecutionMetadata`], and [`DataProfilerError`] without a feature flag.
+//! The facade's `arrow`, `database`, `parquet`, and `async-streaming`
+//! features enable the corresponding support here.
+
+#![cfg_attr(docsrs, feature(doc_cfg))]
+#![doc = include_str!("../README.md")]
+
 pub mod analysis_options;
 #[doc(hidden)]
 pub mod binary_input;
@@ -68,3 +79,8 @@ pub use stop_condition::{
 };
 pub use text_units::{TextLengthUnit, char_len};
 pub use validation::validate_unique_column_names;
+
+/// Compiles the README examples as doctests, without showing the README twice.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

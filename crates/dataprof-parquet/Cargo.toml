@@ -9,6 +9,10 @@ repository.workspace = true
 description = "Parquet profiling support for dataprof"
 readme = "README.md"
 
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [features]
 default = []
 arrow = ["dep:arrow", "dep:csv", "dep:dataprof-csv", "dataprof-core/arrow", "dataprof-metrics/arrow"]

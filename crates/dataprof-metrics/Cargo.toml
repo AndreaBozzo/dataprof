@@ -9,6 +9,10 @@ repository.workspace = true
 description = "Metrics and statistical analysis engine for dataprof"
 readme = "README.md"
 
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [features]
 # The Arrow entry point of the canonical value encoder. Off by default so the
 # no-default-features graph stays free of Arrow; the Arrow-reading crates enable it.

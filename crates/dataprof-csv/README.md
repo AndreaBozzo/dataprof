@@ -1,31 +1,20 @@
 # dataprof-csv
 
-CSV parsing and report assembly for the `dataprof` workspace.
+Parse CSV from a reader or file. Use the
+[`dataprof` facade](https://docs.rs/dataprof) for high-level file profiling.
 
-This crate owns delimiter detection, parser configuration, encoding diagnosis,
-reader- and file-based CSV analysis, and memory-mapped CSV reading. Format-independent metrics and engine selection belong elsewhere.
+```rust
+use dataprof_csv::{CsvParserConfig, analyze_csv_from_reader};
 
-## Public surface
-
-The main entry points are `CsvParserConfig`, `detect_delimiter`,
-`analyze_csv_from_reader`, `analyze_csv_file`, and
-`MemoryMappedCsvReader`.
-
-CSV analysis uses `CsvParserConfig.quote_char` for both delimiter detection and
-parsing. The standalone delimiter-detection functions use double quotes.
-
-## Features
-
-This crate has no feature flags.
-
-## Development
-
-```bash
-cargo test -p dataprof-csv
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let csv = b"id,city\n1,Rome\n2,\n";
+    let (columns, _stats, rows, headers) =
+        analyze_csv_from_reader(&csv[..], &CsvParserConfig::default())?;
+    assert_eq!(headers, ["id", "city"]);
+    assert_eq!(rows, 2);
+    assert_eq!(columns[1].null_count, 1);
+    Ok(())
+}
 ```
 
-Most users should depend on the high-level
-[`dataprof` facade](https://github.com/AndreaBozzo/dataprof/blob/HEAD/README.md).
-See the
-[workspace architecture](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/architecture/crate-redesign.md)
-for crate ownership details.
+[API reference](https://docs.rs/dataprof-csv)
