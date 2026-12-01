@@ -1,4 +1,4 @@
-"""Row-only stop trees take effect on all sources. Rust twin: tests/memory_row_limits.rs."""
+"""Row-only stop trees take effect on all sources. Rust twin: tests/it/memory_row_limits.rs."""
 
 from pathlib import Path
 

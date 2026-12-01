@@ -6,7 +6,7 @@ large source. ``duplicate_rows_exact_limit=`` sets the limit on every input
 route, the report records it next to ``duplicate_rows_approximate``, and a
 check left undecided by an estimate names the setting.
 
-``tests/duplicate_rows_exact_limit.rs`` is the Rust twin.
+``tests/it/duplicate_rows_exact_limit.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

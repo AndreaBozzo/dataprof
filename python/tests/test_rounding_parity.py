@@ -12,7 +12,7 @@ numbers for the same data:
    the shortest decimal string that prints for it.
 
 Two shared fixtures pin the outcome, and the Rust tests
-(``tests/rounding_parity.rs``, ``tests/report_rounding_parity.rs``) assert
+(``tests/it/rounding_parity.rs``, ``tests/it/report_rounding_parity.rs``) assert
 against the same two files. Changing either implementation alone fails that
 layer's test rather than drifting unnoticed.
 """

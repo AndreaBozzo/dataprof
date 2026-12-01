@@ -2,7 +2,7 @@
 
 Any ten digits matched ``Phone (US)`` at 0.525 confidence without a locale,
 above the 0.5 bar of the ``sensitive_pattern`` finding and of the pattern shown
-in ``to_llm_context()``. ``tests/us_phone_pattern.rs`` is the Rust twin.
+in ``to_llm_context()``. ``tests/it/us_phone_pattern.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

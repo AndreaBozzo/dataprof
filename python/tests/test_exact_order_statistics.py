@@ -8,7 +8,7 @@ keeps, and ``12.30`` and ``12.3`` are one value. ``ColumnProfile.exact`` reads
 an integral value of an integer column as ``int`` and every other value as
 ``Decimal``; ``to_dict()`` and ``to_json()`` carry canonical decimal strings.
 
-``tests/exact_order_statistics.rs`` is the Rust twin.
+``tests/it/exact_order_statistics.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

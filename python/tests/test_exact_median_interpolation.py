@@ -1,6 +1,6 @@
 """The floating median and quartiles of a column held exactly (#1334).
 
-`tests/exact_median_interpolation.rs` is the Rust twin, over the text file
+`tests/it/exact_median_interpolation.rs` is the Rust twin, over the text file
 routes. Here the routes are the Arrow ones: a pyarrow table, a one-shot Arrow
 C stream, Parquet bytes (sync and async), and a dict of Python ints.
 """

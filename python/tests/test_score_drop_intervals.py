@@ -1,6 +1,6 @@
 """The baseline gate's score drop rules on sampled scores (#1035).
 
-`tests/score_drop_intervals.rs` is the Rust twin. Here the extra routes are
+`tests/it/score_drop_intervals.rs` is the Rust twin. Here the extra routes are
 the Python ones: pandas and Arrow inputs, whose scores are sampled past the
 quality reservoir like a file's, dict and CSV bytes inputs, whose scores are
 exact, baselines read back from ``to_json()`` and from a flat ``to_dict()``

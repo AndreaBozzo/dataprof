@@ -1,6 +1,6 @@
 """A sampled accuracy score's bounds cover a full scan's outlier fences (#1304).
 
-`tests/sampled_outlier_fences.rs` is the Rust twin. Here every route that
+`tests/it/sampled_outlier_fences.rs` is the Rust twin. Here every route that
 keeps a sample (file engines, bytes, pandas, Arrow) is held to the verdict of
 the same values in a dict, which keeps every value, and so is a report read
 back from ``to_json()``.

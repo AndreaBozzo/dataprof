@@ -12,7 +12,7 @@ longer than the 4 KB detection sample was scored as a fragment, read as one
 column, and failed ``require_columns`` (#1098); detection now reads to the end
 of the header, up to 1 MiB, and refuses a longer one.
 
-``tests/csv_delimiter_header.rs`` is the Rust twin.
+``tests/it/csv_delimiter_header.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

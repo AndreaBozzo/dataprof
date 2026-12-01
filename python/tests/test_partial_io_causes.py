@@ -1,4 +1,4 @@
-"""Partial APIs retain I/O causes. Rust twin: tests/partial_io_causes.rs."""
+"""Partial APIs retain I/O causes. Rust twin: tests/it/partial_io_causes.rs."""
 
 from pathlib import Path
 

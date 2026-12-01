@@ -2,7 +2,7 @@
 
 ``tests/fixtures/quality_gate_parity.json`` states one CSV, a set of profiling
 options, a policy, and the exact result document for each case. This file
-asserts the Python evaluator against it and ``tests/quality_gate_parity.rs``
+asserts the Python evaluator against it and ``tests/it/quality_gate_parity.rs``
 asserts the Rust one against the same file, so changing either implementation
 alone fails that layer's test.
 """

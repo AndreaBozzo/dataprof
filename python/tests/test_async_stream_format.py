@@ -5,7 +5,7 @@ header, as it reads a capped synchronous one, so a missing required column
 fails instead of staying ``evidence_incomplete``. A JSONL stream still covers
 only the records read.
 
-``tests/async_stream_format.rs`` is the Rust twin; it also covers a reader
+``tests/it/async_stream_format.rs`` is the Rust twin; it also covers a reader
 from an undeclared system and a buffer from a declared one.
 """
 

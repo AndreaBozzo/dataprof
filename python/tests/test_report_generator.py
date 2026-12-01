@@ -1,6 +1,6 @@
 """Reports name the dataprof build that produced them (#907).
 
-``tests/report_generator.rs`` is the Rust twin. Here the extra routes are the
+``tests/it/report_generator.rs`` is the Rust twin. Here the extra routes are the
 Python ones, the flat ``to_dict()`` summary, and the commit the extension's
 ``build.rs`` read from git.
 """

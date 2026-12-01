@@ -1,5 +1,5 @@
 """Write `tests/fixtures/oracle-v2.json`, the independent answers that
-`test_oracle.py` and `tests/oracle.rs` check every input route against (#829).
+`test_oracle.py` and `tests/it/oracle.rs` check every input route against (#829).
 
 Standard library only, and never dataprof: the answers come from exact
 rational arithmetic (`fractions.Fraction`) and 100-digit `decimal.Decimal`,

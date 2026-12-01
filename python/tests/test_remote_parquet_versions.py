@@ -6,7 +6,7 @@ same layout used to be profiled as a mix of both versions. The reader now pins
 the object's ``ETag``: ``If-Match`` on every range, and the ``ETag`` of every
 ``206`` answer compared with the pinned one.
 
-``tests/remote_parquet_versions.rs`` is the Rust twin.
+``tests/it/remote_parquet_versions.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

@@ -1,4 +1,7 @@
-"""A valid boundary cannot replace a later UTF-8 error. Rust twin: encoding_sample_boundary.rs."""
+"""A valid boundary cannot replace a later UTF-8 error.
+
+Rust twin: tests/it/encoding_sample_boundary.rs.
+"""
 
 from pathlib import Path
 

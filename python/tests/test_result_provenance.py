@@ -1,6 +1,6 @@
 """compare() and the gate result name the build behind each report (#1063).
 
-``tests/result_provenance.rs`` is the Rust twin. Here the extra routes are the
+``tests/it/result_provenance.rs`` is the Rust twin. Here the extra routes are the
 Python ones: a report loaded from its canonical JSON or from a flat
 ``to_dict()`` summary, ``QualityGateResult.to_dict()``, and
 ``python -m dataprof.check --json``.

@@ -1,6 +1,6 @@
 """Date statistics over every value read, not the retained sample (#1297).
 
-`tests/date_statistics.rs` is the Rust twin; it also covers the standard,
+`tests/it/date_statistics.rs` is the Rust twin; it also covers the standard,
 auto, columnar, JSON array and async routes. Here the extra routes are the
 Python ones: a file path per engine, CSV bytes, a dict, pandas and Arrow
 inputs, and a report read back from ``to_json()``.

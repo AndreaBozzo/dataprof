@@ -1,6 +1,6 @@
 """The gate's per-column uniqueness rule, ``unique_columns`` (#904).
 
-`tests/unique_columns_gate.rs` is the Rust twin. Here the extra routes are the
+`tests/it/unique_columns_gate.rs` is the Rust twin. Here the extra routes are the
 Python ones: dicts, pandas, polars and Arrow inputs, CSV bytes, a report read
 back from ``to_json()``, and the ``python -m dataprof.check`` flag and
 policy-file key.

@@ -1,6 +1,6 @@
 """Timezone-aware Python datetimes are dates (#1335).
 
-`tests/spaced_offset_datetimes.rs` is the Rust twin, over the file routes.
+`tests/it/spaced_offset_datetimes.rs` is the Rust twin, over the file routes.
 Here the routes are the in-memory ones: a dict of columns and a list of
 records render each cell with ``str()``, which writes an aware datetime as
 ``2026-06-01 12:00:00+00:00``, and so does a pandas ``Timestamp``.

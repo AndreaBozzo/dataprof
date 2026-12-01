@@ -36,7 +36,7 @@ Regenerate and verify it from the workspace root:
 
 ```bash
 cargo run --example generate_profile_schema
-cargo test --test profile_report_schema
+cargo test --test it profile_report_schema::
 ```
 
 ## Development

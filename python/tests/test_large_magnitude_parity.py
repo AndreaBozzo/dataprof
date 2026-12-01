@@ -8,7 +8,7 @@ the bytes and dict routes ``2.8513606208350605e19``. Moment statistics now
 keep at most 12 significant digits, and every route must serialize the same
 numbers.
 
-``tests/large_magnitude_parity.rs`` is the Rust twin.
+``tests/it/large_magnitude_parity.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

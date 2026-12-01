@@ -13,7 +13,7 @@ A token the bytes route's ``json.loads`` hooks refuse keeps the bytes route's
 own description. It was located by searching for its text, which found the
 first occurrence, even inside a string; it is now found where ``json`` read it.
 
-``tests/jsonl_error_reasons.rs`` is the Rust twin for the file and async routes.
+``tests/it/jsonl_error_reasons.rs`` is the Rust twin for the file and async routes.
 """
 
 from __future__ import annotations

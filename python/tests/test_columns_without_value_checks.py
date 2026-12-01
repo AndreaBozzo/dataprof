@@ -6,7 +6,7 @@ check reads them. The report names those columns under
 ``quality.columns_without_value_checks``, the same on every input route, and
 says so next to the score in the text and HTML renderings.
 
-``tests/columns_without_value_checks.rs`` is the Rust twin.
+``tests/it/columns_without_value_checks.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

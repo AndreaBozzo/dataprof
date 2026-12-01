@@ -8,7 +8,7 @@ outside the White_Space set (U+001C to U+001F) stay refused around a document.
 ``quick_row_count`` parsed the document with serde_json and refused the
 same characters around a single object and an array.
 
-``tests/json_unicode_whitespace.rs`` is the Rust twin.
+``tests/it/json_unicode_whitespace.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

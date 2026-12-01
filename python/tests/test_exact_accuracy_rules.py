@@ -12,7 +12,7 @@ When no outlier-eligible numeric column is sampled, ``accuracy`` moves from
 ``sampled_dimensions`` to ``exact_dimensions`` and every route serializes the
 same exact accuracy score.
 
-``tests/exact_accuracy_rules.rs`` is the Rust twin.
+``tests/it/exact_accuracy_rules.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

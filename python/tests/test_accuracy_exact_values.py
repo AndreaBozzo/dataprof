@@ -10,7 +10,7 @@ over as a decimal. The range and sign rules compare each value with its
 bounds exactly too: ``100.000000000000000001`` is above 100, ``-1e-400``
 below 0, and ``1e400`` past every bound. Only text carries those literals.
 
-``tests/accuracy_exact_values.rs`` is the Rust twin.
+``tests/it/accuracy_exact_values.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

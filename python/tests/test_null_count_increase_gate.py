@@ -1,6 +1,6 @@
 """The baseline gate's null count increase rule, ``max_null_count_increase`` (#1346).
 
-`tests/null_count_increase_gate.rs` is the Rust twin. Here the extra routes are
+`tests/it/null_count_increase_gate.rs` is the Rust twin. Here the extra routes are
 the Python ones: dicts, pandas and Arrow inputs, CSV bytes, and baselines read
 back from ``to_json()`` and from a flat ``to_dict()`` summary, and the
 ``python -m dataprof.check`` flag and policy-file key.

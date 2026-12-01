@@ -8,7 +8,7 @@ A fix that moves a score on these unchanged bytes has to record a
 ``.github/scripts/release_baselines.py <version>`` rewrites the reports from the
 published wheel.
 
-``tests/release_baselines.rs`` is the Rust twin.
+``tests/it/release_baselines.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

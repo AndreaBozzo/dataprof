@@ -2,7 +2,7 @@
 
 Each value used to be parsed on its own, so a US export read ``12/31/2024``
 month-first and ``01/02/2024`` day-first, and half its dates were wrong by
-months. ``tests/slash_date_order.rs`` is the Rust twin.
+months. ``tests/it/slash_date_order.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

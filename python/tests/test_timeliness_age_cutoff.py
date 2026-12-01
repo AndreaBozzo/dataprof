@@ -1,4 +1,4 @@
-"""Whole-date freshness cutoffs. Rust twin: tests/timeliness_age_cutoff.rs."""
+"""Whole-date freshness cutoffs. Rust twin: tests/it/timeliness_age_cutoff.rs."""
 
 from datetime import UTC, datetime, timedelta
 from pathlib import Path

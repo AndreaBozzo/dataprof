@@ -1,6 +1,6 @@
 """Shrunk ``score_bounds``, exact-dimension absence, and #1422 parity.
 
-``tests/shrunk_score_bounds.rs`` is the Rust twin. Here we verify 40,000-row
+``tests/it/shrunk_score_bounds.rs`` is the Rust twin. Here we verify 40,000-row
 parity across CSV (every engine), JSON, JSONL, Parquet file and bytes, Arrow,
 pandas, polars, Python containers, and CSV bytes, plus the quality-only Parquet
 union-bound split and comment #1 of #788.
