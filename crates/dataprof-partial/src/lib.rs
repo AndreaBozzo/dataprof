@@ -187,6 +187,7 @@ fn infer_schema_from_format(
     explicit: Option<&FileFormat>,
 ) -> Result<SchemaResult, DataProfilerError> {
     let start = Instant::now();
+    DataProfilerError::reject_directory(path, fs::metadata(path).ok().as_ref())?;
     reject_binary_text_input(path, format, explicit)?;
 
     match format {
@@ -228,6 +229,7 @@ fn quick_row_count_from_format(
     explicit: Option<&FileFormat>,
 ) -> Result<RowCountEstimate, DataProfilerError> {
     let start = Instant::now();
+    DataProfilerError::reject_directory(path, fs::metadata(path).ok().as_ref())?;
     reject_binary_text_input(path, format, explicit)?;
 
     match format {
@@ -272,7 +274,8 @@ fn analyze_structure_from_format(
 ) -> Result<StructureReport, DataProfilerError> {
     // Establish file existence up front so all formats return the same
     // path-specific error shape as the existing partial APIs.
-    fs::metadata(path).map_err(|error| map_io_error(path, error))?;
+    let metadata = fs::metadata(path).map_err(|error| map_io_error(path, error))?;
+    DataProfilerError::reject_directory(path, Some(&metadata))?;
 
     let limit = max_rows.unwrap_or(STRUCTURE_SAMPLE_ROWS);
     reject_binary_text_input(path, format, explicit)?;

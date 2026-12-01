@@ -118,6 +118,7 @@ Found something wrong? [Open an issue](https://github.com/AndreaBozzo/dataprof/i
 
 - [Why dataprof?](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/guides/why-dataprof.md): how it compares with summaries, visual reports and validation tools
 - [Getting started](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/guides/getting-started.md): the metrics and how to read them
+- [Profile a query result](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/guides/query-results.md) with Arrow and a saved baseline
 - [Python API](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/python/README.md): every function, the gate and the CI entrypoint
 - [Rust guide](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/rust/README.md) for profiling inputs, reports, and quality policies
 - [Examples](https://github.com/AndreaBozzo/dataprof/blob/HEAD/examples/README.md): runnable recipes, from a messy CSV to a checkpoint against the last accepted run

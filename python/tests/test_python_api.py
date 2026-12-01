@@ -10,6 +10,7 @@ import io
 import os
 import subprocess
 import sys
+from collections import namedtuple
 from pathlib import Path
 from typing import Any
 
@@ -453,6 +454,25 @@ class TestProfileAdHocInputs:
 
         with pytest.raises(ValueError, match="row_count is 5"):
             _dataprof.profile_columns([("a", ["1", "2"], [])], "x", None, None, 0, 5)
+
+    @pytest.mark.parametrize(
+        "profile", [dataprof.profile, dataprof.Profiler().profile], ids=["function", "builder"]
+    )
+    @pytest.mark.parametrize("prefix", [[], [{"a": 1}]], ids=["first-row", "after-dict"])
+    def test_list_source_names_first_non_dict_row(self, profile, prefix):
+        Row = namedtuple("Row", ["a"])
+        with pytest.raises(TypeError) as error:
+            profile([*prefix, Row(2), (3,)])
+        assert str(error.value) == (
+            "A list source must contain one dict per row. "
+            f"Found {__name__}.Row. "
+            "Pass the engine's Arrow output from toArrow(), .arrow(), or fetch_record_batch()."
+        )
+
+    def test_empty_list_is_a_zero_row_source(self):
+        for profile in (dataprof.profile, dataprof.Profiler().profile):
+            report = profile([])
+            assert (report.rows, report.columns) == (0, 0)
 
     def test_list_of_dicts_fills_missing_keys_with_nulls(self):
         r = dataprof.profile([{"a": 1}, {"b": 2}])
