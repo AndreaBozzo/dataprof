@@ -50,12 +50,13 @@
 //! - a value the baseline does not carry ([`NotEvaluated::NotInBaseline`]);
 //! - for a distinct count, an estimate on either side, or a count either
 //!   side did not record as exact ([`NotEvaluated::ApproximateCount`]);
-//! - for a score or the row count, a different column set
-//!   ([`NotEvaluated::SchemaChanged`]). A dataset-level rule has the columns
-//!   as its subject, so a column that appeared or vanished changes what is
+//! - for a score, a different column set
+//!   ([`NotEvaluated::SchemaChanged`]). A score has the columns as its
+//!   subject, so a column that appeared or vanished changes what is
 //!   measured, not how good it is. A
 //!   column's own rules stay decisive, and a new column has no baseline rule
-//!   until a policy names it;
+//!   until a policy names it. The row count rules are decided on any column
+//!   set, since rows are counted the same way whatever the columns are;
 //! - for the overall score, a different set of assessed dimensions
 //!   ([`NotEvaluated::DimensionsChanged`]), since it averages those;
 //! - a measurement definition the rule depends on that the two sides do not
@@ -1619,8 +1620,10 @@ impl QualityPolicy {
     /// failure, and the other outcome is unevaluated: the rows a scan did not
     /// read could make up the difference. With both scans incomplete the rule
     /// is unevaluated. An allowance of 100% passes whatever the scans missed,
-    /// since a count cannot fall by more. A different column set leaves it
-    /// [`NotEvaluated::SchemaChanged`], as for a dataset-level score.
+    /// since a count cannot fall by more. A different column set does not
+    /// stop it (#1459): a file wiped to a blank line or republished under a
+    /// new header is decided, and the result's `baseline.schema` names the
+    /// columns that differ.
     pub fn max_row_count_drop(mut self, percent: f64) -> Self {
         self.max_row_count_drop = Some(percent);
         self
@@ -4065,18 +4068,13 @@ impl QualityPolicy {
             message: String::new(),
         };
         let subject = "the row count";
-        let schema_changed = !delta.schema.added.is_empty() || !delta.schema.removed.is_empty();
-        let reason = if change.is_none() {
-            Some(NotEvaluated::NotInBaseline)
-        } else if schema_changed {
-            Some(NotEvaluated::SchemaChanged)
-        } else {
-            None
+        // Rows are counted the same way whatever the columns are, so a
+        // changed column set does not redefine the count (#1459): a file
+        // wiped to a blank line or republished under a new header still has
+        // its drop decided. `baseline.schema` names the columns that differ.
+        let Some(change) = change else {
+            return not_evaluated_change(check, NotEvaluated::NotInBaseline, subject);
         };
-        if let Some(reason) = reason {
-            return not_evaluated_change(check, reason, subject);
-        }
-        let change = change.expect("a decided rule has a change");
         let (satisfied, verb) = match rule {
             RowCountRule::Drop => (change >= 0.0 - allowed, "fell"),
             RowCountRule::Growth => (change <= allowed, "grew"),

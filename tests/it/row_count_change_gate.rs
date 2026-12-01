@@ -328,25 +328,87 @@ fn the_rules_come_after_the_score_rules_and_before_the_column_rules() {
     );
 }
 
+/// Rows are counted the same way whatever the columns are, so a changed
+/// column set decides both rules (#1459), on every baseline form, and the
+/// result still names the columns that differ.
 #[test]
-fn a_different_column_set_leaves_both_rules_unevaluated() {
-    let baseline = Profiler::new()
-        .analyze_file(file(".csv", "id,v\n1,1\n2,2\n3,3\n4,4\n").path())
-        .unwrap();
-    for (case, contents) in [("added", "id,v,w\n1,1,1\n"), ("removed", "id\n1\n")] {
-        let report = Profiler::new()
-            .analyze_file(file(".csv", contents).path())
-            .unwrap();
-        let result = policy()
-            .evaluate_against(&report, &ReportSide::from_report(&baseline))
-            .unwrap();
-        assert_eq!(
-            statuses(&result),
-            ("schema_changed".to_string(), "schema_changed".to_string()),
-            "{case}"
-        );
-        assert_eq!(result.verdict, Verdict::Inconclusive, "{case}");
+fn a_different_column_set_still_decides_both_rules() {
+    let baseline = scan(100, None);
+    let half: String = (0..50).map(|i| format!("{i},{i}\n")).collect();
+    let wide: String = (0..50).map(|i| format!("{i},{i},x\n")).collect();
+    let more: String = (0..200).map(|i| format!("{i},{i},x\n")).collect();
+    let cases = [
+        // (case, contents, (drop, growth), added, removed)
+        ("blank line", "\n".to_string(), ("failed", "passed"), 0, 2),
+        (
+            "renamed column, half the rows",
+            format!("id,amount\n{half}"),
+            ("failed", "passed"),
+            1,
+            1,
+        ),
+        (
+            "added column, half the rows",
+            format!("id,v,extra\n{wide}"),
+            ("failed", "passed"),
+            1,
+            0,
+        ),
+        (
+            "added column, twice the rows",
+            format!("id,v,extra\n{more}"),
+            ("passed", "failed"),
+            1,
+            0,
+        ),
+        (
+            "removed column, same rows",
+            format!(
+                "id\n{}",
+                (0..100).map(|i| format!("{i}\n")).collect::<String>()
+            ),
+            ("passed", "passed"),
+            0,
+            1,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (case, contents, (drop, growth), added, removed) in cases {
+        let source = file(".csv", &contents);
+        let report = Profiler::new().analyze_file(source.path()).unwrap();
+        for (form, side) in baselines(&baseline) {
+            let result = policy().evaluate_against(&report, &side).unwrap();
+            let got = statuses(&result);
+            if got != (drop.to_string(), growth.to_string()) {
+                wrong.push(format!("{case} ({form}): {got:?}"));
+            }
+            let schema = &result.baseline.as_ref().expect("a comparison").schema;
+            if (schema.added.len(), schema.removed.len()) != (added, removed) {
+                wrong.push(format!(
+                    "{case} ({form}): schema +{:?} -{:?}",
+                    schema.added, schema.removed
+                ));
+            }
+        }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The score rules keep their abstention on a changed column set.
+#[test]
+fn a_different_column_set_still_leaves_the_score_rule_unevaluated() {
+    let source = file(".csv", "id,v,extra\n1,1,x\n");
+    let report = Profiler::new().analyze_file(source.path()).unwrap();
+    let result = policy()
+        .max_quality_score_drop(5.0)
+        .evaluate_against(&report, &ReportSide::from_report(&scan(100, None)))
+        .unwrap();
+    assert_eq!(
+        status_of(&result, CheckCode::MaxQualityScoreDrop),
+        "schema_changed"
+    );
+    assert_eq!(status_of(&result, CheckCode::MaxRowCountDrop), "failed");
+    assert_eq!(result.verdict, Verdict::Fail);
 }
 
 #[test]

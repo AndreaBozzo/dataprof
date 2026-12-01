@@ -1456,13 +1456,13 @@ unevaluated, with one of these reasons:
 - `approximate_count`, for `max_distinct_drop`, when either side's distinct
   count is an estimate (past a million distinct values the count spills into
   a sketch) or a document does not record whether it is exact;
-- `schema_changed`, for a score or a row count rule, when the two reports
-  profiled different columns. A dataset-level rule has the column set as its
-  subject, so a
+- `schema_changed`, for a score, when the two reports profiled different
+  columns. A score has the column set as its subject, so a
   column that appeared or vanished changes what is measured. A column's own
   rule is not affected and still decides the verdict, and a new column gets a
   rule only when the policy names it: `"*"` covers the columns both reports
-  have;
+  have. The row count rules are decided on any column set (0.15+), since
+  rows are counted the same way whatever the columns are;
 - `dimensions_changed`, for the overall score, when a dimension was assessed
   on one side only, since the overall score averages the assessed ones;
 - `definition_not_comparable`, with the `metric_semantics` key the rule
@@ -1528,6 +1528,12 @@ still settles the outcome that its unread rows could not reverse, as
 
 The one exception is `max_row_count_drop=100`, which passes whatever the scans
 missed, since a count cannot fall by more than all of it.
+
+From 0.15 both rules are decided when the column set changed too, since rows
+are counted the same way whatever the columns are. A file wiped to a blank
+line fails `max_row_count_drop` instead of leaving the run inconclusive, and
+so does a republish that renamed a column and lost rows. `result.baseline`
+still names the columns added and removed.
 
 **A null count that rises (0.14.1+).** `max_null_percentage_increase`
 compares percentages at two decimals, so from about 30,000 rows one new null
