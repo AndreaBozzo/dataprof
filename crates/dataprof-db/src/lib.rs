@@ -1,8 +1,13 @@
-//! Database connectivity module for dataprof.
+//! Database connectivity and query profiling.
 //!
-//! This crate owns the database profiling surface, including connection
-//! handling, secure configuration helpers, streaming, and the
-//! feature-gated sqlx-based connectors.
+//! Most callers use the [`dataprof` facade](https://docs.rs/dataprof).
+//! Its `database` feature re-exports [`DatabaseConfig`],
+//! [`DatabaseConnector`], [`create_connector`], and [`analyze_database`].
+//! Enable `postgres`, `mysql`, or `sqlite` for the corresponding SQLx
+//! backend, or `all-db` for all three.
+
+#![cfg_attr(docsrs, feature(doc_cfg))]
+#![doc = include_str!("../README.md")]
 
 pub(crate) use dataprof_core::DataProfilerError;
 use dataprof_core::{

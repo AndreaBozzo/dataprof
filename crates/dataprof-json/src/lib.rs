@@ -1,30 +1,19 @@
 //! JSON and JSONL scanning and profiling for `dataprof`.
 //!
-//! This crate is an implementation detail of the `dataprof` facade, which
-//! re-exports [`JsonParserConfig`], [`analyze_json_from_reader`], and
-//! [`analyze_json_file`]. Depend on `dataprof` unless you need JSON support
-//! without the rest of the workspace.
+//! Most callers use the [`dataprof` facade](https://docs.rs/dataprof).
+//! It re-exports [`JsonParserConfig`], [`analyze_json_from_reader`], and
+//! [`analyze_json_file`] without a feature flag.
 //!
-//! Two entry shapes are offered. [`scan_json_from_reader`] hands each record to
-//! a callback and reports what it read; [`analyze_json_from_reader`] and
-//! [`analyze_json_file`] build column profiles and a full report on top of it.
+//! [`scan_json_from_reader`] hands each record to a callback.
+//! [`analyze_json_from_reader`] returns column profiles and scan metadata.
+//! [`analyze_json_file`] returns a full report. New columns appear in the
+//! order in which the reader first sees them.
 //!
-//! ```
-//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
-//! use std::io::Cursor;
-//!
-//! use dataprof_json::{JsonParserConfig, analyze_json_from_reader};
-//!
-//! let jsonl = "{\"id\": 1, \"city\": \"Rome\"}\n{\"id\": 2, \"city\": \"Milan\"}\n";
-//! let (profiles, _stats, rows_read, malformed_lines, _format) =
-//!     analyze_json_from_reader(Cursor::new(jsonl), &JsonParserConfig::jsonl())?;
-//!
-//! assert_eq!(rows_read, 2);
-//! assert_eq!(malformed_lines, 0);
-//! assert_eq!(profiles[0].name, "id");
-//! # Ok(())
-//! # }
-//! ```
+//! See [#720](https://github.com/AndreaBozzo/dataprof/issues/720) for
+//! the facade tiers.
+
+#![cfg_attr(docsrs, feature(doc_cfg))]
+#![doc = include_str!("../README.md")]
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Read};

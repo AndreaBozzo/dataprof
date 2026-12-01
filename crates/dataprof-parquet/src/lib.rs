@@ -1,32 +1,31 @@
 //! Parquet and Arrow profiling for `dataprof`.
 //!
-//! This crate is an implementation detail of the `dataprof` facade, which
-//! re-exports `ParquetConfig`, `is_parquet_file`, `analyze_parquet_with_config`,
-//! and `analyze_parquet_bytes` under its own `parquet` feature. Depend on
-//! `dataprof` unless you need Parquet support without the rest of the
-//! workspace.
+//! Most callers use the [`dataprof` facade](https://docs.rs/dataprof).
+//! Its `parquet` feature re-exports `ParquetConfig` and the file and
+//! byte-buffer functions. Its `parquet-async` feature re-exports
+//! `HttpParquetReader` and `analyze_parquet_async_http` for HTTP Range reads.
+//! This crate's default feature set is empty.
 //!
-//! # Features
-//!
-//! Nothing is enabled by default, and every entry point below is gated, so the
-//! names here are written as code rather than as links: a link to a gated item
-//! does not resolve when the docs are built without its feature.
-//!
-//! - `arrow` — two profilers that differ in what they consume.
-//!   `RecordBatchAnalyzer` takes Arrow record batches, and is the entry point
-//!   for a caller who already holds Arrow data and has no file to point at.
-//!   `ArrowProfiler` reads a CSV file, using Arrow as its engine rather than as
-//!   its input; its only analysis method is `analyze_csv_file`. Neither is
-//!   re-exported by the facade.
-//! - `parquet` — the file and byte-buffer entry points in this crate's root.
-//!   Implies `arrow`.
-//! - `parquet-async` — `analyze_parquet_async_http` and `HttpParquetReader`,
-//!   for reading a remote file over HTTP range requests. Implies `parquet`.
-//!
-//! Where an example names a shared type — `TruncationReason`, say — it reaches
-//! for `dataprof_core`, since that is the crate a doctest here can link against.
-//! The facade re-exports the same items as `dataprof::TruncationReason`, and a
-//! caller depending on `dataprof` should use those.
+//! With this crate's `arrow` feature, import `RecordBatchAnalyzer` directly
+//! to consume caller-owned record batches. `ArrowProfiler` instead uses
+//! Arrow to read a CSV file. See
+//! [#720](https://github.com/AndreaBozzo/dataprof/issues/720) for the facade
+//! tiers.
+
+#![cfg_attr(docsrs, feature(doc_cfg))]
+#![doc = include_str!("../README.md")]
+#![cfg_attr(
+    feature = "arrow",
+    doc = "See [`RecordBatchAnalyzer`] for schema setup, column profiles, and batch errors."
+)]
+#![cfg_attr(
+    feature = "parquet",
+    doc = "See [`analyze_parquet_with_config`] and [`analyze_parquet_bytes`] for local Parquet."
+)]
+#![cfg_attr(
+    feature = "parquet-async",
+    doc = "See [`analyze_parquet_async_http`] and [`HttpParquetReader`] for remote Parquet."
+)]
 
 #[cfg(feature = "arrow")]
 mod arrow_profiler;

@@ -1,29 +1,16 @@
 # dataprof-metrics
 
-Statistical analysis and data-quality metrics for the `dataprof` workspace.
+Compute column statistics, patterns, and quality metrics. The
+[`dataprof` facade](https://docs.rs/dataprof) re-exports the common results
+and helpers. This crate's `arrow` feature adds Arrow-specific metric helpers.
 
-This crate owns column analysis, type and pattern inference, statistical
-summaries, approximate cardinality, validators, and ISO-oriented quality
-assessments. It does not read input formats or choose profiling engines.
+```rust
+use dataprof_metrics::analyze_column;
 
-## Public surface
-
-Common entry points include `MetricsCalculator`, `analyze_column`,
-`detect_patterns`, `infer_type`, `QualityAssessment`,
-`CardinalityEstimator`, and the numeric, text, and datetime summary functions.
-
-## Features
-
-This crate has no feature flags.
-
-## Development
-
-```bash
-cargo test -p dataprof-metrics
+let values = ["Rome".into(), "".into(), "Milan".into()];
+let column = analyze_column("city", &values);
+assert_eq!(column.total_count, 3);
+assert_eq!(column.null_count, 1);
 ```
 
-Most users should depend on the high-level
-[`dataprof` facade](https://github.com/AndreaBozzo/dataprof/blob/HEAD/README.md).
-See the
-[workspace architecture](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/architecture/crate-redesign.md)
-for crate ownership details.
+[API reference](https://docs.rs/dataprof-metrics)

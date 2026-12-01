@@ -1046,7 +1046,9 @@ impl Default for Profiler {
 impl Profiler {
     /// Profile a database query or table asynchronously.
     ///
-    /// Requires a database connection configured via `.database()` or `.connection_string()`.
+    /// Requires a database backend feature (`postgres`, `mysql`, or `sqlite`)
+    /// and a connection configured via [`Self::database`] or
+    /// [`Self::connection_string`].
     ///
     /// Quality metrics are computed by default. Use [`.quality_dimensions()`](Self::quality_dimensions)
     /// to select a subset.
@@ -1119,35 +1121,17 @@ impl Profiler {
 impl Profiler {
     /// Profile data from any async byte stream.
     ///
-    /// This is the primary async entry point for embedding dataprof in async
-    /// services. The stream is consumed incrementally — memory usage is bounded
-    /// regardless of total data size.
+    /// With `async-streaming`, this method consumes CSV, JSON, or JSONL
+    /// incrementally and returns a [`ProfileReport`]. The streaming path
+    /// ignores [`EngineType`].
     ///
-    /// Supports CSV, JSON, and JSONL formats. For Parquet, use [`profile_file`](Self::profile_file)
-    /// or [`profile_url`](Self::profile_url) (requires `parquet-async` feature) since Parquet
-    /// requires seeking to the file footer.
+    /// With `parquet` also enabled, a fully materialized [`crate::BytesSource`]
+    /// can provide the random access Parquet needs. For paths use
+    /// [`Self::profile_file`]. HTTP Parquet uses [`Self::profile_url`] with
+    /// `parquet-async`.
     ///
-    /// Note: `EngineType` is ignored — async profiling always uses the streaming
-    /// pipeline internally.
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// use dataprof::{Profiler, AsyncSourceInfo, BytesSource, FileFormat};
-    ///
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let csv_data = b"name,age\nAlice,30\nBob,25\n";
-    /// let source = BytesSource::new(
-    ///     bytes::Bytes::from_static(csv_data),
-    ///     AsyncSourceInfo::new("request-body", FileFormat::Csv)
-    ///         .size_hint(Some(csv_data.len() as u64)),
-    /// );
-    ///
-    /// let report = Profiler::new().profile_stream(source).await?;
-    /// println!("Columns: {}", report.execution.columns_detected);
-    /// # Ok(())
-    /// # }
-    /// ```
+    /// See the [byte-buffer example](crate#profile-bytes) for the direct
+    /// `bytes` and `tokio` dependencies.
     pub async fn profile_stream(
         &self,
         source: impl dataprof_engines::streaming::AsyncDataSource,

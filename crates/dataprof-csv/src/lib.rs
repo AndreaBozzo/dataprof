@@ -1,3 +1,14 @@
+//! CSV parsing, delimiter detection, and incremental column profiling.
+//!
+//! Most callers use the [`dataprof` facade](https://docs.rs/dataprof) to
+//! obtain a full report. It re-exports [`CsvParserConfig`],
+//! [`analyze_csv_file`], and [`analyze_csv_from_reader`] without a feature
+//! flag. CSV analysis uses `CsvParserConfig::quote_char` for delimiter
+//! detection and parsing. Standalone delimiter detection uses double quotes.
+
+#![cfg_attr(docsrs, feature(doc_cfg))]
+#![doc = include_str!("../README.md")]
+
 use csv::ReaderBuilder;
 use std::io::Read;
 use std::path::Path;
@@ -477,13 +488,12 @@ pub fn detect_delimiter_from_path(path: &Path) -> std::io::Result<u8> {
 
 /// Analyze CSV data from any `Read` source using streaming statistics.
 ///
-/// This is the primary generic entry point for both file-based and stream-based
-/// CSV profiling. Data is processed incrementally through [`StreamingColumnCollection`]
-/// with bounded memory, rather than accumulating all rows in a `HashMap`.
-///
-/// Returns `(column_profiles, streaming_stats, rows_read, header_names)`. These
-/// are column profiles, not a `ProfileReport`: there is no quality assessment,
-/// so the result cannot go to a quality gate.
+/// Processes data incrementally through [`StreamingColumnCollection`].
+/// Returns `(column_profiles, streaming_stats, rows_read, header_names)`.
+/// The header names describe the full source schema. Use [`analyze_csv_file`]
+/// for a [`ProfileReport`] with a quality assessment from a file, or
+/// [`Profiler::profile_stream`](https://docs.rs/dataprof/latest/dataprof/struct.Profiler.html#method.profile_stream)
+/// for a full report from an async source.
 pub fn analyze_csv_from_reader<R: Read>(
     reader: R,
     config: &CsvParserConfig,

@@ -9,6 +9,10 @@ repository.workspace = true
 description = "Database connectivity and query profiling support for dataprof"
 readme = "README.md"
 
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [features]
 default = []
 # `sqlx/bigdecimal` rides with the two backends that have a decimal type.

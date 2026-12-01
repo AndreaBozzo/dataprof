@@ -21,7 +21,9 @@ use tokio::io::AsyncRead;
 pub struct AsyncSourceInfo {
     /// Human-readable label (e.g., URL, topic name, filename)
     pub label: String,
-    /// Format of the incoming data. Async streaming supports CSV, JSON and JSONL.
+    /// Format of the incoming data. Async streaming supports CSV, JSON, and JSONL.
+    /// The facade can also profile a materialized Parquet [`BytesSource`] with
+    /// its `parquet` feature enabled.
     pub format: FileFormat,
     /// Optional total size in bytes — enables progress percentage calculation
     pub size_hint: Option<u64>,
@@ -80,6 +82,45 @@ impl Default for AsyncSourceInfo {
 /// Implementors include HTTP response bodies, file streams, in-memory buffers,
 /// and gRPC streams. The returned `AsyncRead` is typically consumed by the
 /// async streaming profiler to produce a `ProfileReport`.
+///
+/// Use [`BytesSource`] for materialized bytes, [`ReqwestSource`] for an HTTP
+/// response, and `(tokio::fs::File, AsyncSourceInfo)` for an open file.
+/// For another `AsyncRead`, define a wrapper and add `async-trait = "0.1"`
+/// to your manifest to implement its async method:
+///
+/// ```
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() -> Result<(), dataprof_core::DataProfilerError> {
+/// use dataprof_core::{DataProfilerError, FileFormat};
+/// use dataprof_runtime::{AsyncDataSource, AsyncSourceInfo};
+/// use std::{io::Cursor, pin::Pin};
+/// use tokio::io::{AsyncRead, AsyncReadExt};
+///
+/// struct ReaderSource<R>(R, AsyncSourceInfo);
+///
+/// #[async_trait::async_trait]
+/// impl<R: AsyncRead + Send + Unpin + 'static> AsyncDataSource for ReaderSource<R> {
+///     async fn into_async_read(
+///         self,
+///     ) -> Result<Pin<Box<dyn AsyncRead + Send + Unpin>>, DataProfilerError> {
+///         Ok(Box::pin(self.0))
+///     }
+///
+///     fn source_info(&self) -> AsyncSourceInfo {
+///         self.1.clone()
+///     }
+/// }
+///
+/// let source = ReaderSource(
+///     Cursor::new(b"id\n101\n"),
+///     AsyncSourceInfo::new("orders", FileFormat::Csv),
+/// );
+/// let mut text = String::new();
+/// source.into_async_read().await?.read_to_string(&mut text).await?;
+/// assert_eq!(text, "id\n101\n");
+/// # Ok(())
+/// # }
+/// ```
 #[async_trait::async_trait]
 pub trait AsyncDataSource: Send {
     /// Consume this source into an async byte reader.

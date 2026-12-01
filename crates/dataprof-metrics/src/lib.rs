@@ -1,3 +1,14 @@
+//! Column statistics, pattern detection, and quality metrics.
+//!
+//! Most callers use the [`dataprof` facade](https://docs.rs/dataprof).
+//! It re-exports [`analyze_column`], [`MetricsCalculator`],
+//! [`QualityAssessment`], and [`QualityMetrics`] without a feature flag.
+//! The `arrow` feature here enables Arrow-specific metric helpers and is
+//! enabled transitively by the facade's `arrow` feature.
+
+#![cfg_attr(docsrs, feature(doc_cfg))]
+#![doc = include_str!("../README.md")]
+
 pub mod acceleration;
 pub mod analysis;
 pub mod core;

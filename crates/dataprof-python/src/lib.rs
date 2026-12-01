@@ -1,4 +1,14 @@
+//! PyO3 bindings for the `dataprof` Python package.
+//!
+//! The extension exposes [`analyze_file`], [`profile_columns`], and
+//! [`profile_arrow`], and wraps reports in [`PyProfileReport`]. No facade
+//! feature re-exports these bindings. Use the
+//! [`dataprof` facade](https://docs.rs/dataprof) from Rust and the
+//! [Python guide](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/python/README.md)
+//! when using the installed Python package.
+
 #![allow(clippy::useless_conversion)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 
 pub mod analysis;
 pub mod arrow_export;
