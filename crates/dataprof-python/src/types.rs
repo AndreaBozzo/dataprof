@@ -1751,7 +1751,8 @@ impl PyProfileReport {
     }
 
     /// Which data the report describes, as a dict with ``version`` where the
-    /// caller supplied one.
+    /// caller supplied one and ``http`` (``etag``, ``last_modified``,
+    /// ``pinned``) when read over HTTP.
     ///
     /// None when nothing was recorded. A stored report keeps the value it was
     /// written with.
@@ -1763,6 +1764,17 @@ impl PyProfileReport {
         let dict = PyDict::new(py);
         if let Some(version) = &identity.version {
             dict.set_item("version", version)?;
+        }
+        if let Some(http) = &identity.http {
+            let http_dict = PyDict::new(py);
+            if let Some(etag) = &http.etag {
+                http_dict.set_item("etag", etag)?;
+            }
+            if let Some(last_modified) = &http.last_modified {
+                http_dict.set_item("last_modified", last_modified)?;
+            }
+            http_dict.set_item("pinned", http.pinned)?;
+            dict.set_item("http", http_dict)?;
         }
         Ok(Some(dict))
     }

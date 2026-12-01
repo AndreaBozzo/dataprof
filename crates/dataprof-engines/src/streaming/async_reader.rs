@@ -441,6 +441,7 @@ impl AsyncStreamingProfiler {
         let source_info = source.source_info();
         let format = source_info.format.clone();
         let buffer_len = source.buffer_len();
+        let http_identity = source.http_identity();
 
         match format {
             FileFormat::Csv | FileFormat::Json | FileFormat::Jsonl => {}
@@ -686,7 +687,7 @@ impl AsyncStreamingProfiler {
 
         progress_tracker.emit_finished(is_truncated);
 
-        Ok(ReportAssembler::new(data_source, execution)
+        let mut assembler = ReportAssembler::new(data_source, execution)
             .columns(column_profiles)
             .with_quality_data(sample_columns)
             .with_lexical_tallies(column_stats.lexical_tallies())
@@ -694,8 +695,12 @@ impl AsyncStreamingProfiler {
             .with_row_duplicates(column_stats.row_duplicate_summary())
             .with_composite_keys(column_stats.composite_key_summaries()?)
             .with_row_completeness(column_stats.row_completeness_summary())
-            .with_analysis_options(&self.options)
-            .build())
+            .with_analysis_options(&self.options);
+        if let Some(http) = http_identity {
+            assembler =
+                assembler.with_source_identity(dataprof_runtime::SourceIdentity::with_http(http));
+        }
+        Ok(assembler.build())
     }
 
     /// Map a `csv` crate error, pointing a strict-mode field-count failure at

@@ -1147,14 +1147,24 @@ what it promotes.
 | field | values | meaning |
 | --- | --- | --- |
 | `version` | string | the version of the source the caller supplied (`source_version=`, `--source-version`), recorded verbatim: a table snapshot ID, a commit version, a load or batch ID |
+| `http` | object | HTTP validators observed during a remote HTTP read; absent when no HTTP read happened |
+| `http.etag` | string | the HTTP `ETag` header verbatim as sent by the server (including quotes and any weak `W/` prefix); absent when the server sent none |
+| `http.last_modified` | string | the HTTP `Last-Modified` header verbatim as sent by the server; absent when the server sent none |
+| `http.pinned` | boolean | `true` when every byte the report read came from one single HTTP response (streaming CSV/JSON/JSONL) or from ranged responses verified against a strong `ETag` (HTTP Parquet with a strong `ETag`); `false` otherwise |
 
-dataprof neither interprets nor verifies `version`. No profiling path records
-an identity on its own, so the object is absent unless the caller supplied
-one, and it is absent from every document written before 0.14. Each member
-names its kind of identity; a later release may add others, such as a digest
-of the bytes read, and this reader ignores members it does not know, so an
-object holding none it knows reads back as `{}`. An explicit `null`, for the
-object or for `version`, and a value of the wrong type are malformed.
+dataprof neither interprets nor verifies `version`. Local-file, byte-buffer,
+DataFrame, Arrow, database, and non-HTTP stream paths record no `source_identity`
+unless the caller supplied `version`; HTTP routes record `http` automatically.
+Local-file reads also populate `data_source.modified_at` in the canonical
+document from filesystem metadata as RFC 3339 UTC with second precision
+(e.g. `2026-12-01T14:03:00Z`), leaving it absent when the platform or
+filesystem provides no mtime. The `source_identity` object is absent from every
+document written before 0.14. Each member names its kind of identity; a later
+release may add others, such as a digest of the bytes read, and this reader
+ignores members it does not know, so an object holding none it knows reads back
+as `{}`. An explicit `null`, for the object, for `version`, for `http`, or for
+`http.etag` / `http.last_modified`, a missing or non-boolean `http.pinned`, and
+a value of the wrong type are malformed.
 
 The identity is provenance, not a metric: two input paths over the same
 logical data carry different identities, so like `data_source` it stays

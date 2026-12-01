@@ -703,7 +703,7 @@ pub fn analyze_csv_file_with_options(
         path: file_path.display().to_string(),
         format: FileFormat::Csv,
         size_bytes: metadata.len(),
-        modified_at: None,
+        modified_at: dataprof_core::source::file_modified_at(&metadata),
         parquet_metadata: None,
         csv_metadata: Some(scan.csv_metadata.clone()),
     };

@@ -646,9 +646,9 @@ def _read_generator(document: dict[str, Any]) -> dict[str, Any] | None:
 def _read_source_identity(document: dict[str, Any]) -> dict[str, Any] | None:
     """Read `source_identity` as the Rust reader reads `SourceIdentity`.
 
-    A missing key records nothing: None. `version` is absent where none was
-    supplied; an explicit null or a value of the wrong type is an error, as
-    it is in Rust. Members from a later writer are ignored.
+    A missing key records nothing: None. `version` and `http` are absent where
+    none were recorded; an explicit null or a value of the wrong type is an
+    error, as it is in Rust. Members from a later writer are ignored.
     """
     if "source_identity" not in document:
         return None
@@ -663,6 +663,28 @@ def _read_source_identity(document: dict[str, Any]) -> dict[str, Any] | None:
                 f"from_dict(): 'source_identity.version' must be a string, got {version!r}."
             )
         read["version"] = version
+    if "http" in identity:
+        http = identity["http"]
+        if not isinstance(http, dict):
+            raise ValueError(
+                f"from_dict(): 'source_identity.http' must be a mapping, got {http!r}."
+            )
+        if "pinned" not in http or not isinstance(http["pinned"], bool):
+            raise ValueError(
+                "from_dict(): 'source_identity.http.pinned' must be a boolean, "
+                f"got {http.get('pinned')!r}."
+            )
+        read_http: dict[str, Any] = {"pinned": http["pinned"]}
+        for field in ("etag", "last_modified"):
+            if field in http:
+                value = http[field]
+                if not isinstance(value, str):
+                    raise ValueError(
+                        f"from_dict(): 'source_identity.http.{field}' must be a string, "
+                        f"got {value!r}."
+                    )
+                read_http[field] = value
+        read["http"] = read_http
     return read
 
 

@@ -979,7 +979,7 @@ pub fn analyze_json_file_with_options(
         path: file_path.display().to_string(),
         format,
         size_bytes: metadata.len(),
-        modified_at: None,
+        modified_at: dataprof_core::source::file_modified_at(&metadata),
         parquet_metadata: None,
         csv_metadata: None,
     };

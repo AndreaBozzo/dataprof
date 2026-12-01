@@ -161,6 +161,12 @@ pub trait AsyncDataSource: Send {
     fn buffer_len(&self) -> Option<u64> {
         None
     }
+
+    /// HTTP validators observed on the response when this source reads over
+    /// HTTP. Defaults to `None` for non-HTTP sources.
+    fn http_identity(&self) -> Option<crate::HttpSourceIdentity> {
+        None
+    }
 }
 
 /// An in-memory byte buffer that implements `AsyncDataSource`.
@@ -252,6 +258,21 @@ impl AsyncDataSource for ReqwestSource {
 
     fn source_info(&self) -> AsyncSourceInfo {
         self.info.clone()
+    }
+
+    fn http_identity(&self) -> Option<crate::HttpSourceIdentity> {
+        let headers = self.response.headers();
+        // decode-audit: no-data — an absent or non-text validator header means
+        // no validator was recorded, kept as `None`.
+        let etag = headers
+            .get(reqwest::header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let last_modified = headers
+            .get(reqwest::header::LAST_MODIFIED)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        Some(crate::HttpSourceIdentity::new(etag, last_modified, true))
     }
 }
 

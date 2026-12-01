@@ -574,7 +574,9 @@ impl ArrowProfiler {
     pub fn analyze_csv_file(&self, file_path: &Path) -> Result<ProfileReport, DataProfilerError> {
         let start = std::time::Instant::now();
         let file = File::open(file_path)?;
-        let file_size_bytes = file.metadata()?.len();
+        let metadata = file.metadata()?;
+        let file_size_bytes = metadata.len();
+        let modified_at = dataprof_core::source::file_modified_at(&metadata);
         let _file_size_mb = file_size_bytes as f64 / 1_048_576.0;
 
         // Only the header is needed up front. What the body looks like comes
@@ -743,7 +745,7 @@ impl ArrowProfiler {
                 path: file_path.display().to_string(),
                 format: FileFormat::Csv,
                 size_bytes: file_size_bytes,
-                modified_at: None,
+                modified_at,
                 parquet_metadata: None,
                 csv_metadata: None,
             },

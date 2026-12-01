@@ -689,7 +689,7 @@
               "description": "Detected or specified file format"
             },
             "modified_at": {
-              "description": "Last modification timestamp (ISO 8601 / RFC 3339)",
+              "description": "Last modification timestamp from filesystem metadata (RFC 3339 UTC,\nsecond precision, e.g. `2026-12-01T14:03:00Z`). `None` when\nunavailable or not recorded.",
               "type": [
                 "string",
                 "null"
@@ -1381,6 +1381,27 @@
       ],
       "type": "object"
     },
+    "HttpSourceIdentity": {
+      "description": "HTTP validators observed during a remote read.\n\nRecorded under [`SourceIdentity::http`] whenever a report was read over\nHTTP, including when the server sent no validator headers (in which case\nboth `etag` and `last_modified` are `None`).",
+      "properties": {
+        "etag": {
+          "description": "The HTTP `ETag` header verbatim as sent by the server (including quotes\nand any weak `W/` prefix). `None` when the server sent no usable `ETag`.",
+          "type": "string"
+        },
+        "last_modified": {
+          "description": "The HTTP `Last-Modified` header verbatim as sent by the server. `None`\nwhen the server sent no usable `Last-Modified` header.",
+          "type": "string"
+        },
+        "pinned": {
+          "description": "Whether every byte the report read came from one consistent HTTP\nrepresentation: true when all bytes came from one single HTTP response,\nor when every ranged read was verified against a strong `ETag`. False\notherwise.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "pinned"
+      ],
+      "type": "object"
+    },
     "JsonNumberReading": {
       "description": "How a JSON number whose value its nearest `f64` does not hold is read, as\nrecorded in a report's metric semantics.\n\nOnly the current definition has a value. Through 0.13 such a number, like\n`1000000000000000.01` or `1e-400`, was read as its nearest `f64`, so\ndistinct literals could count as one value and lose their decimal places;\nthose releases recorded no definition.",
       "oneOf": [
@@ -2065,7 +2086,7 @@
         },
         "source_identity": {
           "$ref": "#/$defs/SourceIdentity",
-          "description": "Which data the report describes; see [`SourceIdentity`].\n\n`None` when nothing was recorded: no profiling path sets it on its\nown, so a caller that knows the version it profiled sets it. Loading\nand saving keep it. Additive field."
+          "description": "Which data the report describes; see [`SourceIdentity`].\n\n`None` when nothing was recorded: HTTP routes record [`HttpSourceIdentity`]\nautomatically, and callers that know the version they profiled supply\n`version`. Loading and saving keep it. Additive field."
         },
         "timestamp": {
           "description": "Timestamp when the report was generated (ISO 8601 / RFC 3339)",
@@ -3583,6 +3604,10 @@
     "SourceIdentity": {
       "description": "Which data a report describes, as far as the caller or the read can say.\n\n[`DataSource`] says where the data was read from; a path or a stream name\nis a location, and the data behind it can change. This records an identity\nof the data itself, so a pipeline can check that what it promotes is what\nwas profiled. Each member names its kind; a later release may add others,\nsuch as a digest of the bytes read, and a reader ignores members it does\nnot know.\n\nIt is provenance, not a metric: two input paths over the same logical data\ncarry different identities, so it stays outside the serialized-value\nparity comparison.",
       "properties": {
+        "http": {
+          "$ref": "#/$defs/HttpSourceIdentity",
+          "description": "HTTP validators observed during a remote HTTP read; see\n[`HttpSourceIdentity`]. `None` when no HTTP read happened."
+        },
         "version": {
           "description": "A version of the source supplied by the caller and recorded verbatim:\na table snapshot ID, a commit version, a load or batch ID. dataprof\nneither interprets nor verifies it.",
           "type": "string"

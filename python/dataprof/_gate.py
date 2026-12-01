@@ -217,9 +217,13 @@ class QualityGateResult:
         if self.baseline_missing:
             document["baseline_missing"] = True
         document["generator"] = None if self.generator is None else dict(self.generator)
-        document["source_identity"] = (
-            None if self.source_identity is None else dict(self.source_identity)
-        )
+        if self.source_identity is None:
+            document["source_identity"] = None
+        else:
+            copied_identity = dict(self.source_identity)
+            if "http" in copied_identity and isinstance(copied_identity["http"], dict):
+                copied_identity["http"] = dict(copied_identity["http"])
+            document["source_identity"] = copied_identity
         return document
 
     def to_json(self, indent: int = 2) -> str:

@@ -560,7 +560,7 @@ impl IncrementalProfiler {
                 path: file_path.display().to_string(),
                 format: FileFormat::Csv,
                 size_bytes: file_size_bytes,
-                modified_at: None,
+                modified_at: reader.modified_at().map(str::to_string),
                 parquet_metadata: None,
                 csv_metadata: None,
             },

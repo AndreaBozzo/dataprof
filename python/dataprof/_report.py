@@ -583,14 +583,20 @@ class ProfileReport:
         ``version`` is the version of the source the caller passed as
         ``source_version=`` to :func:`dataprof.profile` (or
         ``--source-version`` to ``python -m dataprof.check``), recorded
-        verbatim. A later release may add other kinds of identity under their
-        own keys.
+        verbatim. ``http`` is recorded on HTTP reads with ``pinned`` (bool)
+        and, when the server sent them, verbatim ``etag`` and
+        ``last_modified`` header values.
 
         ``None`` when nothing was recorded. A stored report keeps the value it
         was written with.
         """
         identity = self._report.source_identity
-        return None if identity is None else dict(identity)
+        if identity is None:
+            return None
+        copied = dict(identity)
+        if "http" in copied and isinstance(copied["http"], dict):
+            copied["http"] = dict(copied["http"])
+        return copied
 
     @property
     def csv_metadata(self) -> dict[str, _Any] | None:

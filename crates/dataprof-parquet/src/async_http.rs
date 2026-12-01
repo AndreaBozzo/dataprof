@@ -4,7 +4,7 @@ use dataprof_core::{
     AnalysisOptions, DataProfilerError, DataSource, ExecutionMetadata, FileFormat, ParquetMetadata,
     QualityDimension, SemanticHints,
 };
-use dataprof_runtime::{ProfileReport, ReportAssembler};
+use dataprof_runtime::{HttpSourceIdentity, ProfileReport, ReportAssembler, SourceIdentity};
 use futures::future::BoxFuture;
 use parquet::arrow::async_reader::AsyncFileReader;
 use reqwest::{Client, header};
@@ -32,12 +32,14 @@ pub struct HttpParquetReader {
     url: String,
     content_length: usize,
     etag: Option<String>,
+    last_modified: Option<String>,
 }
 
-/// The object's size and validator, from the same response.
+/// The object's size and validators, from the same response.
 struct ObjectVersion {
     content_length: usize,
     etag: Option<String>,
+    last_modified: Option<String>,
 }
 
 /// The object changed between two ranged reads. Carried out of
@@ -93,6 +95,16 @@ fn etag_from_headers(headers: &header::HeaderMap) -> Option<String> {
     headers.get(header::ETAG)?.to_str().ok().map(str::to_string)
 }
 
+// decode-audit: no-data — an absent or non-text `Last-Modified` header means
+// no validator was recorded, kept as `None`.
+fn last_modified_from_headers(headers: &header::HeaderMap) -> Option<String> {
+    headers
+        .get(header::LAST_MODIFIED)?
+        .to_str()
+        .ok()
+        .map(str::to_string)
+}
+
 /// Whether two entity tags name the same version under the weak comparison
 /// of RFC 9110 §8.8.3.2: equal opaque tags, with or without the `W/` prefix.
 fn same_version(pinned: &str, current: &str) -> bool {
@@ -138,6 +150,7 @@ impl HttpParquetReader {
         let ObjectVersion {
             content_length,
             etag,
+            last_modified,
         } = Self::discover_content_length(&client, url).await?;
 
         Ok(Self {
@@ -145,7 +158,20 @@ impl HttpParquetReader {
             url: url.to_string(),
             content_length,
             etag,
+            last_modified,
         })
+    }
+
+    /// HTTP validators captured when initializing this reader.
+    ///
+    /// `pinned` is true only when a strong `ETag` (not prefixed with `W/`) was
+    /// captured, so every ranged GET carries `If-Match` and rejects mismatches.
+    pub fn http_identity(&self) -> HttpSourceIdentity {
+        let pinned = self
+            .etag
+            .as_deref()
+            .is_some_and(|tag| !tag.starts_with("W/"));
+        HttpSourceIdentity::new(self.etag.clone(), self.last_modified.clone(), pinned)
     }
 
     async fn discover_content_length(
@@ -159,6 +185,7 @@ impl HttpParquetReader {
                     return Ok(ObjectVersion {
                         content_length,
                         etag: etag_from_headers(head_res.headers()),
+                        last_modified: last_modified_from_headers(head_res.headers()),
                     });
                 }
                 (
@@ -252,6 +279,7 @@ impl HttpParquetReader {
         Ok(ObjectVersion {
             content_length,
             etag: etag_from_headers(response.headers()),
+            last_modified: last_modified_from_headers(response.headers()),
         })
     }
 }
@@ -434,6 +462,7 @@ pub async fn analyze_parquet_async_http_with_options(
 
     let reader = HttpParquetReader::try_new(url).await?;
     let content_length = reader.content_length as u64;
+    let http_identity = reader.http_identity();
 
     let builder = ParquetRecordBatchStreamBuilder::new(reader)
         .await
@@ -534,6 +563,7 @@ pub async fn analyze_parquet_async_http_with_options(
     .with_lexical_tallies(analyzer.lexical_tallies())
     .with_timeliness_tallies(analyzer.timeliness_tallies())
     .with_analysis_options(options)
+    .with_source_identity(SourceIdentity::with_http(http_identity))
     .build())
 }
 

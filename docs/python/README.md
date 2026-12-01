@@ -355,7 +355,7 @@ Returned by `profile()` and all analysis functions.
 | `analysis_settings` | `dict[str, Any] \| None` | The settings it was profiled with that change what a score measures and are recorded nowhere else: `{"pattern_locale": "IT", "columns": {"selection": "all"}, "metric_packs": ["schema", "statistics", "patterns", "quality"], "temporal_pairs": []}`, where `"none"` means no locale, a `columns=` projection reads `{"selection": "listed", "names": [...]}`, `metric_packs` lists the packs the run computed (`"schema"` always), and `temporal_pairs` the declared start/end pairs as `[{"start": ..., "end": ...}]`, sorted, each once, both absent before 0.14; `None` for a report written before 0.13, whose settings are unknown |
 | `metric_semantics` | `dict[str, str] \| None` | How the measurements were defined, e.g. `{"text_length_unit": "unicode_scalar", "null_tokens": "common_markers", "pattern_match_count": "validated", "shape_moments": "adjusted_sample", "range_rule_count": "violating_values", "key_uniqueness_units": "non_null_values", "outlier_units": "tested_values", "key_column_source": "declared", "accuracy_comparison": "exact_values", "json_number_reading": "literal_digits", "sampled_score_estimator": "population_weighted", "date_statistics": "every_value", "outlier_spread": "nonzero_iqr", "date_forms": "spaced_iso_datetimes", "value_facts": "scan_tallies", "timeliness_staleness": "declared_only"}`; `None` for a report written before 0.12, whose definitions are unknown. A 0.12 report records only `text_length_unit`: it counted only empty, `null` and `nan` as missing, counted every regex match as a pattern match, and used another skewness and kurtosis estimator |
 | `generator` | `dict[str, Any] \| None` | The dataprof build that produced it: `{"version": "0.13.0", "commit": "<40-hex>", "dirty": False}`. A development build carries the version of the release it follows; `commit` and `dirty` (uncommitted changes in the compiled Rust sources) tell them apart, and are absent where the build did not record them, as from an sdist. `None` for a report written before 0.13 |
-| `source_identity` | `dict[str, Any] \| None` | Which data the report describes: `{"version": "..."}` holds the `source_version=` the caller passed, verbatim. A later release may add other kinds of identity under their own keys. `None` when nothing was recorded |
+| `source_identity` | `dict[str, Any] \| None` | Which data the report describes: `"version"` holds the `source_version=` the caller passed verbatim, and `"http"` holds HTTP validators observed during a remote HTTP read (`{"pinned": bool}`, plus `"etag"` and `"last_modified"` verbatim when sent by the server). `None` when nothing was recorded. Local-file reports also record the file's mtime as RFC 3339 UTC (second precision) under `data_source["modified_at"]` in `to_json()` |
 | `execution_time_ms` | `int` | Total processing time |
 | `throughput` | `float \| None` | Rows per second |
 | `memory_peak_mb` | `float \| None` | Peak memory usage |
@@ -2246,6 +2246,10 @@ Remote Parquet is read with several ranged requests, all tied to the `ETag`
 the server sent first. If the object is replaced while it is being read,
 `profile_url` raises `OSError` naming the URL instead of profiling a mix of the
 two versions. A server that sends no `ETag` leaves nothing to check against.
+Every `profile_url` report records the observed HTTP validators under
+`report.source_identity["http"]` (`etag` and `last_modified` verbatim when
+present, plus `pinned`: `True` for single-response CSV/JSON/JSONL reads and
+ranged Parquet pinned against a strong `ETag`, `False` otherwise).
 
 Async byte streams use the incremental engine; `engine="columnar"` is rejected.
 Local async Parquet profiling honors `max_rows` and row-limit stop conditions,

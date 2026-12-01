@@ -514,8 +514,15 @@ fn options_from_dims_and_hints(
 /// Where the Parquet bytes came from. The reader and every statistic are shared;
 /// only the report's [`DataSource`] differs.
 enum ParquetOrigin {
-    File { path: String, size_bytes: u64 },
-    Memory { name: String, byte_len: u64 },
+    File {
+        path: String,
+        size_bytes: u64,
+        modified_at: Option<String>,
+    },
+    Memory {
+        name: String,
+        byte_len: u64,
+    },
 }
 
 pub fn analyze_parquet_with_config_dims_and_hints(
@@ -547,13 +554,16 @@ pub fn analyze_parquet_with_options(
             DataProfilerError::from(error)
         }
     })?;
-    let file_size_bytes = file.metadata()?.len();
+    let metadata = file.metadata()?;
+    let file_size_bytes = metadata.len();
+    let modified_at = dataprof_core::source::file_modified_at(&metadata);
 
     analyze_parquet_chunks(
         file,
         ParquetOrigin::File {
             path: file_path.display().to_string(),
             size_bytes: file_size_bytes,
+            modified_at,
         },
         config,
         options,
@@ -661,11 +671,15 @@ fn analyze_parquet_chunks<R: ChunkReader + 'static>(
     }
 
     let data_source = match origin {
-        ParquetOrigin::File { path, size_bytes } => DataSource::File {
+        ParquetOrigin::File {
+            path,
+            size_bytes,
+            modified_at,
+        } => DataSource::File {
             path,
             format: FileFormat::Parquet,
             size_bytes,
-            modified_at: None,
+            modified_at,
             parquet_metadata,
             csv_metadata: None,
         },

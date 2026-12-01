@@ -305,6 +305,11 @@ async def profile_url(
     Remote Parquet uses HTTP Range requests and additionally requires the
     ``parquet-async`` feature.
 
+    Records HTTP validators under ``report.source_identity["http"]``
+    (``etag``, ``last_modified``, ``pinned``). ``pinned`` is ``True`` for a
+    single-response stream (CSV, JSON, JSONL) and for ranged Parquet pinned
+    against a strong ``ETag``, and ``False`` otherwise.
+
     For Parquet, ``max_rows`` selects up to 32 ranges spread across the source;
     ``report.sampled_row_ranges`` records the exact selection. Other formats
     stop at the row cap.
