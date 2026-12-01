@@ -203,7 +203,7 @@ class ProfileReport:
         """Structured, prioritized findings, and the rules that could not look."""
         ...
     def compare(self, other: ProfileReport) -> dict[str, Any]:
-        """Dict of quality/schema/null deltas versus another report."""
+        """Dict of quality, schema, null, and per-column statistic deltas versus another report."""
         ...
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ProfileReport:

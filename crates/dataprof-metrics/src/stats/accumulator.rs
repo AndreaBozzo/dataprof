@@ -1072,6 +1072,25 @@ impl ExactDecimal {
         DecimalLiteral::read(text.trim())?.exact()
     }
 
+    /// Parse a finite decimal literal into an [`ExactDecimal`].
+    ///
+    /// Returns `None` when `text` is not a valid finite decimal literal (for
+    /// example empty, non-numeric, missing digits, multiple decimal points, or
+    /// malformed exponent) or when its digits or scale leave [`ExactDecimal`]'s
+    /// range.
+    pub fn parse(text: &str) -> Option<Self> {
+        let trimmed = text.trim();
+        if !is_strict_decimal_literal(trimmed) {
+            return None;
+        }
+        DecimalLiteral::read(trimmed)?.exact()
+    }
+
+    /// The nearest finite `f64` to this decimal.
+    pub fn to_f64(self) -> f64 {
+        scaled_to_f64(self.unscaled, self.scale)
+    }
+
     /// `self + (next - self) × quarters / 4` for `quarters` in `1..=3`, the
     /// Type 7 interpolation between two sorted values, as a canonical decimal
     /// string. Whole steps of the last place are added to `self`, and the
@@ -1164,7 +1183,7 @@ impl ExactDecimal {
 
     /// `self - other`, exact and then rounded, or `None` when bringing both to
     /// one scale, or their difference, leaves `i128`.
-    pub(crate) fn minus(self, other: Self) -> Option<f64> {
+    pub fn minus(self, other: Self) -> Option<f64> {
         let scale = self.scale.max(other.scale);
         let left = scale_up(self.unscaled, scale - self.scale)?;
         let right = scale_up(other.unscaled, scale - other.scale)?;
@@ -1244,6 +1263,36 @@ fn scaled_to_f64(unscaled: i128, scale: u32) -> f64 {
     }
     let half = scale / 2;
     value / 10_f64.powi(half as i32) / 10_f64.powi((scale - half) as i32)
+}
+
+/// Strict syntax check for a finite ASCII decimal literal: optional sign,
+/// digits with at most one decimal point and at least one digit, and an
+/// optional exponent with at least one digit.
+fn is_strict_decimal_literal(text: &str) -> bool {
+    let rest = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let (mantissa, exponent) = match rest.split_once(['e', 'E']) {
+        Some((m, e)) => (m, Some(e)),
+        None => (rest, None),
+    };
+    let mut digits = 0usize;
+    let mut dots = 0usize;
+    for byte in mantissa.bytes() {
+        match byte {
+            b'0'..=b'9' => digits += 1,
+            b'.' => dots += 1,
+            _ => return false,
+        }
+    }
+    if digits == 0 || dots > 1 {
+        return false;
+    }
+    if let Some(exp) = exponent {
+        let exp = exp.strip_prefix(['+', '-']).unwrap_or(exp);
+        if exp.is_empty() || !exp.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+    }
+    true
 }
 
 /// The digits of a literal `str::parse::<f64>` accepted: an optional sign,
@@ -2319,5 +2368,26 @@ mod tests {
         let mut from_empty = NumericAccumulator::new();
         from_empty.merge(&single);
         assert_eq!(from_empty, single);
+    }
+
+    #[test]
+    fn exact_decimal_parse_rejects_malformed_and_computes_exact_diff() {
+        for bad in [
+            "", " ", ".", "+", "-", "1.2.3", "1e", "1e+", "NaN", "inf", "abc",
+        ] {
+            assert_eq!(
+                ExactDecimal::parse(bad),
+                None,
+                "malformed literal {bad:?} must not parse"
+            );
+        }
+        let a = ExactDecimal::parse("9007199254740992").unwrap();
+        let b = ExactDecimal::parse("9007199254740993").unwrap();
+        assert_eq!(b.minus(a), Some(1.0));
+        assert_eq!(a.minus(b), Some(-1.0));
+
+        let d1 = ExactDecimal::parse("10000000000000000.0001").unwrap();
+        let d2 = ExactDecimal::parse("10000000000000000.0002").unwrap();
+        assert_eq!(d2.minus(d1), Some(0.0001));
     }
 }

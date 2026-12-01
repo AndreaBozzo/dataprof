@@ -72,9 +72,9 @@ pub use dataprof_runtime::{
     UnevaluatedRule, UniqueKeyEvidence, Verdict,
 };
 pub use dataprof_runtime::{
-    ColumnChange, ConfigurationComparison, DimensionChange, RecordedHints, ReportDelta, ReportPair,
-    ReportReference, ReportSide, SchemaChange, ScoreChange, SemanticsComparison, SettingComparison,
-    Sides,
+    ColumnChange, ColumnStatistic, ConfigurationComparison, DimensionChange, RecordedHints,
+    ReportDelta, ReportPair, ReportReference, ReportSide, SchemaChange, ScoreChange,
+    SemanticsComparison, SettingComparison, Sides, StatisticChange, StatisticValue,
 };
 pub use dataprof_runtime::{CompositeKeySummary, UniqueKeySettings};
 

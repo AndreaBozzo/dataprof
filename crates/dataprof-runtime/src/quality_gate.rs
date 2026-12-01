@@ -4754,7 +4754,7 @@ impl DistinctReading {
 
 /// `b - a` as a signed whole number, saturating at the ends of `i64`, which
 /// no count of rows read reaches.
-fn count_change(a: usize, b: usize) -> i64 {
+pub(crate) fn count_change(a: usize, b: usize) -> i64 {
     let change = b as i128 - a as i128;
     i64::try_from(change).unwrap_or(if change < 0 { i64::MIN } else { i64::MAX })
 }
@@ -5456,7 +5456,7 @@ enum ValueBoundKind {
 /// passed live and failed after a reload. Rounding until the value stops
 /// moving gives both sides the same number; it settles in one extra step on
 /// every value sampled, and the cap only guards the loop.
-fn settled_rounded_4(value: f64) -> f64 {
+pub(crate) fn settled_rounded_4(value: f64) -> f64 {
     let mut shown = rounded_4(value);
     for _ in 0..8 {
         let again = rounded_4(shown);
@@ -5481,7 +5481,7 @@ fn bound_reads_as_itself(value: f64) -> bool {
 }
 
 /// Turn `-0.0` into `+0.0` so serialized checks never emit `-0.0`.
-fn normalize_zero(value: f64) -> f64 {
+pub(crate) fn normalize_zero(value: f64) -> f64 {
     if value == 0.0 { 0.0 } else { value }
 }
 

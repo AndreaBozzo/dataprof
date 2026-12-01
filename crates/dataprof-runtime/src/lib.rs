@@ -50,9 +50,9 @@ pub use quality_gate::{
 };
 pub use report_assembler::ReportAssembler;
 pub use report_delta::{
-    ColumnChange, ConfigurationComparison, DimensionChange, RecordedHints, ReportDelta, ReportPair,
-    ReportReference, ReportSide, SchemaChange, ScoreChange, SemanticsComparison, SettingComparison,
-    Sides,
+    ColumnChange, ColumnStatistic, ConfigurationComparison, DimensionChange, RecordedHints,
+    ReportDelta, ReportPair, ReportReference, ReportSide, SchemaChange, ScoreChange,
+    SemanticsComparison, SettingComparison, Sides, StatisticChange, StatisticValue,
 };
 pub use streaming_stats::{
     COLUMN_SAMPLE_CAPACITY, RowCompletenessTracker, RowSignature, RowUniquenessTracker,
