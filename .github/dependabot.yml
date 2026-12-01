@@ -65,3 +65,10 @@ updates:
       # bumped the pin to 1.100 (#521), which rustup cannot install. Rust
       # version bumps here are deliberate; make them by hand.
       - dependency-name: "dtolnay/rust-toolchain"
+    groups:
+      # CodeQL refuses to run when the steps of one workflow use different
+      # codeql-action versions, so its init, analyze and upload-sarif pins
+      # move in one PR (#1456 bumped init alone and failed).
+      codeql-action:
+        patterns:
+          - "github/codeql-action*"
