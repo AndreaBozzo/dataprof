@@ -2,11 +2,12 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use dataprof_core::{
-    AccuracyComparison, AnalysisOptions, ColumnProfile, CsvSourceMetadata, DataSource, DateForms,
-    DateStatistics, ExecutionMetadata, FileFormat, JsonNumberReading, KeyColumnSource,
-    KeyUniquenessUnits, Locale, MetricPack, NullTokenSet, OutlierSpread, OutlierUnits,
-    PatternMatchCount, QualityScoreWeights, RangeRuleCount, SampledScoreEstimator,
-    SemanticHintBinding, ShapeMomentEstimator, StatisticRounding, TextLengthUnit, ValueFacts,
+    AccuracyComparison, AccuracyScoring, AnalysisOptions, ColumnProfile, CompletenessScoring,
+    CsvSourceMetadata, DataSource, DateForms, DateStatistics, ExecutionMetadata, FileFormat,
+    JsonNumberReading, KeyColumnSource, KeyUniquenessUnits, Locale, MetricPack, NullTokenSet,
+    OutlierSpread, OutlierUnits, PatternMatchCount, PrecisionScoring, QualityScoreWeights,
+    RangeRuleCount, SampledScoreEstimator, SemanticHintBinding, ShapeMomentEstimator,
+    StatisticRounding, TextLengthUnit, TimelinessStaleness, ValueFacts,
 };
 use dataprof_metrics::{
     AccuracyMetrics, CompletenessMetrics, ConsistencyMetrics, MetricConfidence, PrecisionMetrics,
@@ -284,6 +285,46 @@ pub struct MetricSemantics {
     )]
     #[schemars(with = "ValueFacts")]
     pub value_facts: Option<ValueFacts>,
+    /// Which columns timeliness checks for stale dates, and where unparseable
+    /// dates on inferred `Date` columns are scored. Absent for reports through
+    /// 0.14, which checked staleness and invalid dates on every inferred date
+    /// column under timeliness.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    #[schemars(with = "TimelinessStaleness")]
+    pub timeliness_staleness: Option<TimelinessStaleness>,
+    /// How precision reads decimal scale and whether it enters the overall
+    /// score. Absent for reports through 0.14, which stripped trailing zeros
+    /// and scored precision into `overall_score`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    #[schemars(with = "PrecisionScoring")]
+    pub precision_scoring: Option<PrecisionScoring>,
+    /// Which components participate in the accuracy score (rules only;
+    /// outliers reported as unscored diagnostics). Absent in older reports.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    #[schemars(with = "AccuracyScoring")]
+    pub accuracy_scoring: Option<AccuracyScoring>,
+    /// Which components participate in the completeness score (cell share only;
+    /// `incomplete_rows` reported as an unscored diagnostic). Absent in older
+    /// reports.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    #[schemars(with = "CompletenessScoring")]
+    pub completeness_scoring: Option<CompletenessScoring>,
     /// Algorithm for `fingerprint` on a column. Absent in older reports.
     #[serde(
         default,
@@ -324,6 +365,10 @@ impl MetricSemantics {
             outlier_spread: Some(OutlierSpread::NonzeroIqr),
             date_forms: Some(DateForms::SpacedIsoDatetimes),
             value_facts: Some(ValueFacts::ScanTallies),
+            timeliness_staleness: Some(TimelinessStaleness::DeclaredOnly),
+            precision_scoring: Some(PrecisionScoring::DiagnosticLiteralScale),
+            accuracy_scoring: Some(AccuracyScoring::RulesOnly),
+            completeness_scoring: Some(CompletenessScoring::CellShare),
             column_fingerprint: Some(ColumnFingerprintAlgorithm::Xxh3_128SumV1),
         }
     }
@@ -350,6 +395,10 @@ impl MetricSemantics {
             outlier_spread,
             date_forms,
             value_facts,
+            timeliness_staleness,
+            precision_scoring,
+            accuracy_scoring,
+            completeness_scoring,
             column_fingerprint,
         } = self;
         text_length_unit.is_some()
@@ -368,6 +417,10 @@ impl MetricSemantics {
             && outlier_spread.is_some()
             && date_forms.is_some()
             && value_facts.is_some()
+            && timeliness_staleness.is_some()
+            && precision_scoring.is_some()
+            && accuracy_scoring.is_some()
+            && completeness_scoring.is_some()
             && column_fingerprint.is_some()
     }
 }
@@ -1086,6 +1139,15 @@ struct PythonQualityDocument {
     /// Uniqueness appears here as `key_uniqueness` and `duplicate_rows`.
     #[serde(skip_serializing_if = "Option::is_none")]
     sampled_dimensions: Option<Vec<String>>,
+    /// Labels of `sampled_dimensions` whose sampling no score reads: a
+    /// scored dimension whose sampled numbers are all unscored diagnostics,
+    /// such as accuracy with exact range and sign rules beside sampled
+    /// outlier fences. The full document tells this from its contributions;
+    /// the summary carries none. Absent when empty, and in summaries written
+    /// before it existed, where every sampled label of a scored dimension
+    /// reaches its score.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    diagnostic_sampled_dimensions: Option<Vec<String>>,
     /// Where the scores over every scanned row lie, when some were computed over a
     /// retained sample. Additive field, absent when every score is exact and
     /// on documents written before it existed.
@@ -1281,6 +1343,10 @@ impl PythonProfileReportDocument {
                 if let Some(sampled) = assessment.sampled_dimensions() {
                     document["sampled_dimensions"] = serde_json::to_value(sampled)?;
                 }
+                let diagnostic = assessment.diagnostic_sampled_dimensions();
+                if !diagnostic.is_empty() {
+                    document["diagnostic_sampled_dimensions"] = serde_json::to_value(diagnostic)?;
+                }
                 if let Some(bounds) = assessment.score_bounds() {
                     document["score_bounds"] = serde_json::to_value(bounds)?;
                 }
@@ -1411,6 +1477,10 @@ fn make_compatibility_defaults_optional(document: &mut serde_json::Value) {
             "/$defs/QualityAssessment/required",
             "columns_without_value_checks",
         ),
+        // Written only alongside Exact/NotAssessed confidence when unscored
+        // diagnostic dimensions came from a retained sample.
+        ("/$defs/QualityAssessment/required", "exact_dimensions"),
+        ("/$defs/QualityAssessment/required", "sampled_dimensions"),
         // Written always since 0.13 (#1005), absent before.
         ("/$defs/AccuracyMetrics/required", "rule_values_checked"),
         ("/$defs/AccuracyMetrics/required", "rule_violating_values"),
@@ -1897,6 +1967,10 @@ mod tests {
             "outlier_spread": "nonzero_iqr",
             "date_forms": "spaced_iso_datetimes",
             "value_facts": "scan_tallies",
+            "timeliness_staleness": "declared_only",
+            "precision_scoring": "diagnostic_literal_scale",
+            "accuracy_scoring": "rules_only",
+            "completeness_scoring": "cell_share",
             "column_fingerprint": "xxh3_128_sum_v1",
         });
         assert_eq!(document["metric_semantics"], recorded);

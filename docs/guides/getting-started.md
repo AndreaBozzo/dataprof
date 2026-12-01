@@ -196,13 +196,12 @@ Measures how much data is present vs. missing.
   every row read
 - `null_columns` -- columns past the configured null threshold (50% by default)
 
-The completeness score is on the same 0–100 scale as the other dimensions. It
-combines cell completeness (`100 - missing_values_ratio`) and row completeness
-(`complete_records_ratio`), so inspect both underlying values when setting a
-quality gate. `complete_records_ratio` is deliberately strict: every column is
-treated as required, so a dataset with one sparse optional field reports a low
-figure by design. `null_columns` names the columns responsible — read it beside
-the ratio rather than reading the ratio alone.
+The completeness score is on the same 0–100 scale as the other dimensions and is
+computed from cell completeness (`100 - missing_values_ratio`, the `null_cells`
+contributions) alone. `complete_records_ratio` (`incomplete_rows`) is kept as an
+unscored diagnostic (`scored: false`) so one sparse optional column does not
+collapse the completeness score while row completeness stays visible.
+`null_columns` names the columns past the configured null threshold.
 
 ### Consistency
 
@@ -288,12 +287,6 @@ distinct-count limit used by `unique_columns`.
 
 Measures whether values fall within expected ranges.
 
-- `outlier_ratio` -- percentage beyond the Tukey fences,
-  `Q1 - 1.5*IQR` and `Q3 + 1.5*IQR` by default, over
-  `outlier_values_checked`: the values of columns with at least
-  `outlier_min_samples` numbers (4 by default). With none, no test ran and
-  the component is left out; accuracy with neither an outlier test nor a
-  range rule to apply is unassessed rather than 100
 - `range_violations` -- values outside the range a word of the column name
   implies: `age` 0 to 150, `percent`, `percentage` or `pct` 0 to 100,
   `count` or `counts` not negative, `year` 1900 to 2100 (`customer_age`
@@ -302,18 +295,28 @@ Measures whether values fall within expected ranges.
   (`account_age_days`), and a `rate` is not taken for a percentage
   (`sample_rate`, `heart_rate`)
 - `negative_values_in_positive` -- negative numbers in explicit `positive_columns`
-- `rule_violating_values` of `rule_values_checked` -- what the score reads:
-  the values of the columns a range or sign rule applies to, and those
+- `rule_violating_values` of `rule_values_checked` -- what the accuracy score
+  reads: the values of the columns a range or sign rule applies to, and those
   breaking at least one rule, each counted once. Clean columns under no rule
-  do not dilute a broken one
+  do not dilute a broken one. When no range or sign rule applies,
+  `dimension_scores["accuracy"]` is `None` and accuracy does not enter
+  `overall_score`
+- `outlier_ratio` -- percentage beyond the Tukey fences,
+  `Q1 - 1.5*IQR` and `Q3 + 1.5*IQR` by default, over
+  `outlier_values_checked`: the values of columns with at least
+  `outlier_min_samples` numbers (4 by default). Outliers are reported as an
+  unscored diagnostic (`scored: false`) and do not deduct from the accuracy
+  score or `overall_score`
 
 ### Timeliness
 
-Measures whether confidently inferred date/time values are current and
-consistent. Inferred date columns participate automatically. Pass
-`temporal_columns=["created_at", "updated_at"]` in Python or call
-`.temporal_columns(...)` on the Rust profiler to add columns whose dates cannot
-be inferred confidently, such as mixed-format strings. Pass
+Measures whether date/time values are current and ordered consistently. Inferred
+date columns participate automatically for future dates and start/end ordering.
+Pass `temporal_columns=["created_at", "updated_at"]` in Python or call
+`.temporal_columns(...)` on the Rust profiler to declare columns whose dates
+should also be checked for staleness (`stale_dates`), or whose dates cannot be
+inferred confidently, such as mixed-format strings. Unparseable dates on
+inferred `date` columns are scored under consistency (`invalid_dates`). Pass
 `temporal_pairs=[("valid_from", "valid_until")]` in Python or call
 `.temporal_pairs(...)` on the Rust profiler to compare start/end pairs that no
 role word below pairs by name. Dates are judged against today's UTC date unless
@@ -321,7 +324,8 @@ role word below pairs by name. Dates are judged against today's UTC date unless
 one; the report records the clock it used in `quality.timeliness.clock`.
 
 - `future_dates_count` -- dates that are in the future
-- `stale_data_ratio` -- percentage of temporal data that appears outdated (0–100)
+- `stale_data_ratio` -- percentage of valid dates older than
+  `max_data_age_years` on declared `temporal_columns` (0-100)
 - `temporal_violations` -- rows where an end date precedes its start date.
   Columns pair by a word of their names: `start` with `end`, `created` with
   `updated`, `begin_date` with `end_date`, `from_date` with `to_date`
@@ -345,14 +349,17 @@ domain rule from a weak match.
 
 ### Precision
 
-Measures consistency of effective decimal scale within floating-point columns.
+Measures consistency of literal decimal scale within floating-point columns
+(trailing fractional zeros are kept, so `12.50` has scale 2).
 
-- `decimal_places_consistency` -- share using each column's modal decimal scale
-- `inconsistent_precision_values` -- values whose effective scale differs
+- `decimal_places_consistency` -- share using each column's modal literal decimal scale
+- `inconsistent_precision_values` -- values whose literal scale differs
 - `numeric_values_checked` -- parseable finite float values examined
 
-This describes representation consistency. It does not infer how many decimal
-places a business domain requires.
+Precision is reported as a diagnostic (`decimal_scale` is emitted with
+`scored: false`): it has no dimension score (`dimension_scores["precision"]` is
+`None`) and does not deduct from `overall_score`. This describes representation
+consistency rather than a domain requirement.
 
 ## Working with Different Formats
 

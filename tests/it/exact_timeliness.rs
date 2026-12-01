@@ -369,7 +369,7 @@ fn every_route_counts_timeliness_and_hinted_slash_order_over_every_value() {
     // - valid_until: 40_000 checked, 100 valid, 39_900 invalid, 0 future, 0 stale
     // Totals:
     // - date_values_checked: 239_998
-    // - invalid_date_values: 20 + 39_900 * 3 = 119_720
+    // - timeliness.invalid_date_values: 39_900 * 3 = 119_700 (inferred `event_date`'s 20 move to consistency)
     // - future_dates_count: 100 + 99 = 199
     // - temporal_pairs_checked: (40_000 - 2) + 100 = 40_098
     // - temporal_violations: 49 + 9 = 58
@@ -385,9 +385,25 @@ fn every_route_counts_timeliness_and_hinted_slash_order_over_every_value() {
             t.temporal_pairs_checked,
             t.temporal_violations,
         );
-        let expected = (239_998, 119_720, 199, 40_098, 58);
+        let expected = (239_998, 119_700, 199, 40_098, 58);
         if got != expected {
             wrong.push(format!("[{label}] timeliness={got:?} != {expected:?}"));
+        }
+        let cons_invalid = quality
+            .metrics
+            .consistency
+            .as_ref()
+            .and_then(|c| c.contributions.as_deref())
+            .and_then(|entries| {
+                entries.iter().find(|e| {
+                    e.column.as_deref() == Some("event_date") && e.component == "invalid_dates"
+                })
+            })
+            .map(|e| (e.checked, e.failing));
+        if cons_invalid != Some((40_000, 20)) {
+            wrong.push(format!(
+                "[{label}] consistency event_date invalid_dates={cons_invalid:?} != Some((40000, 20))"
+            ));
         }
         let exact = quality.exact_dimensions().unwrap_or_default();
         let sampled = quality.sampled_dimensions().unwrap_or_default();
@@ -445,7 +461,7 @@ fn inferred_timeliness_matches_across_every_route_including_database() {
     );
 
     let reference_value = serialized_timeliness(&reports[0].1);
-    let expected = (119_998, 20, 100, 39_998, 49);
+    let expected = (119_998, 0, 100, 39_998, 49);
     let mut wrong = Vec::new();
     for (label, report) in &reports {
         let quality = report.quality.as_ref().unwrap();
@@ -459,6 +475,22 @@ fn inferred_timeliness_matches_across_every_route_including_database() {
         );
         if got != expected {
             wrong.push(format!("[{label}] timeliness={got:?} != {expected:?}"));
+        }
+        let cons_invalid = quality
+            .metrics
+            .consistency
+            .as_ref()
+            .and_then(|c| c.contributions.as_deref())
+            .and_then(|entries| {
+                entries.iter().find(|e| {
+                    e.column.as_deref() == Some("event_date") && e.component == "invalid_dates"
+                })
+            })
+            .map(|e| (e.checked, e.failing));
+        if cons_invalid != Some((40_000, 20)) {
+            wrong.push(format!(
+                "[{label}] consistency event_date invalid_dates={cons_invalid:?} != Some((40000, 20))"
+            ));
         }
         let exact = quality.exact_dimensions().unwrap_or_default();
         let sampled = quality.sampled_dimensions().unwrap_or_default();

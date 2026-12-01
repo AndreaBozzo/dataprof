@@ -88,14 +88,22 @@ def test_only_the_unassessed_dimensions_are_withheld(partly_assessed) -> None:
         evidence = getattr(quality, dimension)
         if dimension in assessed:
             assert isinstance(evidence, dict), f"{dimension} was assessed but reports nothing"
+        elif evidence is not None:
+            # Diagnostic-only dimensions (e.g. precision) report unscored evidence
+            # while sitting outside `assessed_dimensions()`.
+            contribs = quality.contributions(dimension)
+            assert contribs and all(not c.scored for c in contribs), (
+                f"{dimension} reports evidence it did not gather"
+            )
         else:
-            assert evidence is None, f"{dimension} reports evidence it did not gather"
+            assert evidence is None
 
 
 @pytest.mark.parametrize("contents", [HEADER_ONLY, NUMERIC_ROWS])
 def test_evidence_and_dimension_scores_agree(tmp_path, contents: str) -> None:
-    # Two accessors over the same underlying counters. They used to disagree:
-    # a None score beside a populated evidence dict.
+    # Two accessors over the same underlying counters. Scored dimensions have
+    # evidence iff their score is a number; diagnostic-only dimensions (all
+    # contributions unscored, e.g. precision) carry evidence with score None.
     report = dataprof.profile(write(tmp_path, "agree.csv", contents))
     quality = report.quality
     assert quality is not None
@@ -103,9 +111,14 @@ def test_evidence_and_dimension_scores_agree(tmp_path, contents: str) -> None:
     scores = quality.dimension_scores()
     for dimension in DIMENSIONS:
         has_evidence = getattr(quality, dimension) is not None
-        assert has_evidence == (scores[dimension] is not None), (
-            f"{dimension}: evidence and score disagree about whether it was assessed"
-        )
+        contribs = quality.contributions(dimension)
+        diagnostic_only = bool(contribs) and all(not c.scored for c in contribs)
+        if diagnostic_only:
+            assert has_evidence and scores[dimension] is None
+        else:
+            assert has_evidence == (scores[dimension] is not None), (
+                f"{dimension}: evidence and score disagree about whether it was assessed"
+            )
 
 
 @pytest.mark.parametrize("contents", [HEADER_ONLY, NUMERIC_ROWS])
@@ -133,14 +146,23 @@ def test_no_reported_ratio_comes_from_zero_inputs(tmp_path, contents: str) -> No
 def test_the_serialized_report_omits_unassessed_dimensions(partly_assessed) -> None:
     quality = partly_assessed.to_dict()["quality"]
     assessed = set(quality["assessed_dimensions"])
+    measured = {
+        dim
+        for dim in DIMENSIONS
+        if dim in assessed
+        or (
+            partly_assessed.quality.contributions(dim)
+            and all(not c.scored for c in partly_assessed.quality.contributions(dim))
+        )
+    }
 
     for dimension in DIMENSIONS:
-        assert (dimension in quality) == (dimension in assessed), (
-            f"{dimension} disagrees between the evidence keys and assessed_dimensions"
+        assert (dimension in quality) == (dimension in measured), (
+            f"{dimension} disagrees between the evidence keys and measured dimensions"
         )
 
     from_json = json.loads(partly_assessed.to_json())["quality"]["metrics"]
-    assert set(from_json) & set(DIMENSIONS) == assessed
+    assert set(from_json) & set(DIMENSIONS) == measured
 
 
 def test_an_unassessable_report_serializes_no_dimension_keys(unassessable) -> None:

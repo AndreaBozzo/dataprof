@@ -43,6 +43,8 @@ def _profile(paths: dict[str, Path], options: dict[str, Any]):
         kwargs["columns"] = options["columns"]
     if "max_rows" in options:
         kwargs["stop_condition"] = dp.StopCondition.max_rows(options["max_rows"])
+    if "duplicate_rows_exact_limit" in options:
+        kwargs["duplicate_rows_exact_limit"] = options["duplicate_rows_exact_limit"]
     return dp.profile_file(paths[options.get("input", "orders")], **kwargs)
 
 

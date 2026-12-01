@@ -146,7 +146,7 @@ fn names_that_merely_contain_a_rule_word_are_not_held_to_its_range() {
                 .quality
                 .as_ref()
                 .and_then(|quality| quality.metrics.accuracy_score());
-            if violations != 0 || score != Some(100.0) {
+            if violations != 0 || score.is_some() {
                 wrong.push(format!(
                     "[{label}] {name}: range_violations {violations}, accuracy {score:?}"
                 ));

@@ -271,31 +271,31 @@ def test_40k_sampled_routes_agree_on_bounds_and_omit_exact_dimension_intervals(
             "precision",
         ]:
             wrong.append(f"[{name}] exact_dimensions={got['exact_dimensions']}")
-        bounds = got["score_bounds"]
-        if bounds is None:
-            wrong.append(f"[{name}] score_bounds is None")
+        if got["score_bounds"] is not None:
+            wrong.append(f"[{name}] unexpected score_bounds={got['score_bounds']}")
             continue
-        for dim in exact_dims:
-            if bounds["dimension_scores"][dim] is not None:
-                wrong.append(f"[{name}] exact {dim} has interval {bounds['dimension_scores'][dim]}")
-        if bounds["dimension_scores"]["accuracy"] is None:
-            wrong.append(f"[{name}] sampled accuracy missing interval")
+        confidence = json.loads(report.to_json())["quality"]["confidence"]
+        if confidence != "Exact":
+            wrong.append(f"[{name}] unexpected confidence={confidence!r}")
         if baseline is None:
             baseline = got
         elif got != baseline:
             wrong.append(f"[{name}] provenance differs:\n  got: {got}\n  ref: {baseline}")
 
         delta = report.compare(report)
+        if delta["quality_score"]["evidence"]["a"] != {"coverage": "complete"}:
+            wrong.append(
+                f"[{name}] overall compare evidence={delta['quality_score']['evidence']['a']}"
+            )
         for dim in exact_dims:
             if delta["dimensions"][dim]["evidence"]["a"] != {"coverage": "complete"}:
                 wrong.append(
                     f"[{name}] exact {dim} compare evidence="
                     f"{delta['dimensions'][dim]['evidence']['a']}"
                 )
-        if delta["dimensions"]["accuracy"]["evidence"]["a"] != {
-            "coverage": "incomplete",
-            "reason": "quality_sampled",
-        }:
+        # Accuracy is listed as sampled for its unscored outlier fences, which
+        # no score reads, so its compare evidence is complete like the rest.
+        if delta["dimensions"]["accuracy"]["evidence"]["a"] != {"coverage": "complete"}:
             wrong.append(
                 f"[{name}] sampled accuracy compare evidence="
                 f"{delta['dimensions']['accuracy']['evidence']['a']}"
@@ -305,9 +305,9 @@ def test_40k_sampled_routes_agree_on_bounds_and_omit_exact_dimension_intervals(
 
 
 def test_quality_only_parquet_union_bound_split_and_csv_parity(tmp_path: Path) -> None:
-    """Quality-only Parquet omits validity (patterns skipped), splits the
-    error budget across accuracy alone, matches quality-only CSV, and does not
-    spend validity error budget on non-patterned columns."""
+    """Quality-only Parquet omits validity (patterns skipped), matches quality-only
+    CSV, keeps diagnostic accuracy in sampled_dimensions, and carries Exact score
+    confidence with no score_bounds once outliers are unscored."""
     columns: dict[str, list[str | None]] = {
         "amount": [str(10_000 + i) if i % 80 == 0 else str(10 + (i % 50)) for i in range(ROWS)],
         "email": ["bad" if i % 40 == 0 else f"u{i}@example.com" for i in range(ROWS)],
@@ -324,27 +324,20 @@ def test_quality_only_parquet_union_bound_split_and_csv_parity(tmp_path: Path) -
     csv_q = dp.profile(str(csv_path), metrics=["quality"])
 
     assert pq_q.quality_sampled_dimensions == ["accuracy"]
-    assert pq_q.quality_score_bounds is not None
-    assert pq_q.quality_score_bounds["dimension_scores"]["validity"] is None
+    assert pq_q.quality_score_bounds is None
+    assert json.loads(pq_q.to_json())["quality"]["confidence"] == "Exact"
     assert _provenance(pq_q) == _provenance(csv_q)
 
     assert pq_full.quality_sampled_dimensions == ["accuracy"]
-    assert pq_full.quality_score_bounds is not None
-    assert pq_full.quality_score_bounds["dimension_scores"]["validity"] is None
+    assert pq_full.quality_score_bounds is None
+    assert json.loads(pq_full.to_json())["quality"]["confidence"] == "Exact"
     assert "validity" in pq_full.to_dict()["quality"]["exact_dimensions"]
     assert "validity" not in pq_q.to_dict()["quality"]["exact_dimensions"]
-    acc_q = pq_q.quality_score_bounds["dimension_scores"]["accuracy"]
-    acc_full = pq_full.quality_score_bounds["dimension_scores"]["accuracy"]
-    assert acc_q == acc_full
 
     narrow_pq = tmp_path / "narrow.parquet"
     _write_parquet(narrow_pq, {"amount": columns["amount"], "email": columns["email"]})
     pq_narrow = dp.profile(str(narrow_pq))
-    assert pq_narrow.quality_score_bounds is not None
-    assert (
-        pq_full.quality_score_bounds["dimension_scores"]["accuracy"]
-        == pq_narrow.quality_score_bounds["dimension_scores"]["accuracy"]
-    )
+    assert _provenance(pq_narrow) == _provenance(pq_full)
 
 
 def test_small_source_with_null_in_every_column_is_exact(tmp_path: Path) -> None:

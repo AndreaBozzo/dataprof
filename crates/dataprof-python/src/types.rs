@@ -3,13 +3,14 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
 use dataprof::{
-    AccuracyComparison, ColumnProfile, ColumnStats, ContributionCoverage, ContributionRuleValue,
-    DataSource, DateForms, DateStatistics, JsonNumberReading, KeyColumnSource, KeyUniquenessUnits,
-    NullTokenSet, OutlierSpread, OutlierUnits, Pattern, PatternMatchCount, ProfileReport,
+    AccuracyComparison, AccuracyScoring, ColumnProfile, ColumnStats, CompletenessScoring,
+    ContributionCoverage, ContributionRuleValue, DataSource, DateForms, DateStatistics,
+    JsonNumberReading, KeyColumnSource, KeyUniquenessUnits, NullTokenSet, OutlierSpread,
+    OutlierUnits, Pattern, PatternMatchCount, PrecisionScoring, ProfileReport,
     QualityAnalysisStatus, QualityAssessment, QualityContribution, QualityDimension,
     QualityMetrics, QualityPolicy, QualityScores, RangeRuleCount, SampledScoreEstimator,
     ScoreInterval, SemanticHintKind, ShapeMomentEstimator, SourceIdentity, StatisticRounding,
-    TextLengthUnit, TruncationReason, ValueFacts,
+    TextLengthUnit, TimelinessStaleness, TruncationReason, ValueFacts,
 };
 
 /// Python wrapper for Pattern metrics
@@ -1342,6 +1343,20 @@ impl PyProfileReport {
             .and_then(QualityAssessment::sampled_dimensions)
     }
 
+    /// Sampled components whose sampling stays out of the score: listed in
+    /// ``quality_sampled_dimensions`` because an unscored part of them
+    /// (accuracy's outlier fences) came from the sample, while every scored
+    /// part saw every row. The flat summary writes it when non-empty, so a
+    /// gate or ``compare()`` reading the summary keeps the score exact.
+    /// ``None`` when there is no assessment.
+    #[getter]
+    fn quality_diagnostic_sampled_dimensions(&self) -> Option<Vec<String>> {
+        self.inner
+            .quality
+            .as_ref()
+            .map(QualityAssessment::diagnostic_sampled_dimensions)
+    }
+
     /// Metric components computed from every scanned row, in the labels of
     /// ``quality_sampled_dimensions``. ``None`` when there is no assessment
     /// or its coverage is not recorded. The flat summary writes it (#1027).
@@ -1580,6 +1595,38 @@ impl PyProfileReport {
                 "value_facts",
                 match facts {
                     ValueFacts::ScanTallies => "scan_tallies",
+                },
+            )?;
+        }
+        if let Some(staleness) = semantics.timeliness_staleness {
+            dict.set_item(
+                "timeliness_staleness",
+                match staleness {
+                    TimelinessStaleness::DeclaredOnly => "declared_only",
+                },
+            )?;
+        }
+        if let Some(precision) = semantics.precision_scoring {
+            dict.set_item(
+                "precision_scoring",
+                match precision {
+                    PrecisionScoring::DiagnosticLiteralScale => "diagnostic_literal_scale",
+                },
+            )?;
+        }
+        if let Some(accuracy) = semantics.accuracy_scoring {
+            dict.set_item(
+                "accuracy_scoring",
+                match accuracy {
+                    AccuracyScoring::RulesOnly => "rules_only",
+                },
+            )?;
+        }
+        if let Some(completeness) = semantics.completeness_scoring {
+            dict.set_item(
+                "completeness_scoring",
+                match completeness {
+                    CompletenessScoring::CellShare => "cell_share",
                 },
             )?;
         }

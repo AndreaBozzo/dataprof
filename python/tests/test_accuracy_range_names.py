@@ -131,7 +131,7 @@ def test_names_that_merely_contain_a_rule_word_are_not_held_to_its_range(tmp_pat
             quality = route(name, values).to_dict()["quality"]
             violations = quality["accuracy"]["range_violations"]
             score = quality["dimension_scores"]["accuracy"]
-            if violations != 0 or score != 100.0:
+            if violations != 0 or score is not None:
                 wrong.append(f"[{label}] {name}: range_violations {violations}, accuracy {score}")
     assert not wrong, "\n".join(wrong)
 

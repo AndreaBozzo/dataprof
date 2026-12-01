@@ -257,6 +257,69 @@ pub enum ValueFacts {
     ScanTallies,
 }
 
+/// Which columns timeliness checks for stale dates, and where unparseable
+/// dates in inferred date columns are scored, as recorded in a report's metric
+/// semantics.
+///
+/// Through 0.14, timeliness checked every inferred date column for staleness
+/// (so historical columns such as `hire_date` scored 0) and scored unparseable
+/// dates on inferred date columns under timeliness rather than consistency.
+/// Reports from those releases omit this definition.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum TimelinessStaleness {
+    /// Staleness (`stale_dates`) counts only on declared `temporal_columns`.
+    /// Future dates and start/end ordering stay on inferred and declared
+    /// temporal columns; unparseable dates (`invalid_dates`) on inferred
+    /// `Date` columns are scored under consistency.
+    DeclaredOnly,
+}
+
+/// How the precision dimension measures decimal scale and whether it enters
+/// the overall score, as recorded in a report's metric semantics.
+///
+/// Through 0.14, precision stripped trailing fractional zeros (so 2-decimal
+/// currency values such as `12.50` read as scale 1) and deducted off-scale
+/// values from the precision dimension and overall scores. Reports from those
+/// releases omit this definition.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum PrecisionScoring {
+    /// Decimal scale keeps literal fractional digits (trailing zeros
+    /// preserved, so `12.50` has scale 2), and `decimal_scale` is reported as
+    /// a diagnostic (`scored: false`), excluded from `dimension_scores` and
+    /// `overall_score`.
+    DiagnosticLiteralScale,
+}
+
+/// Which components participate in the accuracy dimension score.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum AccuracyScoring {
+    /// Outliers (`outliers`) are reported as unscored diagnostics
+    /// (`scored: false`); the accuracy score is computed from `range_rule` and
+    /// `sign_rule` contributions only.
+    RulesOnly,
+}
+
+/// Which components participate in the completeness dimension score.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum CompletenessScoring {
+    /// Completeness is scored from cell share (`null_cells`) only;
+    /// `incomplete_rows` (`complete_records_ratio`) stays reported as an
+    /// unscored diagnostic (`scored: false`).
+    CellShare,
+}
+
 /// High-level categories of analysis that can be selectively enabled.
 #[derive(
     Debug,

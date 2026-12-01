@@ -57,27 +57,12 @@ fn reason(check: &Check) -> Option<&NotEvaluated> {
 }
 
 const CLEAN: &str = "id,amount\n1,10\n2,20\n3,30\n4,40\n";
-/// `CLEAN` with an `amount` whose quartiles coincide, which the outlier test
-/// stopped testing in 0.14 (#1304).
-const FLAT_AMOUNT: &str = "id,amount\n1,10\n2,10\n3,10\n4,10\n";
-/// `CLEAN` as a JSON source, whose numbers 0.14 reads from their digits.
-const CLEAN_JSON: &str =
-    r#"[{"id":1,"amount":10},{"id":2,"amount":20},{"id":3,"amount":30},{"id":4,"amount":40}]"#;
-
-/// More rows than a column's 10,000-value quality sample, so the sampled
-/// dimensions are scored over part of the source.
 /// A text column beside spaced ISO datetimes with an offset, and a column of
 /// them alone, which 0.14 reads as dates and 0.13 as text (#1340).
 const SPACED_DATETIMES: &str = "id,event,logged_at\n\
     1,heartbeat,2026-06-01 12:00:00+00:00\n\
     2,2026-06-01 12:05:00+00:00,2026-06-01 12:05:00.250Z\n\
     3,restart,2026-06-02 08:30:00+02:00\n";
-
-fn sampled_csv() -> String {
-    std::iter::once("id,amount\n".to_string())
-        .chain((0..12_000).map(|row| format!("{row},{}\n", row % 97)))
-        .collect()
-}
 const WITH_NULLS: &str = "id,amount\n1,10\n2,\n3,\n4,40\n";
 
 fn drift_policy() -> QualityPolicy {
@@ -390,14 +375,20 @@ fn a_setting_leaves_only_the_scores_it_moves_unevaluated() {
         Some(NotEvaluated::SettingChanged { setting, .. }) if setting == "score_weights"
     ));
     assert_eq!(
-        check(&result, CheckCode::MaxDimensionScoreDrop, Some("accuracy")).status,
+        check(
+            &result,
+            CheckCode::MaxDimensionScoreDrop,
+            Some("completeness")
+        )
+        .status,
         CheckStatus::Passed
     );
 }
 
 #[test]
 fn a_baseline_that_predates_a_record_leaves_what_depends_on_it_unevaluated() {
-    let report = profile(CLEAN);
+    // Use a ruled numeric column (`age`) so accuracy is scored.
+    let report = profile("id,age\n1,10\n2,20\n3,30\n4,40\n");
     let mut summary: Value = serde_json::from_str(&report.summary_json().unwrap()).unwrap();
     // A summary from before 0.10 records no version, and so no hints.
     summary.as_object_mut().unwrap().remove("schema_version");
@@ -450,19 +441,21 @@ fn a_baseline_without_a_score_definition_leaves_the_scores_reading_it_unevaluate
     // not, so only the one removed separates it from the report (#1005). The
     // overall score and the dimension reading it go unevaluated; the other
     // dimensions are still decided. Each run is one the definition reaches
-    // (#1317): a JSON source, a column whose quartiles coincide, a sample.
-    let clean = profile(CLEAN);
-    let flat = profile(FLAT_AMOUNT);
-    let json = profile_json(CLEAN_JSON);
-    let sampled = profile(&sampled_csv());
+    // (#1317): a JSON source, a sample.
+    let clean = profile("id,age\n1,10\n2,20\n3,30\n4,40\n");
+    let json = profile_json(
+        r#"[{"id":1,"age":10},{"id":2,"age":20},{"id":3,"age":30},{"id":4,"age":40}]"#,
+    );
+    let sampled_rows: String = std::iter::once("id,age\n".to_string())
+        .chain((0..12_000).map(|row| format!("{row},{}\n", 10 + row % 97)))
+        .collect();
+    let sampled = profile(&sampled_rows);
     let spaced = profile(SPACED_DATETIMES);
     for (definition, reads, other, report) in [
         ("date_forms", "consistency", "uniqueness", &spaced),
         ("date_forms", "timeliness", "uniqueness", &spaced),
         ("range_rule_count", "accuracy", "uniqueness", &clean),
         ("key_uniqueness_units", "uniqueness", "accuracy", &clean),
-        ("outlier_units", "accuracy", "uniqueness", &clean),
-        ("outlier_spread", "accuracy", "uniqueness", &flat),
         ("key_column_source", "uniqueness", "accuracy", &clean),
         ("accuracy_comparison", "accuracy", "uniqueness", &clean),
         ("json_number_reading", "uniqueness", "completeness", &json),
@@ -481,6 +474,15 @@ fn a_baseline_without_a_score_definition_leaves_the_scores_reading_it_unevaluate
             .unwrap()
             .remove(definition)
             .unwrap_or_else(|| panic!("reports record {definition}"));
+        if definition == "sampled_score_estimator" {
+            // Simulate a pre-0.15 sampled baseline where accuracy was sampled,
+            // written before summaries recorded diagnostic-only sampling.
+            summary["quality"]["sampled_dimensions"] = json!(["accuracy"]);
+            summary["quality"]
+                .as_object_mut()
+                .unwrap()
+                .remove("diagnostic_sampled_dimensions");
+        }
         let baseline = ReportSide::from_summary_json(&summary.to_string()).unwrap();
         let dimension = |name: &str| match name {
             "accuracy" => QualityDimension::Accuracy,
@@ -520,12 +522,57 @@ fn a_baseline_without_a_score_definition_leaves_the_scores_reading_it_unevaluate
 }
 
 #[test]
+fn an_outlier_definition_holds_no_score_open_now_outliers_are_unscored() {
+    // Outliers are reported, not scored (`accuracy_scoring: rules_only`), so a
+    // baseline without `outlier_units` or `outlier_spread` decides every
+    // score, even on a column whose quartiles coincide. A baseline that scored
+    // outliers lacks `accuracy_scoring`, which holds those scores open itself.
+    let clean = profile(
+        "id,age
+1,10
+2,20
+3,30
+4,40
+",
+    );
+    let flat = profile(
+        "id,age
+1,10
+2,10
+3,10
+4,10
+",
+    );
+    for (definition, report) in [("outlier_units", &clean), ("outlier_spread", &flat)] {
+        let mut summary: Value = serde_json::from_str(&report.summary_json().unwrap()).unwrap();
+        summary["metric_semantics"]
+            .as_object_mut()
+            .unwrap()
+            .remove(definition)
+            .unwrap_or_else(|| panic!("reports record {definition}"));
+        let baseline = ReportSide::from_summary_json(&summary.to_string()).unwrap();
+        let result = QualityPolicy::new()
+            .max_quality_score_drop(0.0)
+            .max_dimension_score_drop(QualityDimension::Accuracy, 0.0)
+            .evaluate_against(report, &baseline)
+            .unwrap();
+        for check in &result.checks {
+            assert_eq!(
+                check.status,
+                CheckStatus::Passed,
+                "{definition}: {check:#?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_definition_no_run_can_reach_does_not_hold_a_score_open() {
     // A CSV read in full, whose numeric columns all have spread: neither
     // side holds a JSON number, scores a sample or tests a column whose
     // quartiles coincide, so a baseline without these definitions decides
     // every score that reads them (#1317).
-    let report = profile(CLEAN);
+    let report = profile("id,age\n1,10\n2,20\n3,30\n4,40\n");
     for definition in [
         "json_number_reading",
         "sampled_score_estimator",
@@ -677,8 +724,8 @@ fn a_truncated_scan_scored_in_full_does_not_reach_the_sample_definitions() {
     // or `outlier_spread` decides the scores that read them. How much of the
     // source the scan read does not decide whether those definitions move
     // them (#1317).
-    let rows: String = (0..200).map(|i| format!("{i},{}\n", i * 2)).collect();
-    let file = csv(&format!("id,amount\n{rows}"));
+    let rows: String = (0..200).map(|i| format!("{i},{}\n", 10 + i % 80)).collect();
+    let file = csv(&format!("id,age\n{rows}"));
     let truncated = Profiler::new()
         .stop_when(StopCondition::MaxRows(50))
         .analyze_file(file.path())
@@ -1084,7 +1131,10 @@ fn a_baseline_that_typed_a_column_from_its_sample_holds_the_type_following_score
     // unevaluated against it; the others are still decided. The same
     // baseline with a classification over every value typed the column from
     // every value, and decides every score.
-    let report = profile(&sampled_csv());
+    let sampled_age: String = std::iter::once("id,age\n".to_string())
+        .chain((0..12_000).map(|row| format!("{row},{}\n", 10 + row % 97)))
+        .collect();
+    let report = profile(&sampled_age);
     let summary: Value = serde_json::from_str(&report.summary_json().unwrap()).unwrap();
     let mut legacy = summary.clone();
     legacy["metric_semantics"]
@@ -1097,7 +1147,7 @@ fn a_baseline_that_typed_a_column_from_its_sample_holds_the_type_following_score
         .as_array_mut()
         .unwrap()
         .iter_mut()
-        .find(|column| column["name"] == "amount")
+        .find(|column| column["name"] == "age")
         .unwrap();
     assert_eq!(amount["type_homogeneity"]["numeric"], 12_000);
     amount["type_homogeneity"]["numeric"] = json!(10_000);

@@ -353,7 +353,7 @@ Returned by `profile()` and all analysis functions.
 | `quality_score_bounds` | `dict \| None` | Where the scores over every scanned row lie when some were computed over a retained sample: `confidence_level`, `overall_score` and `dimension_scores`, each interval `{"lower", "upper"}` for a bounded sampled dimension or `None` for an exact, unassessed, or unbounded dimension. `None` when every assessed score is exact (see [quality gates](#check----quality-gates)) |
 | `quality_columns_without_value_checks` | `list[dict] \| None` | Columns whose values no value-level check read, each `{"column": ..., "reason": "nested"}`: a struct, list or map column counts toward completeness and duplicate rows only. `[]` when every column was checked; `None` when there is no assessment or the report was written before 0.14. `repr()`, `to_markdown()`, `to_html()` and `to_llm_context()` print a note next to the score when it is not empty |
 | `analysis_settings` | `dict[str, Any] \| None` | The settings it was profiled with that change what a score measures and are recorded nowhere else: `{"pattern_locale": "IT", "columns": {"selection": "all"}, "metric_packs": ["schema", "statistics", "patterns", "quality"], "temporal_pairs": []}`, where `"none"` means no locale, a `columns=` projection reads `{"selection": "listed", "names": [...]}`, `metric_packs` lists the packs the run computed (`"schema"` always), and `temporal_pairs` the declared start/end pairs as `[{"start": ..., "end": ...}]`, sorted, each once, both absent before 0.14; `None` for a report written before 0.13, whose settings are unknown |
-| `metric_semantics` | `dict[str, str] \| None` | How the measurements were defined, e.g. `{"text_length_unit": "unicode_scalar", "null_tokens": "common_markers", "pattern_match_count": "validated", "shape_moments": "adjusted_sample", "range_rule_count": "violating_values", "key_uniqueness_units": "non_null_values", "outlier_units": "tested_values", "key_column_source": "declared", "accuracy_comparison": "exact_values", "json_number_reading": "literal_digits", "sampled_score_estimator": "population_weighted", "date_statistics": "every_value", "outlier_spread": "nonzero_iqr", "date_forms": "spaced_iso_datetimes", "value_facts": "scan_tallies"}`; `None` for a report written before 0.12, whose definitions are unknown. A 0.12 report records only `text_length_unit`: it counted only empty, `null` and `nan` as missing, counted every regex match as a pattern match, and used another skewness and kurtosis estimator |
+| `metric_semantics` | `dict[str, str] \| None` | How the measurements were defined, e.g. `{"text_length_unit": "unicode_scalar", "null_tokens": "common_markers", "pattern_match_count": "validated", "shape_moments": "adjusted_sample", "range_rule_count": "violating_values", "key_uniqueness_units": "non_null_values", "outlier_units": "tested_values", "key_column_source": "declared", "accuracy_comparison": "exact_values", "json_number_reading": "literal_digits", "sampled_score_estimator": "population_weighted", "date_statistics": "every_value", "outlier_spread": "nonzero_iqr", "date_forms": "spaced_iso_datetimes", "value_facts": "scan_tallies", "timeliness_staleness": "declared_only"}`; `None` for a report written before 0.12, whose definitions are unknown. A 0.12 report records only `text_length_unit`: it counted only empty, `null` and `nan` as missing, counted every regex match as a pattern match, and used another skewness and kurtosis estimator |
 | `generator` | `dict[str, Any] \| None` | The dataprof build that produced it: `{"version": "0.13.0", "commit": "<40-hex>", "dirty": False}`. A development build carries the version of the release it follows; `commit` and `dirty` (uncommitted changes in the compiled Rust sources) tell them apart, and are absent where the build did not record them, as from an sdist. `None` for a report written before 0.13 |
 | `source_identity` | `dict[str, Any] \| None` | Which data the report describes: `{"version": "..."}` holds the `source_version=` the caller passed, verbatim. A later release may add other kinds of identity under their own keys. `None` when nothing was recorded |
 | `execution_time_ms` | `int` | Total processing time |
@@ -706,15 +706,18 @@ print(q.precision)       # {"decimal_places_consistency": ..., "inconsistent_pre
 A dimension's evidence is present only when it assessed something. `None` covers
 both "not computed" and "computed with nothing to divide by": no cells, no
 non-null values, no numeric values, no dates, no confidently detected pattern.
-The dimensions holding evidence are exactly the ones whose `dimension_scores()`
-entry is a number.
+A dimension holding only unscored diagnostic contributions (such as `precision`,
+or `accuracy` when only `outliers` ran with no range or sign rules) still
+exposes its evidence block and `contributions(dim)`, while its
+`dimension_scores()` entry is `None` and it sits outside
+`assessed_dimensions()`.
 
-`assessed_dimensions()` is that set narrowed once more, to the dimensions
-carrying weight in the overall score. The two coincide under the default
-weights; a dimension given a weight of `0.0` still holds evidence and a score
-while sitting outside `assessed_dimensions()`, because it contributes nothing to
-the aggregate. Branch on `dimension_scores()` to ask "was this measured", and on
-`assessed_dimensions()` to ask "is this behind the overall score".
+`assessed_dimensions()` narrows the scored dimensions to those carrying nonzero
+weight in the overall score. A dimension given a weight of `0.0` still holds
+evidence and a score while sitting outside `assessed_dimensions()`, because it
+contributes nothing to the aggregate. Branch on `dimension_scores()` to ask
+"was this scored", on the dimension evidence dict to ask "was this measured",
+and on `assessed_dimensions()` to ask "is this behind the overall score".
 
 That distinction is the point rather than a technicality. `validity` reporting
 `valid_values_ratio: 100.0` from `values_checked: 0` reads as a clean bill of
@@ -741,9 +744,12 @@ the key `key_uniqueness` measures; with none declared (or when the declared key
 holds only nulls) `key_uniqueness` is `None` (`null` in JSON) and there is no
 key component, since a name cannot tell a table's key from a foreign key. List
 the table key first: `identifier_columns=["order_id", "customer_id"]`.
-Timeliness scoring assesses confidently inferred date columns by default.
-`temporal_columns` adds columns that inference cannot identify confidently, such
-as mixed-format date strings. `temporal_pairs=[("valid_from", "valid_until")]`
+Timeliness scoring checks confidently inferred date columns for future dates and
+start/end ordering by default. `temporal_columns` declares columns to check for
+staleness (`stale_dates`, older than `max_data_age_years`) and adds columns
+whose dates inference cannot identify confidently, such as mixed-format date
+strings. Unparseable dates on inferred `date` columns are scored under
+consistency as `invalid_dates`. `temporal_pairs=[("valid_from", "valid_until")]`
 declares start/end pairs that timeliness compares row by row, for names no role
 word pairs; the remaining temporal columns are still paired by name.
 
@@ -798,8 +804,10 @@ for c in report.quality.contributions("timeliness") or []:
 ```
 
 `report.explain(dimension=None)` returns a plain-text breakdown of the failing
-contributions, ordered worst failing share first, for every assessed dimension
-or for the named dimension:
+contributions, ordered scored deductions first (worst failing share first) and
+unscored diagnostics after them marked `(unscored)`, for every measured
+dimension or for the named dimension. Diagnostic-only dimensions (those with no
+scored contributions, such as `precision`) render as `<dimension>: unscored`:
 
 ```python
 print(report.explain())
@@ -1412,22 +1420,18 @@ unevaluated, with one of these reasons:
   `pattern_match_count` also for
   validity and the overall score, `range_rule_count` also for accuracy and the
   overall score, `key_uniqueness_units` also for uniqueness and the overall
-  score, `outlier_units` also for accuracy and the overall score,
-  `key_column_source` also for uniqueness and the overall score,
+  score, `key_column_source` also for uniqueness and the overall score,
   `accuracy_comparison` also for accuracy and the overall score,
   `json_number_reading` also for consistency, precision, uniqueness, accuracy,
   the overall score and the distinct count, `sampled_score_estimator` also for
   consistency, accuracy, timeliness, validity, precision and the overall
-  score, `outlier_spread` also for accuracy and the overall score,
-  `date_forms` also for consistency, timeliness and the overall score), when
+  score, `date_forms` also for consistency, timeliness and the overall score), when
   the two reports do not both record it identically. A
-  baseline saved before 0.13 records neither. The last four are compared
+  baseline saved before 0.13 records neither. The last three are compared
   only on runs they can move: `json_number_reading` when either source may
   hold a JSON number (JSON, JSONL, a database, or a format not recorded),
   `sampled_score_estimator` when either score was computed over a sample of
-  the values the scan read, `outlier_spread` when either side has a
-  numeric column whose exact quartiles coincide or were not recorded, or an
-  accuracy score over such a sample, and `date_forms` when either side has a
+  the values the scan read, and `date_forms` when either side has a
   date column, a text column with a value of 20 characters or more, a column
   named by `temporal_columns` or `temporal_pairs`, or a column whose type or
   lengths were not recorded. A scan that stopped early

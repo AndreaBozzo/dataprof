@@ -79,14 +79,18 @@ fn a_0_13_1_baseline_leaves_the_accuracy_reading_rules_not_comparable() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
-    assert_eq!(
-        check(
-            &result,
-            CheckCode::MaxDimensionScoreDrop,
-            Some("completeness")
-        )
-        .status,
-        CheckStatus::Passed
+    assert!(
+        matches!(
+            check(
+                &result,
+                CheckCode::MaxDimensionScoreDrop,
+                Some("completeness")
+            )
+            .not_evaluated(),
+            Some(NotEvaluated::DefinitionNotComparable { definition, .. })
+                if definition == "completeness_scoring"
+        ),
+        "0.13.1 predates completeness_scoring"
     );
     assert_eq!(result.verdict, Verdict::Inconclusive);
 }

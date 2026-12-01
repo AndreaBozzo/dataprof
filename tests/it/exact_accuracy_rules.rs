@@ -579,11 +579,18 @@ fn exact_rule_bounds_give_point_interval_when_quartiles_coincide() {
     );
     assert_eq!(quality.scores().dimension_scores["accuracy"], Some(98.75));
 
-    let bounds = quality.score_bounds().expect("score_bounds present");
-    let interval = bounds.dimension_scores["accuracy"].expect("bounded accuracy interval");
+    // With outliers unscored, accuracy's score depends only on exact
+    // full-stream rules, so no score_bounds interval is emitted. The column
+    // passes the sample, so the unscored outlier fences list accuracy as
+    // sampled; that sampling does not reach the score.
+    assert!(quality.score_bounds().is_none());
     assert_eq!(
-        (interval.lower, interval.upper),
-        (98.75, 98.75),
-        "exact rule share with untested coinciding quartiles must yield a point interval"
+        quality.sampled_dimensions(),
+        Some(vec!["accuracy".to_string()])
     );
+    assert_eq!(quality.score_sampled_dimensions(), Some(Vec::new()));
+    assert!(matches!(
+        quality.confidence,
+        dataprof::MetricConfidence::Exact
+    ));
 }

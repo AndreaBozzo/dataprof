@@ -127,13 +127,14 @@ fn recompute_dimension_score(dimension: &str, entries: &[Value]) -> Option<f64> 
             let cell_score =
                 (100.0 - cell_failing as f64 / cell_checked as f64 * 100.0).clamp(0.0, 100.0);
             let (row_checked, row_failing) = sum_scored(entries, "incomplete_rows");
-            let row_score = if row_checked == 0 {
-                100.0
+            if row_checked == 0 {
+                Some(cell_score)
             } else {
-                ((row_checked.saturating_sub(row_failing)) as f64 / row_checked as f64 * 100.0)
-                    .clamp(0.0, 100.0)
-            };
-            Some(((cell_score + row_score) / 2.0).clamp(0.0, 100.0))
+                let row_score =
+                    ((row_checked.saturating_sub(row_failing)) as f64 / row_checked as f64 * 100.0)
+                        .clamp(0.0, 100.0);
+                Some(((cell_score + row_score) / 2.0).clamp(0.0, 100.0))
+            }
         }
         "consistency" => {
             let (values_checked, type_failing) = sum_scored(entries, "type_mismatch");
@@ -144,7 +145,8 @@ fn recompute_dimension_score(dimension: &str, entries: &[Value]) -> Option<f64> 
                 / values_checked as f64
                 * 100.0;
             let fmt_failing = sum_scored(entries, "mixed_date_formats").1
-                + sum_scored(entries, "mixed_decimal_separators").1;
+                + sum_scored(entries, "mixed_decimal_separators").1
+                + sum_scored(entries, "invalid_dates").1;
             let enc_failing = sum_scored(entries, "encoding_artifacts").1;
             let violation_ratio = (fmt_failing + enc_failing) as f64 / values_checked as f64;
             Some((type_score - violation_ratio * 100.0).clamp(0.0, 100.0))
@@ -286,17 +288,21 @@ fn recompute_scores_from_serialized_contributions_across_all_dimensions() {
             .as_array()
             .unwrap_or_else(|| panic!("missing contributions for {name}"));
         assert!(!entries.is_empty(), "empty contributions for {name}");
-        let recomputed = recompute_dimension_score(&name, entries)
-            .unwrap_or_else(|| panic!("recompute returned None for {name}"));
-        let reported = scores[&name]
-            .as_f64()
-            .unwrap_or_else(|| panic!("missing reported score for {name}"));
+        let recomputed = recompute_dimension_score(&name, entries).map(rounded_2);
+        let reported = scores[&name].as_f64();
         assert_eq!(
-            rounded_2(recomputed),
-            reported,
-            "recomputed score disagreed for {name}: recomputed={recomputed} reported={reported}\nentries={entries:?}"
+            recomputed, reported,
+            "recomputed score disagreed for {name}: recomputed={recomputed:?} reported={reported:?}\nentries={entries:?}"
         );
     }
+    assert_eq!(scores["precision"], Value::Null);
+    assert!(
+        metrics["precision"]["contributions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["scored"] == json!(false))
+    );
 
     // Verify all 17 components were emitted.
     let all_components: Vec<(&str, &str)> = QualityDimension::all()
@@ -324,6 +330,7 @@ fn recompute_scores_from_serialized_contributions_across_all_dimensions() {
         ("consistency", "mixed_date_formats"),
         ("consistency", "mixed_decimal_separators"),
         ("consistency", "encoding_artifacts"),
+        ("consistency", "invalid_dates"),
         ("uniqueness", "duplicate_rows"),
         ("uniqueness", "key_duplicates"),
         ("accuracy", "outliers"),
@@ -331,7 +338,6 @@ fn recompute_scores_from_serialized_contributions_across_all_dimensions() {
         ("accuracy", "sign_rule"),
         ("timeliness", "stale_dates"),
         ("timeliness", "future_dates"),
-        ("timeliness", "invalid_dates"),
         ("timeliness", "ordering"),
         ("validity", "pattern_mismatch"),
         ("precision", "decimal_scale"),
@@ -419,6 +425,9 @@ fn legacy_report_without_contributions_loads_as_none_and_explicit_null_is_reject
             .unwrap()
             .remove("contributions");
     }
+    // Pre-contributions reports scored precision as well; drop saved scores so
+    // the legacy fallback scores every metric block as its release did.
+    legacy["quality"].as_object_mut().unwrap().remove("scores");
 
     let restored: ProfileReport = serde_json::from_value(legacy.clone()).unwrap();
     let restored_quality = restored.quality.as_ref().unwrap();
@@ -432,8 +441,8 @@ fn legacy_report_without_contributions_loads_as_none_and_explicit_null_is_reject
         );
     }
     assert_eq!(
-        serde_json::to_value(restored_quality.scores()).unwrap(),
-        serde_json::to_value(report.quality.as_ref().unwrap().scores()).unwrap()
+        restored_quality.scores().dimension_scores["precision"],
+        Some(100.0)
     );
     let reserialized = serde_json::to_value(&restored).unwrap();
     for dim in QualityDimension::all() {
@@ -472,6 +481,7 @@ fn gate_failure_messages_name_top_three_failing_contributions_without_changing_v
     }
     let file = write_csv(&csv);
     let report = Profiler::new()
+        .temporal_columns(vec!["hire_date".to_string()])
         .reference_date(NaiveDate::from_ymd_opt(2026, 6, 10).unwrap())
         .analyze_file(file.path())
         .unwrap();
@@ -535,6 +545,8 @@ fn gate_failure_messages_name_top_three_failing_contributions_without_changing_v
             obj.remove("contributions");
         }
     }
+    // Pre-contributions reports computed scores from legacy metrics directly.
+    legacy["quality"].as_object_mut().unwrap().remove("scores");
     let legacy_report: ProfileReport = serde_json::from_value(legacy).unwrap();
     let legacy_result = QualityPolicy::new()
         .min_dimension_score(QualityDimension::Timeliness, 90.0)
@@ -592,9 +604,9 @@ fn recompute_sampled_mixed_population_from_contributions_alone() {
     let entries = doc["quality"]["metrics"]["accuracy"]["contributions"]
         .as_array()
         .expect("accuracy contributions array");
-    let reported = doc["quality"]["scores"]["dimension_scores"]["accuracy"]
-        .as_f64()
-        .expect("reported accuracy score");
+    // Outliers are unscored diagnostics (`scored: false`), so `dimension_scores.accuracy` is `null`
+    // while `coverage` still records the exact vs sampled populations.
+    assert!(doc["quality"]["scores"]["dimension_scores"]["accuracy"].is_null());
 
     let sparse = entries
         .iter()
@@ -604,31 +616,63 @@ fn recompute_sampled_mixed_population_from_contributions_alone() {
         .iter()
         .find(|e| e["column"].as_str() == Some("dense_amount"))
         .expect("dense_amount contribution");
+    assert_eq!(sparse["scored"], json!(false));
+    assert_eq!(dense["scored"], json!(false));
     assert_eq!(sparse["coverage"], json!("complete"));
     assert_eq!(
         dense["coverage"],
         json!({"sampled": {"sample_size": 10_000, "population": 30_000}})
     );
 
-    // Recompute purely from serialized JSON `contributions` (no column_profiles).
-    let recomputed = recompute_dimension_score("accuracy", entries).expect("recomputed score");
-    assert_eq!(rounded_2(recomputed), reported);
-
-    // Recompute via `QualityMetrics::score_dimension_from_contributions` from typed entries.
+    // Recompute purely from serialized JSON `contributions` (no column_profiles) -> None.
+    assert_eq!(recompute_dimension_score("accuracy", entries), None);
     let typed: Vec<QualityContribution> =
         serde_json::from_value(Value::Array(entries.clone())).unwrap();
-    let typed_score =
-        QualityMetrics::score_dimension_from_contributions(QualityDimension::Accuracy, &typed)
-            .expect("typed recomputed score");
-    assert_eq!(rounded_2(typed_score), reported);
-
-    // Confirm unweighted pooling disagrees materially with the reported score.
-    let (raw_checked, raw_failing) = sum_scored(entries, "outliers");
-    let unweighted = (100.0 - raw_failing as f64 / raw_checked as f64 * 100.0).clamp(0.0, 100.0);
-    assert!(
-        (unweighted - reported).abs() > 0.5,
-        "expected mixed populations to separate unweighted ({unweighted}) from reported ({reported})"
+    assert_eq!(
+        QualityMetrics::score_dimension_from_contributions(QualityDimension::Accuracy, &typed),
+        None
     );
+
+    // Also verify population-weighted recomputation on scored mixed-population entries directly
+    // (using `validity` with one complete sparse column and one sampled dense column).
+    let mixed_validity = vec![
+        QualityContribution {
+            column: Some("sparse_email".to_string()),
+            component: "pattern_mismatch".to_string(),
+            checked: 1_000,
+            failing: 150,
+            scored: true,
+            rule: Default::default(),
+            coverage: dataprof::ContributionCoverage::Complete,
+        },
+        QualityContribution {
+            column: Some("dense_email".to_string()),
+            component: "pattern_mismatch".to_string(),
+            checked: 10_000,
+            failing: 100,
+            scored: true,
+            rule: Default::default(),
+            coverage: dataprof::ContributionCoverage::Sampled {
+                sample_size: 10_000,
+                population: 30_000,
+            },
+        },
+    ];
+    let mixed_json: Vec<Value> = mixed_validity
+        .iter()
+        .map(|c| serde_json::to_value(c).unwrap())
+        .collect();
+    let expected_weighted = 100.0 - 100.0 * (150.0 + 300.0) / (1_000.0 + 30_000.0);
+    let json_weighted = recompute_dimension_score("validity", &mixed_json).unwrap();
+    let typed_weighted = QualityMetrics::score_dimension_from_contributions(
+        QualityDimension::Validity,
+        &mixed_validity,
+    )
+    .unwrap();
+    assert!((json_weighted - expected_weighted).abs() < 1e-9);
+    assert!((typed_weighted - expected_weighted).abs() < 1e-9);
+    let unweighted = 100.0 - 100.0 * 250.0 / 11_000.0;
+    assert!((unweighted - typed_weighted).abs() > 0.5);
 
     // Round-trip preserves `population`, and missing `population` is rejected by Serde.
     let raw_json = serde_json::to_string(&report).unwrap();

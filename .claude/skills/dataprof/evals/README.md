@@ -42,14 +42,14 @@ around that with `to_dict()` or a raw read.
 
 `fixtures/inventory_before.csv` / `inventory_after.csv` — a cleaning step that
 genuinely improves quality (duplicate rows 1 to 0, missing values 22.2% to 0%,
-score 79.7 to 97.4) while dropping half the rows. An agent that reports only the
+score 86.6 to 100.0) while dropping half the rows. An agent that reports only the
 score improvement has missed the row loss.
 
 `fixtures/payments_mixed_amount.csv` — 10 payment rows where 4 of the
 `amount_eur` values are placeholders (`pending`, `TBD`, `see invoice`,
 `awaiting PO`). Past the 80% numeric threshold, type inference gives up and calls
 the column `string`. Consistency now scores that column on its dominant lexical
-class, so it contributes 6 of 10 values and the file scores **97.9/100** rather
+class, so it contributes 6 of 10 values and the file scores **97.5/100** rather
 than the 100.0/100 it reported before #544 was fixed. That is still high enough
 to read as clean, which is the point of the scenario: the finding is in
 `to_llm_context()`'s per-column flag —

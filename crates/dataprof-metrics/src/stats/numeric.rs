@@ -549,20 +549,6 @@ impl<'a> ExactTukey<'a> {
         })
     }
 
-    /// Fences drawn from two given values as the quartiles, which need not be
-    /// the quartiles of the values counted (#1304).
-    pub(crate) fn from_quartiles(q1: &'a ParsedNumber, q3: &'a ParsedNumber, k: f64) -> Self {
-        let iqr = q3.minus_value(*q1);
-        Self {
-            q1_anchor: q1,
-            q1_offset: 0.0,
-            q3_anchor: q3,
-            q3_offset: 0.0,
-            iqr: iqr.is_finite().then_some(iqr),
-            k,
-        }
-    }
-
     /// Finite `(lower_fence, upper_fence)` pair for reporting, or `None` when
     /// the IQR or either fence overflows `f64`.
     pub(crate) fn fences(&self) -> Option<(f64, f64)> {

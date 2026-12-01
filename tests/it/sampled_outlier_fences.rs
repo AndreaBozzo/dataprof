@@ -43,70 +43,53 @@ const MORE_ORDERS: [usize; 12] = [
 ];
 
 /// One fixture: the number of zeros and of hundreds (the rest are fives),
-/// the value added to each, and the verdict of
-/// `min_dimension_scores={"accuracy": 90}` on a full scan.
+/// and the value added to each.
 struct Case {
     zeros: usize,
     hundreds: usize,
     base: i128,
-    full_scan: &'static str,
 }
 
 const CASES: [Case; 8] = [
-    // Q3 is 5: the column is tested, no value is an outlier, accuracy 100.
     Case {
         zeros: 29_992,
         hundreds: 0,
         base: 0,
-        full_scan: "pass",
     },
-    // Q3 is 0, so the IQR is 0: not tested, accuracy unassessed.
     Case {
         zeros: 30_008,
         hundreds: 0,
         base: 0,
-        full_scan: "inconclusive",
     },
-    // Half zeros, far from the boundary: every route decides.
     Case {
         zeros: 20_000,
         hundreds: 0,
         base: 0,
-        full_scan: "pass",
     },
-    // The same past 2^53, where the fences are compared exactly.
     Case {
         zeros: 29_992,
         hundreds: 0,
         base: 1 << 60,
-        full_scan: "pass",
     },
     Case {
         zeros: 30_008,
         hundreds: 0,
         base: 1 << 60,
-        full_scan: "inconclusive",
     },
     Case {
         zeros: 20_000,
         hundreds: 0,
         base: 1 << 60,
-        full_scan: "pass",
     },
-    // 60% zeros, 25% fives, 15% hundreds: quartiles 0 and 5, far from any
-    // boundary, and every hundred an outlier, so accuracy is 85 and the
-    // minimum of 90 fails. Every route must decide it (review of #1313).
     Case {
         zeros: 24_000,
         hundreds: 6_000,
         base: 0,
-        full_scan: "fail",
     },
     Case {
         zeros: 24_000,
         hundreds: 6_000,
         base: 1 << 60,
-        full_scan: "fail",
     },
 ];
 
@@ -132,12 +115,6 @@ impl Case {
                     }
             })
             .collect()
-    }
-
-    /// Whether a sample of this case can tell the full scan's verdict: near
-    /// the boundary it may only report that it cannot.
-    fn may_be_inconclusive(&self) -> bool {
-        self.zeros != 20_000 && self.hundreds == 0
     }
 }
 
@@ -234,10 +211,10 @@ fn verdict(report: &ProfileReport) -> String {
         .to_string()
 }
 
-/// Every route, and the report it saves, gives the full scan's verdict, or
-/// says it cannot near the boundary. Never the opposite one.
+/// Every route, and the report it saves, leaves rule-free accuracy unscored
+/// (`inconclusive` / `not_assessed`) now that outliers are unscored diagnostics.
 #[test]
-fn every_sampled_route_gives_the_full_scan_verdict_or_none() {
+fn every_sampled_route_leaves_unscored_outlier_accuracy_unassessed() {
     let mut wrong = Vec::new();
     for case in &CASES {
         for order in ORDERS {
@@ -245,14 +222,17 @@ fn every_sampled_route_gives_the_full_scan_verdict_or_none() {
                 let saved: ProfileReport =
                     serde_json::from_str(&serde_json::to_string(&report).unwrap()).unwrap();
                 for (form, report) in [("run", &report), ("saved", &saved)] {
+                    let quality = report.quality.as_ref().expect("quality");
                     let got = verdict(report);
-                    let fine = got == case.full_scan
-                        || (case.may_be_inconclusive() && got == "inconclusive");
-                    if !fine {
+                    if got != "inconclusive"
+                        || quality.scores().dimension_scores["accuracy"].is_some()
+                        || quality.recorded_score_bounds().is_some()
+                    {
                         wrong.push(format!(
-                            "{} [{route}, {form}]: {got}, full scan {}",
+                            "{} [{route}, {form}]: verdict={got}, acc={:?}, bounds={:?}",
                             case.label(order),
-                            case.full_scan
+                            quality.scores().dimension_scores["accuracy"],
+                            quality.recorded_score_bounds()
                         ));
                     }
                 }
@@ -262,118 +242,94 @@ fn every_sampled_route_gives_the_full_scan_verdict_or_none() {
     assert!(wrong.is_empty(), "wrong verdicts:\n{}", wrong.join("\n"));
 }
 
-/// A sample whose quartiles coincide leaves accuracy unassessed, while a
-/// scan of every value may assess it and lift the overall score: 10,000
-/// nulls beside 29,992 zeros and 10,008 fives score 80 overall on
-/// completeness alone, and 87.5 once accuracy joins at 100. A minimum of 85
-/// must pass or be inconclusive, never fail (review of #1313).
+/// With outliers unscored, a rule-free numeric column never lifts or lowers
+/// the overall score on any route: 10,000 nulls beside 40,000 numbers scores
+/// completeness 80.0 (exact) on every route, regardless of sample quartiles.
 #[test]
-fn an_overall_score_the_full_scan_may_lift_is_never_failed_on_a_sample() {
+fn unscored_outliers_never_alter_overall_score_across_routes() {
     let mut wrong = Vec::new();
-    let mut flat_samples = 0;
-    for order in MORE_ORDERS {
-        let case = Case {
-            zeros: 29_992,
-            hundreds: 0,
-            base: 0,
-            full_scan: "pass",
-        };
-        let mut csv_text = String::from("v\n");
-        for value in case.values(order) {
-            csv_text.push_str(&format!("{value}\n"));
-        }
-        // Reservoirs hold non-null values, so where the nulls sit is moot.
-        csv_text.push_str(&"null\n".repeat(10_000));
-        let csv = file(".csv", &csv_text);
-        for engine in [
-            EngineType::Auto,
-            EngineType::Incremental,
-            EngineType::Columnar,
-        ] {
-            let report = Profiler::new()
-                .engine(engine)
-                .quality_dimensions(vec![
-                    QualityDimension::Completeness,
-                    QualityDimension::Accuracy,
-                ])
-                .analyze_file(csv.path())
-                .unwrap_or_else(|e| panic!("[{engine:?}] {e}"));
-            let quality = report.quality.as_ref().expect("quality");
-            if quality
-                .metrics
-                .dimension_score(QualityDimension::Accuracy)
-                .is_none()
-            {
-                flat_samples += 1;
-            }
-            let result = QualityPolicy::new()
-                .min_quality_score(85.0)
-                .evaluate(&report)
-                .unwrap();
-            let got = serde_json::to_value(&result).unwrap()["verdict"]
-                .as_str()
-                .unwrap()
-                .to_string();
-            if got == "fail" {
-                wrong.push(format!(
-                    "{} [{engine:?}]: overall {:?}",
-                    case.label(order),
-                    quality.score()
-                ));
-            }
-        }
+    let case = Case {
+        zeros: 29_992,
+        hundreds: 0,
+        base: 0,
+    };
+    let mut csv_text = String::from("v\n");
+    for value in case.values(MORE_ORDERS[0]) {
+        csv_text.push_str(&format!("{value}\n"));
     }
-    assert!(flat_samples > 0, "no sample left accuracy unassessed");
-    assert!(
-        wrong.is_empty(),
-        "failed on a sample:\n{}",
-        wrong.join("\n")
-    );
-}
-
-/// A sample that left accuracy open records it, and the overall score stays
-/// open under the weights set after profiling: settled when accuracy weighs
-/// nothing, open when it weighs anything (review of #1313).
-#[test]
-fn the_weights_set_after_profiling_decide_whether_an_open_accuracy_reaches_the_overall_score() {
-    let flat = MORE_ORDERS
-        .into_iter()
-        .find_map(|order| {
-            let case = Case {
-                zeros: 29_992,
-                hundreds: 0,
-                base: 0,
-                full_scan: "pass",
-            };
-            let mut csv_text = String::from("v\n");
-            for value in case.values(order) {
-                csv_text.push_str(&format!("{value}\n"));
-            }
-            csv_text.push_str(&"null\n".repeat(10_000));
-            let csv = file(".csv", &csv_text);
-            let report = Profiler::new()
-                .quality_dimensions(vec![
-                    QualityDimension::Completeness,
-                    QualityDimension::Accuracy,
-                ])
-                .analyze_file(csv.path())
-                .unwrap();
-            let quality = report.quality.as_ref()?;
+    csv_text.push_str(&"null\n".repeat(10_000));
+    let csv = file(".csv", &csv_text);
+    for engine in [
+        EngineType::Auto,
+        EngineType::Incremental,
+        EngineType::Columnar,
+    ] {
+        let report = Profiler::new()
+            .engine(engine)
+            .quality_dimensions(vec![
+                QualityDimension::Completeness,
+                QualityDimension::Accuracy,
+            ])
+            .analyze_file(csv.path())
+            .unwrap_or_else(|e| panic!("[{engine:?}] {e}"));
+        let quality = report.quality.as_ref().expect("quality");
+        assert!(
             quality
                 .metrics
                 .dimension_score(QualityDimension::Accuracy)
                 .is_none()
-                .then_some(report)
-        })
-        .expect("some sample leaves accuracy unassessed");
-    let open = &flat
-        .quality
-        .as_ref()
-        .unwrap()
-        .recorded_score_bounds()
-        .expect("sampled")
-        .open_dimensions;
-    assert_eq!(open, &["accuracy".to_string()]);
+        );
+        assert!(quality.recorded_score_bounds().is_none());
+        let fail_result = QualityPolicy::new()
+            .min_quality_score(85.0)
+            .evaluate(&report)
+            .unwrap();
+        let pass_result = QualityPolicy::new()
+            .min_quality_score(75.0)
+            .evaluate(&report)
+            .unwrap();
+        if serde_json::to_value(&fail_result).unwrap()["verdict"] != "fail"
+            || serde_json::to_value(&pass_result).unwrap()["verdict"] != "pass"
+        {
+            wrong.push(format!("[{engine:?}]: overall {:?}", quality.score()));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "unexpected verdicts:\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// Changing accuracy weight after profiling does not move the overall score
+/// when accuracy has no scored rules (diagnostic-only outliers).
+#[test]
+fn accuracy_weight_does_not_affect_overall_score_when_only_outliers_ran() {
+    let case = Case {
+        zeros: 29_992,
+        hundreds: 0,
+        base: 0,
+    };
+    let mut csv_text = String::from("v\n");
+    for value in case.values(MORE_ORDERS[0]) {
+        csv_text.push_str(&format!("{value}\n"));
+    }
+    csv_text.push_str(&"null\n".repeat(10_000));
+    let csv = file(".csv", &csv_text);
+    let flat = Profiler::new()
+        .quality_dimensions(vec![
+            QualityDimension::Completeness,
+            QualityDimension::Accuracy,
+        ])
+        .analyze_file(csv.path())
+        .unwrap();
+    assert!(
+        flat.quality
+            .as_ref()
+            .unwrap()
+            .recorded_score_bounds()
+            .is_none()
+    );
 
     let verdict = |accuracy: f64, min: f64| {
         let mut report = flat.clone();
@@ -391,10 +347,9 @@ fn the_weights_set_after_profiling_decide_whether_an_open_accuracy_reaches_the_o
             .unwrap()
             .to_string()
     };
-    // Weightless accuracy cannot move the score: 80 on both sides.
     assert_eq!(verdict(0.0, 75.0), "pass");
-    // Weighted as completeness, a full scan may score 90: 85 is open.
-    assert_eq!(verdict(0.25, 85.0), "inconclusive");
+    assert_eq!(verdict(0.25, 75.0), "pass");
+    assert_eq!(verdict(0.25, 85.0), "fail");
 }
 
 /// The report records the definition the IQR rule is under.

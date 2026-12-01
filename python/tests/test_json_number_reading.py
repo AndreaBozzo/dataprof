@@ -51,9 +51,16 @@ def test_a_0_13_1_baseline_leaves_the_rules_reading_json_numbers_not_comparable(
     baseline = dp.ProfileReport.load(FIXTURES / "json_number_reading_0_13_1.report.json")
     report = _profile(tmp_path)
     # The fixture is what the issue describes: the same bytes, scored
-    # differently on consistency, precision and uniqueness.
+    # differently on consistency, precision and uniqueness. Precision is now
+    # diagnostic-only (`dimension_scores["precision"] is None`), while its
+    # `decimal_places_consistency` still reflects the literal digits (75.0).
     scores = [r.to_dict()["quality"]["dimension_scores"] for r in (baseline, report)]
-    assert [tuple(s[d] for d in READING) for s in scores] == [(91.67, 100, 50), (83.33, 75, 100)]
+    assert [tuple(s[d] for d in READING) for s in scores] == [
+        (91.67, 100, 50),
+        (83.33, None, 100),
+    ]
+    assert report.quality is not None and report.quality.precision is not None
+    assert report.quality.precision["decimal_places_consistency"] == 75.0
 
     result = report.check(baseline=baseline, **POLICY)
     wrong = [
@@ -73,10 +80,12 @@ def test_a_0_13_1_baseline_leaves_the_rules_reading_json_numbers_not_comparable(
         if ((check := _find(result, code, dimension)).reason or {}).get("reason")
         != "definition_not_comparable"
     ]
+    # 0.13.1 also predates `completeness_scoring` (cell share only vs cell+row average).
     wrong += [
         (dimension, check.to_dict())
         for dimension in DECIDED
-        if (check := _find(result, "max_dimension_score_drop", dimension)).status != "passed"
+        if (check := _find(result, "max_dimension_score_drop", dimension)).reason
+        != {"reason": "definition_not_comparable", "definition": "completeness_scoring"}
     ]
     assert wrong == []
     assert result.verdict == "inconclusive"
@@ -87,5 +96,11 @@ def test_a_baseline_from_the_same_build_decides_the_rules_reading_json_numbers(
 ):
     baseline = _profile(tmp_path)
     result = _profile(tmp_path).check(baseline=baseline, **POLICY)
-    assert [check.status for check in result.checks] == ["passed"] * len(result.checks)
-    assert result.verdict == "pass"
+    for check in result.checks:
+        if check.dimension in ("precision", "accuracy"):
+            # Precision and rule-free accuracy are diagnostic-only (no score on either side).
+            assert check.status == "not_evaluated"
+            assert check.reason == {"reason": "not_assessed"}
+        else:
+            assert check.status == "passed"
+    assert result.verdict == "inconclusive"

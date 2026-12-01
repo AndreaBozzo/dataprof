@@ -86,7 +86,7 @@ class TestProfileReport:
         assert timeliness is not None
         assert timeliness["date_values_checked"] == 2
 
-    def test_invalid_calendar_date_is_visible_in_timeliness(self, tmp_path):
+    def test_invalid_calendar_date_is_visible_in_consistency(self, tmp_path):
         path = tmp_path / "invalid_date.csv"
         path.write_text(
             "observed_on\n"
@@ -103,10 +103,18 @@ class TestProfileReport:
         timeliness = quality.timeliness
         assert timeliness is not None
         assert timeliness["date_values_checked"] == 9
-        assert timeliness["invalid_date_values"] == 1
-        timeliness_score = quality.dimension_scores()["timeliness"]
-        assert timeliness_score is not None
-        assert timeliness_score < 100.0
+        assert timeliness["invalid_date_values"] == 0
+        assert quality.dimension_scores()["timeliness"] == 100.0
+        consistency_contribs = quality.contributions("consistency")
+        assert consistency_contribs is not None
+        invalid_entries = [c for c in consistency_contribs if c.component == "invalid_dates"]
+        assert len(invalid_entries) == 1
+        assert invalid_entries[0].checked == 9
+        assert invalid_entries[0].failing == 1
+        assert invalid_entries[0].scored is True
+        consistency_score = quality.dimension_scores()["consistency"]
+        assert consistency_score is not None
+        assert consistency_score < 100.0
 
     def test_validity_and_precision_dimensions(self, tmp_path):
         path = tmp_path / "semantic_values.csv"

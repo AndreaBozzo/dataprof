@@ -53,11 +53,17 @@ def _columns(bad_every: int) -> dict[str, list[object]]:
     }
 
 
-#: Routes whose scores past the reservoir are sampled, and so bounded.
+EXACT_LIMIT = 24_000
+
+#: Routes whose scores past the exact duplicate-row limit are sampled, and so bounded.
 SAMPLED: dict[str, Callable[[int, Path], dp.ProfileReport]] = {
     "file": lambda bad, tmp: _file(bad, tmp),
-    "pandas": lambda bad, _: dp.profile(pd.DataFrame(_columns(bad))),
-    "arrow": lambda bad, _: dp.profile(pa.table(_columns(bad))),
+    "pandas": lambda bad, _: dp.profile(
+        pd.DataFrame(_columns(bad)), duplicate_rows_exact_limit=EXACT_LIMIT
+    ),
+    "arrow": lambda bad, _: dp.profile(
+        pa.table(_columns(bad)), duplicate_rows_exact_limit=EXACT_LIMIT
+    ),
 }
 
 BASELINE_FORMS: dict[str, Callable[[dp.ProfileReport], dp.ProfileReport]] = {
@@ -70,7 +76,7 @@ BASELINE_FORMS: dict[str, Callable[[dp.ProfileReport], dp.ProfileReport]] = {
 def _file(bad_every: int, tmp: Path) -> dp.ProfileReport:
     path = tmp / f"bad_{bad_every}.csv"
     path.write_bytes(_csv(bad_every))
-    return dp.profile(str(path))
+    return dp.profile(str(path), duplicate_rows_exact_limit=EXACT_LIMIT)
 
 
 def _status(result: dp.QualityGateResult, code: str) -> str:
@@ -163,7 +169,13 @@ def test_the_check_entrypoint_decides_a_sampled_drop(tmp_path: Path):
     baseline = tmp_path / "baseline.json"
     _file(50, tmp_path).save(baseline)
     source = tmp_path / "today.csv"
-    common = [str(source), "--baseline", str(baseline)]
+    common = [
+        str(source),
+        "--baseline",
+        str(baseline),
+        "--duplicate-rows-exact-limit",
+        str(EXACT_LIMIT),
+    ]
 
     source.write_bytes(_csv(50))
     assert entrypoint.main([*common, "--max-quality-drop", "5"]) == 0

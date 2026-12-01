@@ -160,7 +160,7 @@ def test_every_route_counts_timeliness_over_every_value(tmp_path: Path) -> None:
     }
     reports = _all_routes(tmp_path, columns, kwargs)
     reference = _timeliness_view(reports["dict"])
-    expected_metrics = (239_998, 119_720, 199, 40_098, 58)
+    expected_metrics = (239_998, 119_700, 199, 40_098, 58)
 
     wrong = []
     for name, report in reports.items():
@@ -175,6 +175,14 @@ def test_every_route_counts_timeliness_over_every_value(tmp_path: Path) -> None:
         )
         if got != expected_metrics:
             wrong.append(f"[{name}] metrics={got} != {expected_metrics}")
+        cons_entries = (report.quality.contributions("consistency") or []) if report.quality else []
+        invalid_event = [
+            (c.checked, c.failing)
+            for c in cons_entries
+            if c.column == "event_date" and c.component == "invalid_dates"
+        ]
+        if invalid_event != [(40_000, 20)]:
+            wrong.append(f"[{name}] consistency event_date invalid_dates={invalid_event}")
         if view != reference:
             wrong.append(f"[{name}] serialized timeliness differs: {view} != {reference}")
         q = report.to_dict()["quality"]

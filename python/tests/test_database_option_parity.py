@@ -293,17 +293,25 @@ def test_default_quality_matches_the_same_rows_on_disk(rich_sqlite_db, rich_csv_
 
     assert db_report.quality is not None, "a query must assess quality by default"
     assert csv_report.quality is not None
-    assert set(db_report.quality.assessed_dimensions()) == QUALITY_DIMENSIONS
-    assert set(csv_report.quality.assessed_dimensions()) == QUALITY_DIMENSIONS
+    # Precision is diagnostic-only (unscored) and RICH_COLUMNS carries no
+    # accuracy range/sign rules, so both routes score the same five dimensions
+    # while still reporting precision and accuracy diagnostics.
+    scored_dimensions = QUALITY_DIMENSIONS - {"accuracy", "precision"}
+    assert set(db_report.quality.assessed_dimensions()) == scored_dimensions
+    assert set(csv_report.quality.assessed_dimensions()) == scored_dimensions
 
     db_row = _quality_row(db_report)
     # Guard the fixture, not the code: an equality over flat 100s holds however
     # far the two paths drift, so fail loudly if the records stop exercising a
-    # dimension. Consistency and accuracy are clean by construction here.
-    for dimension in ("completeness", "uniqueness", "validity", "precision"):
+    # dimension. Consistency is clean by construction here; precision is
+    # diagnostic-only (unscored) so check its underlying consistency ratio.
+    for dimension in ("completeness", "uniqueness", "validity"):
         assert db_row[dimension] < 100.0, (
             f"{dimension} is a vacuous 100; the fixture stopped biting"
         )
+    assert db_row["precision"] is None
+    assert db_report.quality.precision is not None
+    assert db_report.quality.precision["decimal_places_consistency"] < 100.0
 
     assert db_row == _quality_row(csv_report)
 

@@ -152,7 +152,9 @@ fn parquet_fixture() -> NamedTempFile {
 }
 
 fn profiler() -> Profiler {
-    Profiler::new().reference_date(chrono::NaiveDate::from_ymd_opt(2024, 6, 1).unwrap())
+    Profiler::new()
+        .reference_date(chrono::NaiveDate::from_ymd_opt(2024, 6, 1).unwrap())
+        .duplicate_rows_exact_limit(100)
 }
 
 /// Every engine over the CSV, every other format, and the async route.

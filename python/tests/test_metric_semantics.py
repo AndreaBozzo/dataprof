@@ -25,6 +25,10 @@ CURRENT = {
     "outlier_spread": "nonzero_iqr",
     "date_forms": "spaced_iso_datetimes",
     "value_facts": "scan_tallies",
+    "timeliness_staleness": "declared_only",
+    "precision_scoring": "diagnostic_literal_scale",
+    "accuracy_scoring": "rules_only",
+    "completeness_scoring": "cell_share",
     "column_fingerprint": "xxh3_128_sum_v1",
 }
 # The same values the 0.11.0 fixture was profiled from, with the published wheel.

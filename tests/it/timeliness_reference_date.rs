@@ -265,7 +265,11 @@ fn a_database_query_measures_against_the_fixed_date() {
             5.0
         ))
     );
-    assert_eq!(metrics.stale_data_ratio, STALE_RATIO);
+    // Database profiling refuses `temporal_columns`, so staleness does not run
+    // on inferred date columns (`stale_data_ratio == 0.0`), while `future_dates_count`
+    // proves the query measured dates against `fixed()`.
+    assert_eq!(metrics.stale_data_ratio, 0.0);
+    assert_eq!(metrics.future_dates_count, FUTURE_DATES);
 }
 
 fn csv_report(reference_date: NaiveDate) -> ProfileReport {

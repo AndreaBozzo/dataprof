@@ -882,9 +882,12 @@ assess it, so a source whose only numeric columns are shorter than
 where 0.12 scored it 100. The overall score then renormalizes over the other
 dimensions, as for any unassessed one.
 
-A report that records no `outlier_units` reads back with it unknown, and a
-quality gate leaves the accuracy and overall score rules over it
-`definition_not_comparable`. `outlier_values_checked` is absent on documents
+A report that records no `outlier_units` reads back with it unknown. Through
+0.14 a quality gate left the accuracy and overall score rules over it
+`definition_not_comparable`; since outliers are reported unscored
+(`accuracy_scoring: "rules_only"`), neither `outlier_units` nor
+`outlier_spread` holds a score open, and `accuracy_scoring` separates a
+baseline that scored them. `outlier_values_checked` is absent on documents
 written before it; those are assessed and scored as their release did. The
 field is additive and not `required`, so stored v1 reports remain valid; an
 explicit `null` for `outlier_units` is malformed, as for `text_length_unit`.
@@ -1501,23 +1504,35 @@ start/end pairs row by row over every scanned row (#787, #1305). Thus
 `rule_violating_values`, `range_violations`, `negative_values_in_positive`,
 `numeric_values_checked`), value-driven `semantic_hint_bindings` and
 `timeliness` cover every value read on every route. `exact_dimensions` and
-`sampled_dimensions` list only assessed components (plus unassessed `accuracy`
-when a sampled numeric column leaves its quartile spread open). `score_bounds`
-carries intervals only for dimensions that remain sampled (the outlier
-component of `accuracy`, approximate `uniqueness` past its exact limit, and the
-wide-table `timeliness` pair fallback). Exact dimensions carry `null` in
-`score_bounds.dimension_scores`. A fully read source with no sampled assessed
-dimension omits `score_bounds`. One timeliness exception remains: when a selected
-start/end pair or temporal column has no full-read count (a table with more
-than 256 unrelated `start*` by `end*` name combinations, where an unrelated
-pair is not followed row by row), timeliness reads the retained sample and
-stays in `sampled_dimensions`. Read `exact_dimensions` and
-`sampled_dimensions` to learn which dimensions a report counted over every
-value. Validity selects its dominant built-in pattern from validated matches
-and overlap counts over every scanned value. It is assessed when the pattern
-pack is enabled and a pattern meets the confidence threshold. The patterns
-listed on individual columns and accuracy's outlier fences still read the
-retained values.
+`sampled_dimensions` record where every reported dimension's numbers came from,
+scored or diagnostic-only (including unscored `precision` in `exact_dimensions`,
+and `accuracy` in `sampled_dimensions` when a numeric column passes the column
+sample, whose outlier fences come from that sample, with or without range and
+sign rules). `MetricConfidence` describes the **score**: it is computed from the
+sampling that reaches a score, so an unscored diagnostic in `sampled_dimensions`
+never turns an `Exact` score confidence to `Mixed`. Accuracy is the one dimension
+whose score and diagnostics are sampled apart: with exact range and sign rules,
+its scored contributions are `complete` while its `outliers` contribution is
+`sampled`, and its score is exact. The flat summary (`to_dict()`), which carries
+no contributions, records such labels in `diagnostic_sampled_dimensions`, so a
+gate or a comparison against a summary reads the score as exact too; the field is
+absent when empty and in summaries written before it. Canonical JSON records
+`exact_dimensions` and `sampled_dimensions` beside `Exact` (or `NotAssessed`)
+when unscored diagnostics were sampled. `score_bounds` carries intervals only for scored
+dimensions that remain sampled (approximate `uniqueness` past its exact limit,
+the wide-table `timeliness` pair fallback, and retained-value-mode dimensions).
+Exact dimensions carry `null` in `score_bounds.dimension_scores`. A fully read
+source with no sampled scored dimension omits `score_bounds`. One timeliness
+exception remains: when a selected start/end pair or temporal column has no
+full-read count (a table with more than 256 unrelated `start*` by `end*` name
+combinations, where an unrelated pair is not followed row by row), timeliness
+reads the retained sample and stays in `sampled_dimensions`. Read
+`exact_dimensions` and `sampled_dimensions` to learn which dimensions a report
+counted over every value. Validity selects its dominant built-in pattern from
+validated matches and overlap counts over every scanned value. It is assessed
+when the pattern pack is enabled and a pattern meets the confidence threshold.
+Column patterns also read the scan tally (#1444); accuracy's outlier fences
+still read the retained values.
 
 Counted over every value, one stray zero-padded number would retype a column
 of quantities on every route, where before only a sample that held it did.
@@ -1635,3 +1650,81 @@ The field is additive and not `required`, so saved reports without
 `contributions` remain valid and load with `contributions` absent (`None` in
 Python, `None` in Rust), distinct from an empty list. An explicit `null` for
 `contributions` is malformed and rejected by both readers.
+
+## v1 additive change: `metric_semantics.timeliness_staleness`
+
+`metric_semantics` gains one definition:
+
+| field | values | meaning |
+| --- | --- | --- |
+| `timeliness_staleness` | `"declared_only"` | `stale_dates` counts only on declared `temporal_columns`, and unparseable dates (`invalid_dates`) on inferred `date` columns are scored under consistency |
+
+Through 0.14, timeliness checked every inferred date column for staleness and
+scored unparseable dates on inferred date columns under timeliness, so
+historical date columns such as `hire_date` scored 0. Under `"declared_only"`,
+inferred `date` columns are still checked for future dates and start/end
+ordering under timeliness, while staleness runs only on declared
+`temporal_columns` and unparseable dates on inferred `date` columns emit
+`invalid_dates` under consistency (and count in `consistency.format_violations`).
+Unparseable dates on declared non-`date` temporal columns remain under
+timeliness. A quality gate comparing against a baseline without
+`timeliness_staleness` leaves `timeliness`, `consistency`, and overall score
+drop rules `definition_not_comparable`. The field is additive and not
+`required`; an explicit `null` is malformed.
+
+## v1 additive change: `metric_semantics.precision_scoring`
+
+`metric_semantics` gains one definition:
+
+| field | values | meaning |
+| --- | --- | --- |
+| `precision_scoring` | `"diagnostic_literal_scale"` | `decimal_scale` is reported as an unscored diagnostic (`scored: false`, `dimension_scores.precision` is `null`) and counts literal fractional digits (keeping trailing zeros, so `12.50` has scale 2) |
+
+Through 0.14, precision stripped trailing fractional zeros before counting
+scale and deducted scale variation from `precision` and `overall_score`, so
+2-decimal currency like `12.50` and `12.00` scored below 100 and varying
+measurements penalized healthy tables. Under `"diagnostic_literal_scale"`,
+`precision` remains reported as a diagnostic block with its `decimal_scale`
+contributions (`scored: false`), while `dimension_scores.precision` is `null`
+and precision does not enter `overall_score`. A quality gate comparing against
+a baseline without `precision_scoring` leaves `precision` and overall score
+drop rules `definition_not_comparable`. The field is additive and not
+`required`; an explicit `null` is malformed.
+
+## v1 additive change: `metric_semantics.accuracy_scoring`
+
+`metric_semantics` gains one definition:
+
+| field | values | meaning |
+| --- | --- | --- |
+| `accuracy_scoring` | `"rules_only"` | `outliers` is reported as an unscored diagnostic (`scored: false`); the accuracy score is computed from `range_rule` and `sign_rule` contributions only |
+
+Through 0.14, statistical IQR outliers deducted directly from `accuracy` and
+`overall_score`, penalizing healthy heavy-tailed distributions. Under
+`"rules_only"`, `outliers` remains reported in `quality.accuracy` (`outlier_ratio`,
+`outlier_values_checked`, and `contributions` with `scored: false`), while the
+accuracy score reads only `range_rule` and `sign_rule`. When no range or sign
+rule applies, `dimension_scores.accuracy` is `null` and accuracy does not enter
+`overall_score`. A quality gate comparing against a baseline without
+`accuracy_scoring` leaves `accuracy` and overall score drop rules
+`definition_not_comparable`. The field is additive and not `required`; an
+explicit `null` is malformed.
+
+## v1 additive change: `metric_semantics.completeness_scoring`
+
+`metric_semantics` gains one definition:
+
+| field | values | meaning |
+| --- | --- | --- |
+| `completeness_scoring` | `"cell_share"` | completeness is scored from cell share (`null_cells`) only; `incomplete_rows` (`complete_records_ratio`) is reported as an unscored diagnostic (`scored: false`) |
+
+Through 0.14, the completeness score averaged cell completeness
+(`100 - missing_values_ratio`) with fully-filled-row completeness
+(`complete_records_ratio`), so one optional column that was 60% empty dropped
+completeness to 67. Under `"cell_share"`, the completeness score is cell
+completeness alone (`100 - missing_values_ratio`), while
+`complete_records_ratio` and the table-wide `incomplete_rows` contribution
+(`scored: false`) remain reported for inspection. A quality gate comparing
+against a baseline without `completeness_scoring` leaves `completeness` and
+overall score drop rules `definition_not_comparable`. The field is additive and
+not `required`; an explicit `null` is malformed.

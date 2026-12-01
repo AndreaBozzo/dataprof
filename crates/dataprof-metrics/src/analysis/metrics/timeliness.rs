@@ -15,7 +15,7 @@ use crate::stats::datetime::{
     DateTimeAccumulator, DualDate, TimelinessWindow, parse_dual_date, reads_month_first,
     resolve_slash_order,
 };
-use crate::types::{ColumnProfile, ColumnStats, SlashDateOrder};
+use crate::types::{ColumnProfile, ColumnStats, DataType, SlashDateOrder};
 use chrono::{NaiveDate, Utc};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -560,7 +560,7 @@ pub(crate) fn rows_line_up(
 ///
 /// A column without date statistics (one typed other than date, named as
 /// temporal by a hint) has no recorded order, and falls back to `values`.
-fn slash_order(
+pub(crate) fn slash_order(
     name: &str,
     values: &[String],
     column_profiles: &[ColumnProfile],
@@ -677,6 +677,8 @@ impl<'a> TimelinessCalculator<'a> {
         contributions: &mut Vec<QualityContribution>,
         column_name: &str,
         counts: DateContributionCounts,
+        include_stale: bool,
+        include_invalid: bool,
         sampled_window: Option<(usize, usize)>,
     ) {
         let DateContributionCounts {
@@ -694,7 +696,7 @@ impl<'a> TimelinessCalculator<'a> {
             None => ContributionCoverage::Complete,
         };
         let reference = self.reference_date.to_string();
-        if valid_dates > 0 {
+        if include_stale && valid_dates > 0 {
             let mut rule = BTreeMap::new();
             rule.insert(
                 "max_data_age_years".to_string(),
@@ -730,20 +732,22 @@ impl<'a> TimelinessCalculator<'a> {
                 coverage,
             });
 
-            let mut invalid_rule = BTreeMap::new();
-            invalid_rule.insert(
-                "expected_type".to_string(),
-                ContributionRuleValue::Text("date".to_string()),
-            );
-            contributions.push(QualityContribution {
-                column: Some(column_name.to_string()),
-                component: "invalid_dates".to_string(),
-                checked,
-                failing: invalid_dates,
-                scored: true,
-                rule: invalid_rule,
-                coverage,
-            });
+            if include_invalid {
+                let mut invalid_rule = BTreeMap::new();
+                invalid_rule.insert(
+                    "expected_type".to_string(),
+                    ContributionRuleValue::Text("date".to_string()),
+                );
+                contributions.push(QualityContribution {
+                    column: Some(column_name.to_string()),
+                    component: "invalid_dates".to_string(),
+                    checked,
+                    failing: invalid_dates,
+                    scored: true,
+                    rule: invalid_rule,
+                    coverage,
+                });
+            }
         }
     }
 
@@ -842,6 +846,7 @@ impl<'a> TimelinessCalculator<'a> {
         &self,
         tallies: &TimelinessTallies,
         temporal_columns: &[String],
+        declared_temporal_columns: &[String],
         declared_pairs: &[(String, String)],
         column_profiles: &[ColumnProfile],
     ) -> Result<Option<TimelinessMetrics>, DataProfilerError> {
@@ -867,6 +872,12 @@ impl<'a> TimelinessCalculator<'a> {
                 );
                 return Ok(None);
             };
+            let include_stale = declared_temporal_columns
+                .iter()
+                .any(|declared| declared == column_name);
+            let is_inferred_date = column_profiles
+                .iter()
+                .any(|p| p.name == *column_name && p.data_type == DataType::Date);
             self.push_date_contributions(
                 &mut contributions,
                 column_name,
@@ -877,6 +888,8 @@ impl<'a> TimelinessCalculator<'a> {
                     future_dates: summary.future_dates,
                     invalid_dates: summary.invalid_dates,
                 },
+                include_stale,
+                !is_inferred_date,
                 None,
             );
         }
@@ -934,8 +947,9 @@ impl<'a> TimelinessCalculator<'a> {
         declared_pairs: &[(String, String)],
         column_profiles: &[ColumnProfile],
     ) -> Result<TimelinessMetrics, DataProfilerError> {
-        self.calculate_with_coverage(
+        self.calculate_with_declared_and_coverage(
             data,
+            temporal_columns,
             temporal_columns,
             declared_pairs,
             column_profiles,
@@ -944,17 +958,23 @@ impl<'a> TimelinessCalculator<'a> {
     }
 
     /// Calculate timeliness dimension metrics over raw samples with explicit
-    /// sampled coverage provenance (for bifurcated fallback runs).
-    pub fn calculate_with_coverage(
+    /// declared temporal columns and sampled coverage provenance.
+    pub fn calculate_with_declared_and_coverage(
         &self,
         data: &HashMap<String, Vec<String>>,
         temporal_columns: &[String],
+        declared_temporal_columns: &[String],
         declared_pairs: &[(String, String)],
         column_profiles: &[ColumnProfile],
         sampled: bool,
     ) -> Result<TimelinessMetrics, DataProfilerError> {
-        let mut contributions =
-            self.calculate_date_contributions(data, temporal_columns, column_profiles, sampled);
+        let mut contributions = self.calculate_date_contributions(
+            data,
+            temporal_columns,
+            declared_temporal_columns,
+            column_profiles,
+            sampled,
+        );
         let ordering = Self::count_temporal_violations(
             data,
             temporal_columns,
@@ -969,13 +989,14 @@ impl<'a> TimelinessCalculator<'a> {
 
     /// Assess every non-null value in the selected temporal columns.
     ///
-    /// `date_values_checked` is the complete denominator. Values that do not
-    /// parse as real calendar dates remain visible as `invalid_date_values`
-    /// instead of disappearing from both the metric and its score.
+    /// `date_values_checked` is the complete denominator. Staleness counts only
+    /// on declared `temporal_columns`; unparseable dates on inferred `Date`
+    /// columns are scored under consistency instead.
     fn calculate_date_contributions(
         &self,
         data: &HashMap<String, Vec<String>>,
         temporal_columns: &[String],
+        declared_temporal_columns: &[String],
         column_profiles: &[ColumnProfile],
         sampled: bool,
     ) -> Vec<QualityContribution> {
@@ -1024,6 +1045,12 @@ impl<'a> TimelinessCalculator<'a> {
                         (col_sampled, population)
                     })
             });
+            let include_stale = declared_temporal_columns
+                .iter()
+                .any(|declared| declared == column_name);
+            let is_inferred_date = column_profiles
+                .iter()
+                .any(|p| p.name == *column_name && p.data_type == DataType::Date);
             self.push_date_contributions(
                 &mut contributions,
                 column_name,
@@ -1034,6 +1061,8 @@ impl<'a> TimelinessCalculator<'a> {
                     future_dates: future_count,
                     invalid_dates,
                 },
+                include_stale,
+                !is_inferred_date,
                 sampled_window,
             );
         }

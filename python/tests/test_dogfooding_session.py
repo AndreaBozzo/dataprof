@@ -93,4 +93,4 @@ class TestDogfoodingSession:
         assert report["latency_ms"].max == 12000
         assert report["risk_score"].max == 0.98
         assert report.quality_score is not None
-        assert report.quality_score < 90
+        assert report.quality_score < 100

@@ -106,6 +106,7 @@ mod profile_report_schema;
 mod progress_routes;
 mod quality_contributions;
 mod quality_gate_parity;
+mod quality_scored_flips;
 mod quick_quality_check;
 mod ragged_rows;
 mod raw_date_forms;

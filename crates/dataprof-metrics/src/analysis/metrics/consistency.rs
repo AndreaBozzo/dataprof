@@ -3,7 +3,8 @@
 //! Measures the coherence and contradiction-free nature of data.
 //! Key metrics: data type consistency, format violations, encoding issues.
 
-use super::utils::{DATE_FORMAT_REGEXES, is_likely_date_column};
+use super::timeliness::slash_order;
+use super::utils::{DATE_FORMAT_REGEXES, extract_date, is_likely_date_column};
 use crate::analysis::inference::{
     LexicalTally, classify_lexical_forms, holds_digit_codes, is_date_token, is_integer_token,
     is_null_like_token, lexical_class, parse_strict_boolean_token,
@@ -158,6 +159,38 @@ fn push_decimal_separator_contribution(
     });
 }
 
+fn push_invalid_dates_contribution(
+    contributions: &mut Vec<QualityContribution>,
+    column: &str,
+    checked: usize,
+    failing: usize,
+    sampled_window: Option<(usize, usize)>,
+) {
+    if checked == 0 {
+        return;
+    }
+    let mut rule = BTreeMap::new();
+    rule.insert(
+        "expected_type".to_string(),
+        ContributionRuleValue::Text("date".to_string()),
+    );
+    contributions.push(QualityContribution {
+        column: Some(column.to_string()),
+        component: "invalid_dates".to_string(),
+        checked,
+        failing,
+        scored: true,
+        rule,
+        coverage: match sampled_window {
+            Some((sample_size, population)) => ContributionCoverage::Sampled {
+                sample_size,
+                population,
+            },
+            None => ContributionCoverage::Complete,
+        },
+    });
+}
+
 fn push_encoding_contribution(
     contributions: &mut Vec<QualityContribution>,
     column: &str,
@@ -206,7 +239,7 @@ impl ConsistencyCalculator {
             .filter(|c| {
                 matches!(
                     c.component.as_str(),
-                    "mixed_date_formats" | "mixed_decimal_separators"
+                    "mixed_date_formats" | "mixed_decimal_separators" | "invalid_dates"
                 )
             })
             .map(|c| c.failing)
@@ -359,6 +392,17 @@ impl ConsistencyCalculator {
                     &profile.name,
                     count,
                     encoding_issues,
+                    None,
+                );
+            }
+
+            if profile.data_type == DataType::Date {
+                let invalid = count.saturating_sub(tally.temporal_match_count());
+                push_invalid_dates_contribution(
+                    &mut contributions,
+                    &profile.name,
+                    count,
+                    invalid,
                     None,
                 );
             }
@@ -534,6 +578,18 @@ impl ConsistencyCalculator {
                     sampled_window,
                 );
             }
+
+            if profile.data_type == DataType::Date {
+                let (checked, invalid) =
+                    Self::invalid_date_counts(&profile.name, column_data, column_profiles);
+                push_invalid_dates_contribution(
+                    &mut contributions,
+                    &profile.name,
+                    checked,
+                    invalid,
+                    sampled_window,
+                );
+            }
         }
 
         // Preserve behavior for direct callers that pass columns in `data`
@@ -571,6 +627,26 @@ impl ConsistencyCalculator {
         }
 
         Ok(Self::summarize(contributions))
+    }
+
+    fn invalid_date_counts(
+        column_name: &str,
+        values: &[String],
+        column_profiles: &[ColumnProfile],
+    ) -> (usize, usize) {
+        let order = slash_order(column_name, values, column_profiles);
+        let mut checked = 0usize;
+        let mut invalid = 0usize;
+        for value in values {
+            if is_null_like_token(value.trim()) {
+                continue;
+            }
+            checked += 1;
+            if extract_date(value, order).is_none() {
+                invalid += 1;
+            }
+        }
+        (checked, invalid)
     }
 
     fn date_format_counts(values: &[String]) -> [usize; 4] {

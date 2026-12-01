@@ -1,8 +1,9 @@
 //! Precision dimension.
 //!
-//! Measures consistency of effective decimal scale within floating-point
-//! columns. It does not infer a business-required scale; it reports deviation
-//! from each column's dominant observed scale.
+//! Measures consistency of literal decimal scale within floating-point
+//! columns (trailing fractional zeros preserved, so `12.50` has scale 2).
+//! Reported as a diagnostic (`scored: false`) and excluded from the overall
+//! quality score.
 
 use crate::analysis::inference::{LexicalTally, is_null_like_token};
 use crate::quality::{ContributionCoverage, ContributionRuleValue, QualityContribution};
@@ -71,7 +72,7 @@ impl PrecisionCalculator {
                 component: "decimal_scale".to_string(),
                 checked: column_count,
                 failing: column_count.saturating_sub(dominant_count),
-                scored: true,
+                scored: false,
                 rule,
                 coverage: ContributionCoverage::Complete,
             });
@@ -142,7 +143,7 @@ impl PrecisionCalculator {
                 component: "decimal_scale".to_string(),
                 checked: column_count,
                 failing: column_count.saturating_sub(dominant_count),
-                scored: true,
+                scored: false,
                 rule,
                 coverage: if sampled {
                     ContributionCoverage::Sampled {
@@ -170,7 +171,7 @@ pub(crate) fn decimal_scale(value: &str) -> Option<usize> {
     };
     let fractional_digits = mantissa
         .split_once('.')
-        .map_or(0, |(_, fraction)| fraction.trim_end_matches('0').len());
+        .map_or(0, |(_, fraction)| fraction.len());
     // In i64, so an exponent of i32::MIN cannot overflow the subtraction.
     Some((fractional_digits as i64 - i64::from(exponent)).max(0) as usize)
 }
@@ -209,22 +210,27 @@ mod tests {
                 "1.20".to_string(),
                 "2.30".to_string(),
                 "3.45".to_string(),
+                "4.5".to_string(),
                 "not-a-number".to_string(),
             ],
         )]);
 
         let metrics = PrecisionCalculator::calculate(&data, &[float_profile()]);
 
-        assert_eq!(metrics.numeric_values_checked, 3);
+        assert_eq!(metrics.numeric_values_checked, 4);
         assert_eq!(metrics.inconsistent_precision_values, 1);
-        assert!((metrics.decimal_places_consistency - 66.666).abs() < 0.01);
+        assert!((metrics.decimal_places_consistency - 75.0).abs() < 0.01);
+        assert_eq!(metrics.contributions.len(), 1);
+        assert!(!metrics.contributions[0].scored);
     }
 
     #[test]
-    fn scientific_notation_uses_effective_decimal_scale() {
+    fn scientific_notation_and_trailing_zeros_use_literal_decimal_scale() {
         assert_eq!(decimal_scale("1.23e2"), Some(0));
         assert_eq!(decimal_scale("1.23e-2"), Some(4));
-        assert_eq!(decimal_scale("-1.20"), Some(1));
+        assert_eq!(decimal_scale("-1.20"), Some(2));
+        assert_eq!(decimal_scale("12.50"), Some(2));
+        assert_eq!(decimal_scale("12.00"), Some(2));
     }
 
     #[test]

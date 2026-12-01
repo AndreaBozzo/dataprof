@@ -87,7 +87,7 @@ use crate::core::config::IsoQualityConfig;
 use crate::core::errors::DataProfilerError;
 use crate::quality::TimelinessClockMode;
 use crate::types::{
-    AccuracyMetrics, ColumnProfile, CompletenessMetrics, ConsistencyMetrics, DataType,
+    AccuracyMetrics, ColumnProfile, ColumnStats, CompletenessMetrics, ConsistencyMetrics, DataType,
     PrecisionMetrics, QualityDimension, QualityMetrics, RowCompletenessSummary,
     RowDuplicateSummary, TimelinessMetrics, UniquenessMetrics, ValidityMetrics,
 };
@@ -437,6 +437,7 @@ impl MetricsCalculator {
                 && let Some(exact) = calculator.calculate_from_tallies(
                     tallies,
                     &temporal_columns,
+                    &semantic_hints.temporal_columns,
                     &semantic_hints.temporal_pairs,
                     column_profiles,
                 )? {
@@ -444,11 +445,13 @@ impl MetricsCalculator {
             } else {
                 // Retained-value mode, or tallies without the requested
                 // date window, temporal column, or row pairing.
-                calculator.calculate(
+                calculator.calculate_with_declared_and_coverage(
                     data,
                     &temporal_columns,
+                    &semantic_hints.temporal_columns,
                     &semantic_hints.temporal_pairs,
                     column_profiles,
+                    false,
                 )?
             };
             Some(TimelinessMetrics {
@@ -822,17 +825,16 @@ impl MetricsCalculator {
                     contributions: Vec::new(),
                 }
             };
-            // Range/sign rules are exact when tallies are supplied (#788 step 3),
-            // while Tukey outlier fences stay sampled whenever a numeric column
-            // eligible for outlier testing reaches past the column sample. That is
-            // decided from the column's non-null count against the sample
-            // capacity, which is the same on every route: a route that holds every
-            // value (Python containers, bytes) would otherwise call the fences
-            // exact where a streaming route calls them sampled, for the same
-            // data. A route that kept fewer values than the column holds (a
-            // reservoir shrunk under memory pressure) is sampled too.
-            let has_sampled_outlier_column = self.outliers_past_sample(data, column_profiles);
-            let outliers_sampled = self.lexical_tallies.is_none() || has_sampled_outlier_column;
+            // The lists record where accuracy's numbers came from, scored or
+            // not. Range and sign rules are exact when tallies are supplied
+            // (#788 step 3); the outlier fences are unscored diagnostics read
+            // from the column sample, so a numeric column past the sample lists
+            // accuracy as sampled on every route, rules or not. Whether that
+            // sampling reaches the score is read from the contributions
+            // (`QualityMetrics::component_samples_score`), so exact rules keep an
+            // exact score.
+            let rules_sampled = self.lexical_tallies.is_none() && a.rule_values_checked > 0;
+            let outliers_sampled = self.outliers_past_sample(data, column_profiles);
             let metrics = AccuracyMetrics {
                 outlier_ratio: a.outlier_ratio,
                 outlier_values_checked: Some(a.outlier_values_checked),
@@ -843,16 +845,10 @@ impl MetricsCalculator {
                 rule_violating_values: a.rule_violating_values,
                 contributions: Some(a.contributions),
             };
-            if metrics.is_assessed() {
-                if outliers_sampled {
-                    sampled_dimensions.push("accuracy".to_string());
-                } else {
-                    exact_dimensions.push("accuracy".to_string());
-                }
-            } else if has_sampled_outlier_column {
-                // Sample quartiles coincided so accuracy was unassessed in the
-                // sample, yet a full scan may spread and assess it (#1304).
+            if rules_sampled || outliers_sampled {
                 sampled_dimensions.push("accuracy".to_string());
+            } else if metrics.is_assessed() {
+                exact_dimensions.push("accuracy".to_string());
             }
             Some(metrics)
         } else {
@@ -864,6 +860,7 @@ impl MetricsCalculator {
                 timeliness_calculator.calculate_from_tallies(
                     tallies,
                     &temporal_columns,
+                    &semantic_hints.temporal_columns,
                     &semantic_hints.temporal_pairs,
                     column_profiles,
                 )?
@@ -875,9 +872,10 @@ impl MetricsCalculator {
                 (exact, true)
             } else {
                 let t = if !data.is_empty() {
-                    timeliness_calculator.calculate_with_coverage(
+                    timeliness_calculator.calculate_with_declared_and_coverage(
                         data,
                         &temporal_columns,
+                        &semantic_hints.temporal_columns,
                         &semantic_hints.temporal_pairs,
                         column_profiles,
                         true,
@@ -1010,22 +1008,6 @@ impl MetricsCalculator {
             Some(scores) => (Some(scores.bounds), scores.estimates),
             None => (None, None),
         };
-        // If accuracy was unassessed in the sample and the quartile bounds
-        // settled that the full source leaves it untested too (not open), drop
-        // it from `sampled_dimensions` so an unassessed settled dimension does
-        // not linger in provenance.
-        if metrics
-            .dimension_score(QualityDimension::Accuracy)
-            .is_none()
-            && !score_bounds.as_ref().is_some_and(|bounds| {
-                bounds
-                    .open_dimensions
-                    .iter()
-                    .any(|dimension| dimension == "accuracy")
-            })
-        {
-            sampled_dimensions.retain(|dimension| dimension != "accuracy");
-        }
 
         Ok(BifurcatedResult {
             metrics,
@@ -1037,20 +1019,15 @@ impl MetricsCalculator {
         })
     }
 
-    /// Score bounds, and the estimates that replace pooled scores, for an
-    /// assessment whose `sampled` components are estimates although `data`
-    /// holds every row: the uniform path's estimated duplicate-row or key
-    /// count (#1292). These are the bounds the bifurcated path attaches, so
-    /// retaining every row loses no decision the estimator bounds can make.
-    /// `(None, None)` when nothing is sampled.
-    #[allow(clippy::type_complexity)]
-    /// Components computed from retained values. Accuracy's outlier fences
-    /// use the sample. Validity uses it in retained-value mode only.
+    /// Components whose measurement depends on retained sample values.
     ///
-    /// Each is listed once a column it reads holds more non-null values than
-    /// the column sample, decided from that count, so a route that happens to
-    /// hold every value (bytes, Python containers) lists the same components
-    /// as a streaming route for the same data (#1422).
+    /// Accuracy's outlier fences are unscored diagnostics (`scored: false`)
+    /// read from the column sample: when a numeric column exceeds the sample
+    /// capacity, accuracy is listed as sampled on every route, rules or not,
+    /// and whether or not the sampled quartiles let the outlier test run, so
+    /// uniform and streaming routes agree (#1422). Its range and sign rules
+    /// stay exact from full-stream tallies, which the contributions record.
+    /// Validity is sample-dependent only in retained-value mode.
     pub fn sample_dependent_components(
         &self,
         data: &HashMap<String, Vec<String>>,
@@ -1058,14 +1035,7 @@ impl MetricsCalculator {
         metrics: &QualityMetrics,
     ) -> Vec<String> {
         let mut components = Vec::new();
-        // Coinciding quartiles over every value leave accuracy unassessed for
-        // good, so only an assessed accuracy reads the fences of a sample.
-        if metrics
-            .accuracy
-            .as_ref()
-            .is_some_and(AccuracyMetrics::is_assessed)
-            && self.outliers_past_sample(data, column_profiles)
-        {
+        if metrics.accuracy.as_ref().is_some() && self.outliers_past_sample(data, column_profiles) {
             components.push("accuracy".to_string());
         }
         if metrics
@@ -1080,19 +1050,44 @@ impl MetricsCalculator {
         components
     }
 
-    /// Whether a numeric column the outlier test may read reaches past the
-    /// column sample, or kept fewer values than it holds.
+    fn is_proven_constant_numeric(profile: &ColumnProfile) -> bool {
+        if profile.unique_count == Some(1) && profile.unique_count_is_approximate != Some(true) {
+            return true;
+        }
+        // An integer or decimal column holds its extrema exactly: two values
+        // past 2^53 can round to one `f64` while the outlier test, which
+        // reads them exactly, still sees a spread. Only a float column, whose
+        // values are its `f64`s, is decided by the `f64` extrema.
+        match &profile.stats {
+            ColumnStats::Numeric(stats) => match &stats.exact {
+                Some(exact) => exact.min == exact.max,
+                None => stats.min.is_finite() && stats.min == stats.max,
+            },
+            _ => false,
+        }
+    }
+
+    /// Whether a numeric column reaches past the column sample, or kept fewer
+    /// values than it holds, making diagnostic outlier fences sample-dependent.
+    ///
+    /// A column proven constant over the full source (exact `unique_count == 1`
+    /// or exact `min == max`) always has coinciding quartiles (`IQR == 0`), so
+    /// the outlier test can never run on it on any route.
     fn outliers_past_sample(
         &self,
         data: &HashMap<String, Vec<String>>,
         column_profiles: &[ColumnProfile],
     ) -> bool {
-        let accuracy_calculator = AccuracyCalculator::new(&self.thresholds);
         column_profiles.iter().any(|profile| {
+            if !matches!(profile.data_type, DataType::Integer | DataType::Float) {
+                return false;
+            }
+            if Self::is_proven_constant_numeric(profile) {
+                return false;
+            }
             let (non_null, sampled, population) = sample_coverage(data, profile);
-            let past_sample =
-                non_null > dataprof_core::COLUMN_SAMPLE_CAPACITY || sampled < population;
-            past_sample && accuracy_calculator.may_test_source(profile, population)
+            non_null >= self.thresholds.outlier_min_samples
+                && (non_null > dataprof_core::COLUMN_SAMPLE_CAPACITY || sampled < population)
         })
     }
 
@@ -1130,6 +1125,13 @@ impl MetricsCalculator {
         })
     }
 
+    /// Score bounds, and the estimates that replace pooled scores, for an
+    /// assessment whose `sampled` components are estimates although `data`
+    /// holds every row: the uniform path's estimated duplicate-row or key
+    /// count (#1292). These are the bounds the bifurcated path attaches, so
+    /// retaining every row loses no decision the estimator bounds can make.
+    /// `(None, None)` when nothing is sampled.
+    #[allow(clippy::type_complexity)]
     pub fn score_bounds_for(
         &self,
         data: &HashMap<String, Vec<String>>,

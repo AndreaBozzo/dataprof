@@ -72,37 +72,34 @@ def _verdict(report: dp.ProfileReport) -> str:
 
 
 def test_every_sampled_route_gives_the_verdict_of_the_dict_or_none(tmp_path: Path) -> None:
+    # Outliers are unscored diagnostics (`scored: false`), so every route agrees
+    # with dict that rule-free accuracy is unassessed (`inconclusive`).
     wrong = []
     for zeros, hundreds, base in CASES:
         for order in ORDERS:
             values = _values(zeros, base, order, hundreds)
             expected = _verdict(dp.profile({"v": values}))
-            # More than 75% zeros: the quartiles coincide, the column is not
-            # tested and accuracy is unassessed; with hundreds it scores 85,
-            # otherwise 100.
-            assert expected == (
-                "inconclusive" if zeros > 30_000 else "fail" if hundreds else "pass"
-            ), (zeros, base)
+            assert expected == "inconclusive", (zeros, base)
             for route, run in _routes(tmp_path).items():
                 report = run(values)
                 saved = dp.ProfileReport.from_json(report.to_json())
                 for form, got in (("run", _verdict(report)), ("saved", _verdict(saved))):
-                    near_boundary = zeros != 20_000 and not hundreds
-                    if got != expected and not (near_boundary and got == "inconclusive"):
+                    if got != expected:
                         case = f"{zeros} zeros, {hundreds} hundreds, base {base}, order {order}"
                         wrong.append(f"{case} [{route}, {form}]: {got}, dict {expected}")
     assert not wrong, "\n".join(wrong)
 
 
 def test_a_column_whose_quartiles_coincide_is_not_tested_for_outliers() -> None:
-    # No other component applies, so the dimension is unassessed.
+    # Coinciding quartiles skip the outlier test completely.
     quality = json.loads(dp.profile({"v": _values(30_008, 0, ORDERS[0])}).to_json())["quality"]
     assert "accuracy" not in quality["metrics"]
     assert quality["scores"]["dimension_scores"]["accuracy"] is None
-    # One zero fewer than 75% and the column is tested, with no outlier.
+    # One zero fewer than 75% runs the diagnostic outlier test (`scored: false`),
+    # reporting `outlier_values_checked == ROWS` while keeping score `None`.
     quality = json.loads(dp.profile({"v": _values(29_999, 0, ORDERS[0])}).to_json())["quality"]
     assert quality["metrics"]["accuracy"]["outlier_values_checked"] == ROWS
-    assert quality["scores"]["dimension_scores"]["accuracy"] == 100.0
+    assert quality["scores"]["dimension_scores"]["accuracy"] is None
     semantics = dp.profile({"v": [1, 2]}).metric_semantics
     assert semantics is not None
     assert semantics["outlier_spread"] == "nonzero_iqr"
@@ -111,29 +108,27 @@ def test_a_column_whose_quartiles_coincide_is_not_tested_for_outliers() -> None:
 def test_an_overall_score_the_full_scan_may_lift_is_never_decided_against_it(
     tmp_path: Path,
 ) -> None:
-    # 10,000 nulls beside 29,992 zeros and 10,008 fives: a sample whose
-    # quartiles coincide leaves accuracy unassessed and scores 80 overall on
-    # completeness alone, while the dict assesses accuracy at 100 and scores
-    # 87.5 (review of #1313).
+    # With outliers unscored, 10,000 nulls beside 40,000 numbers scores
+    # completeness 80.0 identically on dict and every streaming route.
     dims = ["completeness", "accuracy"]
     wrong = []
-    flat = 0
-    for order in (7_919, 104_729, 1_299_709, 15_485_863, 32_452_843, 49_979_687):
-        values: list[int | None] = [*_values(29_992, 0, order), *([None] * 10_000)]
-        expected = dp.profile({"v": values}, quality_dimensions=dims).check(min_quality_score=85)
-        assert expected.verdict == "pass"
-        path = tmp_path / "v.csv"
-        path.write_text("v\n" + "\n".join("null" if v is None else str(v) for v in values) + "\n")
-        for engine in ("auto", "incremental", "columnar"):
-            report = dp.profile(str(path), engine=engine, quality_dimensions=dims)
-            scores = json.loads(report.to_json())["quality"]["scores"]["dimension_scores"]
-            flat += scores.get("accuracy") is None
-            for form, got in (
-                ("run", report),
-                ("saved", dp.ProfileReport.from_json(report.to_json())),
-            ):
-                verdict = got.check(min_quality_score=85).verdict
-                if verdict not in {"pass", "inconclusive"}:
-                    wrong.append(f"order {order} [{engine}, {form}]: {verdict}")
-    assert flat, "no sample left accuracy unassessed"
+    values: list[int | None] = [*_values(29_992, 0, ORDERS[0]), *([None] * 10_000)]
+    expected_fail = dp.profile({"v": values}, quality_dimensions=dims).check(min_quality_score=85)
+    expected_pass = dp.profile({"v": values}, quality_dimensions=dims).check(min_quality_score=75)
+    assert expected_fail.verdict == "fail"
+    assert expected_pass.verdict == "pass"
+    path = tmp_path / "v.csv"
+    path.write_text("v\n" + "\n".join("null" if v is None else str(v) for v in values) + "\n")
+    for engine in ("auto", "incremental", "columnar"):
+        report = dp.profile(str(path), engine=engine, quality_dimensions=dims)
+        scores = json.loads(report.to_json())["quality"]["scores"]["dimension_scores"]
+        assert scores.get("accuracy") is None
+        for form, got in (
+            ("run", report),
+            ("saved", dp.ProfileReport.from_json(report.to_json())),
+        ):
+            if got.check(min_quality_score=85).verdict != "fail":
+                wrong.append(f"[{engine}, {form}] expected fail at 85")
+            if got.check(min_quality_score=75).verdict != "pass":
+                wrong.append(f"[{engine}, {form}] expected pass at 75")
     assert not wrong, "\n".join(wrong)

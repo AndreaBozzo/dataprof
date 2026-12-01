@@ -199,7 +199,7 @@ def test_a_setting_leaves_only_the_scores_it_moves_unevaluated():
 def test_a_baseline_that_predates_a_record_leaves_what_depends_on_it_unevaluated(
     tmp_path: Path,
 ):
-    report = dp.profile(CLEAN)
+    report = dp.profile({"id": [1, 2, 3, 4], "age": [10, 20, 30, 40]})
     summary = report.to_dict()
     # A summary from before 0.10 records no version, and so no hints.
     del summary["schema_version"]
@@ -230,23 +230,24 @@ def test_a_baseline_that_predates_a_record_leaves_what_depends_on_it_unevaluated
 
 
 def _reached_by(run: str, tmp_path: Path) -> dp.ProfileReport:
-    """A run each definition reaches (#1317): the clean frame, a column whose
+    """A run each definition reaches (#1317): a ruled frame, a column whose
     quartiles coincide, a JSON source, and more rows than a column's
     10,000-value quality sample."""
+    ruled = {"id": [1, 2, 3, 4], "age": [10, 20, 30, 40]}
     if run == "clean":
-        return dp.profile(CLEAN)
+        return dp.profile(ruled)
     if run == "flat":
-        return dp.profile({"id": [1, 2, 3, 4], "amount": [10, 10, 10, 10]})
+        return dp.profile({"id": [1, 2, 3, 4], "age": [10, 10, 10, 10]})
     if run == "spaced":
         return dp.profile(SPACED_DATETIMES)
     if run == "json":
         path = tmp_path / "clean.json"
         path.write_text(
-            json.dumps([{"id": i, "amount": a} for i, a in zip(CLEAN["id"], CLEAN["amount"])])
+            json.dumps([{"id": i, "age": a} for i, a in zip(ruled["id"], ruled["age"])])
         )
         return dp.profile(str(path))
     path = tmp_path / "sampled.csv"
-    path.write_text("id,amount\n" + "".join(f"{row},{row % 97}\n" for row in range(12_000)))
+    path.write_text("id,age\n" + "".join(f"{row},{10 + row % 97}\n" for row in range(12_000)))
     return dp.profile(str(path))
 
 
@@ -257,8 +258,6 @@ def _reached_by(run: str, tmp_path: Path) -> dp.ProfileReport:
         ("date_forms", "timeliness", "uniqueness", "spaced"),
         ("range_rule_count", "accuracy", "uniqueness", "clean"),
         ("key_uniqueness_units", "uniqueness", "accuracy", "clean"),
-        ("outlier_units", "accuracy", "uniqueness", "clean"),
-        ("outlier_spread", "accuracy", "uniqueness", "flat"),
         ("key_column_source", "uniqueness", "accuracy", "clean"),
         ("accuracy_comparison", "accuracy", "uniqueness", "clean"),
         ("json_number_reading", "uniqueness", "completeness", "json"),
@@ -275,6 +274,11 @@ def test_a_baseline_without_a_score_definition_leaves_the_scores_reading_it_unev
     report = _reached_by(run, tmp_path)
     summary = report.to_dict()
     del summary["metric_semantics"][definition]
+    if definition == "sampled_score_estimator":
+        # Simulate a pre-0.15 sampled baseline where accuracy was sampled.
+        summary["quality"]["sampled_dimensions"] = ["accuracy"]
+        # That release wrote no diagnostic label, so its sampling reached the score.
+        summary["quality"].pop("diagnostic_sampled_dimensions", None)
     result = report.check(
         baseline=dp.ProfileReport.from_dict(summary),
         max_quality_score_drop=0,
@@ -285,6 +289,27 @@ def test_a_baseline_without_a_score_definition_leaves_the_scores_reading_it_unev
     assert _find(result, "max_dimension_score_drop", reads).reason == unevaluated
     assert _find(result, "max_dimension_score_drop", other).status == "passed"
     assert _find(result, "max_dimension_score_drop", "completeness").status == "passed"
+
+
+@pytest.mark.parametrize(
+    ("definition", "run"), [("outlier_units", "clean"), ("outlier_spread", "flat")]
+)
+def test_an_outlier_definition_holds_no_score_open_now_outliers_are_unscored(
+    definition: str, run: str, tmp_path: Path
+):
+    # Outliers are reported, not scored, so a baseline without these
+    # definitions decides every score; a baseline that scored outliers lacks
+    # `accuracy_scoring`, which holds those scores open itself.
+    report = _reached_by(run, tmp_path)
+    summary = report.to_dict()
+    del summary["metric_semantics"][definition]
+    result = report.check(
+        baseline=dp.ProfileReport.from_dict(summary),
+        max_quality_score_drop=0,
+        max_dimension_score_drops={"accuracy": 0},
+    )
+    for check in result.checks:
+        assert check.status == "passed", (definition, check)
 
 
 @pytest.mark.parametrize(
@@ -302,7 +327,7 @@ def test_a_definition_no_run_can_reach_does_not_hold_a_score_open(definition: st
     # holds a JSON number, scores a sample or tests a column whose quartiles
     # coincide, so a baseline without these definitions decides every score
     # that reads them (#1317).
-    report = dp.profile(CLEAN)
+    report = dp.profile({"id": [1, 2, 3, 4], "age": [10, 20, 30, 40]})
     summary = report.to_dict()
     del summary["metric_semantics"][definition]
     result = report.check(
@@ -383,7 +408,7 @@ def test_a_truncated_scan_scored_in_full_does_not_reach_the_sample_definitions(
     # scores that read it. How much of the source the scan read does not
     # decide whether those definitions move them (#1317).
     path = tmp_path / "rows.csv"
-    path.write_text("id,amount\n" + "".join(f"{i},{i * 2}\n" for i in range(200)))
+    path.write_text("id,age\n" + "".join(f"{i},{10 + i % 80}\n" for i in range(200)))
     truncated = dp.profile(str(path), max_rows=50)
     summary = truncated.to_dict()
     del summary["metric_semantics"][definition]

@@ -503,6 +503,10 @@ _METRIC_SEMANTICS = {
     "outlier_spread": ("nonzero_iqr",),
     "date_forms": ("spaced_iso_datetimes",),
     "value_facts": ("scan_tallies",),
+    "timeliness_staleness": ("declared_only",),
+    "precision_scoring": ("diagnostic_literal_scale",),
+    "accuracy_scoring": ("rules_only",),
+    "completeness_scoring": ("cell_share",),
     "column_fingerprint": ("xxh3_128_sum_v1",),
 }
 
@@ -882,6 +886,20 @@ def _report_from_dict(document: dict[str, Any]) -> _ReportView:
             quality,
             "sampled_dimensions",
             "quality.sampled_dimensions",
+            "a list of strings or null",
+            _is_optional_list_of_strings,
+            None,
+        )
+        if quality is not None
+        else None
+    )
+    # Written only when non-empty, so absence reads as "none": the sampled
+    # components whose sampling stays out of the score.
+    values["quality_diagnostic_sampled_dimensions"] = (
+        _read_field(
+            quality,
+            "diagnostic_sampled_dimensions",
+            "quality.diagnostic_sampled_dimensions",
             "a list of strings or null",
             _is_optional_list_of_strings,
             None,

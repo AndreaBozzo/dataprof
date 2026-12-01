@@ -355,16 +355,23 @@ fn exact_dimensions_carry_no_interval_and_no_sampled_evidence_beside_sampled_one
         QualityDimension::Uniqueness,
         QualityDimension::Timeliness,
         QualityDimension::Validity,
-        QualityDimension::Precision,
     ];
-    let sampled_dims = [QualityDimension::Accuracy];
 
     for (label, report) in &reports {
         let quality = report.quality.as_ref().expect("quality");
+        // With accuracy outliers unscored (`scored: false`), every scored
+        // dimension on this 40k fixture is exact (`confidence == Exact`,
+        // `score_bounds == None`), while unscored diagnostic accuracy stays in
+        // `sampled_dimensions` across all routes.
+        assert!(
+            matches!(quality.confidence, MetricConfidence::Exact),
+            "[{label}] expected Exact score confidence, got {:?}",
+            quality.confidence
+        );
         assert_eq!(
             quality.sampled_dimensions().unwrap_or_default(),
             vec!["accuracy".to_string()],
-            "[{label}] sampled_dimensions must only contain accuracy"
+            "[{label}] sampled_dimensions must list diagnostic accuracy"
         );
         assert_eq!(
             quality.exact_dimensions().unwrap_or_default(),
@@ -378,36 +385,25 @@ fn exact_dimensions_carry_no_interval_and_no_sampled_evidence_beside_sampled_one
             ],
             "[{label}] exact_dimensions"
         );
+        assert!(
+            quality.score_bounds().is_none(),
+            "[{label}] expected no score_bounds when no scored dimension is sampled"
+        );
 
-        let bounds = quality.score_bounds().expect("score_bounds present");
-        assert!(bounds.overall_score.is_some(), "[{label}] overall_score");
-        for dim in exact_dims {
-            assert!(
-                bounds.dimension_scores[&dim.to_string()].is_none(),
-                "[{label}] exact dimension {dim} must have no interval"
-            );
-        }
-        for dim in sampled_dims {
-            assert!(
-                bounds.dimension_scores[&dim.to_string()].is_some(),
-                "[{label}] sampled dimension {dim} must have an interval"
-            );
-        }
-
-        // `compare()` marks exact dimensions Complete (never `quality_sampled`).
+        // `compare()` reads the coverage behind each score, so the overall
+        // score and every dimension are complete: accuracy is listed as sampled
+        // for its unscored outlier fences, which no score reads.
         let side = ReportSide::from_report(report);
         let delta = ReportDelta::between_sides(&side, &side);
         assert_eq!(
             delta.quality_score.evidence.a.gap(),
-            Some(EvidenceGap::QualitySampled),
+            None,
             "[{label}] overall evidence"
         );
         for change in &delta.dimensions {
-            let expected_gap = if sampled_dims.contains(&change.dimension) {
-                Some(EvidenceGap::QualitySampled)
-            } else {
-                None
-            };
+            // Accuracy's sampled outlier fences are unscored, so no score
+            // here rests on the sample: every dimension's evidence is complete.
+            let expected_gap: Option<EvidenceGap> = None;
             assert_eq!(
                 change.score.evidence.a.gap(),
                 expected_gap,
@@ -477,23 +473,24 @@ fn quality_only_parquet_union_bound_split_matches_csv_and_omits_validity() {
         .unwrap();
 
     // Quality-only Parquet skips patterns, so validity is unassessed and
-    // absent from sampled_dimensions and score_bounds.
+    // absent from exact_dimensions and sampled_dimensions. With accuracy
+    // outliers unscored, diagnostic accuracy stays in sampled_dimensions while
+    // score confidence stays Exact and score_bounds is None.
     let pq_q = pq_quality.quality.as_ref().unwrap();
     assert!(
         pq_q.unlisted_components().is_empty(),
-        "unassessed dimensions must not read as unlisted on a live Mixed report: {:?}",
+        "unassessed dimensions must not read as unlisted: {:?}",
         pq_q.unlisted_components()
     );
+    assert!(matches!(pq_q.confidence, MetricConfidence::Exact));
     assert_eq!(
         pq_q.sampled_dimensions().unwrap_or_default(),
         vec!["accuracy".to_string()]
     );
-    let pq_q_bounds = pq_q.score_bounds().expect("accuracy bounded");
-    assert!(pq_q_bounds.dimension_scores["validity"].is_none());
-    let acc_quality_only = pq_q_bounds.dimension_scores["accuracy"].expect("accuracy interval");
+    assert!(pq_q.score_bounds().is_none());
 
-    // Full Parquet assesses exact validity. Accuracy keeps the whole error budget.
     let pq_f = pq_full.quality.as_ref().unwrap();
+    assert!(matches!(pq_f.confidence, MetricConfidence::Exact));
     assert_eq!(
         pq_f.sampled_dimensions().unwrap_or_default(),
         vec!["accuracy".to_string()]
@@ -509,10 +506,7 @@ fn quality_only_parquet_union_bound_split_matches_csv_and_omits_validity() {
             .unwrap_or_default()
             .contains(&"validity".to_string())
     );
-    let pq_f_bounds = pq_f.score_bounds().expect("accuracy bounded");
-    assert!(pq_f_bounds.dimension_scores["validity"].is_none());
-    let acc_full = pq_f_bounds.dimension_scores["accuracy"].expect("accuracy interval");
-    assert_eq!(acc_quality_only, acc_full);
+    assert!(pq_f.score_bounds().is_none());
 
     // Same analysis options across routes: quality-only Parquet and
     // quality-only CSV agree on provenance and score_bounds.
@@ -521,18 +515,12 @@ fn quality_only_parquet_union_bound_split_matches_csv_and_omits_validity() {
         provenance_snapshot(&csv_quality)
     );
 
-    // Unrelated columns do not consume accuracy's error budget.
+    // Unrelated columns do not affect provenance or bounds.
     let pq_narrow = write_parquet(&["amount", "email"], &[amount, email]);
     let pq_narrow_full = Profiler::new().analyze_file(pq_narrow.path()).unwrap();
-    let narrow_bounds = pq_narrow_full
-        .quality
-        .as_ref()
-        .unwrap()
-        .score_bounds()
-        .unwrap();
     assert_eq!(
-        pq_f_bounds.dimension_scores["accuracy"],
-        narrow_bounds.dimension_scores["accuracy"]
+        provenance_snapshot(&pq_narrow_full),
+        provenance_snapshot(&pq_full)
     );
 }
 
