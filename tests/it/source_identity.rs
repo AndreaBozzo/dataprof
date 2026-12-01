@@ -1103,6 +1103,213 @@ mod async_routes {
 
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
+
+    #[tokio::test]
+    async fn sync_and_async_file_routes_agree_on_file_provenance() {
+        let dir = tempfile::tempdir().unwrap();
+        let csv_path = dir.path().join("parity.csv");
+        let mut csv_body = String::from("id,name,city\n");
+        for i in 1..=50 {
+            csv_body.push_str(&format!("{i},Person{i},City{i}\n"));
+        }
+        let csv_bytes = csv_body.as_bytes();
+        std::fs::write(&csv_path, csv_bytes).unwrap();
+        let json_path = dir.path().join("parity.json");
+        let json_bytes = br#"[{"id":1,"name":"Alice"},{"id":2,"name":"Bob"},{"id":3,"name":"Carol"},{"id":4,"name":"Dave"}]"#;
+        std::fs::write(&json_path, json_bytes).unwrap();
+        let jsonl_path = dir.path().join("parity.jsonl");
+        let jsonl_bytes = b"{\"id\":1,\"name\":\"Alice\"}\n{\"id\":2,\"name\":\"Bob\"}\n{\"id\":3,\"name\":\"Carol\"}\n{\"id\":4,\"name\":\"Dave\"}\n";
+        std::fs::write(&jsonl_path, jsonl_bytes).unwrap();
+
+        struct FileParityCase<'a> {
+            label: &'a str,
+            path: std::path::PathBuf,
+            expected_fmt: &'a str,
+            cap: Option<u64>,
+            expected_sha: Option<String>,
+        }
+
+        let mut cases = vec![
+            FileParityCase {
+                label: "csv full",
+                path: csv_path.clone(),
+                expected_fmt: "csv",
+                cap: None,
+                expected_sha: Some(independent_sha256(csv_bytes)),
+            },
+            FileParityCase {
+                label: "csv capped",
+                path: csv_path.clone(),
+                expected_fmt: "csv",
+                cap: Some(1),
+                expected_sha: None,
+            },
+            FileParityCase {
+                label: "json full",
+                path: json_path.clone(),
+                expected_fmt: "json",
+                cap: None,
+                expected_sha: Some(independent_sha256(json_bytes)),
+            },
+            FileParityCase {
+                label: "json capped",
+                path: json_path.clone(),
+                expected_fmt: "json",
+                cap: Some(1),
+                expected_sha: None,
+            },
+            FileParityCase {
+                label: "jsonl full",
+                path: jsonl_path.clone(),
+                expected_fmt: "jsonl",
+                cap: None,
+                expected_sha: Some(independent_sha256(jsonl_bytes)),
+            },
+            FileParityCase {
+                label: "jsonl capped",
+                path: jsonl_path.clone(),
+                expected_fmt: "jsonl",
+                cap: Some(1),
+                expected_sha: None,
+            },
+        ];
+
+        #[cfg(feature = "parquet")]
+        {
+            let pq_path = dir.path().join("parity.parquet");
+            let _pq_bytes = write_sample_parquet(&pq_path);
+            cases.push(FileParityCase {
+                label: "parquet full",
+                path: pq_path,
+                expected_fmt: "parquet",
+                cap: None,
+                expected_sha: None,
+            });
+        }
+
+        let mut wrong: Vec<(String, &'static str, String)> = Vec::new();
+        for FileParityCase {
+            label,
+            path,
+            expected_fmt,
+            cap,
+            expected_sha,
+        } in cases
+        {
+            let file_size = std::fs::metadata(&path).unwrap().len();
+            let expected_mtime = expected_mtime_utc(&path);
+            let expected_path = path.display().to_string();
+
+            let build_profiler = || match cap {
+                Some(rows) => Profiler::new()
+                    .chunk_size(dataprof::ChunkSize::Fixed(64))
+                    .stop_when(StopCondition::MaxRows(rows)),
+                None => Profiler::new(),
+            };
+
+            let sync_report = build_profiler().analyze_file(&path).unwrap();
+            let async_report = build_profiler().profile_file(&path).await.unwrap();
+
+            for (side, report) in [("sync", &sync_report), ("async", &async_report)] {
+                let route = format!("{label} ({side})");
+                let doc = document(report);
+                let ds = &doc["data_source"];
+                let summary: Value = serde_json::from_str(&report.summary_json().unwrap()).unwrap();
+
+                if ds["type"] != "file" || summary["source_type"] != "file" {
+                    wrong.push((
+                        route.clone(),
+                        "source_type",
+                        format!("ds={} summary={}", ds["type"], summary["source_type"]),
+                    ));
+                }
+                if ds["path"] != expected_path || report.data_source.identifier() != expected_path {
+                    wrong.push((
+                        route.clone(),
+                        "path",
+                        format!(
+                            "ds={} id={} expected={expected_path:?}",
+                            ds["path"],
+                            report.data_source.identifier()
+                        ),
+                    ));
+                }
+                if ds["format"] != expected_fmt {
+                    wrong.push((
+                        route.clone(),
+                        "format",
+                        format!("got {}, expected {expected_fmt:?}", ds["format"]),
+                    ));
+                }
+                if ds["size_bytes"] != file_size {
+                    wrong.push((
+                        route.clone(),
+                        "size_bytes",
+                        format!("got {}, expected {file_size}", ds["size_bytes"]),
+                    ));
+                }
+                if cap.is_some()
+                    && let Some(consumed) = report.execution.bytes_consumed
+                    && consumed >= file_size
+                {
+                    wrong.push((
+                        route.clone(),
+                        "bytes_consumed_vs_size_bytes",
+                        format!("capped scan consumed {consumed} >= file_size {file_size}"),
+                    ));
+                }
+                if ds["modified_at"] != expected_mtime
+                    || report.data_source.modified_at() != Some(expected_mtime.as_str())
+                {
+                    wrong.push((
+                        route.clone(),
+                        "modified_at",
+                        format!(
+                            "ds={} accessor={:?} expected={expected_mtime:?}",
+                            ds["modified_at"],
+                            report.data_source.modified_at()
+                        ),
+                    ));
+                }
+                let got_sha = report
+                    .source_identity
+                    .as_ref()
+                    .and_then(|id| id.content_sha256.clone());
+                if got_sha != expected_sha {
+                    wrong.push((
+                        route.clone(),
+                        "content_sha256",
+                        format!("got {got_sha:?}, expected {expected_sha:?}"),
+                    ));
+                }
+                let reloaded: ProfileReport = serde_json::from_value(doc).unwrap();
+                if serde_json::to_value(&reloaded.data_source).unwrap()
+                    != serde_json::to_value(&report.data_source).unwrap()
+                {
+                    wrong.push((
+                        route,
+                        "reloaded.data_source",
+                        format!(
+                            "reloaded {:?} != live {:?}",
+                            reloaded.data_source, report.data_source
+                        ),
+                    ));
+                }
+            }
+
+            let sync_ds = serde_json::to_value(&sync_report.data_source).unwrap();
+            let async_ds = serde_json::to_value(&async_report.data_source).unwrap();
+            if sync_ds != async_ds {
+                wrong.push((
+                    format!("{label} (sync vs async)"),
+                    "data_source",
+                    format!("sync={sync_ds} async={async_ds}"),
+                ));
+            }
+        }
+
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
 }
 
 #[test]

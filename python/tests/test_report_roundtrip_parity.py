@@ -264,10 +264,11 @@ def test_report_members_survive_roundtrip(rich_report, tmp_path, via):
         rich_report,
         restored,
         "ProfileReport",
-        # A flat summary omits identity/source/confidence metadata. Only the
-        # canonical JSON round trips can preserve that persistence document.
+        # A flat summary omits identity/source/confidence metadata (including
+        # `data_source.modified_at`). Only the canonical JSON round trips can
+        # preserve that persistence document.
         skip=_UNCOMPARABLE_REPORT_MEMBERS
-        | ({"to_json", "id", "timestamp"} if via == "from_dict" else set()),
+        | ({"to_json", "id", "timestamp", "modified_at"} if via == "from_dict" else set()),
     )
 
 
@@ -320,7 +321,7 @@ def test_sparse_report_survives_roundtrip(sparse_report, tmp_path, via):
         restored,
         "ProfileReport",
         skip=_UNCOMPARABLE_REPORT_MEMBERS
-        | ({"to_json", "id", "timestamp"} if via == "from_dict" else set()),
+        | ({"to_json", "id", "timestamp", "modified_at"} if via == "from_dict" else set()),
     )
     _assert_members_agree(native_quality, restored.quality, "DataQualityMetrics")
 

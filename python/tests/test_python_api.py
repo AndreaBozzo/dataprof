@@ -885,6 +885,8 @@ class TestNamespace:
         expected_props = [
             "source",
             "source_type",
+            "source_format",
+            "modified_at",
             "rows",
             "columns",
             "column_profiles",

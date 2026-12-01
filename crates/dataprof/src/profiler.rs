@@ -1380,11 +1380,23 @@ impl Profiler {
                 let file = tokio::fs::File::open(path).await.map_err(|e| {
                     DataProfilerError::io_with_source(format!("{}: {e}", path.display()), e)
                 })?;
-                let info = AsyncSourceInfo::new(path.display().to_string(), format)
-                    .size_hint(Some(metadata.len()))
-                    .source_system(dataprof_core::StreamSourceSystem::Custom("file".into()));
-                self.profile_stream_with_digest((file, info), self.text_content_digest())
-                    .await
+                let path_str = path.display().to_string();
+                let size_bytes = metadata.len();
+                let modified_at = dataprof_core::source::file_modified_at(&metadata);
+                let info = AsyncSourceInfo::new(path_str.clone(), format.clone())
+                    .size_hint(Some(size_bytes));
+                let mut report = self
+                    .profile_stream_with_digest((file, info), self.text_content_digest())
+                    .await?;
+                report.data_source = DataSource::File {
+                    path: path_str,
+                    format,
+                    size_bytes,
+                    modified_at,
+                    parquet_metadata: None,
+                    csv_metadata: report.data_source.csv_metadata().cloned(),
+                };
+                Ok(report)
             }
             FileFormat::Unknown(ref ext) => Err(DataProfilerError::UnsupportedDataSource {
                 message: format!(

@@ -1,9 +1,11 @@
-"""A report records the source it read on every route (#1219).
+"""A report records the source it read on every route (#1219, #866).
 
 ``dataprof.asyncio.profile_bytes`` recorded an in-memory buffer as an HTTP
-stream, because report assembly wrote ``http`` for any stream whose caller
-declared no system. Bytes now record the same ``bytes`` source on the sync and
-async routes; a file and a URL keep the system their route declares.
+stream, and ``dataprof.asyncio.profile_file`` recorded CSV/JSON/JSONL files as
+a ``file`` stream. Bytes now record the same ``bytes`` source on the sync and
+async routes, local files record the same ``file`` source (including
+``size_bytes`` and ``modified_at``) on both routes, and a URL keeps the HTTP
+stream its route declares.
 
 ``tests/it/async_source_provenance.rs`` is the Rust twin.
 """
@@ -71,13 +73,20 @@ def test_bytes_record_the_same_source_on_both_routes() -> None:
     assert not wrong, wrong
 
 
-def test_async_file_records_a_file_stream(tmp_path: Path) -> None:
+def test_async_file_records_a_file_source(tmp_path: Path) -> None:
     path = tmp_path / "probe.csv"
     path.write_bytes(PAYLOADS["csv"])
-    source = _source(asyncio.run(profile_file(path)))
-    assert source["type"] == "stream"
-    assert source["source_system"] == "file"
-    assert source["topic"] == str(path)
+    sync_report = dp.profile(path)
+    async_report = asyncio.run(profile_file(path))
+    source = _source(async_report)
+    assert source["type"] == "file"
+    assert source["path"] == str(path)
+    assert source["format"] == "csv"
+    assert source["size_bytes"] == len(PAYLOADS["csv"])
+    assert source == _source(sync_report)
+    assert async_report.source == sync_report.source
+    assert async_report.source_type == "file"
+    assert async_report.modified_at == sync_report.modified_at
 
 
 class _Server(socketserver.ThreadingMixIn, socketserver.TCPServer):

@@ -343,6 +343,7 @@ Returned by `profile()` and all analysis functions.
 | `source` | `str` | Source identifier (file path, table name, etc.) |
 | `source_type` | `str` | `"file"`, `"bytes"`, `"query"`, `"dataframe"`, `"stream"` |
 | `source_format` | `str \| None` | The format a file, bytes or stream source was parsed as: `"csv"`, `"json"`, `"jsonl"`, `"parquet"`, or `"arrow"` for an Arrow C stream. `None` for query and dataframe sources, for a stream that recorded none, and for summaries written before 0.14 |
+| `modified_at` | `str \| None` | Last modification timestamp of a file source (RFC 3339 UTC, second precision) read from `data_source.modified_at` in the canonical document. `None` for non-file sources, when the filesystem provides no mtime, and for reports loaded from a flat `to_dict()` summary, which carries no `data_source` |
 | `engine` | `str \| None` | Engine or parser that produced the report |
 | `rows` | `int` | Number of rows processed |
 | `columns` | `int` | Number of columns detected |
@@ -357,7 +358,7 @@ Returned by `profile()` and all analysis functions.
 | `analysis_settings` | `dict[str, Any] \| None` | The settings it was profiled with that change what a score measures and are recorded nowhere else: `{"pattern_locale": "IT", "columns": {"selection": "all"}, "metric_packs": ["schema", "statistics", "patterns", "quality"], "temporal_pairs": []}`, where `"none"` means no locale, a `columns=` projection reads `{"selection": "listed", "names": [...]}`, `metric_packs` lists the packs the run computed (`"schema"` always), and `temporal_pairs` the declared start/end pairs as `[{"start": ..., "end": ...}]`, sorted, each once, both absent before 0.14; `None` for a report written before 0.13, whose settings are unknown |
 | `metric_semantics` | `dict[str, str] \| None` | How the measurements were defined, e.g. `{"text_length_unit": "unicode_scalar", "null_tokens": "common_markers", "pattern_match_count": "validated", "shape_moments": "adjusted_sample", "range_rule_count": "violating_values", "key_uniqueness_units": "non_null_values", "outlier_units": "tested_values", "key_column_source": "declared", "accuracy_comparison": "exact_values", "json_number_reading": "literal_digits", "sampled_score_estimator": "population_weighted", "date_statistics": "every_value", "outlier_spread": "nonzero_iqr", "date_forms": "spaced_iso_datetimes", "value_facts": "scan_tallies", "timeliness_staleness": "declared_only"}`; `None` for a report written before 0.12, whose definitions are unknown. A 0.12 report records only `text_length_unit`: it counted only empty, `null` and `nan` as missing, counted every regex match as a pattern match, and used another skewness and kurtosis estimator |
 | `generator` | `dict[str, Any] \| None` | The dataprof build that produced it: `{"version": "0.13.0", "commit": "<40-hex>", "dirty": False}`. A development build carries the version of the release it follows; `commit` and `dirty` (uncommitted changes in the compiled Rust sources) tell them apart, and are absent where the build did not record them, as from an sdist. `None` for a report written before 0.13 |
-| `source_identity` | `dict[str, Any] \| None` | Which data the report describes: `"version"` holds the `source_version=` the caller passed verbatim, `"http"` holds HTTP validators observed during a remote HTTP read (`{"pinned": bool}`, plus `"etag"` and `"last_modified"` verbatim when sent by the server), and `"content_sha256"` holds the lowercase hex SHA-256 of a local file's raw on-disk bytes (computed in-pass by default on complete CSV/JSON/JSONL reads; opt-in via `content_digest=True` on Parquet). `None` when nothing was recorded. Local-file reports also record the file's mtime as RFC 3339 UTC (second precision) under `data_source["modified_at"]` in `to_json()` |
+| `source_identity` | `dict[str, Any] \| None` | Which data the report describes: `"version"` holds the `source_version=` the caller passed verbatim, `"http"` holds HTTP validators observed during a remote HTTP read (`{"pinned": bool}`, plus `"etag"` and `"last_modified"` verbatim when sent by the server), and `"content_sha256"` holds the lowercase hex SHA-256 of a local file's raw on-disk bytes (computed in-pass by default on complete CSV/JSON/JSONL reads; opt-in via `content_digest=True` on Parquet). `None` when nothing was recorded. Local-file reports (both sync and async `profile_file`) also record the file's mtime as RFC 3339 UTC (second precision), exposed as `report.modified_at` and under `data_source["modified_at"]` in `to_json()` |
 | `execution_time_ms` | `int` | Total processing time |
 | `throughput` | `float \| None` | Rows per second |
 | `memory_peak_mb` | `float \| None` | Peak memory usage |
@@ -2256,9 +2257,12 @@ present, plus `pinned`: `True` for single-response CSV/JSON/JSONL reads and
 ranged Parquet pinned against a strong `ETag`, `False` otherwise).
 
 Async byte streams use the incremental engine; `engine="columnar"` is rejected.
-Local async Parquet profiling honors `max_rows` and row-limit stop conditions,
-and rejects stop conditions or sampling strategies the Parquet reader cannot
-apply.
+`profile_file()` records the same `file` source (`source_type == "file"`,
+`path`, `size_bytes`, `modified_at`, and in-pass `content_sha256` on complete
+text reads) as synchronous `profile()` / `profile_file()` across CSV, JSON,
+JSONL, and Parquet. Local async Parquet profiling honors `max_rows` and
+row-limit stop conditions, and rejects stop conditions or sampling strategies
+the Parquet reader cannot apply.
 
 Additional async utilities:
 

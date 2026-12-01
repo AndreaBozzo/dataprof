@@ -851,6 +851,9 @@ def _report_from_dict(document: dict[str, Any]) -> _ReportView:
     values["source"] = document.get("source")
     values["source_type"] = document.get("source_type")
     values["source_format"] = _read_source_format(document)
+    # Flat summaries carry no `data_source`, so file mtime is not recorded;
+    # additive unknown keys cannot spoof it.
+    values["modified_at"] = None
     # Only these additive fields have legacy defaults. Unknown measurements
     # stay absent; in particular an unknown history is not an empty history.
     values["ragged_row_count"] = _read_field(

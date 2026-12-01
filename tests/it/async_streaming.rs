@@ -261,6 +261,11 @@ async fn test_profiler_profile_file_csv() {
 
     let async_report = Profiler::new().profile_file(tmp.path()).await.unwrap();
 
+    assert!(async_report.data_source.is_file());
+    assert_eq!(
+        serde_json::to_value(&sync_report.data_source).unwrap(),
+        serde_json::to_value(&async_report.data_source).unwrap(),
+    );
     assert_eq!(
         sync_report.execution.rows_processed,
         async_report.execution.rows_processed,

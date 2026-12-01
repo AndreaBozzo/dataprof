@@ -1103,6 +1103,14 @@ impl PyProfileReport {
         self.inner.data_source.format().map(ToString::to_string)
     }
 
+    /// Last modification timestamp of a file source (RFC 3339 UTC, second
+    /// precision), or None for non-file sources and reports that did not
+    /// record it.
+    #[getter]
+    fn modified_at(&self) -> Option<&str> {
+        self.inner.data_source.modified_at()
+    }
+
     /// Source library for DataFrame sources (e.g. "pandas", "polars")
     #[getter]
     fn source_library(&self) -> Option<String> {

@@ -89,20 +89,20 @@ def base_url() -> Iterator[str]:
 def _routes(fmt: str, payload: bytes, tmp_path: Path, base_url: str):
     path = tmp_path / f"no_note.{fmt}"
     path.write_bytes(payload)
-    yield "profile_file", asyncio.run(profile_file(path, max_rows=1))
+    yield "profile_file", "file", asyncio.run(profile_file(path, max_rows=1))
     if _HAS_URL:
         url = f"{base_url}/data.{fmt}"
-        yield "profile_url", asyncio.run(profile_url(url, max_rows=1))
+        yield "profile_url", "stream", asyncio.run(profile_url(url, max_rows=1))
 
 
 def test_a_capped_async_csv_stream_declares_its_columns(tmp_path: Path, base_url: str) -> None:
     wrong = {}
     for fmt, (payload, expected) in CASES.items():
-        for route, report in _routes(fmt, payload, tmp_path, base_url):
+        for route, expected_type, report in _routes(fmt, payload, tmp_path, base_url):
             label = f"{fmt} {route}"
             document = json.loads(report.to_json())
             source = document["data_source"]
-            if source["type"] != "stream" or source.get("format") != fmt:
+            if source["type"] != expected_type or source.get("format") != fmt:
                 wrong[f"{label} source"] = (source["type"], source.get("format"))
             if document["execution"]["source_exhausted"]:
                 wrong[f"{label} cap"] = "the cap did not stop the scan"
@@ -116,10 +116,10 @@ def test_a_capped_async_csv_stream_declares_its_columns(tmp_path: Path, base_url
     assert not wrong, wrong
 
 
-def test_a_stream_saved_without_a_format_stays_conservative(tmp_path: Path) -> None:
-    path = tmp_path / "no_note.csv"
-    path.write_bytes(CASES["csv"][0])
-    document = json.loads(asyncio.run(profile_file(path, max_rows=1)).to_json())
+@pytest.mark.skipif(not _HAS_URL, reason="async URL profiling not compiled")
+def test_a_stream_saved_without_a_format_stays_conservative(base_url: str) -> None:
+    document = json.loads(asyncio.run(profile_url(f"{base_url}/data.csv", max_rows=1)).to_json())
+    assert document["data_source"]["type"] == "stream"
     del document["data_source"]["format"]
     legacy = dp.ProfileReport.from_dict(document)
     assert _note_outcome(legacy) == "evidence_incomplete:truncated"

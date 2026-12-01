@@ -758,3 +758,201 @@ def test_arrow_c_stream_label_says_all_and_loads_legacy_batch_zero():
         wrong.append(("legacy batch:0", "source", reloaded.source))
 
     assert wrong == []
+
+
+@pytest.mark.skipif(not dpa._HAS_ASYNC, reason="async support not compiled")
+def test_sync_and_async_file_routes_agree_on_file_provenance(tmp_path: Path):
+    csv = tmp_path / "parity.csv"
+    csv_lines = ["id,name,city\n", *(f"{i},Person{i},City{i}\n" for i in range(1, 51))]
+    csv.write_bytes("".join(csv_lines).encode("utf-8"))
+    json_file = tmp_path / "parity.json"
+    json_file.write_bytes(
+        b'[{"id":1,"name":"Alice"},{"id":2,"name":"Bob"},{"id":3,"name":"Carol"},{"id":4,"name":"Dave"}]'
+    )
+    jsonl = tmp_path / "parity.jsonl"
+    jsonl.write_bytes(
+        b'{"id":1,"name":"Alice"}\n{"id":2,"name":"Bob"}\n{"id":3,"name":"Carol"}\n{"id":4,"name":"Dave"}\n'
+    )
+
+    cases: list[tuple[str, Path, str, int | None, str | None]] = [
+        ("csv full", csv, "csv", None, _sha256(csv)),
+        ("csv capped", csv, "csv", 1, None),
+        ("json full", json_file, "json", None, _sha256(json_file)),
+        ("json capped", json_file, "json", 1, None),
+        ("jsonl full", jsonl, "jsonl", None, _sha256(jsonl)),
+        ("jsonl capped", jsonl, "jsonl", 1, None),
+    ]
+    try:
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+    except ImportError:
+        pass
+    else:
+        parquet = tmp_path / "parity.parquet"
+        pq.write_table(pa.table(ROWS), parquet)
+        cases.append(("parquet full", parquet, "parquet", None, None))
+
+    wrong: list[tuple[str, str, Any]] = []
+    for label, path, expected_fmt, cap, expected_sha in cases:
+        file_size = path.stat().st_size
+        expected_mtime = _expected_mtime_utc(path)
+        expected_path = str(path)
+
+        kwargs: dict[str, Any] = {"max_rows": cap}
+        if cap is not None:
+            kwargs["chunk_size"] = 64
+        sync_report = dp.profile(path, **kwargs)
+        async_report = asyncio.run(dpa.profile_file(path, **kwargs))
+
+        for side, report in (("sync", sync_report), ("async", async_report)):
+            route = f"{label} ({side})"
+            doc = json.loads(report.to_json())
+            ds = doc["data_source"]
+            if report.source_type != "file" or ds.get("type") != "file":
+                wrong.append((route, "source_type", (report.source_type, ds.get("type"))))
+            if report.source != expected_path or ds.get("path") != expected_path:
+                wrong.append((route, "path", (report.source, ds.get("path"), expected_path)))
+            if report.source_format != expected_fmt or ds.get("format") != expected_fmt:
+                wrong.append(
+                    (route, "format", (report.source_format, ds.get("format"), expected_fmt))
+                )
+            if ds.get("size_bytes") != file_size:
+                wrong.append((route, "size_bytes", (ds.get("size_bytes"), file_size)))
+            if cap is not None:
+                consumed = doc["execution"].get("bytes_consumed")
+                if consumed is not None and consumed >= file_size:
+                    wrong.append((route, "bytes_consumed_vs_size_bytes", (consumed, file_size)))
+            if report.modified_at != expected_mtime or ds.get("modified_at") != expected_mtime:
+                wrong.append(
+                    (
+                        route,
+                        "modified_at",
+                        (report.modified_at, ds.get("modified_at"), expected_mtime),
+                    )
+                )
+            got_sha = (
+                None
+                if report.source_identity is None
+                else report.source_identity.get("content_sha256")
+            )
+            if got_sha != expected_sha:
+                wrong.append((route, "content_sha256", (got_sha, expected_sha)))
+
+        sync_ds = json.loads(sync_report.to_json())["data_source"]
+        async_ds = json.loads(async_report.to_json())["data_source"]
+        if sync_ds != async_ds:
+            wrong.append((f"{label} (sync vs async)", "data_source", (sync_ds, async_ds)))
+
+    assert wrong == []
+
+
+def test_modified_at_accessor_on_live_reloaded_and_flat_summary_reports(tmp_path: Path):
+    csv = tmp_path / "accessor.csv"
+    csv.write_bytes(b"id,name\n1,Alice\n2,Bob\n")
+    json_file = tmp_path / "accessor.json"
+    json_file.write_bytes(b'[{"id":1,"name":"Alice"},{"id":2,"name":"Bob"}]')
+    jsonl = tmp_path / "accessor.jsonl"
+    jsonl.write_bytes(b'{"id":1,"name":"Alice"}\n{"id":2,"name":"Bob"}\n')
+
+    file_cases: list[tuple[str, dp.ProfileReport, str]] = [
+        ("sync csv", dp.profile(csv), _expected_mtime_utc(csv)),
+        ("sync json", dp.profile(json_file), _expected_mtime_utc(json_file)),
+        ("sync jsonl", dp.profile(jsonl), _expected_mtime_utc(jsonl)),
+    ]
+    if dpa._HAS_ASYNC:
+        file_cases.extend(
+            [
+                ("async csv", asyncio.run(dpa.profile_file(csv)), _expected_mtime_utc(csv)),
+                (
+                    "async json",
+                    asyncio.run(dpa.profile_file(json_file)),
+                    _expected_mtime_utc(json_file),
+                ),
+                ("async jsonl", asyncio.run(dpa.profile_file(jsonl)), _expected_mtime_utc(jsonl)),
+            ]
+        )
+
+    non_file_cases: list[tuple[str, dp.ProfileReport]] = [
+        ("csv bytes", dp.profile(csv.read_bytes(), format="csv")),
+        ("dict dataframe", dp.profile(ROWS)),
+    ]
+    if dpa._HAS_ASYNC:
+        non_file_cases.append(
+            ("async bytes", asyncio.run(dpa.profile_bytes(csv.read_bytes(), format="csv")))
+        )
+
+    try:
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+    except ImportError:
+        pass
+    else:
+        parquet = tmp_path / "accessor.parquet"
+        pq.write_table(pa.table(ROWS), parquet)
+        pq_mtime = _expected_mtime_utc(parquet)
+        file_cases.append(("sync parquet", dp.profile(parquet), pq_mtime))
+        if dpa._HAS_ASYNC:
+            file_cases.append(("async parquet", asyncio.run(dpa.profile_file(parquet)), pq_mtime))
+        non_file_cases.append(("arrow c stream", dp.profile(pa.table(ROWS).to_reader())))
+
+    wrong: list[tuple[str, str, Any]] = []
+    for route, report, expected in file_cases:
+        if report.modified_at != expected:
+            wrong.append((route, "live", (report.modified_at, expected)))
+
+        canonical_json = report.to_json()
+        reloaded_json = dp.ProfileReport.from_json(canonical_json)
+        if reloaded_json.modified_at != expected:
+            wrong.append((route, "from_json", (reloaded_json.modified_at, expected)))
+
+        reloaded_canonical_dict = dp.ProfileReport.from_dict(json.loads(canonical_json))
+        if reloaded_canonical_dict.modified_at != expected:
+            wrong.append(
+                (route, "from_dict(canonical)", (reloaded_canonical_dict.modified_at, expected))
+            )
+
+        saved_path = tmp_path / f"{route.replace(' ', '_')}.report.json"
+        report.save(saved_path)
+        loaded = dp.ProfileReport.load(saved_path)
+        if loaded.modified_at != expected:
+            wrong.append((route, "save/load", (loaded.modified_at, expected)))
+
+        # Flat to_dict() summary carries no data_source, so modified_at is None.
+        flat_summary = report.to_dict()
+        reloaded_flat = dp.ProfileReport.from_dict(flat_summary)
+        if reloaded_flat.modified_at is not None:
+            wrong.append((route, "from_dict(flat)", reloaded_flat.modified_at))
+
+        # Additive unknown keys on a flat summary must not spoof modified_at.
+        spoofed = dict(flat_summary)
+        spoofed["modified_at"] = "2099-01-01T00:00:00Z"
+        spoofed["execution"] = {
+            **flat_summary["execution"],
+            "modified_at": "2099-01-01T00:00:00Z",
+        }
+        spoofed_val = dp.ProfileReport.from_dict(spoofed).modified_at
+        if spoofed_val is not None:
+            wrong.append((route, "from_dict(spoofed flat)", spoofed_val))
+
+        # Canonical document without modified_at (legacy / no-mtime fs) reads None.
+        without_mtime = json.loads(canonical_json)
+        without_mtime["data_source"].pop("modified_at", None)
+        without_mtime_val = dp.ProfileReport.from_dict(without_mtime).modified_at
+        if without_mtime_val is not None:
+            wrong.append((route, "canonical without modified_at", without_mtime_val))
+
+    for route, report in non_file_cases:
+        if report.modified_at is not None:
+            wrong.append((route, "live", report.modified_at))
+        from_json_val = dp.ProfileReport.from_json(report.to_json()).modified_at
+        if from_json_val is not None:
+            wrong.append((route, "from_json", from_json_val))
+        from_flat_val = dp.ProfileReport.from_dict(report.to_dict()).modified_at
+        if from_flat_val is not None:
+            wrong.append((route, "from_dict(flat)", from_flat_val))
+
+    # Property is read-only.
+    with pytest.raises(AttributeError):
+        file_cases[0][1].modified_at = "2026-01-01T00:00:00Z"  # ty: ignore[invalid-assignment]
+
+    assert wrong == []

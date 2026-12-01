@@ -304,6 +304,16 @@ class ProfileReport:
         return self._report.source_format
 
     @property
+    def modified_at(self) -> str | None:
+        """Last modification timestamp of a file source (RFC 3339 UTC, second precision).
+
+        Reads ``data_source.modified_at`` from the canonical document. ``None``
+        for non-file sources, when the filesystem provides no mtime, and for a
+        flat ``to_dict()`` summary, which carries no ``data_source``.
+        """
+        return self._report.modified_at
+
+    @property
     def engine(self) -> str | None:
         return self._report.engine
 
