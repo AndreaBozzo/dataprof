@@ -720,3 +720,27 @@ def test_40k_unscored_accuracy_provenance_and_confidence_match_every_route(
             "accuracy_score": summary["dimension_scores"]["accuracy"],
         }
         assert got == expected, f"[{name}] {got} != {expected}"
+
+
+def test_wide_integers_with_equal_f64_extrema_keep_accuracy_sampled(tmp_path: Path) -> None:
+    """Integers past 2**53 that round to one float are not a constant column.
+
+    The outlier test reads them exactly, so past the column sample accuracy is
+    listed as sampled, on every route alike.
+    """
+    base = 1 << 60  # float spacing here is 256, so base..base+100 is one float
+    values = [base + (100 if i % 1_000 == 0 else i % 50) for i in range(40_000)]
+    text = "big\n" + "\n".join(str(v) for v in values) + "\n"
+    path = tmp_path / "wide.csv"
+    path.write_text(text)
+
+    reports = {
+        "file": dp.profile(str(path)),
+        "bytes": dp.profile(text.encode(), format="csv"),
+        "dict": dp.profile({"big": [str(v) for v in values]}),
+    }
+    for route, report in reports.items():
+        quality = report.to_dict()["quality"]
+        assert quality["sampled_dimensions"] == ["accuracy"], (route, quality["sampled_dimensions"])
+        confidence = json.loads(report.to_json())["quality"]["confidence"]
+        assert confidence == "Exact", (route, confidence)

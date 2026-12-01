@@ -1311,3 +1311,41 @@ fn forty_thousand_row_unscored_accuracy_provenance_and_confidence_match_every_ro
         assert_eq!(got, expected, "[{label}] provenance/confidence diverged");
     }
 }
+
+/// Integers past 2^53 that round to one `f64` are not a constant column: the
+/// outlier test reads them exactly, so past the column sample their diagnostic
+/// outliers come from a sample and accuracy is listed as sampled, as on any
+/// other numeric column past the sample.
+#[test]
+fn wide_integers_with_equal_f64_extrema_keep_accuracy_sampled() {
+    const BASE: u64 = 1 << 60; // f64 spacing here is 256, so BASE..BASE+100 is one f64
+    let mut csv = String::from("big\n");
+    for i in 0..40_000u64 {
+        let offset = if i % 1_000 == 0 { 100 } else { i % 50 };
+        csv.push_str(&format!("{}\n", BASE + offset));
+    }
+    let file = write_csv(&csv);
+    let report = Profiler::new().analyze_file(file.path()).unwrap();
+
+    let column = &report.column_profiles[0];
+    let dataprof::ColumnStats::Numeric(stats) = &column.stats else {
+        panic!("big is not numeric: {:?}", column.stats);
+    };
+    assert_eq!(stats.min, stats.max, "the fixture needs equal f64 extrema");
+    let exact = stats
+        .exact
+        .as_ref()
+        .expect("integer column holds exact extrema");
+    assert_ne!(
+        exact.min, exact.max,
+        "the fixture needs distinct exact extrema"
+    );
+
+    let quality = report.quality.as_ref().unwrap();
+    assert_eq!(
+        quality.sampled_dimensions(),
+        Some(vec!["accuracy".to_string()]),
+        "exact extrema differ, so the outlier diagnostics are sample-dependent"
+    );
+    assert!(matches!(quality.confidence, MetricConfidence::Exact));
+}

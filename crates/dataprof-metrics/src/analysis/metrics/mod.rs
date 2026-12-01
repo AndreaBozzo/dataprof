@@ -1059,10 +1059,17 @@ impl MetricsCalculator {
         if profile.unique_count == Some(1) && profile.unique_count_is_approximate != Some(true) {
             return true;
         }
-        matches!(
-            &profile.stats,
-            ColumnStats::Numeric(stats) if stats.min.is_finite() && stats.min == stats.max
-        )
+        // An integer or decimal column holds its extrema exactly: two values
+        // past 2^53 can round to one `f64` while the outlier test, which
+        // reads them exactly, still sees a spread. Only a float column, whose
+        // values are its `f64`s, is decided by the `f64` extrema.
+        match &profile.stats {
+            ColumnStats::Numeric(stats) => match &stats.exact {
+                Some(exact) => exact.min == exact.max,
+                None => stats.min.is_finite() && stats.min == stats.max,
+            },
+            _ => false,
+        }
     }
 
     /// Whether a numeric column reaches past the column sample, or kept fewer
