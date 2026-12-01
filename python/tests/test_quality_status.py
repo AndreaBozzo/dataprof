@@ -152,7 +152,7 @@ class TestSerialization:
     def test_python_dialect_without_the_field_still_validates(self, csv_path):
         """The field was dropped from *two* `required` lists, one per dialect.
 
-        The Rust half is guarded in `tests/profile_report_schema.rs`; this is
+        The Rust half is guarded in `tests/it/profile_report_schema.rs`; this is
         the other half, so `quality_status` becoming required again in the
         Python document cannot slip through on a passing Rust test.
         """

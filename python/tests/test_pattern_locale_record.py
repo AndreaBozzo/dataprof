@@ -1,6 +1,6 @@
 """Reports record the pattern locale they were profiled with (#1010).
 
-``tests/pattern_locale_record.rs`` is the Rust twin. Here the extra routes are
+``tests/it/pattern_locale_record.rs`` is the Rust twin. Here the extra routes are
 the Python ones: in-memory inputs, DataFrames, Arrow, and a flat ``to_dict()``
 summary.
 """

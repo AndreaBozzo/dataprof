@@ -8,7 +8,7 @@ ten times the spread, a variance no ``f64`` holds, and still reports ``None``,
 while its standard deviation and the skewness and kurtosis taken from it fit
 and are reported (#1150).
 
-``tests/large_spread_variance.rs`` is the Rust twin.
+``tests/it/large_spread_variance.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

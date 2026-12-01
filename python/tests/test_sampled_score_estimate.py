@@ -5,7 +5,7 @@ sampled dimensions were scored over those reservoirs pooled together, so a
 sparse column read in full weighed as much as a dense one sampled from many
 more values. The reported score could fall outside its own ``score_bounds``.
 
-``tests/sampled_score_estimate.rs`` is the Rust twin.
+``tests/it/sampled_score_estimate.rs`` is the Rust twin.
 """
 
 import json

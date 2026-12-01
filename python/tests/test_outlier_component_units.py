@@ -4,7 +4,7 @@
 An untested source used to report `outlier_ratio` 0 and score accuracy 100.
 Accuracy is now assessed only when a component had units.
 
-``tests/outlier_component_units.rs`` is the Rust twin.
+``tests/it/outlier_component_units.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

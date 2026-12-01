@@ -4,7 +4,7 @@ It used to divide by every row, nulls included, so a nullable key lost
 uniqueness for each null the completeness score already counted, and a key
 holding no value at all still scored 0.
 
-``tests/key_uniqueness_units.rs`` is the Rust twin.
+``tests/it/key_uniqueness_units.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

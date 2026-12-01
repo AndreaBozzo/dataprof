@@ -28,7 +28,7 @@ For a fast correctness smoke check of every registered Rust case:
 
 ```bash
 cargo bench --bench benchmarks -- --test
-cargo test --test benchmark_fixtures
+cargo test --test it benchmark_fixtures::
 ```
 
 The existing Rust scenarios stay `csv_parsing`, `full_analysis`,

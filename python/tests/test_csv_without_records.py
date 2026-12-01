@@ -5,7 +5,7 @@ engine reports an empty profile. ``engine="columnar"`` used to raise
 ``ValueError: incorrect number of fields for line 1`` on the blank-lines-only
 file, which Arrow decoded against a schema of zero fields (#964).
 
-``tests/csv_without_records.rs`` is the Rust twin.
+``tests/it/csv_without_records.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

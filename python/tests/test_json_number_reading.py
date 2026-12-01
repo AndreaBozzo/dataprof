@@ -1,7 +1,7 @@
 """A baseline saved before JSON numbers were read from their literal digits
 (#1166) is not comparable on the rules that read them (#1243).
 
-``tests/json_number_reading.rs`` is the Rust twin.
+``tests/it/json_number_reading.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

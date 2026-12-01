@@ -6,7 +6,7 @@ was held to date forms, so clean names scored 0% consistency. The mixed-format
 count ran only under those names, so ``data_ordine`` or ``bestelldatum`` holding
 ISO and slash dates reported none.
 
-``tests/date_column_names.rs`` is the Rust twin.
+``tests/it/date_column_names.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

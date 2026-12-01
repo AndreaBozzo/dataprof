@@ -4,7 +4,7 @@
 column while ``values_checked`` counted all of them, so a minority format after
 the first 50 values went unreported.
 
-``tests/mixed_date_formats.rs`` is the Rust twin.
+``tests/it/mixed_date_formats.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

@@ -8,7 +8,7 @@ it through every shell the host has (sh; cmd.exe and PowerShell), and checks
 what it produced. Following a hint must not replace a file the user already
 had either.
 
-``tests/error_hint_commands.rs`` is the Rust twin.
+``tests/it/error_hint_commands.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

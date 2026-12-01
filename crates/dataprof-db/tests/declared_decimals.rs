@@ -15,7 +15,7 @@
 //! without the declared reading.
 //!
 //! PostgreSQL and MySQL need `POSTGRES_TEST_URL` / `MYSQL_TEST_URL`; CI sets
-//! both. `tests/declared_decimals.rs` covers the Arrow decimals, and
+//! both. `tests/it/declared_decimals.rs` covers the Arrow decimals, and
 //! `python/tests/test_declared_decimals.py` is the Python twin.
 
 #![cfg(any(feature = "postgres", feature = "mysql"))]

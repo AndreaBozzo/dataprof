@@ -7,7 +7,7 @@ rendered a nested value as its display string, which matches ``["p, q"]`` with
 JSON, which a string can spell, so a string equal to it signed the same row as
 the container (#945).
 
-``tests/nested_duplicate_rows.rs`` is the Rust twin.
+``tests/it/nested_duplicate_rows.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

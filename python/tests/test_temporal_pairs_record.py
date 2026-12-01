@@ -8,7 +8,7 @@ non-empty ``temporal_pairs`` as ``setting_unrecorded``.
 ``analysis_settings["temporal_pairs"]`` now records the pairs, ``compare()``
 lists them under ``configuration``, and ``check()`` compares them.
 
-``tests/temporal_pairs_record.rs`` is the Rust twin. Here the routes are the
+``tests/it/temporal_pairs_record.rs`` is the Rust twin. Here the routes are the
 Python ones: every file engine, bytes, dicts, pandas, polars and Arrow
 inputs and the async functions, each report also rebuilt from its
 ``to_dict()`` summary and saved and loaded.

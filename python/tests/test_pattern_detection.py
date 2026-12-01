@@ -1,4 +1,4 @@
-"""Pattern semantics across input routes. Rust twin: tests/pattern_detection.rs."""
+"""Pattern semantics across input routes. Rust twin: tests/it/pattern_detection.rs."""
 
 import json
 import math

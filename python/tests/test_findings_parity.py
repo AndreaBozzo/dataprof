@@ -3,7 +3,7 @@
 ``tests/fixtures/findings_parity.json`` states the inputs, profiling options,
 thresholds, and the exact findings document for each case. The rules run in
 Rust (#909); this file asserts what Python returns for them, on a native report
-and on one loaded from a flat summary, and ``tests/findings_parity.rs`` asserts
+and on one loaded from a flat summary, and ``tests/it/findings_parity.rs`` asserts
 the Rust API against the same file.
 
 Every case is also derived from the report read back from its own JSON

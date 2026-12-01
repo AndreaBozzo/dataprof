@@ -1,4 +1,4 @@
-"""Adjusted sample statistics across every route; Rust twin: tests/statistics_estimators.rs."""
+"""Adjusted sample statistics across every route; Rust twin: tests/it/statistics_estimators.rs."""
 
 from __future__ import annotations
 

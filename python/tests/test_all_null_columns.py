@@ -2,7 +2,7 @@
 
 An all-null text column used to report lengths of 0, the same as a column of
 real zero-length values, while an all-null numeric column already reported no
-statistics. `tests/all_null_columns.rs` is the Rust twin over the file engines;
+statistics. `tests/it/all_null_columns.rs` is the Rust twin over the file engines;
 this covers the in-memory routes. The oracle (`test_oracle.py`, `all_null`)
 checks the same case on every route against an independent answer.
 """

@@ -7,7 +7,7 @@ JSON/JSONL, Parquet, Arrow, Arrow C stream, pandas, polars) serializes equal
 consistency and precision blocks, places both dimensions in ``exact_dimensions``
 and leaves ``sampled_dimensions`` without them.
 
-``tests/exact_consistency_precision.rs`` is the Rust twin.
+``tests/it/exact_consistency_precision.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

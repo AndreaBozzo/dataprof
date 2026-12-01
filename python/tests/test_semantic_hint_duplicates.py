@@ -1,6 +1,6 @@
 """Duplicate hints do not weight metrics or duplicate bindings (#1004).
 
-``tests/semantic_hint_duplicates.rs`` is the Rust twin.
+``tests/it/semantic_hint_duplicates.rs`` is the Rust twin.
 """
 
 import json

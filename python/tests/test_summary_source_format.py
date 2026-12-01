@@ -7,7 +7,7 @@ written before the field, still cover only the rows read. The format survives
 ``from_dict()`` and ``to_dict()``, which is the document the gate reads for a
 loaded summary.
 
-``tests/summary_source_format.rs`` is the Rust twin; it also covers the async
+``tests/it/summary_source_format.rs`` is the Rust twin; it also covers the async
 routes and the formats that declare nothing for their kind.
 """
 

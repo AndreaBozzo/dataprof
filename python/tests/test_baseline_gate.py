@@ -1,6 +1,6 @@
 """Baseline-relative quality-gate rules through ProfileReport.check() (#749).
 
-`tests/baseline_gate.rs` is the Rust twin. Here the extra routes are the Python
+`tests/it/baseline_gate.rs` is the Rust twin. Here the extra routes are the Python
 ones: a baseline saved with ``save()`` and one loaded from a flat ``to_dict()``
 summary, including one written by 0.11.
 """

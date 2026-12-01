@@ -3,7 +3,7 @@
 A decimal's stored integer is its value times 10**scale; the Arrow/Parquet
 path fed that integer to the statistics, so prices at two decimals came out a
 hundred times too large, and ``decimal256`` values were never read at all. The
-same values written to a CSV are the reference. ``tests/decimal_columns.rs`` is
+same values written to a CSV are the reference. ``tests/it/decimal_columns.rs`` is
 the Rust twin.
 """
 

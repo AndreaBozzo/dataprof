@@ -6,7 +6,7 @@ sum the readers' per-chunk tallies. The JSON readers derived theirs from the
 records they parsed, so a 17-byte JSONL body reported 26; the CSV reader left
 out the blank lines after its last record.
 
-``tests/async_bytes_consumed.rs`` is the Rust twin; it also covers streams
+``tests/it/async_bytes_consumed.rs`` is the Rust twin; it also covers streams
 without a hint, one-byte chunks and a row cap.
 """
 

@@ -1,6 +1,6 @@
 """ProfileReport.compare() returns the Rust report delta (#713).
 
-`tests/report_delta.rs` is the Rust twin. Here the extra routes are the
+`tests/it/report_delta.rs` is the Rust twin. Here the extra routes are the
 Python ones: a report loaded from a flat `to_dict()` summary, including a
 summary written by 0.11, compares through the same delta as a profiled one.
 """

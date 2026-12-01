@@ -7,7 +7,7 @@ exhausted, so a gate saw a partial profile as a complete one (#1106). Anything
 left unread after the fault now marks the source as not exhausted, and the
 gate names the gap as truncation.
 
-``tests/json_array_fault_drain.rs`` is the Rust twin.
+``tests/it/json_array_fault_drain.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

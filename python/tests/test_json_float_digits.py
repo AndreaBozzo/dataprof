@@ -6,7 +6,7 @@ reported three values and their spread (#1156). A field whose literal does not
 survive the round trip now profiles as its text on every route; a literal the
 float holds exactly, like ``1.50``, stays a number.
 
-``tests/json_float_digits.rs`` is the Rust twin.
+``tests/it/json_float_digits.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

@@ -1,6 +1,6 @@
 """A JSON key first seen after the async reader's first chunk is a column (#1020).
 
-``tests/async_json_late_keys.rs`` is the Rust twin; here the async route is
+``tests/it/async_json_late_keys.rs`` is the Rust twin; here the async route is
 ``dataprof.asyncio.profile_bytes`` and the reference is the sync bytes path.
 """
 

@@ -2,7 +2,7 @@
 
 Its coverage is not recorded, so ``check()``, ``compare()`` and
 ``findings()`` all read it as ``coverage_unrecorded`` rather than as exact.
-``tests/unlisted_component_coverage.rs`` is the Rust twin.
+``tests/it/unlisted_component_coverage.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

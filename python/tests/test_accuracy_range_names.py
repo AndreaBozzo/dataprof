@@ -9,7 +9,7 @@ A rule also applies only where the name pins its unit (#880): ``rate`` is not
 a percentage (``sample_rate``, ``heart_rate``), and an ``age`` counted in
 days or milliseconds is not held to 0 to 150 years.
 
-``tests/accuracy_range_names.rs`` is the Rust twin.
+``tests/it/accuracy_range_names.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

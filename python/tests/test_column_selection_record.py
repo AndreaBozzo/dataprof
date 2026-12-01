@@ -1,6 +1,6 @@
 """Reports record the columns they were profiled with (#749).
 
-``tests/column_selection_record.rs`` is the Rust twin. Here the extra routes
+``tests/it/column_selection_record.rs`` is the Rust twin. Here the extra routes
 are the Python ones: in-memory inputs, DataFrames, Arrow, Parquet, and a flat
 ``to_dict()`` summary.
 """

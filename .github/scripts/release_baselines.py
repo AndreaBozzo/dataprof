@@ -1,7 +1,7 @@
 """Write the release-baseline corpus and the reports a published release wrote
 for it (#1245).
 
-``tests/release_baselines.rs`` and ``python/tests/test_release_baselines.py``
+``tests/it/release_baselines.rs`` and ``python/tests/test_release_baselines.py``
 profile each input with the current build and gate it against the report the
 last release saved, with a zero drop allowed on every score. A fix that moves a
 score on these unchanged bytes without a ``metric_semantics`` definition fails

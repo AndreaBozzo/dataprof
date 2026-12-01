@@ -174,7 +174,7 @@ jobs:
             commands: |
               cargo check --no-default-features --features async-streaming
               cargo test --test public_api_facade --no-default-features --features async-streaming
-              cargo test --no-default-features --features async-streaming --test async_streaming -- profile_url
+              cargo test --no-default-features --features async-streaming --test it async_streaming::test_profiler_profile_url
           - scope: all-features-crates
             commands: |
               cargo test --test public_api_facade --all-features

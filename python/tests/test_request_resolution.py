@@ -8,7 +8,7 @@ wide numeric CSV, which the adaptive selector sends to the Arrow engine),
 byte buffers, in-memory data and the asyncio entry points. Each route must
 show the effect of every option.
 
-``tests/request_resolution.rs`` is the Rust twin.
+``tests/it/request_resolution.rs`` is the Rust twin.
 """
 
 from __future__ import annotations

@@ -4,7 +4,7 @@ A row signature encoded a map's entries in stored order. Arrow and Parquet do
 not give that order a meaning, so two rows holding the same entries in a
 different order were not counted as duplicates.
 
-``tests/arrow_map_duplicate_rows.rs`` is the Rust twin.
+``tests/it/arrow_map_duplicate_rows.rs`` is the Rust twin.
 """
 
 from __future__ import annotations
