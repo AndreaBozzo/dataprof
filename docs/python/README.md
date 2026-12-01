@@ -1216,8 +1216,9 @@ feed may write one. The rule needs no quality assessment.
 contract, needing no baseline. Valid type names are `"string"`, `"identifier"`,
 `"integer"`, `"float"`, `"date"`, `"boolean"`, and `"nested"`; an unknown name
 raises `ValueError`. Exact match applies with one exception: a declared
-`"string"` also passes on an inferred `"identifier"` (a string column carrying
-an `identifier_columns` hint), whereas a declared `"identifier"` requires
+`"string"` also passes on an inferred `"identifier"` (the type every
+non-nested column named in `identifier_columns` gets, whatever its values, so
+declare `"identifier"` or `"string"` for such a column), whereas a declared `"identifier"` requires
 `"identifier"` exactly. An absent column is `column_not_profiled`, and an
 all-null or zero-row column is `not_assessed` because it establishes no type.
 The check's message names the type read and the column's `native_type` when

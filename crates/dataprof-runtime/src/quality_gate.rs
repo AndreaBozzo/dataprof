@@ -164,7 +164,8 @@
 //! [`QualityPolicy::column_type`] checks a named column's inferred [`DataType`]
 //! against a declared contract (#1025), needing no baseline. A declared
 //! [`DataType::String`] also accepts an inferred [`DataType::Identifier`],
-//! which is a string column carrying an identifier hint; a declared
+//! the type every non-nested column named in `identifier_columns` gets
+//! whatever its values (an `int64` column included); a declared
 //! [`DataType::Identifier`] requires [`DataType::Identifier`] exactly. An
 //! absent column is [`NotEvaluated::ColumnNotProfiled`], and a column with no
 //! non-null values (all null or zero rows) is [`NotEvaluated::NotAssessed`]
