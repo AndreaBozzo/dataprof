@@ -437,29 +437,35 @@ def _value_bound(code: str, value: _Any, subject: str) -> float:
     if not _float_bound_is_exact(value, number):
         raise _PolicyFieldError(
             code,
-            f"{code} threshold for `{subject}` is {value!r}, which the gate would compare "
-            f"as {number!r}; give a value a float holds exactly",
+            f"{code} threshold for `{subject}` is {value!r}, which the gate compares as its "
+            f"shortest decimal form {number!r}; give a bound equal to that form",
         )
     return 0.0 if number == 0.0 else number
 
 
 def _float_bound_is_exact(value: _Any, number: float) -> bool:
-    """Whether ``number``, the float the Rust gate receives, still says ``value``.
+    """Whether the bound the gate compares, ``repr(number)``, is ``value``.
 
-    The gate compares exact integer and decimal extremes against the bound's
-    shortest decimal form, so ``Decimal("0.10")`` and ``0.1`` are the same
-    bound. An integer past 2**53, or a decimal with more digits than a float
+    The gate compares exact integer and decimal extremes against the shortest
+    decimal form of the float it receives, so ``Decimal("0.10")`` and ``0.1``
+    are the same bound. An integer or decimal that form does not spell, such
+    as ``2**53 + 1``, ``2**60`` or a decimal with more digits than a float
     keeps, would be compared as a different number, so it is refused rather
-    than rounded. A float is its own bound; anything that is not a rational
-    number (a numpy float32, say) has no exact form to compare and is kept.
+    than rounded. A whole float is refused on the same terms as Rust's
+    ``validate``: ``2.0**60`` is exactly 2**60 but prints as
+    ``1.152921504606847e+18``. Anything that is not a rational number (a numpy
+    float32, say) has no exact form to compare and is kept.
     """
+    shown = _Fraction(repr(number))
+    if float(number).is_integer() and abs(number) < 2.0**127 and int(number) != shown:
+        return False
     if isinstance(value, float):
         return True
     try:
         exact = _Fraction(value)
     except (TypeError, ValueError):
         return True
-    return exact == _Fraction(repr(number))
+    return exact == shown
 
 
 def _value_bounds(code: str, value: _Any) -> dict[str, float]:

@@ -1200,10 +1200,13 @@ from JSON agree (for example, `-0.00001` shows as `0.0` and passes
 `min_value={"x": 0}`). Non-numeric columns (text, date, boolean, nested) and
 columns with no numeric statistics (all null, zero rows, statistics skipped)
 are `not_assessed`; dates are out of scope here (`max_date_age` and
-`max_date_gap` cover date columns). A non-finite bound, a bound a float cannot
-hold exactly (an integer past 2**53, or a `Decimal` with more digits than a
-float keeps), or `min_value > max_value` on the same column, raises
-`ValueError`. Values the profiler does not read as numbers are not in the
+`max_date_gap` cover date columns). The bound is compared as its shortest decimal
+form, the way Python prints the float, so `0.1` matches a decimal `0.10`. A
+bound that form does not spell (`2**53 + 1`, `2**60` or `2.0**60`, a `Decimal`
+with more digits than a float keeps), a non-finite bound, or
+`min_value > max_value` on the same column raises `ValueError`; so do
+`min_value` and `max_value` keys of a policy file, whose decimals are read
+exactly. Values the profiler does not read as numbers are not in the
 minimum and maximum: a `-999,99` written with a decimal comma passes
 `min_value={"x": 0}`, so add `forbid_findings=["locale_numbers"]` when a
 feed may write one. The rule needs no quality assessment.

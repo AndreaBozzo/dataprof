@@ -1143,7 +1143,12 @@ class ProfileReport:
                 serializes (for example, ``-0.00001`` shows as ``0.0`` and
                 passes ``min_value=0``). Non-numeric columns (text, date,
                 boolean, nested) and columns with no numeric statistics are
-                ``not_assessed``; dates are out of scope here.
+                ``not_assessed``; dates are out of scope here. The bound is
+                compared as its shortest decimal form, the way Python prints
+                the float, so ``0.1`` matches a decimal ``0.10``; a bound that
+                form does not spell is refused (``2**53 + 1``, ``2**60`` or
+                ``2.0**60``, a ``Decimal`` with more digits than a float
+                keeps).
             max_value: Inclusive upper bound per numeric column:
                 ``{"amount": 1e6}``. Upper-bound counterpart to
                 ``min_value``, with the same precision, evidence, and

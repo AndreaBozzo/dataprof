@@ -667,3 +667,81 @@ fn every_rust_route_delivers_extremes_and_exact_strings() {
     }
     assert!(wrong.is_empty(), "route mismatches:\n{}", wrong.join("\n"));
 }
+
+#[test]
+fn float_bound_verdict_survives_a_reload_where_rounding_is_not_idempotent() {
+    // Near 4e11 the fourth-decimal rounding can land on a half: the maximum
+    // 400000000000.0003662109375 shows as ...0004, and that shown value
+    // rounds again to ...0005. Comparing the once-rounded value passed this
+    // bound live and failed it after a reload (PR #1453 review).
+    let csv = temp_file(".csv", "x\n1.5\n400000000000.0003662109375\n");
+    let live = Profiler::new().analyze_file(csv.path()).unwrap();
+    let loaded = round_trip(&live);
+    let policy = QualityPolicy::new().max_value("x", 400_000_000_000.0 + 7.0 / 16_384.0);
+
+    let live_check = policy.evaluate(&live).unwrap();
+    let loaded_check = policy.evaluate(&loaded).unwrap();
+    assert_eq!(live_check, loaded_check);
+    assert_eq!(
+        check_for(&live_check, CheckCode::MaxValue, "x").status,
+        CheckStatus::Failed
+    );
+}
+
+#[test]
+fn a_whole_bound_printed_as_another_integer_is_refused() {
+    // 2^60 is exact as an f64 but prints as 1152921504606847000, the number
+    // the exact comparison would read: 2^60 + 1 passed max_value(2^60).
+    let two_60 = 2f64.powi(60);
+    for policy in [
+        QualityPolicy::new().max_value("x", two_60),
+        QualityPolicy::new().min_value("x", -two_60),
+    ] {
+        assert!(
+            matches!(
+                policy.validate(),
+                Err(PolicyError::AmbiguousValueBound { .. })
+            ),
+            "{:?}",
+            policy.validate()
+        );
+    }
+    for bound in [9007199254740992.0, -9007199254740992.0, 1e18, 0.1, 1e300] {
+        assert_eq!(
+            QualityPolicy::new().max_value("x", bound).validate(),
+            Ok(())
+        );
+    }
+}
+
+#[test]
+fn a_failing_extreme_past_2_to_53_names_its_exact_value() {
+    // observed is an f64 and shows 9007199254740993 as 9007199254740992, the
+    // bound itself; the message carries the exact maximum (PR #1453 review).
+    let csv = temp_file(".csv", "id\n1\n9007199254740993\n");
+    let report = Profiler::new().analyze_file(csv.path()).unwrap();
+    let result = QualityPolicy::new()
+        .max_value("id", 9007199254740992.0)
+        .evaluate(&report)
+        .unwrap();
+    let check = check_for(&result, CheckCode::MaxValue, "id");
+    assert_eq!(check.status, CheckStatus::Failed);
+    assert!(
+        check
+            .message
+            .ends_with("; the exact maximum is 9007199254740993"),
+        "{}",
+        check.message
+    );
+
+    let exact_in_f64 = QualityPolicy::new()
+        .max_value("id", 9007199254740992.0)
+        .evaluate(
+            &Profiler::new()
+                .analyze_file(temp_file(".csv", "id\n1\n2\n").path())
+                .unwrap(),
+        )
+        .unwrap();
+    let message = &check_for(&exact_in_f64, CheckCode::MaxValue, "id").message;
+    assert!(!message.contains("exact"), "{message}");
+}

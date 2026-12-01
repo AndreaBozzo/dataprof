@@ -274,6 +274,19 @@ pub enum PolicyError {
         /// The maximum bound.
         max: f64,
     },
+    /// A whole-number value bound whose shortest decimal form is another
+    /// integer, such as `2^60` (`1152921504606846976`), which prints as
+    /// `1152921504606847000`. The gate compares exact extremes against the
+    /// shortest form, so this bound would be read as a different number.
+    #[non_exhaustive]
+    AmbiguousValueBound {
+        /// [`CheckCode::MinValue`] or [`CheckCode::MaxValue`].
+        code: CheckCode,
+        /// The column the bound is on.
+        column: String,
+        /// The bound as supplied.
+        value: f64,
+    },
     /// A key group is empty or names a column more than once.
     InvalidUniqueKey(Vec<String>),
     /// The policy states no requirement at all. An empty policy passes every
@@ -312,6 +325,18 @@ impl fmt::Display for PolicyError {
                 write!(
                     f,
                     "value bounds for `{column}` cannot be satisfied: min_value ({min}) exceeds max_value ({max})"
+                )
+            }
+            Self::AmbiguousValueBound {
+                code,
+                column,
+                value,
+            } => {
+                write!(
+                    f,
+                    "{code} threshold for `{column}` is the integer {exact}, which the gate \
+                     compares as its shortest decimal form {value}; give a bound equal to that form",
+                    exact = *value as i128
                 )
             }
             Self::InvalidUniqueKey(columns) => {
@@ -1396,7 +1421,10 @@ impl QualityPolicy {
     /// numeric statistics (all null, zero rows, statistics skipped) are
     /// [`NotEvaluated::NotAssessed`]; dates are out of scope here (use
     /// [`max_date_age`](Self::max_date_age) or
-    /// [`max_date_gap`](Self::max_date_gap)). A non-finite bound, or a
+    /// [`max_date_gap`](Self::max_date_gap)). Exact extremes are compared
+    /// with the bound's shortest decimal form (`0.1` matches a decimal
+    /// `0.10`). A non-finite bound, a whole-number bound whose shortest form
+    /// is another integer (`2^60` prints as `1152921504606847000`), or a
     /// `min_value` greater than [`max_value`](Self::max_value) on the same
     /// column, is rejected by [`validate`](Self::validate).
     pub fn min_value(mut self, column: impl Into<String>, min: f64) -> Self {
@@ -1711,6 +1739,20 @@ impl QualityPolicy {
                     subject: Some(column.clone()),
                     value: *max,
                 });
+            }
+        }
+        for (code, bounds) in [
+            (CheckCode::MinValue, &self.min_value),
+            (CheckCode::MaxValue, &self.max_value),
+        ] {
+            for (column, &value) in bounds {
+                if !bound_reads_as_itself(value) {
+                    return Err(PolicyError::AmbiguousValueBound {
+                        code,
+                        column: column.clone(),
+                        value,
+                    });
+                }
             }
         }
         for (column, &min) in &self.min_value {
@@ -3241,6 +3283,9 @@ impl QualityPolicy {
             return check;
         };
 
+        // The exact extreme, when `observed` (an f64) cannot show it: past
+        // 2^53 a failing maximum would otherwise read as equal to its bound.
+        let mut exact_note = None;
         let (violated, observed) = if let Some(exact) = stats.exact.as_ref() {
             let exact_text = match kind {
                 ValueBoundKind::Min => exact.min.as_str(),
@@ -3262,8 +3307,13 @@ impl QualityPolicy {
                 .parse::<f64>()
                 .ok()
                 .filter(|v| v.is_finite())
-                .map(|v| MetricValue::Value(normalize_zero(v)));
-            (violated, observed)
+                .map(normalize_zero);
+            if observed.and_then(|v| cmp_decimal_to_f64(exact_text, v))
+                != Some(std::cmp::Ordering::Equal)
+            {
+                exact_note = Some(exact_text.trim().to_string());
+            }
+            (violated, observed.map(MetricValue::Value))
         } else {
             let raw = match kind {
                 ValueBoundKind::Min => stats.min,
@@ -3274,7 +3324,7 @@ impl QualityPolicy {
                 check.message = "the extreme recorded for this column is not finite".to_string();
                 return check;
             }
-            let shown = normalize_zero(rounded_4(raw));
+            let shown = normalize_zero(settled_rounded_4(raw));
             let violated = match kind {
                 ValueBoundKind::Min => shown < bound,
                 ValueBoundKind::Max => shown > bound,
@@ -3315,6 +3365,13 @@ impl QualityPolicy {
             }
         }
         .to_string();
+        if let Some(exact) = exact_note {
+            let extreme = match kind {
+                ValueBoundKind::Min => "minimum",
+                ValueBoundKind::Max => "maximum",
+            };
+            check.message = format!("{}; the exact {extreme} is {exact}", check.message);
+        }
         check
     }
 
@@ -5178,6 +5235,39 @@ fn check_percentage(
 enum ValueBoundKind {
     Min,
     Max,
+}
+
+/// A float extreme at the 4 decimals a report shows, the same whether the
+/// report is live or was read back from its JSON.
+///
+/// `rounded_4` is not idempotent at every magnitude: near `4e11` the scaled
+/// value can land on a half, so rounding the serialized maximum again moves
+/// it by one unit of the fourth decimal, and a bound equal to the shown value
+/// passed live and failed after a reload. Rounding until the value stops
+/// moving gives both sides the same number; it settles in one extra step on
+/// every value sampled, and the cap only guards the loop.
+fn settled_rounded_4(value: f64) -> f64 {
+    let mut shown = rounded_4(value);
+    for _ in 0..8 {
+        let again = rounded_4(shown);
+        if again == shown {
+            break;
+        }
+        shown = again;
+    }
+    shown
+}
+
+/// Whether a value bound's shortest decimal form, the number the exact
+/// comparison reads, is the bound itself. Only a whole number past `2^53`
+/// can differ: `2^60` is exact as an `f64` but prints as
+/// `1152921504606847000`. From `2^127` up no exact extreme reaches the
+/// bound's magnitude, so the difference cannot change a verdict.
+fn bound_reads_as_itself(value: f64) -> bool {
+    if !value.is_finite() || value.fract() != 0.0 || value.abs() >= 2f64.powi(127) {
+        return true;
+    }
+    cmp_decimal_to_f64(&(value as i128).to_string(), value) == Some(std::cmp::Ordering::Equal)
 }
 
 /// Turn `-0.0` into `+0.0` so serialized checks never emit `-0.0`.

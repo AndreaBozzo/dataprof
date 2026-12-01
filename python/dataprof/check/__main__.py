@@ -11,13 +11,20 @@ import stat
 import sys
 from argparse import ArgumentParser
 from collections.abc import Sequence
+from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 from typing import Any, NoReturn
 
 import dataprof
 from dataprof import profile_file
-from dataprof._gate import _check_summary, _Policy, _PolicyFieldError, _summary_lines
+from dataprof._gate import (
+    _check_summary,
+    _float_bound_is_exact,
+    _Policy,
+    _PolicyFieldError,
+    _summary_lines,
+)
 
 _EXIT_CODES = {"pass": 0, "fail": 1, "inconclusive": 2}
 _ERROR_EXIT_CODE = 3
@@ -101,9 +108,10 @@ def _named_number(text: str) -> tuple[str, float]:
     except ValueError as exc:
         raise argparse.ArgumentTypeError("expected COLUMN=VALUE") from exc
     # A non-finite bound is refused by the policy with its own message.
-    if math.isfinite(number) and Fraction(value.strip()) != Fraction(repr(number)):
+    if math.isfinite(number) and not _float_bound_is_exact(Fraction(value.strip()), number):
         raise argparse.ArgumentTypeError(
-            f"{value} would be compared as {number!r}; give a value a float holds exactly"
+            f"{value} is compared as its shortest decimal form {number!r}; "
+            "give a bound equal to that form"
         )
     return name, number
 
@@ -605,6 +613,17 @@ def _unique_policy_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
+def _json_floats(value: Any) -> Any:
+    """The value as plain ``json.loads`` would return it: decimals as floats."""
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, dict):
+        return {key: _json_floats(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_json_floats(item) for item in value]
+    return value
+
+
 def _policy(args: argparse.Namespace) -> dict[str, Any]:
     policy = dict(_POLICY_DEFAULTS)
     if args.policy is not None:
@@ -617,9 +636,12 @@ def _policy(args: argparse.Namespace) -> dict[str, Any]:
         except UnicodeDecodeError as exc:
             raise ValueError(f"policy file {args.policy} is not UTF-8: {exc}") from exc
         try:
+            # Decimal tokens stay exact so a value bound a float cannot hold
+            # is refused, as it is from a flag; every other key reads floats.
             document = json.loads(
                 text,
                 object_pairs_hook=_unique_policy_keys,
+                parse_float=Decimal,
             )
         except json.JSONDecodeError as exc:
             raise ValueError(f"policy file {args.policy} is not valid JSON: {exc}") from exc
@@ -637,7 +659,12 @@ def _policy(args: argparse.Namespace) -> dict[str, Any]:
             raise ValueError(
                 f"policy file {args.policy} has unknown policy keys: {', '.join(sorted(unknown))}"
             )
-        policy.update(document)
+        policy.update(
+            {
+                key: value if key in ("min_value", "max_value") else _json_floats(value)
+                for key, value in document.items()
+            }
+        )
     for key in policy:
         value = getattr(args, key)
         if value is not None:

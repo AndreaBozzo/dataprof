@@ -413,17 +413,31 @@ def test_invalid_value_bounds_raise_value_error(kwargs: dict[str, Any]):
 
 @pytest.mark.parametrize(
     "bound",
-    [2**53 + 1, -(2**53) - 1, Decimal("0.12345678901234567891"), Fraction(1, 3)],
-    ids=["int_past_2_53", "negative_int_past_2_53", "decimal_past_float_digits", "fraction"],
+    [
+        2**53 + 1,
+        -(2**53) - 1,
+        2**60,
+        2.0**60,
+        Decimal("0.12345678901234567891"),
+        Fraction(1, 3),
+    ],
+    ids=[
+        "int_past_2_53",
+        "negative_int_past_2_53",
+        "int_2_60_prints_as_another_integer",
+        "float_2_60_prints_as_another_integer",
+        "decimal_past_float_digits",
+        "fraction",
+    ],
 )
 def test_a_bound_a_float_cannot_hold_is_refused(bound: Any, tmp_path: Path, capsys: Any):
     # The gate receives an f64. A bound that converts to another number would
     # be compared as that number: max_value=2**53 + 1 failed a column whose
     # maximum is exactly 2**53 + 1.
     report = dp.profile({"id": [1, 2]})
-    with pytest.raises(ValueError, match="float holds exactly"):
+    with pytest.raises(ValueError, match="shortest decimal form"):
         report.check(min_value={"id": bound})
-    with pytest.raises(ValueError, match="float holds exactly"):
+    with pytest.raises(ValueError, match="shortest decimal form"):
         report.check(max_value={"id": bound})
 
     csv = tmp_path / "ids.csv"
@@ -442,3 +456,23 @@ def test_a_bound_a_float_cannot_hold_is_refused(bound: Any, tmp_path: Path, caps
 def test_a_bound_a_float_holds_is_accepted(bound: Any):
     report = dp.profile({"x": [0.1, 2.0]})
     assert report.check(max_value={"x": bound}).verdict in {"pass", "fail"}
+
+
+def test_policy_file_decimal_bounds_keep_their_digits(tmp_path: Path, capsys: Any):
+    # json.loads would read 9007199254740993.0 as 9007199254740992.0 and the
+    # gate would compare that bound (PR #1453 review); the file is refused as
+    # the flag is. Other keys still read floats.
+    csv = tmp_path / "ids.csv"
+    csv.write_text("id\n1\n2\n", encoding="utf-8")
+    policy = tmp_path / "policy.json"
+
+    policy.write_text('{"max_value": {"id": 9007199254740993.0}}', encoding="utf-8")
+    assert entrypoint.main([str(csv), "--policy", str(policy), "--json"]) == 3
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert error["kind"] == "policy" and "shortest decimal form" in error["message"]
+
+    policy.write_text(
+        '{"max_value": {"id": 2.50}, "max_null_percentage": {"id": 12.5}}', encoding="utf-8"
+    )
+    assert entrypoint.main([str(csv), "--policy", str(policy), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["verdict"] == "pass"
