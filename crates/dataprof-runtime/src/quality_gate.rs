@@ -3481,7 +3481,7 @@ impl QualityPolicy {
             check.message = "this column has no profile in the report".to_string();
             return check;
         };
-        if !(profile.null_count < profile.total_count) {
+        if profile.null_count >= profile.total_count {
             check.status = CheckStatus::NotEvaluated(NotEvaluated::NotAssessed);
             check.message = if profile.total_count == 0 {
                 "this column has no rows, so it establishes no type"

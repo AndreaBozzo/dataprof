@@ -490,3 +490,17 @@ def test_cli_flag_and_policy_file_round_trip(tmp_path: Path, capsys: pytest.Capt
     doc = json.loads(capsys.readouterr().out)
     assert doc["verdict"] == "pass"
     assert [c["column"] for c in doc["checks"]] == ["id"]
+
+
+def test_accepted_type_names_are_the_schema_data_types():
+    """`column_types` validates names against `_DATA_TYPES`, a copy of the
+    Rust `DataType::name()` spellings. The committed report schema is
+    generated from Rust and guarded against drift there, so a variant added in
+    Rust and missing here fails this test instead of being refused as unknown."""
+    from dataprof._report_schema import _DATA_TYPES
+
+    schema_path = (
+        Path(__file__).resolve().parents[2] / "docs" / "schema" / "profile-report.v1.schema.json"
+    )
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    assert list(_DATA_TYPES) == schema["$defs"]["PythonDataType"]["enum"]
