@@ -33,6 +33,7 @@ mod column_selection_record;
 mod column_type_contract;
 mod columns_without_value_checks;
 mod common;
+mod compare_column_statistics;
 mod compare_column_types;
 mod complete_records_ratio;
 mod composite_keys;

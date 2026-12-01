@@ -45,7 +45,8 @@ def test_the_shape_is_the_frozen_contract():
     for change in delta["dimensions"].values():
         assert set(change) == SCORE_KEYS
         assert set(change["evidence"]) == {"a", "b"}
-    assert delta["columns"]["amount"] == {
+    amount = delta["columns"]["amount"]
+    assert {k: v for k, v in amount.items() if k != "statistics"} == {
         "null_pct_a": 50.0,
         "null_pct_b": 0.0,
         "null_pct_delta": -50.0,
@@ -55,6 +56,14 @@ def test_the_shape_is_the_frozen_contract():
         "native_type_b": None,
         "fingerprint_changed": True,
     }
+    assert list(amount["statistics"]) == [
+        "null_count",
+        "unique_count",
+        "min",
+        "max",
+        "mean",
+        "std_dev",
+    ]
     assert set(delta["metric_semantics"]) == {"a", "b", "comparable"}
     assert list(delta["configuration"]) == [
         "score_weights",
@@ -64,6 +73,7 @@ def test_the_shape_is_the_frozen_contract():
         "columns",
         "metric_packs",
         "temporal_pairs",
+        "duplicate_rows_exact_limit",
     ]
     for setting in delta["configuration"].values():
         assert set(setting) == {"a", "b", "same"}
