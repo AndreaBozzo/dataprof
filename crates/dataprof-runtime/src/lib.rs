@@ -1,3 +1,16 @@
+//! Report assembly, quality gates, comparisons, and streaming accumulators.
+//!
+//! Most callers use the [`dataprof` facade](https://docs.rs/dataprof), which
+//! re-exports [`ProfileReport`], [`QualityPolicy`], and [`ReportDelta`]
+//! without a feature flag. Its `async-streaming` feature re-exports this
+//! crate's async source types. [`ReportAssembler`] is a lower-level builder
+//! for callers who already hold column profiles and execution metadata.
+//! See [#720](https://github.com/AndreaBozzo/dataprof/issues/720) for the
+//! facade tiers.
+
+#![cfg_attr(docsrs, feature(doc_cfg))]
+#![doc = include_str!("../README.md")]
+
 #[cfg(feature = "async-streaming")]
 mod async_source;
 
@@ -50,11 +63,16 @@ pub use quality_gate::{
 };
 pub use report_assembler::ReportAssembler;
 pub use report_delta::{
-    ColumnChange, ConfigurationComparison, DimensionChange, RecordedHints, ReportDelta, ReportPair,
-    ReportReference, ReportSide, SchemaChange, ScoreChange, SemanticsComparison, SettingComparison,
-    Sides,
+    ColumnChange, ColumnStatistic, ConfigurationComparison, DimensionChange, RecordedHints,
+    ReportDelta, ReportPair, ReportReference, ReportSide, SchemaChange, ScoreChange,
+    SemanticsComparison, SettingComparison, Sides, StatisticChange, StatisticValue,
 };
 pub use streaming_stats::{
     COLUMN_SAMPLE_CAPACITY, RowCompletenessTracker, RowSignature, RowUniquenessTracker,
     StreamReservoirSampler, StreamingColumnCollection, StreamingStatistics, TextLengthStats,
 };
+
+/// Compiles the README examples as doctests, without showing the README twice.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

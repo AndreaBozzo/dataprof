@@ -1,33 +1,35 @@
 # dataprof-parquet
 
-Parquet and Arrow-backed profiling support for the `dataprof` workspace.
+The [`dataprof` facade](https://docs.rs/dataprof) handles Parquet files with
+`parquet` and remote Parquet with `parquet-async`. For Arrow batches you
+already hold, use this crate directly.
 
-This crate owns synchronous Parquet analysis, shared Arrow record-batch
-analysis, and optional asynchronous HTTP Range reading. It does not choose the
-overall profiling engine or own format-independent report contracts.
+Enable this crate's `arrow` feature and add `arrow = "60.1"` to your own
+manifest. Cargo can unify versions compatible with `60.1.0`.
 
-## Public surface
+```rust
+# #[cfg(feature = "arrow")]
+use arrow::array::{ArrayRef, Int32Array};
+# #[cfg(feature = "arrow")]
+use arrow::record_batch::RecordBatch;
+# #[cfg(feature = "arrow")]
+use dataprof_parquet::RecordBatchAnalyzer;
+# #[cfg(feature = "arrow")]
+use std::sync::Arc;
 
-Depending on enabled features, the main entry points are `ArrowProfiler`,
-`RecordBatchAnalyzer`, `ParquetConfig`, `analyze_parquet_with_config`, and
-`HttpParquetReader`.
-
-## Features
-
-- `arrow`: Arrow record-batch analysis.
-- `parquet`: synchronous Parquet profiling; enables `arrow`.
-- `parquet-async`: asynchronous HTTP Parquet profiling; enables `parquet`.
-
-The default feature set is empty.
-
-## Development
-
-```bash
-cargo test -p dataprof-parquet --all-features
+# #[cfg(feature = "arrow")]
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let ids: ArrayRef = Arc::new(Int32Array::from(vec![Some(101), None]));
+    let batch = RecordBatch::try_from_iter([("customer_id", ids)])?;
+    let mut analyzer = RecordBatchAnalyzer::new();
+    analyzer.initialize_schema(batch.schema().as_ref())?;
+    analyzer.process_batch(&batch)?;
+    let columns = analyzer.to_profiles(false, false, None);
+    assert_eq!(columns[0].null_count, 1);
+    Ok(())
+}
+# #[cfg(not(feature = "arrow"))]
+# fn main() {}
 ```
 
-Most users should depend on the high-level
-[`dataprof` facade](https://github.com/AndreaBozzo/dataprof/blob/HEAD/README.md).
-See the
-[workspace architecture](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/architecture/crate-redesign.md)
-for crate ownership details.
+[API reference](https://docs.rs/dataprof-parquet)

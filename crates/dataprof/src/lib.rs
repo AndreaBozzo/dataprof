@@ -1,10 +1,41 @@
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![doc = include_str!("../README.md")]
-//!
-//! ## Arrow batches and Python
-//!
-//! Rust callers with Arrow `RecordBatch` values use
-//! `dataprof_parquet::RecordBatchAnalyzer`. The Python package profiles
-//! DataFrames and Arrow objects.
+#![doc = include_str!("../GUIDE.md")]
+#![cfg_attr(
+    feature = "async-streaming",
+    doc = "
+[async stream]: Profiler::profile_stream
+[async file]: Profiler::profile_file
+[async URL]: Profiler::profile_url
+[async source trait]: AsyncDataSource
+[bytes source]: BytesSource
+[source information]: AsyncSourceInfo::new
+[HTTP source]: ReqwestSource"
+)]
+#![cfg_attr(
+    not(feature = "async-streaming"),
+    doc = "
+[async stream]: https://docs.rs/dataprof/latest/dataprof/struct.Profiler.html#method.profile_stream
+[async file]: https://docs.rs/dataprof/latest/dataprof/struct.Profiler.html#method.profile_file
+[async URL]: https://docs.rs/dataprof/latest/dataprof/struct.Profiler.html#method.profile_url
+[async source trait]: https://docs.rs/dataprof/latest/dataprof/trait.AsyncDataSource.html
+[bytes source]: https://docs.rs/dataprof/latest/dataprof/struct.BytesSource.html
+[source information]: https://docs.rs/dataprof/latest/dataprof/struct.AsyncSourceInfo.html#method.new
+[HTTP source]: https://docs.rs/dataprof/latest/dataprof/struct.ReqwestSource.html"
+)]
+#![cfg_attr(feature = "parquet", doc = "[Parquet bytes]: analyze_parquet_bytes")]
+#![cfg_attr(
+    not(feature = "parquet"),
+    doc = "[Parquet bytes]: https://docs.rs/dataprof/latest/dataprof/fn.analyze_parquet_bytes.html"
+)]
+#![cfg_attr(
+    feature = "database",
+    doc = "[query profiling]: Profiler::analyze_query"
+)]
+#![cfg_attr(
+    not(feature = "database"),
+    doc = "[query profiling]: https://docs.rs/dataprof/latest/dataprof/struct.Profiler.html#method.analyze_query"
+)]
 
 mod profiler;
 
@@ -72,9 +103,9 @@ pub use dataprof_runtime::{
     UnevaluatedRule, UniqueKeyEvidence, Verdict,
 };
 pub use dataprof_runtime::{
-    ColumnChange, ConfigurationComparison, DimensionChange, RecordedHints, ReportDelta, ReportPair,
-    ReportReference, ReportSide, SchemaChange, ScoreChange, SemanticsComparison, SettingComparison,
-    Sides,
+    ColumnChange, ColumnStatistic, ConfigurationComparison, DimensionChange, RecordedHints,
+    ReportDelta, ReportPair, ReportReference, ReportSide, SchemaChange, ScoreChange,
+    SemanticsComparison, SettingComparison, Sides, StatisticChange, StatisticValue,
 };
 pub use dataprof_runtime::{CompositeKeySummary, UniqueKeySettings};
 

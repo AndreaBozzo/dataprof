@@ -707,9 +707,25 @@ fn report_delta_fields_are_reachable_through_the_facade() {
                      null_pct_a,
                      null_pct_b,
                      null_pct_delta,
+                     statistics,
                      ..
                  }| {
                     let _ = (null_pct_a, null_pct_b, null_pct_delta);
+                    let _ = statistics.get(&dataprof::ColumnStatistic::Min).map(
+                        |dataprof::StatisticChange {
+                             a,
+                             b,
+                             delta,
+                             rel_pct,
+                             evidence,
+                             exact,
+                             approximate,
+                             ..
+                         }| {
+                            let _ = (a, b, delta, rel_pct, evidence, exact, approximate);
+                            matches!(a, Some(dataprof::StatisticValue::Float(_)))
+                        },
+                    );
                     name.len()
                 },
             )

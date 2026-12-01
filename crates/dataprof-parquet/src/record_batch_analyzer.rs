@@ -659,8 +659,20 @@ fn push_hex(out: &mut String, bytes: impl AsRef<[u8]>) {
 /// but empty dataset still profiles to its columns with zero counts instead of
 /// to no columns.
 ///
-/// This type is not re-exported by the `dataprof` facade; it needs this crate's
-/// `arrow` feature.
+/// Import this type from `dataprof_parquet` with its `arrow` feature and
+/// use an Arrow dependency compatible with `60.1.0`.
+///
+/// With a fallible Arrow reader, initialize from its schema and apply `?`
+/// to each item before calling [`Self::process_batch`]. When returning
+/// `DataProfilerError`, `?` converts a typed Arrow error through
+/// `From<ArrowError>` (requires `dataprof-core/arrow`) and an analyzer
+/// error through `From<anyhow::Error>`. Only the typed Arrow conversion
+/// guarantees the `arrow` category.
+///
+/// For a quality gate, combine the column profiles, quality inputs, and
+/// source metadata with [`dataprof_runtime::ReportAssembler`]. The
+/// [Rust guide](https://docs.rs/dataprof/latest/dataprof/#profile-arrow-record-batches)
+/// shows the assembly and evaluation steps.
 ///
 /// # Examples
 ///

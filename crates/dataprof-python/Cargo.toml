@@ -9,6 +9,10 @@ repository.workspace = true
 description = "Python extension bindings for dataprof"
 readme = "README.md"
 
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [lib]
 name = "dataprof_python"
 crate-type = ["cdylib"]

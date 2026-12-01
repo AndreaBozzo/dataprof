@@ -1,58 +1,54 @@
 # dataprof
 
-`dataprof` profiles CSV, JSON, JSONL, and Parquet files locally. Use
-`Profiler` to inspect column types, missing values, and distributions, then
-evaluate the report against a `QualityPolicy` to check whether the data meets
-your requirements.
+`dataprof` is a local, deterministic data profiling and quality assessment
+library for Rust. It reports column types, missing values, distributions, and
+quality metrics. The project ships Rust libraries and Python wheels, with no
+standalone CLI binary. Data transformation, cleaning, and movement stay with
+the caller.
 
-## Install
-
-```bash
-cargo add dataprof
-```
-
-Minimum supported Rust version: **1.96**.
-
-## Quick start
-
-Put an `orders.csv` file in your working directory. This example profiles the
-file and prints the verdict for two rules: no missing `customer_id`, and no
-column more than 20% empty.
+Add it with `cargo add dataprof` on Rust 1.96 or later. CSV, JSON, and JSONL
+work with default features disabled. Defaults add Parquet and the Arrow-backed
+CSV engine.
 
 ```rust,no_run
-use dataprof::{Profiler, QualityPolicy};
+use dataprof::{Profiler, QualityPolicy, Verdict};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let report = Profiler::new().analyze_file("orders.csv")?;
     let result = QualityPolicy::new()
+        .require_columns(["customer_id"])
         .max_null_count("customer_id", 0)
-        .max_null_percentage_any(20.0)
         .evaluate(&report)?;
-    println!("Quality verdict: {:?}", result.verdict);
+    match result.verdict {
+        Verdict::Pass => println!("pass"),
+        Verdict::Fail => eprintln!("{} violated checks", result.violations().count()),
+        Verdict::Inconclusive => eprintln!("{} unevaluated checks", result.unevaluated().count()),
+        _ => eprintln!("unrecognized verdict"),
+    }
     Ok(())
 }
 ```
 
 ## Cargo features
 
-CSV, JSON, and JSONL file profiling are available with default features
-disabled. The default feature set enables `parquet`, which also enables
-`arrow`.
+| Facade feature | Enables | Pulls in |
+| --- | --- | --- |
+| `default` | Local Parquet and the Arrow-backed CSV engine | `parquet`, which enables `arrow` |
+| `arrow` | Columnar CSV engine and conversion from Arrow errors | Arrow 60.1-compatible crates and the Arrow support in `dataprof-parquet`, `dataprof-core`, and `dataprof-engines` |
+| `parquet` | Local Parquet files and Parquet buffers | `arrow`, Parquet 60.1-compatible crates, `bytes`, and Parquet support in the engines and partial analysis |
+| `async-streaming` | Async profiling from streams, files, and URLs | `tokio/full`, `bytes`, `async-trait`, and `reqwest` with streaming and Rustls, even for an in-memory CSV |
+| `parquet-async` | Parquet over HTTP Range requests | `parquet`, `async-streaming`, and Parquet's async reader |
+| `database` | Database configuration and query analysis | `dataprof-db`, `tokio/full`, and database error support in `dataprof-core`. Choose a backend to connect |
+| `postgres` | PostgreSQL queries | `database`, `tokio/full`, and SQLx's PostgreSQL backend |
+| `mysql` | MySQL and MariaDB queries | `database`, `tokio/full`, and SQLx's MySQL backend |
+| `sqlite` | SQLite queries | `database`, `tokio/full`, and SQLx's SQLite backend |
+| `all-db` | All three database backends | `postgres`, `mysql`, and `sqlite` |
 
-| Feature | Enables |
-| --- | --- |
-| `parquet` (default) | Local Parquet profiling. Includes `arrow`. |
-| `arrow` | The Arrow-backed columnar engine. |
-| `async-streaming` | Async profiling from files, byte streams, and HTTP sources. |
-| `parquet-async` | Async Parquet profiling over HTTP. Includes `parquet` and `async-streaming`. |
-| `database` | The database profiling API. Enable a backend feature to connect. |
-| `postgres` | The PostgreSQL backend. Includes `database`. |
-| `mysql` | The MySQL and MariaDB backend. Includes `database`. |
-| `sqlite` | The SQLite backend. Includes `database`. |
-| `all-db` | All three database backends. |
+## Embed dataprof
 
-## More documentation
-
-- [Rust API on docs.rs](https://docs.rs/dataprof/latest/dataprof/)
-- [Cargo feature dependencies on docs.rs](https://docs.rs/crate/dataprof/latest/features)
-- [Full project README on GitHub](https://github.com/AndreaBozzo/dataprof/blob/HEAD/README.md)
+For CSV, JSON, or JSONL buffers and async readers, enable `async-streaming`
+and use `Profiler::profile_stream`. For Arrow batches, use
+`dataprof_parquet::RecordBatchAnalyzer` with that crate's `arrow` feature.
+The [Rust guide and API reference](https://docs.rs/dataprof/latest/dataprof/)
+cover feature selection, synchronous readers, query results, and report
+comparison.

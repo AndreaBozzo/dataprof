@@ -8,7 +8,7 @@
   [![docs.rs](https://docs.rs/dataprof/badge.svg)](https://docs.rs/dataprof)
   [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](https://github.com/AndreaBozzo/dataprof/blob/HEAD/LICENSE)
 
-  [Website](https://andreabozzo.github.io/dataprof/) · [Getting started](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/guides/getting-started.md) · [Python API](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/python/README.md) · [Release notes](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/release-notes.md)
+  [Website](https://andreabozzo.github.io/dataprof/) · [Getting started](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/guides/getting-started.md) · [Python API](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/python/README.md) · [Rust guide](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/rust/README.md) · [Release notes](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/release-notes.md)
 
 </div>
 
@@ -95,18 +95,10 @@ print(report.to_llm_context(max_tokens=500))
 cargo add dataprof
 ```
 
-```rust
-use dataprof::{Profiler, QualityPolicy, Verdict};
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let report = Profiler::new().analyze_file("orders.csv")?;
-    let result = QualityPolicy::new().max_null_count("customer_id", 0).evaluate(&report)?;
-    assert_eq!(result.verdict, Verdict::Pass);
-    Ok(())
-}
-```
-
-Minimum supported Rust: 1.96.
+Use Rust 1.96 or later. The
+[Rust guide](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/rust/README.md)
+shows how to profile a file, check the columns your pipeline relies on, and
+choose features for readers, Arrow batches, and database queries.
 
 ## What you can count on
 
@@ -127,6 +119,7 @@ Found something wrong? [Open an issue](https://github.com/AndreaBozzo/dataprof/i
 - [Why dataprof?](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/guides/why-dataprof.md): how it compares with summaries, visual reports and validation tools
 - [Getting started](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/guides/getting-started.md): the metrics and how to read them
 - [Python API](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/python/README.md): every function, the gate and the CI entrypoint
+- [Rust guide](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/rust/README.md) for profiling inputs, reports, and quality policies
 - [Examples](https://github.com/AndreaBozzo/dataprof/blob/HEAD/examples/README.md): runnable recipes, from a messy CSV to a checkpoint against the last accepted run
 - [Agent workflows](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/guides/agent-workflows.md): AGENTS.md, Cursor rules and Claude Code skills
 - [Report schema](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/schema/README.md): the saved document and its guarantees

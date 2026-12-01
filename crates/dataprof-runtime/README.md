@@ -1,52 +1,35 @@
 # dataprof-runtime
 
-Shared report assembly and engine-facing runtime helpers for the `dataprof`
-workspace.
+Build, evaluate, and compare reports. The
+[`dataprof` facade](https://docs.rs/dataprof) re-exports common report and
+gate types. For direct use of `ReportAssembler`, see [#720](https://github.com/AndreaBozzo/dataprof/issues/720)
+for the facade tiers.
 
-This crate owns `ProfileReport`, column-profile construction, report assembly,
-streaming statistics, reservoir and uniqueness tracking, memory configuration,
-and optional async source abstractions. It does not parse formats or select
-engines.
+```rust
+use dataprof_core::{DataSource, ExecutionMetadata, FileFormat};
+use dataprof_runtime::ReportAssembler;
 
-## Public surface
-
-Common entry points include `ProfileReport`, `ReportAssembler`,
-`StreamingStatistics`, `StreamingColumnCollection`, `build_column_profile`,
-and, when enabled, `AsyncDataSource` and `BytesSource`.
-
-## Features
-
-- `async-streaming`: async data-source abstractions, including byte and HTTP
-  sources.
-- `parquet-async`: async Parquet runtime integration; enables
-  `async-streaming`.
-
-The default feature set is empty.
+let source = DataSource::Bytes {
+    name: "empty.csv".into(),
+    format: FileFormat::Csv,
+    size_bytes: 0,
+    csv_metadata: None,
+};
+let report = ReportAssembler::new(source, ExecutionMetadata::new(0, 0, 0))
+    .skip_quality()
+    .build();
+assert!(report.column_profiles.is_empty());
+assert!(report.quality.is_none());
+```
 
 ## Serialized report contract
 
-`ProfileReport` serialization is versioned independently from the crate
-release through `REPORT_SCHEMA_VERSION`. The generated
-[JSON Schema 2020-12 artifact](../../docs/schema/profile-report.v1.schema.json)
-describes every supported v1 serialization dialect and is the contract for
-saved reports and downstream validators. Unknown additive object fields remain
-accepted, matching the reader compatibility policy.
+`ProfileReport` serialization is versioned apart from the crate release,
+through `REPORT_SCHEMA_VERSION`. The
+[JSON Schema 2020-12 artifact](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/schema/profile-report.v1.schema.json)
+describes every supported v1 dialect and is the contract for saved reports
+and downstream validators; the
+[report schema guide](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/schema/README.md)
+covers the numeric contract.
 
-Regenerate and verify it from the workspace root:
-
-```bash
-cargo run --example generate_profile_schema
-cargo test --test it profile_report_schema::
-```
-
-## Development
-
-```bash
-cargo test -p dataprof-runtime --all-features
-```
-
-Most users should depend on the high-level
-[`dataprof` facade](https://github.com/AndreaBozzo/dataprof/blob/HEAD/README.md).
-See the
-[workspace architecture](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/architecture/crate-redesign.md)
-for crate ownership details.
+[API reference](https://docs.rs/dataprof-runtime)

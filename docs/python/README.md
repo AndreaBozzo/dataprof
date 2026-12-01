@@ -2078,7 +2078,9 @@ delta["dimensions"]["completeness"]     # the same shape, for each of the seven 
 delta["columns"]["email"]               # {"null_pct_a": 1.0, "null_pct_b": 4.5, "null_pct_delta": 3.5,
                                         #  "data_type_a": "string", "data_type_b": "string",
                                         #  "native_type_a": None, "native_type_b": None,
-                                        #  "fingerprint_changed": True}
+                                        #  "fingerprint_changed": True,
+                                        #  "statistics": {"null_count": {...}, "unique_count": {...}}}
+delta["columns"]["amount"]["statistics"] # {"null_count", "unique_count", "min", "max", "mean", "std_dev"}
 delta["schema"]                         # {"added": [...], "removed": [...], "common": [...]}
 delta["metric_semantics"]["comparable"] # True, False, or None when either side predates the record
 delta["reports"]["b"]                   # {"id", "timestamp", "source", "rows_processed", "evidence",
@@ -2088,8 +2090,18 @@ delta["reports"]["same_build"]          # True, False, or None when it cannot te
 
 - **Signs.** Every change is `b - a`. A positive score change is an
   improvement; a positive `null_pct_delta` is more nulls.
-- **Precision.** Both sides are compared at their serialized 2-decimal
-  precision, so a report and its saved file compare alike.
+- **Precision.** Each side is compared at its serialized precision (2 decimals
+  for scores and percentages, 4 decimals settled for `min`/`max`, 4 decimals
+  with at most 12 significant digits for `mean`/`std_dev`, exact integers for
+  `null_count`/`unique_count`), so a report and its saved file compare alike.
+- **Column statistics.** Each column carries `statistics`, keyed in order by
+  `null_count`, `unique_count`, `min`, `max`, `mean`, `std_dev` (entries absent
+  on both sides are omitted). Each entry has `a`, `b`, `delta`, `rel_pct` and
+  `evidence`. `null_count` and `unique_count` are integers with a signed
+  integer `delta`, and `unique_count` adds `approximate` (`{"a", "b"}` from
+  `unique_count_is_approximate`). `min` and `max` add `exact` (`{"a", "b"}`
+  canonical decimal strings) when at least one side recorded it, and compute
+  `delta` from the exact decimal difference when both sides have exact strings.
 - **No invented numbers.** A score either side did not assess, or a column one
   side lacks or that holds no values, leaves the change `None`. `rel_pct` is
   `None` when `a` is 0.
@@ -2134,10 +2146,11 @@ delta["reports"]["same_build"]          # True, False, or None when it cannot te
   `timeliness_clock` (the `clock` in `quality.timeliness`), `columns`
   (each side's `columns=` selection, as in `analysis_settings`; `same` ignores
   the order a list gives, and `all` differs from a list naming every column)
-  `metric_packs` (the packs each side computed, as in `analysis_settings`)
-  and `temporal_pairs` (the pairs each side declared, as in
+  `metric_packs` (the packs each side computed, as in `analysis_settings`),
+  `temporal_pairs` (the pairs each side declared, as in
   `analysis_settings`; `same` compares the pairs with their direction, not the
-  order or repetition of a list). Each has `a`, `b` and `same`, which is `None` when a side did not record the
+  order or repetition of a list) and `duplicate_rows_exact_limit` (from
+  `quality.metrics.uniqueness.duplicate_rows_exact_limit`). Each has `a`, `b` and `same`, which is `None` when a side did not record the
   setting: weights on a summary saved before 0.12, hints on one saved before
   0.10, the locale and the selection on one saved before 0.13, the clock, the
   packs and the pairs on one saved before 0.14, the clock also with no timeliness assessment. Two rolling clocks read on different days differ. A
