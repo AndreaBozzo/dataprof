@@ -277,6 +277,8 @@ def test_a_baseline_without_a_score_definition_leaves_the_scores_reading_it_unev
     if definition == "sampled_score_estimator":
         # Simulate a pre-0.15 sampled baseline where accuracy was sampled.
         summary["quality"]["sampled_dimensions"] = ["accuracy"]
+        # That release wrote no diagnostic label, so its sampling reached the score.
+        summary["quality"].pop("diagnostic_sampled_dimensions", None)
     result = report.check(
         baseline=dp.ProfileReport.from_dict(summary),
         max_quality_score_drop=0,
