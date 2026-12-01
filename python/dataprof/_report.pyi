@@ -173,6 +173,7 @@ class ProfileReport:
         max_date_gap: Mapping[str, int] | None = ...,
         min_value: Mapping[str, float] | None = ...,
         max_value: Mapping[str, float] | None = ...,
+        column_types: Mapping[str, str] | None = ...,
         require_metrics: Sequence[str] | None = ...,
         scope: str = ...,
         baseline: ProfileReport | None = ...,

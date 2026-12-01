@@ -20,3 +20,14 @@ _QUALITY_DIMENSIONS = (
     "validity",
     "precision",
 )
+
+# The seven inferred column data types, in DataType::name() spelling.
+_DATA_TYPES = (
+    "string",
+    "identifier",
+    "integer",
+    "float",
+    "date",
+    "boolean",
+    "nested",
+)

@@ -472,6 +472,7 @@ class ProfileReport:
         max_date_gap: list[tuple[str, int]] = ...,
         min_value: list[tuple[str, float]] = ...,
         max_value: list[tuple[str, float]] = ...,
+        column_types: list[tuple[str, str]] = ...,
         require_quality: bool = ...,
         require_dimensions: list[str] = ...,
         scope: str = ...,
