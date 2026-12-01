@@ -829,6 +829,17 @@ pub struct SourceIdentity {
     )]
     #[schemars(with = "HttpSourceIdentity")]
     pub http: Option<HttpSourceIdentity>,
+    /// Lowercase hexadecimal SHA-256 digest of the raw file bytes as stored on
+    /// disk (matching `sha256sum`). Recorded only when every byte of a local
+    /// file was hashed consistently; `None` when not computed, when a scan
+    /// stopped early, or for non-file sources.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "dataprof_core::serde_helpers::deserialize_sha256_hex"
+    )]
+    #[schemars(with = "String", regex(pattern = "^[0-9a-f]{64}$"))]
+    pub content_sha256: Option<String>,
 }
 
 impl SourceIdentity {
@@ -837,6 +848,7 @@ impl SourceIdentity {
         Self {
             version: Some(version.into()),
             http: None,
+            content_sha256: None,
         }
     }
 
@@ -845,6 +857,17 @@ impl SourceIdentity {
         Self {
             version: None,
             http: Some(http),
+            content_sha256: None,
+        }
+    }
+
+    /// An identity holding the lowercase hex SHA-256 digest of the file's raw
+    /// on-disk bytes.
+    pub fn with_content_sha256(digest: impl Into<String>) -> Self {
+        Self {
+            version: None,
+            http: None,
+            content_sha256: Some(digest.into()),
         }
     }
 }

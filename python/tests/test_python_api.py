@@ -868,6 +868,7 @@ class TestNamespace:
             "unique_keys",
             "unique_keys_exact_limit",
             "source_version",
+            "content_digest",
         }
         actual_params = set(sig.parameters.keys())
         assert actual_params == expected_params, (

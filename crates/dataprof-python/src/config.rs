@@ -45,6 +45,7 @@ pub struct PyProfilerConfig {
     pub(crate) identifier_columns: Vec<String>,
     pub(crate) temporal_columns: Vec<String>,
     pub(crate) temporal_pairs: Vec<(String, String)>,
+    pub(crate) content_digest: Option<bool>,
 }
 
 #[pymethods]
@@ -76,6 +77,7 @@ impl PyProfilerConfig {
         unique_count_exact_limits = None,
         unique_keys = None,
         unique_keys_exact_limit = None,
+        content_digest = None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -104,6 +106,7 @@ impl PyProfilerConfig {
         unique_count_exact_limits: Option<BTreeMap<String, usize>>,
         unique_keys: Option<Vec<Vec<String>>>,
         unique_keys_exact_limit: Option<usize>,
+        content_digest: Option<bool>,
     ) -> PyResult<Self> {
         if unique_keys_exact_limit == Some(0) {
             return Err(PyValueError::new_err(
@@ -228,6 +231,7 @@ impl PyProfilerConfig {
             identifier_columns: identifier_columns.unwrap_or_default(),
             temporal_columns: temporal_columns.unwrap_or_default(),
             temporal_pairs,
+            content_digest,
         })
     }
 
@@ -356,6 +360,12 @@ impl PyProfilerConfig {
         self.temporal_pairs.clone()
     }
 
+    /// Whether to compute SHA-256 content digests for local files (`None` = format default)
+    #[getter]
+    fn content_digest(&self) -> Option<bool> {
+        self.content_digest
+    }
+
     fn __repr__(&self) -> String {
         format!(
             "ProfilerConfig(engine='{}', chunk_size={}, memory_limit_mb={}, format={}, max_rows={})",
@@ -445,6 +455,9 @@ impl PyProfilerConfig {
 
         if let Some(limit) = self.unique_keys_exact_limit {
             profiler = profiler.unique_keys_exact_limit(limit);
+        }
+        if let Some(enabled) = self.content_digest {
+            profiler = profiler.content_digest(enabled);
         }
         profiler
             .unique_count_exact_limits(self.unique_count_exact_limits.clone())

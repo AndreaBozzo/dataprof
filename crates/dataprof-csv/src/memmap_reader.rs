@@ -42,6 +42,15 @@ impl MemoryMappedCsvReader {
         self.modified_at.as_deref()
     }
 
+    /// Borrow the raw mapped bytes for a chunk at `[offset..offset + len]`.
+    pub fn chunk_bytes(&self, offset: u64, len: usize) -> &[u8] {
+        let start = usize::try_from(offset)
+            .unwrap_or(self.mmap.len())
+            .min(self.mmap.len());
+        let end = start.saturating_add(len).min(self.mmap.len());
+        &self.mmap[start..end]
+    }
+
     /// Parse CSV records from memory-mapped data in chunks.
     ///
     /// Returns `(headers, records, actual_bytes_consumed)`.

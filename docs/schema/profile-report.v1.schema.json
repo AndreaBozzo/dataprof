@@ -3604,6 +3604,11 @@
     "SourceIdentity": {
       "description": "Which data a report describes, as far as the caller or the read can say.\n\n[`DataSource`] says where the data was read from; a path or a stream name\nis a location, and the data behind it can change. This records an identity\nof the data itself, so a pipeline can check that what it promotes is what\nwas profiled. Each member names its kind; a later release may add others,\nsuch as a digest of the bytes read, and a reader ignores members it does\nnot know.\n\nIt is provenance, not a metric: two input paths over the same logical data\ncarry different identities, so it stays outside the serialized-value\nparity comparison.",
       "properties": {
+        "content_sha256": {
+          "description": "Lowercase hexadecimal SHA-256 digest of the raw file bytes as stored on\ndisk (matching `sha256sum`). Recorded only when every byte of a local\nfile was hashed consistently; `None` when not computed, when a scan\nstopped early, or for non-file sources.",
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
         "http": {
           "$ref": "#/$defs/HttpSourceIdentity",
           "description": "HTTP validators observed during a remote HTTP read; see\n[`HttpSourceIdentity`]. `None` when no HTTP read happened."

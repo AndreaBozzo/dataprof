@@ -56,6 +56,7 @@ async def profile_bytes(
     unique_keys: list[list[str]] | None = None,
     unique_keys_exact_limit: int | None = None,
     source_version: str | None = None,
+    content_digest: bool | None = None,
 ) -> ProfileReport: ...
 async def profile_file(
     path: str | Path,
@@ -86,6 +87,7 @@ async def profile_file(
     unique_keys: list[list[str]] | None = None,
     unique_keys_exact_limit: int | None = None,
     source_version: str | None = None,
+    content_digest: bool | None = None,
 ) -> ProfileReport: ...
 async def profile_url(
     url: str,
@@ -116,6 +118,7 @@ async def profile_url(
     unique_keys: list[list[str]] | None = None,
     unique_keys_exact_limit: int | None = None,
     source_version: str | None = None,
+    content_digest: bool | None = None,
 ) -> ProfileReport: ...
 async def infer_schema_stream(
     data: bytes,

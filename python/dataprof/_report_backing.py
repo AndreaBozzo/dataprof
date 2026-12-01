@@ -685,6 +685,18 @@ def _read_source_identity(document: dict[str, Any]) -> dict[str, Any] | None:
                     )
                 read_http[field] = value
         read["http"] = read_http
+    if "content_sha256" in identity:
+        digest = identity["content_sha256"]
+        if not (
+            isinstance(digest, str)
+            and len(digest) == 64
+            and all(ch in "0123456789abcdef" for ch in digest)
+        ):
+            raise ValueError(
+                "from_dict(): 'source_identity.content_sha256' must be "
+                f"64 lowercase hexadecimal digits, got {digest!r}."
+            )
+        read["content_sha256"] = digest
     return read
 
 

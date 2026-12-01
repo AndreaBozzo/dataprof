@@ -54,7 +54,7 @@ fn capped_stream_report(format: Option<FileFormat>) -> ProfileReport {
         .unwrap();
     report.data_source = DataSource::Stream {
         topic: "arrow_stream".to_string(),
-        batch_id: "0".to_string(),
+        batch_id: "all".to_string(),
         partition: None,
         consumer_group: None,
         source_system: Some(StreamSourceSystem::Custom("arrow_c_stream".to_string())),

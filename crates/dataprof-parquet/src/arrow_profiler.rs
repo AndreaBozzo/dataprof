@@ -5,7 +5,7 @@ use arrow::datatypes::{Field, Schema};
 use dataprof_core::{
     AnalysisOptions, ColumnProfile, DataProfilerError, DataSource, DataType, ExecutionMetadata,
     FileFormat, IsoQualityConfig, LexicalClass, Locale, MetricPack, PeakMemorySampler,
-    QualityDimension, SemanticHints, TruncationReason, char_len,
+    QualityDimension, SemanticHints, TruncationReason, char_len, content_digest::HashingReader,
 };
 use dataprof_csv::CsvParserConfig;
 use dataprof_metrics::analysis::inference::is_null_like_token;
@@ -14,7 +14,7 @@ use dataprof_metrics::{
     TemporalPairTracker, TimelinessClockMode, TimelinessTallies, TimelinessWindow,
 };
 use dataprof_runtime::{
-    ColumnProfileInput, ExactNumericAggregates, ProfileReport, ReportAssembler,
+    ColumnProfileInput, ExactNumericAggregates, ProfileReport, ReportAssembler, SourceIdentity,
     StreamReservoirSampler, TextLengths, build_column_profile,
 };
 use std::fs::File;
@@ -138,6 +138,9 @@ struct CsvDecodeOutcome {
     /// Whether the file ended inside a quoted field, when the decode reached
     /// the end of the file. Arrow stops at a row cap, so it may not have.
     unterminated_quote: Option<bool>,
+    /// Lowercase hex SHA-256 of the raw file bytes when enabled and the decode
+    /// read through to EOF.
+    content_sha256: Option<String>,
 }
 
 /// Why an Arrow decode stopped short.
@@ -157,6 +160,8 @@ pub struct ArrowProfiler {
     /// The caller's analysis selection, held whole so a new option reaches
     /// this engine without a field of its own here (#717).
     options: AnalysisOptions,
+    /// Whether to hash the raw file bytes in-pass during CSV decoding.
+    content_digest: bool,
 }
 
 impl ArrowProfiler {
@@ -166,7 +171,14 @@ impl ArrowProfiler {
             memory_limit_mb: 512,
             csv_config: None,
             options: AnalysisOptions::default(),
+            content_digest: true,
         }
+    }
+
+    /// Enable or disable in-pass SHA-256 content digest computation.
+    pub fn content_digest(mut self, enabled: bool) -> Self {
+        self.content_digest = enabled;
+        self
     }
 
     /// Set the whole analysis selection at once, replacing any selection the
@@ -253,12 +265,12 @@ impl ArrowProfiler {
 
     /// The source wrapped so it reports whether it ended inside a quoted field,
     /// with the delimiter and quote this profile parses it with.
-    fn quote_tracked(&self, file: File) -> dataprof_csv::QuoteTrackingReader<File> {
+    fn quote_tracked<R: std::io::Read>(&self, reader: R) -> dataprof_csv::QuoteTrackingReader<R> {
         let (delimiter, quote) = match self.csv_config {
             Some(ref config) => (config.delimiter.unwrap_or(b','), config.quote_char),
             None => (b',', b'"'),
         };
-        dataprof_csv::QuoteTrackingReader::new(file, delimiter, quote)
+        dataprof_csv::QuoteTrackingReader::new(reader, delimiter, quote)
     }
 
     /// Read the first record and stop: the header row, or, under
@@ -367,6 +379,8 @@ impl ArrowProfiler {
         let schema = Arc::new(Schema::new(fields));
 
         let file = File::open(file_path).map_err(|error| CsvDecodeFailure::Other(error.into()))?;
+        let hashing = HashingReader::new(file, self.content_digest);
+        let digest_outcome = hashing.outcome();
 
         // No field at all means the `csv` crate found no record: the file is
         // empty or holds only blank lines, which it skips. Arrow cannot decode
@@ -379,7 +393,7 @@ impl ArrowProfiler {
             self.options.reference_date(),
         );
         if schema.fields().is_empty() {
-            let mut source = self.quote_tracked(file);
+            let mut source = self.quote_tracked(hashing);
             let quote_outcome = source.outcome();
             std::io::copy(&mut source, &mut std::io::sink())
                 .map_err(|error| CsvDecodeFailure::Other(error.into()))?;
@@ -400,6 +414,7 @@ impl ArrowProfiler {
                 padded_rows: 0,
                 peak_memory_mb: memory_sampler.peak_mb(),
                 unterminated_quote: quote_outcome.at_end(),
+                content_sha256: digest_outcome.at_end(),
             });
         }
         let mut arrow_builder = ReaderBuilder::new(schema)
@@ -425,7 +440,7 @@ impl ArrowProfiler {
                 .with_quote(config.quote_char)
                 .with_truncated_rows(config.flexible);
         }
-        let source = self.quote_tracked(file);
+        let source = self.quote_tracked(hashing);
         let quote_outcome = source.outcome();
         let source = Utf8CheckedReader::new(source);
         let mut csv_reader = arrow_builder
@@ -568,6 +583,7 @@ impl ArrowProfiler {
             padded_rows: csv_reader.truncated_row_count(),
             peak_memory_mb: memory_sampler.peak_mb(),
             unterminated_quote: quote_outcome.at_end(),
+            content_sha256: digest_outcome.at_end(),
         })
     }
 
@@ -667,6 +683,7 @@ impl ArrowProfiler {
             padded_rows,
             peak_memory_mb,
             unterminated_quote,
+            content_sha256,
         } = outcome;
         let truncated = scan.as_ref().is_some_and(|scan| scan.has_more_rows);
         // Either pass that reached the end of the file answers; they read it
@@ -764,6 +781,9 @@ impl ArrowProfiler {
                 .with_lexical_tallies(lexical_tallies)
                 .with_timeliness_tallies(timeliness_tallies)
                 .with_analysis_options(options);
+        }
+        if !truncated && let Some(digest) = content_sha256 {
+            assembler = assembler.with_source_identity(SourceIdentity::with_content_sha256(digest));
         }
 
         Ok(assembler.build())

@@ -25,10 +25,10 @@ pub use dataprof_core::JsonErrorPolicy;
 pub mod record;
 use dataprof_core::{
     AnalysisOptions, ColumnProfile, DataProfilerError, DataSource, ExecutionMetadata, FileFormat,
-    TruncationReason, Utf8BomReader,
+    TruncationReason, Utf8BomReader, content_digest::HashingReader,
 };
 use dataprof_runtime::{
-    ProfileReport, ReportAssembler, StreamingColumnCollection, profile_builder,
+    ProfileReport, ReportAssembler, SourceIdentity, StreamingColumnCollection, profile_builder,
 };
 use record::{
     JsonRecord, drain_to_end, json_document_error, json_value_kind, json_value_text,
@@ -89,7 +89,7 @@ pub enum JsonFormat {
 /// # Ok(())
 /// # }
 /// ```
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct JsonParserConfig {
     /// The grammar to read with. `None` detects it from the first byte, which
     /// resolves `[` to [`JsonFormat::Json`] and everything else to
@@ -102,6 +102,20 @@ pub struct JsonParserConfig {
     pub max_rows: Option<usize>,
     /// How to react to a malformed record (default: skip).
     pub error_policy: JsonErrorPolicy,
+    /// Compute the SHA-256 content digest of the raw file bytes during a full
+    /// file scan and record it in `source_identity.content_sha256`.
+    pub content_digest: bool,
+}
+
+impl Default for JsonParserConfig {
+    fn default() -> Self {
+        Self {
+            format: None,
+            max_rows: None,
+            error_policy: JsonErrorPolicy::default(),
+            content_digest: true,
+        }
+    }
 }
 
 impl JsonParserConfig {
@@ -198,6 +212,12 @@ impl JsonParserConfig {
     /// Set the grammar explicitly.
     pub fn with_format(mut self, format: JsonFormat) -> Self {
         self.format = Some(format);
+        self
+    }
+
+    /// Enable or disable SHA-256 content digest computation on file scans.
+    pub fn with_content_digest(mut self, enabled: bool) -> Self {
+        self.content_digest = enabled;
         self
     }
 }
@@ -962,7 +982,9 @@ pub fn analyze_json_file_with_options(
     let start = std::time::Instant::now();
 
     let file = std::fs::File::open(file_path).map_err(|error| map_io_error(file_path, error))?;
-    let buf_reader = std::io::BufReader::new(file);
+    let hashing = HashingReader::new(file, config.content_digest);
+    let digest_outcome = hashing.outcome();
+    let buf_reader = std::io::BufReader::new(hashing);
 
     let (
         column_profiles,
@@ -1010,11 +1032,18 @@ pub fn analyze_json_file_with_options(
         if truncated && let Some(max) = config.max_rows {
             execution = execution.with_truncation(TruncationReason::MaxRows(max as u64));
         }
-        return Ok(ReportAssembler::new(file_source, execution)
+        let content_sha256 = execution
+            .source_exhausted
+            .then(|| digest_outcome.at_end())
+            .flatten();
+        let mut assembler = ReportAssembler::new(file_source, execution)
             .columns(column_profiles)
             .with_quality_data(HashMap::new())
-            .with_analysis_options(options)
-            .build());
+            .with_analysis_options(options);
+        if let Some(digest) = content_sha256 {
+            assembler = assembler.with_source_identity(SourceIdentity::with_content_sha256(digest));
+        }
+        return Ok(assembler.build());
     }
 
     let sample_columns = profile_builder::quality_check_samples(&column_stats);
@@ -1035,7 +1064,11 @@ pub fn analyze_json_file_with_options(
         execution = execution.with_source_exhausted(false);
     }
 
-    Ok(ReportAssembler::new(file_source, execution)
+    let content_sha256 = execution
+        .source_exhausted
+        .then(|| digest_outcome.at_end())
+        .flatten();
+    let mut assembler = ReportAssembler::new(file_source, execution)
         .columns(column_profiles)
         .with_quality_data(sample_columns)
         .with_lexical_tallies(column_stats.lexical_tallies())
@@ -1043,8 +1076,11 @@ pub fn analyze_json_file_with_options(
         .with_row_duplicates(column_stats.row_duplicate_summary())
         .with_composite_keys(column_stats.composite_key_summaries()?)
         .with_row_completeness(column_stats.row_completeness_summary())
-        .with_analysis_options(options)
-        .build())
+        .with_analysis_options(options);
+    if let Some(digest) = content_sha256 {
+        assembler = assembler.with_source_identity(SourceIdentity::with_content_sha256(digest));
+    }
+    Ok(assembler.build())
 }
 
 /// The grammar a file name advertises, if it advertises one.

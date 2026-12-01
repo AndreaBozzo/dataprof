@@ -339,6 +339,15 @@ def _parser(argv: list[str] | None = None) -> _CheckArgumentParser:
         ),
     )
     parser.add_argument(
+        "--content-digest",
+        action="store_true",
+        default=None,
+        help=(
+            "compute SHA-256 content_sha256 of the local file (already on by default for "
+            "CSV/JSON/JSONL; opts Parquet files into a whole-file streaming hash)"
+        ),
+    )
+    parser.add_argument(
         "--version",
         action="version",
         version=_version(),
@@ -928,6 +937,7 @@ def _profile_for_policy(
         unique_keys=policy.unique_keys or None,
         unique_keys_exact_limit=args.unique_keys_exact_limit,
         source_version=args.source_version,
+        content_digest=args.content_digest,
     )
 
 

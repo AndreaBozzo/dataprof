@@ -131,6 +131,7 @@ def profile_file(
     unique_keys: list[list[str]] | None = None,
     unique_keys_exact_limit: int | None = None,
     source_version: str | None = None,
+    content_digest: bool | None = None,
 ) -> ProfileReport:
     """Profile a file path and return a report.
 
@@ -239,6 +240,11 @@ def profile_file(
             snapshot ID, a commit version, a load or batch ID. dataprof neither
             interprets nor verifies it; a pipeline compares it with the version
             it promotes. A non-empty string, or None to record nothing.
+        content_digest: Whether to compute ``report.source_identity["content_sha256"]``
+            (lowercase hex SHA-256 of the raw file bytes on disk). None uses
+            the format default: enabled in-pass for CSV, JSON, and JSONL, and
+            opt-in for Parquet (where True runs a whole-file streaming hash
+            verified against file size and mtime).
 
     Returns:
         ProfileReport with analysis results and quality metrics.
@@ -292,6 +298,7 @@ def profile_file(
         unique_count_exact_limits=unique_count_exact_limits,
         unique_keys=unique_keys,
         unique_keys_exact_limit=unique_keys_exact_limit,
+        content_digest=content_digest,
     )
     rust_report = _analyze_file(normalized_path, config)
     return ProfileReport(rust_report)._record_source_version(source_version)
@@ -327,6 +334,7 @@ def profile(
     unique_keys: list[list[str]] | None = None,
     unique_keys_exact_limit: int | None = None,
     source_version: str | None = None,
+    content_digest: bool | None = None,
 ) -> ProfileReport:
     """Profile a data source and return a report.
 
@@ -445,6 +453,11 @@ def profile(
             snapshot ID, a commit version, a load or batch ID. dataprof neither
             interprets nor verifies it; a pipeline compares it with the version
             it promotes. A non-empty string, or None to record nothing.
+        content_digest: Whether to compute ``report.source_identity["content_sha256"]``
+            (lowercase hex SHA-256 of the raw file bytes on disk). None uses
+            the format default: enabled in-pass for CSV, JSON, and JSONL, and
+            opt-in for Parquet (where True runs a whole-file streaming hash
+            verified against file size and mtime).
 
     Returns:
         ProfileReport with analysis results and quality metrics.
@@ -502,6 +515,7 @@ def profile(
             unique_keys=unique_keys,
             unique_keys_exact_limit=unique_keys_exact_limit,
             source_version=source_version,
+            content_digest=content_digest,
         )
 
     # DataFrame/Arrow paths — build config for metric packs + quality dims + locale
@@ -554,6 +568,7 @@ def profile(
         "csv_flexible": csv_flexible is not None,
         "on_progress": on_progress is not None,
         "progress_interval_ms": progress_interval_ms is not None,
+        "content_digest": content_digest is not None,
     }
 
     def _resolve_memory_controls():

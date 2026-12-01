@@ -1751,8 +1751,9 @@ impl PyProfileReport {
     }
 
     /// Which data the report describes, as a dict with ``version`` where the
-    /// caller supplied one and ``http`` (``etag``, ``last_modified``,
-    /// ``pinned``) when read over HTTP.
+    /// caller supplied one, ``http`` (``etag``, ``last_modified``, ``pinned``)
+    /// when read over HTTP, and ``content_sha256`` (lowercase hex SHA-256 of
+    /// raw file bytes) when a local file was hashed in full.
     ///
     /// None when nothing was recorded. A stored report keeps the value it was
     /// written with.
@@ -1775,6 +1776,9 @@ impl PyProfileReport {
             }
             http_dict.set_item("pinned", http.pinned)?;
             dict.set_item("http", http_dict)?;
+        }
+        if let Some(content_sha256) = &identity.content_sha256 {
+            dict.set_item("content_sha256", content_sha256)?;
         }
         Ok(Some(dict))
     }

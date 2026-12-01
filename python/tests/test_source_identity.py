@@ -7,6 +7,7 @@ loading, and ``python -m dataprof.check --source-version``.
 
 import asyncio
 import contextlib
+import hashlib
 import http.server
 import io
 import json
@@ -22,9 +23,14 @@ from typing import Any
 import dataprof as dp
 import dataprof.asyncio as dpa
 import pytest
+from dataprof import interop
 
 ROWS = {"id": [1, 2, 3]}
 VERSION = "snapshot 7883168378056080943 "
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def _expected_mtime_utc(path: Path) -> str:
@@ -91,12 +97,27 @@ def _recorded(report: dp.ProfileReport) -> list[Any]:
     ]
 
 
+def _expected_default_identity(tmp_path: Path, name: str) -> dict[str, Any] | None:
+    text_files = {
+        "csv auto": tmp_path / "ids.csv",
+        "csv incremental": tmp_path / "ids.csv",
+        "csv columnar": tmp_path / "ids.csv",
+        "json": tmp_path / "ids.json",
+        "jsonl": tmp_path / "ids.jsonl",
+    }
+    if name in text_files:
+        return {"content_sha256": _sha256(text_files[name])}
+    return None
+
+
 def test_every_input_path_records_the_version(tmp_path: Path):
     wrong = []
     for name, source in _routes(tmp_path).items():
         report = _profile(source, source_version=VERSION)
-        if _recorded(report) != [{"version": VERSION}] * 3:
-            wrong.append((name, _recorded(report)))
+        base = _expected_default_identity(tmp_path, name) or {}
+        expected = {"version": VERSION, **base}
+        if _recorded(report) != [expected] * 3:
+            wrong.append((name, _recorded(report), expected))
     assert wrong == []
 
 
@@ -104,17 +125,19 @@ def test_without_a_version_nothing_is_recorded(tmp_path: Path):
     wrong = []
     for name, source in _routes(tmp_path).items():
         report = _profile(source)
-        if _recorded(report) != [None] * 3:
-            wrong.append((name, _recorded(report)))
+        expected = _expected_default_identity(tmp_path, name)
+        if _recorded(report) != [expected] * 3:
+            wrong.append((name, _recorded(report), expected))
     assert wrong == []
 
 
 def test_profile_file_and_the_builder_record_the_version(tmp_path: Path):
     csv = tmp_path / "ids.csv"
     csv.write_text("id\n1\n2\n")
-    assert dp.profile_file(csv, source_version=VERSION).source_identity == {"version": VERSION}
+    expected_csv = {"version": VERSION, "content_sha256": _sha256(csv)}
+    assert dp.profile_file(csv, source_version=VERSION).source_identity == expected_csv
     builder = dp.Profiler().source_version(VERSION)
-    assert builder.profile(str(csv)).source_identity == {"version": VERSION}
+    assert builder.profile(str(csv)).source_identity == expected_csv
     assert builder.profile(ROWS).source_identity == {"version": VERSION}
 
 
@@ -128,7 +151,7 @@ def test_async_entry_points_record_the_version(tmp_path: Path):
     from_file = asyncio.run(dpa.profile_file(csv, source_version=VERSION, max_rows=1))
     assert from_bytes.source_identity == {"version": VERSION}
     assert from_file.source_identity == {"version": VERSION}
-    assert asyncio.run(dpa.profile_file(csv)).source_identity is None
+    assert asyncio.run(dpa.profile_file(csv)).source_identity == {"content_sha256": _sha256(csv)}
 
 
 @pytest.mark.parametrize(
@@ -165,7 +188,8 @@ def test_a_recorded_version_survives_saving_and_loading(tmp_path: Path):
 def test_a_stored_identity_is_read_as_the_rust_reader_reads_it():
     summary = dp.profile(ROWS).to_dict()
     canonical = json.loads(dp.profile(ROWS).to_json())
-    accepted = {"version": "v7", "content_sha256": "ab"}
+    valid_sha = "0123456789abcdef" * 4
+    accepted = {"version": "v7", "content_sha256": valid_sha, "future_kind": "ab"}
     accepted_http = {
         "http": {
             "etag": '"v1"',
@@ -189,6 +213,11 @@ def test_a_stored_identity_is_read_as_the_rust_reader_reads_it():
         {"http": {"pinned": True, "etag": 123}},
         {"http": {"pinned": True, "last_modified": None}},
         {"http": {"pinned": True, "last_modified": 123}},
+        {"content_sha256": None},
+        {"content_sha256": 123},
+        {"content_sha256": "ab"},
+        {"content_sha256": "A" * 64},
+        {"content_sha256": "0" * 63 + "g"},
     ]
     accepted_by: dict[str, Any] = {}
     refused_by: dict[str, list[Any]] = {}
@@ -204,7 +233,7 @@ def test_a_stored_identity_is_read_as_the_rust_reader_reads_it():
             except ValueError:
                 refused_by[name].append(malformed)
     expected_accepted = [
-        {"version": "v7"},
+        {"version": "v7", "content_sha256": valid_sha},
         {
             "http": {
                 "etag": '"v1"',
@@ -243,8 +272,9 @@ def test_local_file_routes_record_modified_at_and_non_file_routes_omit_it(tmp_pa
                 wrong.append((f"{name} reloaded modified_at", (reloaded_mtime, expected)))
         elif got_mtime is not None:
             wrong.append((f"{name} unexpected modified_at", got_mtime))
-        if report.source_identity is not None:
-            wrong.append((f"{name} unexpected source_identity", report.source_identity))
+        expected_identity = _expected_default_identity(tmp_path, name)
+        if report.source_identity != expected_identity:
+            wrong.append((f"{name} source_identity", (report.source_identity, expected_identity)))
 
     # profile_file and Profiler().profile() on a local file
     csv = tmp_path / "ids.csv"
@@ -272,10 +302,12 @@ def test_changed_mtime_and_http_validators_do_not_move_compare_or_baseline_gate(
     doc_a["data_source"]["modified_at"] = "2025-01-01T00:00:00Z"
     doc_b["data_source"]["modified_at"] = "2026-12-01T12:34:56Z"
     doc_a["source_identity"] = {
-        "http": {"etag": '"v1"', "last_modified": "Mon, 01 Jan 2025 00:00:00 GMT", "pinned": True}
+        "http": {"etag": '"v1"', "last_modified": "Mon, 01 Jan 2025 00:00:00 GMT", "pinned": True},
+        "content_sha256": "a" * 64,
     }
     doc_b["source_identity"] = {
-        "http": {"etag": '"v2"', "last_modified": "Tue, 01 Dec 2026 12:34:56 GMT", "pinned": False}
+        "http": {"etag": '"v2"', "last_modified": "Tue, 01 Dec 2026 12:34:56 GMT", "pinned": False},
+        "content_sha256": "b" * 64,
     }
 
     report_a = dp.ProfileReport.from_dict(doc_a)
@@ -446,6 +478,7 @@ def test_async_profile_url_records_http_validators_and_round_trips(tmp_path: Pat
 def test_check_records_the_version_in_its_report(tmp_path: Path):
     csv = tmp_path / "ids.csv"
     csv.write_text("id\n1\n2\n")
+    csv_sha = _sha256(csv)
     written = {}
     for name, extra in (("with", ["--source-version", VERSION]), ("without", [])):
         target = tmp_path / f"{name}.json"
@@ -467,7 +500,10 @@ def test_check_records_the_version_in_its_report(tmp_path: Path):
         )
         assert completed.returncode == 0, completed.stderr
         written[name] = dp.ProfileReport.load(target).source_identity
-    assert written == {"with": {"version": VERSION}, "without": None}
+    assert written == {
+        "with": {"version": VERSION, "content_sha256": csv_sha},
+        "without": {"content_sha256": csv_sha},
+    }
 
 
 def test_check_refuses_an_empty_version_as_an_input_error(tmp_path: Path):
@@ -490,3 +526,235 @@ def test_check_refuses_an_empty_version_as_an_input_error(tmp_path: Path):
     )
     assert completed.returncode == 3
     assert "source_version" in completed.stderr
+
+
+def test_content_sha256_matches_hashlib_and_withholds_when_stopped_disabled_or_in_memory(
+    tmp_path: Path,
+):
+    csv = tmp_path / "data.csv"
+    csv.write_bytes(b"id,name,score\n1,Alice,10.5\n2,Bob,20.0\n3,Carol,30.25\n")
+    json_file = tmp_path / "data.json"
+    json_file.write_bytes(
+        b'[{"id":1,"name":"Alice"},{"id":2,"name":"Bob"},{"id":3,"name":"Carol"}]'
+    )
+    jsonl = tmp_path / "data.jsonl"
+    jsonl.write_bytes(b'{"id":1,"name":"Alice"}\n{"id":2,"name":"Bob"}\n{"id":3,"name":"Carol"}\n')
+    fault_json = tmp_path / "fault.json"
+    fault_json.write_bytes(b'[{"id":1}, bad, {"id":3}]')
+
+    csv_sha = _sha256(csv)
+    json_sha = _sha256(json_file)
+    jsonl_sha = _sha256(jsonl)
+
+    cases: list[tuple[str, dp.ProfileReport, str | None]] = [
+        ("profile csv auto", dp.profile(csv), csv_sha),
+        ("profile csv incremental", dp.profile(csv, engine="incremental"), csv_sha),
+        ("profile csv columnar", dp.profile(csv, engine="columnar"), csv_sha),
+        ("profile_file csv", dp.profile_file(csv), csv_sha),
+        ("Profiler csv", dp.Profiler().profile(csv), csv_sha),
+        ("profile json", dp.profile(json_file), json_sha),
+        ("profile jsonl", dp.profile(jsonl), jsonl_sha),
+        ("profile csv disabled", dp.profile(csv, content_digest=False), None),
+        ("Profiler csv disabled", dp.Profiler().content_digest(False).profile(csv), None),
+        ("profile csv max_rows", dp.profile(csv, max_rows=1), None),
+        (
+            "profile csv columnar max_rows",
+            dp.profile(csv, engine="columnar", max_rows=1),
+            None,
+        ),
+        (
+            "profile csv max_bytes",
+            dp.profile(csv, stop_condition=dp.StopCondition.max_bytes(16)),
+            None,
+        ),
+        ("profile json max_rows", dp.profile(json_file, max_rows=1), None),
+        ("profile jsonl max_rows", dp.profile(jsonl, max_rows=1), None),
+        ("profile json fault unread", dp.profile(fault_json), None),
+        ("profile csv bytes", dp.profile(csv.read_bytes(), format="csv"), None),
+        ("profile json bytes", dp.profile(json_file.read_bytes(), format="json"), None),
+        ("profile jsonl bytes", dp.profile(jsonl.read_bytes(), format="jsonl"), None),
+        ("profile dict", dp.profile(ROWS), None),
+        ("profile rows", dp.profile([{"id": 1}, {"id": 2}]), None),
+    ]
+    if dpa._HAS_ASYNC:
+        cases.extend(
+            [
+                ("async profile_file csv", asyncio.run(dpa.profile_file(csv)), csv_sha),
+                ("async profile_file json", asyncio.run(dpa.profile_file(json_file)), json_sha),
+                ("async profile_file jsonl", asyncio.run(dpa.profile_file(jsonl)), jsonl_sha),
+                (
+                    "async profile_file csv disabled",
+                    asyncio.run(dpa.profile_file(csv, content_digest=False)),
+                    None,
+                ),
+                (
+                    "async profile_file csv max_rows",
+                    asyncio.run(dpa.profile_file(csv, max_rows=1)),
+                    None,
+                ),
+                (
+                    "async profile_bytes csv",
+                    asyncio.run(
+                        dpa.profile_bytes(csv.read_bytes(), format="csv", content_digest=True)
+                    ),
+                    None,
+                ),
+            ]
+        )
+
+    wrong: list[tuple[str, str, Any]] = []
+    for route, report, expected in cases:
+        got = (
+            None if report.source_identity is None else report.source_identity.get("content_sha256")
+        )
+        if got != expected:
+            wrong.append((route, "source_identity.content_sha256", (got, expected)))
+        expected_id = None if expected is None else {"content_sha256": expected}
+        if _recorded(report) != [expected_id] * 3:
+            wrong.append((route, "recorded", (_recorded(report), expected_id)))
+        reloaded_json = dp.ProfileReport.from_json(report.to_json())
+        reloaded_dict = dp.ProfileReport.from_dict(report.to_dict())
+        if reloaded_json.source_identity != expected_id:
+            wrong.append((route, "from_json", (reloaded_json.source_identity, expected_id)))
+        if reloaded_dict.source_identity != expected_id:
+            wrong.append(
+                (route, "from_dict(summary)", (reloaded_dict.source_identity, expected_id))
+            )
+
+    assert wrong == []
+
+
+def test_parquet_content_digest_is_opt_in_including_gzip_compressed_and_check_cli(tmp_path: Path):
+    pa = pytest.importorskip("pyarrow")
+    pq = pytest.importorskip("pyarrow.parquet")
+
+    parquet = tmp_path / "gzip_data.parquet"
+    table = pa.table({"id": [1, 2, 3, 4], "city": ["Rome", "Milan", None, "Turin"]})
+    pq.write_table(table, parquet, compression="gzip")
+    expected_sha = _sha256(parquet)
+
+    cases: list[tuple[str, dp.ProfileReport, str | None]] = [
+        ("parquet default", dp.profile(parquet), None),
+        ("parquet profile_file default", dp.profile_file(parquet), None),
+        ("parquet opt-in", dp.profile(parquet, content_digest=True), expected_sha),
+        (
+            "parquet Profiler opt-in",
+            dp.Profiler().content_digest(True).profile(parquet),
+            expected_sha,
+        ),
+        (
+            "parquet opt-in projected + sampled",
+            dp.profile(parquet, columns=["id"], max_rows=2, content_digest=True),
+            expected_sha,
+        ),
+        (
+            "parquet bytes",
+            dp.profile(parquet.read_bytes(), format="parquet", content_digest=True),
+            None,
+        ),
+    ]
+    if dpa._HAS_ASYNC:
+        cases.extend(
+            [
+                ("async parquet default", asyncio.run(dpa.profile_file(parquet)), None),
+                (
+                    "async parquet opt-in",
+                    asyncio.run(dpa.profile_file(parquet, content_digest=True)),
+                    expected_sha,
+                ),
+            ]
+        )
+
+    wrong: list[tuple[str, str, Any]] = []
+    for route, report, expected in cases:
+        got = (
+            None if report.source_identity is None else report.source_identity.get("content_sha256")
+        )
+        if got != expected:
+            wrong.append((route, "content_sha256", (got, expected)))
+
+    # python -m dataprof.check on Parquet: absent by default, present with --content-digest.
+    for label, extra, expected in (
+        ("check parquet default", [], None),
+        ("check parquet --content-digest", ["--content-digest"], {"content_sha256": expected_sha}),
+    ):
+        report_path = tmp_path / f"{label.replace(' ', '_')}.json"
+        completed = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "dataprof.check",
+                str(parquet),
+                "--min-rows",
+                "1",
+                "--report",
+                str(report_path),
+                "--json",
+                *extra,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if completed.returncode != 0:
+            wrong.append((label, "returncode", (completed.returncode, completed.stderr)))
+            continue
+        saved = dp.ProfileReport.load(report_path)
+        gate_json = json.loads(completed.stdout)
+        if saved.source_identity != expected:
+            wrong.append((label, "saved report source_identity", (saved.source_identity, expected)))
+        if gate_json.get("source_identity") != expected:
+            wrong.append(
+                (label, "gate json source_identity", (gate_json.get("source_identity"), expected))
+            )
+
+    assert wrong == []
+
+
+def test_interop_analyze_file_records_and_validates_source_version(tmp_path: Path):
+    csv = tmp_path / "interop.csv"
+    csv.write_bytes(b"id\n1\n2\n")
+    csv_sha = _sha256(csv)
+
+    raw_default = interop.analyze_file(csv)
+    assert raw_default.source_identity == {"content_sha256": csv_sha}
+
+    raw_ver = interop.analyze_file(csv, source_version=VERSION)
+    assert raw_ver.source_identity == {"version": VERSION, "content_sha256": csv_sha}
+
+    raw_disabled = interop.analyze_file(
+        csv,
+        interop.ProfilerConfig(content_digest=False),
+        source_version=VERSION,
+    )
+    assert raw_disabled.source_identity == {"version": VERSION}
+
+    missing = tmp_path / "missing_interop.csv"
+    for bad_value, err_type in (("", ValueError), ("  \t", ValueError), (42, TypeError)):
+        with pytest.raises(err_type, match="source_version"):
+            interop.analyze_file(missing, source_version=bad_value)  # ty: ignore[invalid-argument-type]
+
+
+def test_arrow_c_stream_label_says_all_and_loads_legacy_batch_zero():
+    pa = pytest.importorskip("pyarrow")
+
+    default_report = dp.profile(pa.table(ROWS).to_reader())
+    named_report = dp.profile(pa.table(ROWS).to_reader(), name="orders")
+
+    wrong: list[tuple[str, str, Any]] = []
+    if default_report.source != "arrow_c_stream[arrow_stream]-batch:all":
+        wrong.append(("default arrow_c_stream", "source", default_report.source))
+    default_doc = json.loads(default_report.to_json())
+    if default_doc["data_source"]["batch_id"] != "all":
+        wrong.append(("default arrow_c_stream", "batch_id", default_doc["data_source"]["batch_id"]))
+    if named_report.source != "arrow_c_stream[orders]-batch:all":
+        wrong.append(("named arrow_c_stream", "source", named_report.source))
+
+    # Old documents written with batch_id="0" still load without error.
+    legacy_doc = dict(default_doc)
+    legacy_doc["data_source"] = {**default_doc["data_source"], "batch_id": "0"}
+    reloaded = dp.ProfileReport.from_json(json.dumps(legacy_doc))
+    if reloaded.source != "arrow_c_stream[arrow_stream]-batch:0":
+        wrong.append(("legacy batch:0", "source", reloaded.source))
+
+    assert wrong == []

@@ -62,6 +62,25 @@ where
     Ok(Some(value))
 }
 
+/// Decode a SHA-256 content digest if the source identity carries one.
+#[doc(hidden)]
+pub fn deserialize_sha256_hex<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    if value.len() != 64
+        || !value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(serde::de::Error::custom(
+            "content_sha256 must contain 64 lowercase hexadecimal digits",
+        ));
+    }
+    Ok(Some(value))
+}
+
 fn round_finite(value: f64, scale: f64) -> f64 {
     let scaled = value * scale;
     if scaled.is_finite() {

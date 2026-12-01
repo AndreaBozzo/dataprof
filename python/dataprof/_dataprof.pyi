@@ -48,6 +48,7 @@ class ProfilerConfig:
         unique_count_exact_limits: dict[str, int] | None = None,
         unique_keys: list[list[str]] | None = None,
         unique_keys_exact_limit: int | None = None,
+        content_digest: bool | None = None,
     ) -> None: ...
     @property
     def engine(self) -> str: ...
@@ -83,6 +84,8 @@ class ProfilerConfig:
     def unique_keys_exact_limit(self) -> int | None: ...
     @property
     def jsonl_on_error(self) -> str: ...
+    @property
+    def content_digest(self) -> bool | None: ...
 
 # --- Sampling ---
 

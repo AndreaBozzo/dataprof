@@ -9,9 +9,20 @@ use std::path::Path;
 
 use dataprof::{
     EngineType, HttpSourceIdentity, ProfileReport, Profiler, QualityPolicy, ReportDelta,
-    SourceIdentity,
+    SourceIdentity, StopCondition,
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+fn independent_sha256(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
 
 fn report() -> ProfileReport {
     let mut file = tempfile::Builder::new().suffix(".csv").tempfile().unwrap();
@@ -109,11 +120,16 @@ fn a_recorded_http_identity_round_trips_through_both_documents() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// Nothing records an identity on local files on its own, and a report without
-/// one says so by leaving the field out.
+/// A report with no identity recorded (such as a local file with content
+/// digest disabled) serializes without the `source_identity` field.
 #[test]
 fn a_report_without_an_identity_serializes_without_the_field() {
-    let report = report();
+    let mut file = tempfile::Builder::new().suffix(".csv").tempfile().unwrap();
+    file.write_all(b"id\n1\n2\n").unwrap();
+    let report = Profiler::new()
+        .content_digest(false)
+        .analyze_file(file.path())
+        .unwrap();
     assert_eq!(report.source_identity, None);
     assert!(document(&report).get("source_identity").is_none());
     let summary: Value = serde_json::from_str(&report.summary_json().unwrap()).unwrap();
@@ -138,6 +154,11 @@ fn a_malformed_identity_fails_to_decode() {
         json!({"http": {"pinned": true, "etag": 123}}),
         json!({"http": {"pinned": true, "last_modified": null}}),
         json!({"http": {"pinned": true, "last_modified": 123}}),
+        json!({"content_sha256": null}),
+        json!({"content_sha256": 123}),
+        json!({"content_sha256": "ab"}),
+        json!({"content_sha256": "A".repeat(64)}),
+        json!({"content_sha256": format!("{}g", "0".repeat(63))}),
     ] {
         let mut document = document(&report);
         document["source_identity"] = value.clone();
@@ -155,7 +176,7 @@ fn a_malformed_identity_fails_to_decode() {
 fn unknown_identity_members_are_ignored() {
     let report = report();
     let mut document = document(&report);
-    document["source_identity"] = json!({"version": "v7", "content_sha256": "ab"});
+    document["source_identity"] = json!({"version": "v7", "future_kind": "ab"});
     let restored: ProfileReport = serde_json::from_value(document.clone()).unwrap();
     assert_eq!(
         restored.source_identity,
@@ -179,7 +200,7 @@ fn unknown_identity_members_are_ignored() {
         )))
     );
 
-    document["source_identity"] = json!({"content_sha256": "ab"});
+    document["source_identity"] = json!({"future_kind": "ab"});
     let restored: ProfileReport = serde_json::from_value(document).unwrap();
     assert_eq!(restored.source_identity, Some(SourceIdentity::default()));
 }
@@ -287,9 +308,21 @@ fn local_file_routes_record_modified_at_and_non_file_routes_record_none() {
                 report.data_source.modified_at()
             ));
         }
-        if report.source_identity.is_some() {
+        if route.starts_with("parquet") {
+            if report.source_identity.is_some() {
+                wrong.push(format!(
+                    "{route} source_identity: got {:?}, expected None",
+                    report.source_identity
+                ));
+            }
+        } else if report
+            .source_identity
+            .as_ref()
+            .and_then(|id| id.http.as_ref())
+            .is_some()
+        {
             wrong.push(format!(
-                "{route} source_identity: got {:?}, expected None",
+                "{route} unexpected http identity: {:?}",
                 report.source_identity
             ));
         }
@@ -363,16 +396,20 @@ fn changed_mtime_or_http_validator_does_not_move_compare_or_baseline_gate() {
     if let dataprof::DataSource::File { modified_at, .. } = &mut report_b.data_source {
         *modified_at = Some("2026-12-01T12:34:56Z".to_string());
     }
-    report_a.source_identity = Some(SourceIdentity::with_http(HttpSourceIdentity::new(
+    let mut id_a = SourceIdentity::with_http(HttpSourceIdentity::new(
         Some("\"etag-a\"".to_string()),
         Some("Mon, 01 Jan 2025 00:00:00 GMT".to_string()),
         true,
-    )));
-    report_b.source_identity = Some(SourceIdentity::with_http(HttpSourceIdentity::new(
+    ));
+    id_a.content_sha256 = Some("a".repeat(64));
+    let mut id_b = SourceIdentity::with_http(HttpSourceIdentity::new(
         Some("\"etag-b\"".to_string()),
         Some("Tue, 01 Dec 2026 12:34:56 GMT".to_string()),
         false,
-    )));
+    ));
+    id_b.content_sha256 = Some("b".repeat(64));
+    report_a.source_identity = Some(id_a);
+    report_b.source_identity = Some(id_b);
 
     let delta = ReportDelta::between(&report_a, &report_b);
     let delta_json = serde_json::to_value(&delta).unwrap();
@@ -850,4 +887,658 @@ mod async_routes {
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
+
+    #[tokio::test]
+    async fn async_file_routes_record_content_sha256_and_withhold_on_stopped_or_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let csv_path = dir.path().join("async.csv");
+        let csv_bytes = b"id,name\n1,Alice\n2,Bob\n3,Carol\n";
+        std::fs::write(&csv_path, csv_bytes).unwrap();
+        let json_path = dir.path().join("async.json");
+        let json_bytes = br#"[{"id":1},{"id":2},{"id":3}]"#;
+        std::fs::write(&json_path, json_bytes).unwrap();
+        let jsonl_path = dir.path().join("async.jsonl");
+        let jsonl_bytes = b"{\"id\":1}\n{\"id\":2}\n{\"id\":3}\n";
+        std::fs::write(&jsonl_path, jsonl_bytes).unwrap();
+
+        let csv_sha = independent_sha256(csv_bytes);
+        let json_sha = independent_sha256(json_bytes);
+        let jsonl_sha = independent_sha256(jsonl_bytes);
+
+        let mut wrong = Vec::new();
+        for (route, report, expected) in [
+            (
+                "async profile_file csv",
+                Profiler::new().profile_file(&csv_path).await.unwrap(),
+                Some(csv_sha.clone()),
+            ),
+            (
+                "async profile_file json",
+                Profiler::new().profile_file(&json_path).await.unwrap(),
+                Some(json_sha.clone()),
+            ),
+            (
+                "async profile_file jsonl",
+                Profiler::new().profile_file(&jsonl_path).await.unwrap(),
+                Some(jsonl_sha.clone()),
+            ),
+            (
+                "async profile_file csv disabled",
+                Profiler::new()
+                    .content_digest(false)
+                    .profile_file(&csv_path)
+                    .await
+                    .unwrap(),
+                None,
+            ),
+            (
+                "async profile_file csv max_rows",
+                Profiler::new()
+                    .stop_when(StopCondition::MaxRows(1))
+                    .profile_file(&csv_path)
+                    .await
+                    .unwrap(),
+                None,
+            ),
+            (
+                "async profile_file csv max_bytes",
+                Profiler::new()
+                    .stop_when(StopCondition::MaxBytes(12))
+                    .profile_file(&csv_path)
+                    .await
+                    .unwrap(),
+                None,
+            ),
+            (
+                "async profile_file jsonl max_rows",
+                Profiler::new()
+                    .stop_when(StopCondition::MaxRows(1))
+                    .profile_file(&jsonl_path)
+                    .await
+                    .unwrap(),
+                None,
+            ),
+            (
+                "async bytes source",
+                Profiler::new()
+                    .content_digest(true)
+                    .profile_stream(BytesSource::new(
+                        bytes::Bytes::from_static(csv_bytes),
+                        AsyncSourceInfo::new("mem.csv", FileFormat::Csv),
+                    ))
+                    .await
+                    .unwrap(),
+                None,
+            ),
+        ] {
+            let got = report
+                .source_identity
+                .as_ref()
+                .and_then(|id| id.content_sha256.clone());
+            if got != expected {
+                wrong.push((
+                    route,
+                    "content_sha256",
+                    format!("got {got:?}, expected {expected:?}"),
+                ));
+            }
+        }
+
+        // Async Parquet file: absent by default, present with content_digest(true).
+        #[cfg(feature = "parquet")]
+        {
+            let pq_path = dir.path().join("async_opt.parquet");
+            let pq_bytes = write_sample_parquet(&pq_path);
+            let pq_sha = independent_sha256(&pq_bytes);
+
+            let default_rep = Profiler::new().profile_file(&pq_path).await.unwrap();
+            if default_rep
+                .source_identity
+                .as_ref()
+                .and_then(|id| id.content_sha256.as_ref())
+                .is_some()
+            {
+                wrong.push((
+                    "async parquet default",
+                    "content_sha256",
+                    format!("got {:?}", default_rep.source_identity),
+                ));
+            }
+            let opted_rep = Profiler::new()
+                .content_digest(true)
+                .profile_file(&pq_path)
+                .await
+                .unwrap();
+            let got = opted_rep
+                .source_identity
+                .as_ref()
+                .and_then(|id| id.content_sha256.clone());
+            if got.as_deref() != Some(pq_sha.as_str()) {
+                wrong.push((
+                    "async parquet opt-in",
+                    "content_sha256",
+                    format!("got {got:?}, expected Some({pq_sha:?})"),
+                ));
+            }
+        }
+
+        // Rust Profiler::source_version across async routes (coexisting with digest & http).
+        let ver_file = Profiler::new()
+            .source_version("async-v1")
+            .profile_file(&csv_path)
+            .await
+            .unwrap();
+        if ver_file
+            .source_identity
+            .as_ref()
+            .and_then(|id| id.version.as_deref())
+            != Some("async-v1")
+            || ver_file
+                .source_identity
+                .as_ref()
+                .and_then(|id| id.content_sha256.as_deref())
+                != Some(csv_sha.as_str())
+        {
+            wrong.push((
+                "async profile_file source_version",
+                "source_identity",
+                format!("got {:?}", ver_file.source_identity),
+            ));
+        }
+
+        let ver_bytes = Profiler::new()
+            .source_version("bytes-v2")
+            .profile_stream(BytesSource::new(
+                bytes::Bytes::from_static(csv_bytes),
+                AsyncSourceInfo::new("mem.csv", FileFormat::Csv),
+            ))
+            .await
+            .unwrap();
+        if ver_bytes.source_identity != Some(SourceIdentity::with_version("bytes-v2")) {
+            wrong.push((
+                "async profile_stream source_version",
+                "source_identity",
+                format!("got {:?}", ver_bytes.source_identity),
+            ));
+        }
+
+        let url = spawn_server(
+            "/ver.csv",
+            HttpFixture {
+                body: Arc::new(csv_bytes.to_vec()),
+                etag: Some("\"v3\"".to_string()),
+                last_modified: None,
+                allow_head: true,
+                send_etag_on_get: true,
+            },
+        );
+        let ver_url = Profiler::new()
+            .content_digest(true)
+            .source_version("url-v3")
+            .profile_url(&url)
+            .await
+            .unwrap();
+        if ver_url
+            .source_identity
+            .as_ref()
+            .and_then(|id| id.version.as_deref())
+            != Some("url-v3")
+            || ver_url
+                .source_identity
+                .as_ref()
+                .and_then(|id| id.http.as_ref())
+                .is_none()
+            || ver_url
+                .source_identity
+                .as_ref()
+                .and_then(|id| id.content_sha256.as_ref())
+                .is_some()
+        {
+            wrong.push((
+                "async profile_url source_version + no content_sha256",
+                "source_identity",
+                format!("got {:?}", ver_url.source_identity),
+            ));
+        }
+
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+}
+
+#[test]
+fn local_file_routes_record_content_sha256_and_withhold_when_stopped_or_disabled() {
+    let dir = tempfile::tempdir().unwrap();
+    let csv_path = dir.path().join("data.csv");
+    let csv_bytes = b"id,name,score\n1,Alice,10.5\n2,Bob,20.0\n3,Carol,30.25\n";
+    std::fs::write(&csv_path, csv_bytes).unwrap();
+    let json_path = dir.path().join("data.json");
+    let json_bytes = br#"[{"id":1,"name":"Alice"},{"id":2,"name":"Bob"},{"id":3,"name":"Carol"}]"#;
+    std::fs::write(&json_path, json_bytes).unwrap();
+    let jsonl_path = dir.path().join("data.jsonl");
+    let jsonl_bytes = b"{\"id\":1,\"name\":\"Alice\"}\n{\"id\":2,\"name\":\"Bob\"}\n{\"id\":3,\"name\":\"Carol\"}\n";
+    std::fs::write(&jsonl_path, jsonl_bytes).unwrap();
+    // Fault partway through a JSON array in Skip mode leaves remainder unread.
+    let fault_json_path = dir.path().join("fault.json");
+    std::fs::write(&fault_json_path, br#"[{"id":1}, bad, {"id":3}]"#).unwrap();
+
+    let csv_sha = independent_sha256(csv_bytes);
+    let json_sha = independent_sha256(json_bytes);
+    let jsonl_sha = independent_sha256(jsonl_bytes);
+
+    let mut cases: Vec<(&str, ProfileReport, Option<String>)> = vec![
+        (
+            "csv direct",
+            dataprof_csv::analyze_csv_file(&csv_path, &dataprof_csv::CsvParserConfig::default())
+                .unwrap(),
+            Some(csv_sha.clone()),
+        ),
+        (
+            "csv direct disabled",
+            dataprof_csv::analyze_csv_file(
+                &csv_path,
+                &dataprof_csv::CsvParserConfig::default().with_content_digest(false),
+            )
+            .unwrap(),
+            None,
+        ),
+        (
+            "csv direct max_rows",
+            dataprof_csv::analyze_csv_file(
+                &csv_path,
+                &dataprof_csv::CsvParserConfig::default().max_rows(Some(1)),
+            )
+            .unwrap(),
+            None,
+        ),
+        (
+            "csv auto",
+            Profiler::new().analyze_file(&csv_path).unwrap(),
+            Some(csv_sha.clone()),
+        ),
+        (
+            "csv incremental",
+            Profiler::new()
+                .engine(EngineType::Incremental)
+                .analyze_file(&csv_path)
+                .unwrap(),
+            Some(csv_sha.clone()),
+        ),
+        (
+            "csv incremental disabled",
+            Profiler::new()
+                .engine(EngineType::Incremental)
+                .content_digest(false)
+                .analyze_file(&csv_path)
+                .unwrap(),
+            None,
+        ),
+        (
+            "csv incremental max_rows",
+            Profiler::new()
+                .engine(EngineType::Incremental)
+                .stop_when(StopCondition::MaxRows(1))
+                .analyze_file(&csv_path)
+                .unwrap(),
+            None,
+        ),
+        (
+            "csv incremental max_bytes",
+            Profiler::new()
+                .engine(EngineType::Incremental)
+                .stop_when(StopCondition::MaxBytes(18))
+                .analyze_file(&csv_path)
+                .unwrap(),
+            None,
+        ),
+        (
+            "json direct",
+            dataprof_json::analyze_json_file(
+                &json_path,
+                &dataprof_json::JsonParserConfig::default(),
+            )
+            .unwrap(),
+            Some(json_sha.clone()),
+        ),
+        (
+            "json profiler",
+            Profiler::new().analyze_file(&json_path).unwrap(),
+            Some(json_sha.clone()),
+        ),
+        (
+            "json disabled",
+            Profiler::new()
+                .content_digest(false)
+                .analyze_file(&json_path)
+                .unwrap(),
+            None,
+        ),
+        (
+            "json max_rows",
+            Profiler::new()
+                .stop_when(StopCondition::MaxRows(1))
+                .analyze_file(&json_path)
+                .unwrap(),
+            None,
+        ),
+        (
+            "json fault unread remainder",
+            Profiler::new().analyze_file(&fault_json_path).unwrap(),
+            None,
+        ),
+        (
+            "jsonl profiler",
+            Profiler::new().analyze_file(&jsonl_path).unwrap(),
+            Some(jsonl_sha.clone()),
+        ),
+        (
+            "jsonl max_rows",
+            Profiler::new()
+                .stop_when(StopCondition::MaxRows(1))
+                .analyze_file(&jsonl_path)
+                .unwrap(),
+            None,
+        ),
+        (
+            "analyze_source file",
+            Profiler::new()
+                .analyze_source(&dataprof::DataSource::File {
+                    path: csv_path.display().to_string(),
+                    format: dataprof::FileFormat::Csv,
+                    size_bytes: csv_bytes.len() as u64,
+                    modified_at: None,
+                    parquet_metadata: None,
+                    csv_metadata: None,
+                })
+                .unwrap(),
+            Some(csv_sha.clone()),
+        ),
+    ];
+
+    #[cfg(feature = "arrow")]
+    {
+        cases.push((
+            "csv columnar",
+            Profiler::new()
+                .engine(EngineType::Columnar)
+                .analyze_file(&csv_path)
+                .unwrap(),
+            Some(csv_sha.clone()),
+        ));
+        cases.push((
+            "csv columnar disabled",
+            Profiler::new()
+                .engine(EngineType::Columnar)
+                .content_digest(false)
+                .analyze_file(&csv_path)
+                .unwrap(),
+            None,
+        ));
+        cases.push((
+            "csv columnar max_rows",
+            Profiler::new()
+                .engine(EngineType::Columnar)
+                .stop_when(StopCondition::MaxRows(1))
+                .analyze_file(&csv_path)
+                .unwrap(),
+            None,
+        ));
+    }
+
+    let mut wrong = Vec::new();
+    for (route, report, expected) in cases {
+        let got = report
+            .source_identity
+            .as_ref()
+            .and_then(|id| id.content_sha256.clone());
+        if got != expected {
+            wrong.push((
+                route,
+                "report.source_identity.content_sha256",
+                format!("got {got:?}, expected {expected:?}"),
+            ));
+        }
+        let doc = document(&report);
+        let json_got = doc
+            .get("source_identity")
+            .and_then(|id| id.get("content_sha256"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        if json_got != expected {
+            wrong.push((
+                route,
+                "json.source_identity.content_sha256",
+                format!("got {json_got:?}, expected {expected:?}"),
+            ));
+        }
+        let reloaded: ProfileReport = serde_json::from_value(doc).unwrap();
+        let reloaded_got = reloaded
+            .source_identity
+            .as_ref()
+            .and_then(|id| id.content_sha256.clone());
+        if reloaded_got != expected {
+            wrong.push((
+                route,
+                "reloaded.source_identity.content_sha256",
+                format!("got {reloaded_got:?}, expected {expected:?}"),
+            ));
+        }
+        let summary: Value = serde_json::from_str(&report.summary_json().unwrap()).unwrap();
+        let summary_got = summary
+            .get("source_identity")
+            .and_then(|id| id.get("content_sha256"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        if summary_got != expected {
+            wrong.push((
+                route,
+                "summary.source_identity.content_sha256",
+                format!("got {summary_got:?}, expected {expected:?}"),
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[cfg(feature = "parquet")]
+#[test]
+fn parquet_content_digest_is_opt_in_and_hashes_raw_on_disk_bytes() {
+    use std::sync::Arc;
+
+    use arrow::array::{Int64Array, StringArray};
+    use arrow::datatypes::{DataType, Field, Schema};
+    use arrow::record_batch::RecordBatch;
+    use parquet::arrow::ArrowWriter;
+    use parquet::basic::{Compression, GzipLevel};
+    use parquet::file::properties::WriterProperties;
+
+    let dir = tempfile::tempdir().unwrap();
+    let pq_path = dir.path().join("gzip_compressed.parquet");
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("id", DataType::Int64, false),
+        Field::new("city", DataType::Utf8, true),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema.clone(),
+        vec![
+            Arc::new(Int64Array::from(vec![1, 2, 3, 4])),
+            Arc::new(StringArray::from(vec![
+                Some("Rome"),
+                Some("Milan"),
+                None,
+                Some("Turin"),
+            ])),
+        ],
+    )
+    .unwrap();
+    let props = WriterProperties::builder()
+        .set_compression(Compression::GZIP(GzipLevel::default()))
+        .build();
+    let mut buffer = Vec::new();
+    let mut writer = ArrowWriter::try_new(&mut buffer, schema, Some(props)).unwrap();
+    writer.write(&batch).unwrap();
+    writer.close().unwrap();
+    std::fs::write(&pq_path, &buffer).unwrap();
+
+    let expected_sha = independent_sha256(&buffer);
+    let mut wrong = Vec::new();
+
+    for (route, report, expected) in [
+        (
+            "parquet default",
+            Profiler::new().analyze_file(&pq_path).unwrap(),
+            None,
+        ),
+        (
+            "parquet direct default",
+            dataprof::analyze_parquet_with_config(&pq_path, &dataprof::ParquetConfig::default())
+                .unwrap(),
+            None,
+        ),
+        (
+            "parquet opt-in",
+            Profiler::new()
+                .content_digest(true)
+                .analyze_file(&pq_path)
+                .unwrap(),
+            Some(expected_sha.clone()),
+        ),
+        (
+            "parquet direct opt-in",
+            dataprof::analyze_parquet_with_config(
+                &pq_path,
+                &dataprof::ParquetConfig::default().with_content_digest(true),
+            )
+            .unwrap(),
+            Some(expected_sha.clone()),
+        ),
+        (
+            "parquet opt-in projected + sampled",
+            Profiler::new()
+                .columns(vec!["id".to_string()])
+                .stop_when(StopCondition::MaxRows(2))
+                .content_digest(true)
+                .analyze_file(&pq_path)
+                .unwrap(),
+            Some(expected_sha.clone()),
+        ),
+    ] {
+        let got = report
+            .source_identity
+            .as_ref()
+            .and_then(|id| id.content_sha256.clone());
+        if got != expected {
+            wrong.push((
+                route,
+                "content_sha256",
+                format!("got {got:?}, expected {expected:?}"),
+            ));
+        }
+    }
+
+    // In-memory Parquet bytes stay absent even with content_digest(true).
+    #[cfg(feature = "async-streaming")]
+    {
+        let bytes_report = dataprof::analyze_parquet_bytes(
+            bytes::Bytes::from(buffer),
+            "mem_pq",
+            &dataprof::ParquetConfig::default().with_content_digest(true),
+            None,
+            &dataprof::SemanticHints::default(),
+        )
+        .unwrap();
+        if bytes_report.source_identity.is_some() {
+            wrong.push((
+                "parquet bytes",
+                "source_identity",
+                format!("got {:?}", bytes_report.source_identity),
+            ));
+        }
+    }
+
+    // If the file changes size/mtime during the hash read, no digest is emitted.
+    let mut_path = dir.path().join("mutated.parquet");
+    std::fs::copy(&pq_path, &mut_path).unwrap();
+    let meta = std::fs::metadata(&mut_path).unwrap();
+    let changed = dataprof_core::content_digest::hash_file_if_unchanged_with_hook(
+        &mut_path,
+        meta.len(),
+        meta.modified().ok(),
+        || {
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&mut_path)
+                .unwrap();
+            f.write_all(b"tail").unwrap();
+            f.flush().unwrap();
+        },
+    )
+    .unwrap();
+    if changed.is_some() {
+        wrong.push((
+            "parquet mutated mid-read",
+            "hash_file_if_unchanged",
+            format!("got {changed:?}, expected None"),
+        ));
+    }
+
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn rust_profiler_source_version_records_and_validates() {
+    let dir = tempfile::tempdir().unwrap();
+    let csv_path = dir.path().join("ver.csv");
+    let csv_bytes = b"id\n1\n2\n";
+    std::fs::write(&csv_path, csv_bytes).unwrap();
+    let expected_sha = independent_sha256(csv_bytes);
+
+    let report = Profiler::new()
+        .source_version("release-2026-12 ")
+        .analyze_file(&csv_path)
+        .unwrap();
+    let id = report
+        .source_identity
+        .as_ref()
+        .expect("source_identity should be set");
+    assert_eq!(id.version.as_deref(), Some("release-2026-12 "));
+    assert_eq!(id.content_sha256.as_deref(), Some(expected_sha.as_str()));
+
+    for empty in ["", "   \t\n"] {
+        let err = Profiler::new()
+            .source_version(empty)
+            .analyze_file(dir.path().join("missing_should_fail_before_open.csv"))
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                dataprof::DataProfilerError::InvalidConfiguration { .. }
+            ),
+            "expected InvalidConfiguration for {empty:?}, got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn arrow_c_stream_batch_all_and_legacy_batch_zero_both_load() {
+    let base = report();
+    let mut wrong = Vec::new();
+    for (batch_id, expected_label) in [
+        ("all", "arrow_c_stream[arrow_stream]-batch:all"),
+        ("0", "arrow_c_stream[arrow_stream]-batch:0"),
+    ] {
+        let mut doc = document(&base);
+        doc["data_source"] = json!({
+            "type": "stream",
+            "topic": "arrow_stream",
+            "batch_id": batch_id,
+            "source_system": "arrow_c_stream",
+            "format": "arrow",
+        });
+        let loaded: ProfileReport = serde_json::from_value(doc).unwrap();
+        let label = loaded.data_source.identifier();
+        if label != expected_label {
+            wrong.push((batch_id, label, expected_label.to_string()));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

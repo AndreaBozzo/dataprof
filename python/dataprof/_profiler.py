@@ -80,6 +80,11 @@ class Profiler:
         self._kwargs["source_version"] = version
         return self
 
+    def content_digest(self, enabled: bool = True) -> Profiler:
+        """Enable or disable SHA-256 content digest computation for local files."""
+        self._kwargs["content_digest"] = enabled
+        return self
+
     def csv_delimiter(self, d: str) -> Profiler:
         """Set single-character CSV delimiter."""
         self._kwargs["csv_delimiter"] = d

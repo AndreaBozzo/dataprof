@@ -5,10 +5,12 @@ use dataprof_core::{
     AnalysisOptions, ChunkSize, DataProfilerError, DataSource, ExecutionMetadata, FileFormat,
     Locale, MetricPack, PeakMemorySampler, ProgressSink, QualityDimension, RowSampler,
     SamplingStrategy, SchemaStabilityTracker, SemanticHints, StopCondition, StopEvaluator,
+    content_digest::ContentHasher,
 };
 use dataprof_csv::{CsvParserConfig, MemoryMappedCsvReader};
 use dataprof_runtime::{
-    MemoryConfig, ProfileReport, ReportAssembler, StreamingColumnCollection, profile_builder,
+    MemoryConfig, ProfileReport, ReportAssembler, SourceIdentity, StreamingColumnCollection,
+    profile_builder,
 };
 
 use crate::progress_tracker::ProgressTracker;
@@ -27,6 +29,8 @@ pub struct IncrementalProfiler {
     /// The caller's analysis selection, held whole so a new option reaches
     /// this engine without a field of its own here (#717).
     options: AnalysisOptions,
+    /// Whether to hash the raw file bytes in-pass as chunks are read.
+    content_digest: bool,
 }
 
 impl IncrementalProfiler {
@@ -40,7 +44,14 @@ impl IncrementalProfiler {
             stop_condition: StopCondition::Never,
             csv_config: None,
             options: AnalysisOptions::default(),
+            content_digest: true,
         }
+    }
+
+    /// Enable or disable in-pass SHA-256 content digest computation.
+    pub fn content_digest(mut self, enabled: bool) -> Self {
+        self.content_digest = enabled;
+        self
     }
 
     /// Set the whole analysis selection at once, replacing any selection the
@@ -194,6 +205,8 @@ impl IncrementalProfiler {
         // the quote check at the end only needs to scan from here.
         let mut last_chunk_offset = 0u64;
         let mut source_exhausted = true;
+        let mut hasher = self.content_digest.then(ContentHasher::new);
+        let mut hashed_bytes = 0u64;
 
         // Extract the max_rows limit (if any) for per-row stop checking
         let row_limit = Self::extract_max_rows(&self.stop_condition);
@@ -228,6 +241,10 @@ impl IncrementalProfiler {
 
             if records.is_empty() && actual_bytes == 0 {
                 break;
+            }
+            if let Some(ref mut hasher) = hasher {
+                hasher.update(reader.chunk_bytes(offset, actual_bytes));
+                hashed_bytes += actual_bytes as u64;
             }
             last_chunk_offset = offset;
 
@@ -579,6 +596,13 @@ impl IncrementalProfiler {
                 .with_composite_keys(column_stats.composite_key_summaries()?)
                 .with_row_completeness(column_stats.row_completeness_summary())
                 .with_analysis_options(options);
+        }
+        if source_exhausted
+            && hashed_bytes == file_size_bytes
+            && let Some(hasher) = hasher
+        {
+            assembler = assembler
+                .with_source_identity(SourceIdentity::with_content_sha256(hasher.finalize_hex()));
         }
 
         Ok(assembler.build())
