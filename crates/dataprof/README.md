@@ -16,7 +16,8 @@ Minimum supported Rust version: **1.96**.
 ## Quick start
 
 Put an `orders.csv` file in your working directory. This example profiles the
-file and prints the verdict for a minimum quality score of 90.
+file and prints the verdict for two rules: no missing `customer_id`, and no
+column more than 20% empty.
 
 ```rust,no_run
 use dataprof::{Profiler, QualityPolicy};
@@ -24,7 +25,8 @@ use dataprof::{Profiler, QualityPolicy};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let report = Profiler::new().analyze_file("orders.csv")?;
     let result = QualityPolicy::new()
-        .min_quality_score(90.0)
+        .max_null_count("customer_id", 0)
+        .max_null_percentage_any(20.0)
         .evaluate(&report)?;
     println!("Quality verdict: {:?}", result.verdict);
     Ok(())
