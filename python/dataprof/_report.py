@@ -803,6 +803,13 @@ class ProfileReport:
             sampled = self.quality_sampled_dimensions
             if sampled is not None:
                 quality_dict["sampled_dimensions"] = sampled
+            # Sampled components whose scored parts saw every row: without
+            # them a gate or compare() reading this summary would treat an
+            # exact score as sampled. Written only when non-empty, as Rust
+            # writes it.
+            diagnostic = self._report.quality_diagnostic_sampled_dimensions
+            if diagnostic:
+                quality_dict["diagnostic_sampled_dimensions"] = list(diagnostic)
             bounds = self.quality_score_bounds
             if bounds is not None:
                 quality_dict["score_bounds"] = bounds

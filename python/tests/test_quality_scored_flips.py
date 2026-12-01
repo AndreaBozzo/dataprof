@@ -790,3 +790,37 @@ def test_exact_accuracy_rules_keep_the_score_exact_while_outlier_diagnostics_are
     for check in gate.checks:
         assert check.status == "passed", check
         assert check.evidence == {"coverage": "complete"}, check
+
+
+def test_a_flat_summary_keeps_exact_accuracy_rules_exact_in_compare(tmp_path: Path) -> None:
+    """A summary loaded back from ``to_dict()`` keeps the label that says
+    accuracy's sampling stays out of its score, so ``compare()`` and a baseline
+    read the same complete evidence as from the native report."""
+    rows = ["age,amount"]
+    rows += [f"{18 + (i * 7) % 70},{1 + (i * 13) % 997}.{i % 100:02d}" for i in range(40_000)]
+    path = tmp_path / "rules_past_sample.csv"
+    path.write_text("\n".join(rows) + "\n")
+    report = dp.profile(str(path))
+    flat = dp.ProfileReport.from_dict(report.to_dict())
+
+    assert flat.to_dict()["quality"]["diagnostic_sampled_dimensions"] == ["accuracy"]
+    complete = {"a": {"coverage": "complete"}, "b": {"coverage": "complete"}}
+    for a, b in [(flat, report), (report, flat), (flat, flat)]:
+        delta = a.compare(b)
+        assert delta["quality_score"]["evidence"] == complete, delta["quality_score"]
+        assert delta["dimensions"]["accuracy"]["evidence"] == complete, delta["dimensions"]
+
+
+def test_coinciding_sample_quartiles_list_accuracy_alike_on_every_route(tmp_path: Path) -> None:
+    """Past the column sample, accuracy is listed as sampled on every route even
+    when the sampled quartiles coincide and the outlier test cannot run: the
+    in-memory route agrees with the file route."""
+    values = [30] * 39_999 + [31]
+    path = tmp_path / "coinciding.csv"
+    path.write_text("x\n" + "\n".join(str(v) for v in values) + "\n")
+    routes = {
+        "file": dp.profile(str(path)),
+        "dict": dp.profile({"x": values}),
+    }
+    for label, report in routes.items():
+        assert report.quality_sampled_dimensions == ["accuracy"], label

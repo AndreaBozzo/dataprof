@@ -1343,6 +1343,20 @@ impl PyProfileReport {
             .and_then(QualityAssessment::sampled_dimensions)
     }
 
+    /// Sampled components whose sampling stays out of the score: listed in
+    /// ``quality_sampled_dimensions`` because an unscored part of them
+    /// (accuracy's outlier fences) came from the sample, while every scored
+    /// part saw every row. The flat summary writes it when non-empty, so a
+    /// gate or ``compare()`` reading the summary keeps the score exact.
+    /// ``None`` when there is no assessment.
+    #[getter]
+    fn quality_diagnostic_sampled_dimensions(&self) -> Option<Vec<String>> {
+        self.inner
+            .quality
+            .as_ref()
+            .map(QualityAssessment::diagnostic_sampled_dimensions)
+    }
+
     /// Metric components computed from every scanned row, in the labels of
     /// ``quality_sampled_dimensions``. ``None`` when there is no assessment
     /// or its coverage is not recorded. The flat summary writes it (#1027).

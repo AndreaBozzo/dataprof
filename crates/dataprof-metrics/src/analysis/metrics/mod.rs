@@ -1023,10 +1023,11 @@ impl MetricsCalculator {
     ///
     /// Accuracy's outlier fences are unscored diagnostics (`scored: false`)
     /// read from the column sample: when a numeric column exceeds the sample
-    /// capacity, accuracy is listed as sampled on every route, rules or not, so
+    /// capacity, accuracy is listed as sampled on every route, rules or not,
+    /// and whether or not the sampled quartiles let the outlier test run, so
     /// uniform and streaming routes agree (#1422). Its range and sign rules
-    /// stay exact from full-stream tallies, which the contributions record. Validity is sample-dependent
-    /// only in retained-value mode.
+    /// stay exact from full-stream tallies, which the contributions record.
+    /// Validity is sample-dependent only in retained-value mode.
     pub fn sample_dependent_components(
         &self,
         data: &HashMap<String, Vec<String>>,
@@ -1034,12 +1035,7 @@ impl MetricsCalculator {
         metrics: &QualityMetrics,
     ) -> Vec<String> {
         let mut components = Vec::new();
-        if metrics
-            .accuracy
-            .as_ref()
-            .is_some_and(AccuracyMetrics::is_assessed)
-            && self.outliers_past_sample(data, column_profiles)
-        {
+        if metrics.accuracy.as_ref().is_some() && self.outliers_past_sample(data, column_profiles) {
             components.push("accuracy".to_string());
         }
         if metrics

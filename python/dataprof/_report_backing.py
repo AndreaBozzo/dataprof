@@ -893,6 +893,20 @@ def _report_from_dict(document: dict[str, Any]) -> _ReportView:
         if quality is not None
         else None
     )
+    # Written only when non-empty, so absence reads as "none": the sampled
+    # components whose sampling stays out of the score.
+    values["quality_diagnostic_sampled_dimensions"] = (
+        _read_field(
+            quality,
+            "diagnostic_sampled_dimensions",
+            "quality.diagnostic_sampled_dimensions",
+            "a list of strings or null",
+            _is_optional_list_of_strings,
+            None,
+        )
+        if quality is not None
+        else None
+    )
     values["quality_score_bounds"] = (
         _read_field(
             quality,
