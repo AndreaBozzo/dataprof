@@ -1774,6 +1774,19 @@ class ProfileReport:
           definition, and ``None`` otherwise. It detects accidental value
           changes, including changes in multiplicity, and ignores row order
           and equivalent decimal scales. A producer can evade it with crafted rows.
+          ``statistics`` maps each recorded column statistic (in order:
+          ``null_count``, ``unique_count``, ``min``, ``max``, ``mean``,
+          ``std_dev``; entries absent on both sides are omitted) to
+          ``{"a", "b", "delta", "rel_pct", "evidence"}``. ``null_count`` and
+          ``unique_count`` are integers with a signed integer ``delta``;
+          ``unique_count`` also carries ``approximate`` (``{"a", "b"}`` from
+          ``unique_count_is_approximate``). ``min`` and ``max`` round to 4
+          decimals (settled near ``4e11`` so a live report and its reloaded
+          JSON agree) and include ``exact`` (``{"a", "b"}`` canonical decimal
+          strings) when at least one side recorded it, computing ``delta`` from
+          the exact decimal difference when both sides have exact strings.
+          ``mean`` and ``std_dev`` round to 4 decimals with at most 12
+          significant digits.
         - ``schema``: column names ``added`` / ``removed`` / ``common``.
         - ``metric_semantics``: each side's :attr:`metric_semantics` and
           ``comparable``: ``True`` when both record every definition this
@@ -1789,15 +1802,17 @@ class ProfileReport:
           ``clock`` in ``quality.timeliness``), ``columns`` (each side's
           ``columns=`` selection, see :attr:`analysis_settings`; ``same``
           ignores the order a list gives), ``metric_packs`` (the packs
-          each side computed, see :attr:`analysis_settings`) and
+          each side computed, see :attr:`analysis_settings`),
           ``temporal_pairs`` (the pairs each side declared, see
           :attr:`analysis_settings`; ``same`` compares the pairs, not the
-          order or repetition of a list). Each has
-          ``a``, ``b`` and ``same``: ``True`` when both sides recorded it
-          and agree, ``False`` when they differ, ``None`` when either did
+          order or repetition of a list) and ``duplicate_rows_exact_limit``
+          (from ``quality.metrics.uniqueness.duplicate_rows_exact_limit``).
+          Each has ``a``, ``b`` and ``same``: ``True`` when both sides recorded
+          it and agree, ``False`` when they differ, ``None`` when either did
           not record it (weights on a summary saved before 0.12, hints
           before 0.10, the locale and the selection before 0.13, the clock,
-          the packs and the pairs before 0.14, the clock also with no timeliness
+          the packs, the pairs and the duplicate-row limit before 0.14, the
+          clock and the duplicate-row limit also without the matching quality
           assessment). Two rolling clocks read on different days differ.
           When either side configured exact distinct limits, this block also
           includes ``unique_count_exact_limits`` with the explicit limits by
@@ -1823,8 +1838,11 @@ class ProfileReport:
 
         Every change is ``b - a``: a positive score change is an improvement,
         a positive ``null_pct_delta`` is more nulls. Numbers are compared at
-        their serialized 2-decimal precision. A number either side lacks
-        leaves the change ``None``, and so does ``rel_pct`` when ``a`` is 0.
+        their serialized precision (2 decimals for scores and percentages, 4
+        decimals settled for ``min``/``max``, 4 decimals / 12 significant
+        digits for ``mean``/``std_dev``, exact integers for counts). A number
+        either side lacks leaves the change ``None``, and so does ``rel_pct``
+        when ``a`` is 0.
 
         Each ``evidence`` is ``{"coverage": "complete"}``, or
         ``{"coverage": "incomplete", "reason": ...}`` with the reason

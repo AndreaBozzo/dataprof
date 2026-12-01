@@ -16,12 +16,22 @@
 //!   improvement, because a score is higher when quality is better. A positive
 //!   `null_pct_delta` is a degradation, because it is more nulls.
 //! - **Precision.** Each side's number is taken at its serialized precision
-//!   (2 decimals on a 0-100 scale), and the change is rounded to it too, so a
-//!   report and its saved document compare alike.
+//!   (2 decimals on a 0-100 scale, 4 decimals settled for `min`/`max`, 4
+//!   decimals with at most 12 significant digits for `mean`/`std_dev`, exact
+//!   integers for `null_count`/`unique_count`), and the change is rounded to it
+//!   too, so a report and its saved document compare alike. Where both sides
+//!   record exact canonical decimal strings for `min` or `max`, `delta` is
+//!   computed from their exact decimal difference before rounding.
 //! - **No invented numbers.** A number one side does not carry, an
 //!   unassessed dimension, an empty column or an empty report, leaves the
 //!   change `None`. `rel_pct` is `None` as well when `a` is zero, where a
 //!   relative change is undefined.
+//! - **Column statistics.** Each entry of `columns` carries `statistics`: an
+//!   object keyed by `null_count`, `unique_count`, `min`, `max`, `mean`,
+//!   `std_dev` in that order, including only entries recorded on at least one
+//!   side. Each entry is a [`StatisticChange`] with `a`, `b`, `delta`,
+//!   `rel_pct` and `evidence`, plus `exact` on `min`/`max` when at least one
+//!   side recorded it and `approximate` on `unique_count`.
 //! - **Provenance.** Each number carries the [`Evidence`] behind it on both
 //!   sides, so an exact baseline compared with a sampled or truncated run says
 //!   so instead of reading a sampling difference as a change in the data.
@@ -32,7 +42,7 @@
 //! - **Configuration.** `configuration` lists each recorded setting that moves
 //!   a score on unchanged data (the score weights, the semantic hints, the
 //!   pattern locale, the timeliness clock, the column selection, the metric
-//!   packs, the declared temporal pairs) on both
+//!   packs, the declared temporal pairs, the duplicate-row exact limit) on both
 //!   sides, with `same`: `Some(true)` when both recorded it and agree,
 //!   `Some(false)` when they differ, `None` when either did not record it.
 //!   Configuration is not comparability: a score that moved under a different
@@ -66,16 +76,16 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use dataprof_core::serde_helpers::rounded_2;
+use dataprof_core::serde_helpers::{rounded_2, rounded_statistic};
 use dataprof_core::{
     ColumnStats, DataSource, DataType, FileFormat, MetricPack, NativeType, QualityDimension,
     QualityScoreWeights, Quartiles, SemanticHintBinding, SemanticHintKind, SlashDateOrder,
     TypeHomogeneity, ValueFacts,
 };
 use dataprof_metrics::{
-    AccuracyMetrics, CompletenessMetrics, ConsistencyMetrics, PrecisionMetrics, QualityAssessment,
-    QualityMetrics, ScoreBounds, TimelinessClock, TimelinessMetrics, UniquenessMetrics,
-    ValidityMetrics,
+    AccuracyMetrics, CompletenessMetrics, ConsistencyMetrics, ExactDecimal, PrecisionMetrics,
+    QualityAssessment, QualityMetrics, ScoreBounds, TimelinessClock, TimelinessMetrics,
+    UniquenessMetrics, ValidityMetrics,
 };
 use serde::ser::{SerializeMap, Serializer};
 
@@ -86,8 +96,8 @@ use crate::profile_report::{
     ProfileReport, ReportGenerator, SourceIdentity, TemporalPair,
 };
 use crate::quality_gate::{
-    Evidence, EvidenceGap, Provenance, overall_left_open, sampled_component_evidence,
-    scan_coverage, scan_evidence,
+    Evidence, EvidenceGap, Provenance, count_change, normalize_zero, overall_left_open,
+    sampled_component_evidence, scan_coverage, scan_evidence, settled_rounded_4,
 };
 
 /// The same fact about each side of a comparison.
@@ -219,6 +229,195 @@ pub struct DimensionChange {
     pub score: ScoreChange,
 }
 
+/// A column statistic compared in [`ColumnChange::statistics`].
+///
+/// Variant declaration order defines the serialized key order: `null_count`,
+/// `unique_count`, `min`, `max`, `mean`, `std_dev`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ColumnStatistic {
+    /// Exact count of null values read for the column.
+    NullCount,
+    /// Distinct non-null values read for the column.
+    UniqueCount,
+    /// Minimum numeric value, at `round_4` settled precision.
+    Min,
+    /// Maximum numeric value, at `round_4` settled precision.
+    Max,
+    /// Arithmetic mean of numeric values, at `round_statistic` precision.
+    Mean,
+    /// Sample standard deviation of numeric values, at `round_statistic`
+    /// precision.
+    StdDev,
+}
+
+/// One side's value or signed change for a column statistic.
+///
+/// Counts (`null_count`, `unique_count`) stay whole numbers and serialize as
+/// JSON integers rather than floats.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+#[serde(untagged)]
+#[non_exhaustive]
+pub enum StatisticValue {
+    /// A non-negative count (`null_count`, `unique_count`).
+    Count(usize),
+    /// A signed difference between two counts (`b - a`).
+    CountChange(i64),
+    /// A finite numeric statistic or difference at its serialized precision.
+    Float(f64),
+}
+
+/// One column statistic on both sides and how it moved.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[non_exhaustive]
+pub struct StatisticChange {
+    /// The statistic in `a`, at its serialized precision, or `None` when `a`
+    /// lacks it (column absent, non-numeric, no non-null values, non-finite,
+    /// or unrecorded in a flat summary).
+    pub a: Option<StatisticValue>,
+    /// The statistic in `b`, under the same rules.
+    pub b: Option<StatisticValue>,
+    /// `b - a`, rounded with the same rule as the statistic (or an integer
+    /// difference for counts), `None` unless both sides have a value. On `min`
+    /// and `max`, when both sides record exact canonical decimal strings, this
+    /// is computed from the exact decimal difference before rounding.
+    pub delta: Option<StatisticValue>,
+    /// `b - a` as a percentage of `|a|`, rounded to 2 decimal places, or
+    /// `None` when either side lacks a value or `a` is zero.
+    pub rel_pct: Option<f64>,
+    /// The evidence behind each side's statistic: the scan's coverage combined
+    /// with whether this statistic covers every value the scan read.
+    pub evidence: Sides<Evidence>,
+    /// Only on `min` and `max`: each side's `stats.exact` canonical decimal
+    /// string (#1186), `None` where not recorded (float columns, older
+    /// reports). Omitted when neither side recorded one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exact: Option<Sides<Option<String>>>,
+    /// Only on `unique_count`: each side's `unique_count_is_approximate`,
+    /// `None` where not recorded. Omitted on other statistics.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approximate: Option<Sides<Option<bool>>>,
+}
+
+fn rel_pct_of(a: f64, diff: f64) -> Option<f64> {
+    if a == 0.0 {
+        return None;
+    }
+    let pct = diff / a.abs() * 100.0;
+    pct.is_finite().then(|| normalize_zero(rounded_2(pct)))
+}
+
+fn exact_diff(a: &str, b: &str) -> Option<f64> {
+    let left = ExactDecimal::parse(a)?;
+    let right = ExactDecimal::parse(b)?;
+    let diff = right
+        .minus(left)
+        .unwrap_or_else(|| right.to_f64() - left.to_f64());
+    diff.is_finite().then_some(diff)
+}
+
+/// Whether a column statistic covers every value the scan read, apart from
+/// how much of the source the scan read.
+///
+/// Every statistic compared here (`null_count`, `unique_count`, `min`, `max`,
+/// `mean`, `std_dev`) is accumulated over every scanned value on every route
+/// (streaming, columnar, Parquet/Arrow, Python in-memory, database).
+/// `NumericStats::is_approximate` covers only order and shape statistics
+/// (median, quartiles, mode, skewness, kurtosis, outlier fences), none of
+/// which appear here; `unique_count`'s HyperLogLog spill is reported through
+/// `approximate`.
+fn statistic_sample_evidence(_stat: ColumnStatistic) -> Evidence {
+    Evidence::Complete
+}
+
+impl StatisticChange {
+    fn from_counts(
+        a: Option<usize>,
+        b: Option<usize>,
+        evidence: Sides<Evidence>,
+        approximate: Option<Sides<Option<bool>>>,
+    ) -> Self {
+        let (delta, rel_pct) = match (a, b) {
+            (Some(a), Some(b)) => (
+                Some(StatisticValue::CountChange(count_change(a, b))),
+                rel_pct_of(a as f64, (b as i128 - a as i128) as f64),
+            ),
+            _ => (None, None),
+        };
+        Self {
+            a: a.map(StatisticValue::Count),
+            b: b.map(StatisticValue::Count),
+            delta,
+            rel_pct,
+            evidence,
+            exact: None,
+            approximate,
+        }
+    }
+
+    fn from_extreme(
+        a: Option<f64>,
+        b: Option<f64>,
+        exact_a: Option<String>,
+        exact_b: Option<String>,
+        evidence: Sides<Evidence>,
+    ) -> Self {
+        let (delta, rel_pct) = match (a, b) {
+            (Some(a_val), Some(b_val)) => {
+                let raw_diff = match (exact_a.as_deref(), exact_b.as_deref()) {
+                    (Some(ea), Some(eb)) => exact_diff(ea, eb),
+                    _ => {
+                        let d = b_val - a_val;
+                        d.is_finite().then_some(d)
+                    }
+                };
+                (
+                    raw_diff.map(|d| StatisticValue::Float(normalize_zero(settled_rounded_4(d)))),
+                    raw_diff.and_then(|d| rel_pct_of(a_val, d)),
+                )
+            }
+            _ => (None, None),
+        };
+        let exact = (exact_a.is_some() || exact_b.is_some()).then_some(Sides {
+            a: exact_a,
+            b: exact_b,
+        });
+        Self {
+            a: a.map(StatisticValue::Float),
+            b: b.map(StatisticValue::Float),
+            delta,
+            rel_pct,
+            evidence,
+            exact,
+            approximate: None,
+        }
+    }
+
+    fn from_moment(a: Option<f64>, b: Option<f64>, evidence: Sides<Evidence>) -> Self {
+        let (delta, rel_pct) = match (a, b) {
+            (Some(a_val), Some(b_val)) => {
+                let d = b_val - a_val;
+                let raw_diff = d.is_finite().then_some(d);
+                (
+                    raw_diff.map(|d| StatisticValue::Float(normalize_zero(rounded_statistic(d)))),
+                    raw_diff.and_then(|d| rel_pct_of(a_val, d)),
+                )
+            }
+            _ => (None, None),
+        };
+        Self {
+            a: a.map(StatisticValue::Float),
+            b: b.map(StatisticValue::Float),
+            delta,
+            rel_pct,
+            evidence,
+            exact: None,
+            approximate: None,
+        }
+    }
+}
+
 /// One column's change. Serialized as an entry of the `columns` object, keyed
 /// by the column's name. Each side's number covers what that side's scan
 /// read; see [`ReportReference::evidence`].
@@ -257,6 +456,10 @@ pub struct ColumnChange {
     /// `None` unless both sides record fingerprints under the same definition.
     /// Detects accidental change. A producer can evade it with crafted rows.
     pub fingerprint_changed: Option<bool>,
+    /// Per-statistic changes for this column, keyed by [`ColumnStatistic`] in
+    /// the order `null_count`, `unique_count`, `min`, `max`, `mean`, `std_dev`.
+    /// An entry is present when at least one side recorded that statistic.
+    pub statistics: BTreeMap<ColumnStatistic, StatisticChange>,
 }
 
 pub(crate) fn fingerprint_definition(
@@ -422,6 +625,11 @@ pub struct ConfigurationComparison {
     /// `None` on a side written before 0.14, which recorded only the
     /// columns the pairs named (see [`RecordedHints::temporal_pair_columns`]).
     pub temporal_pairs: SettingComparison<Vec<TemporalPair>>,
+    /// Distinct rows the row tracker counted exactly before `duplicate_rows`
+    /// became an estimate (#1303). Read from
+    /// `quality.metrics.uniqueness.duplicate_rows_exact_limit`; `None` on a
+    /// side with no uniqueness assessment or written before 0.14.
+    pub duplicate_rows_exact_limit: SettingComparison<usize>,
     /// The explicitly configured distinct limits. Absent when neither report
     /// used the option. Exact counts remain comparable across limit changes.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -555,6 +763,12 @@ impl ReportDelta {
                             Some(a != b)
                         })
                         .flatten(),
+                    statistics: column_statistics(
+                        side_a,
+                        side_b,
+                        a.reference.evidence,
+                        b.reference.evidence,
+                    ),
                 }
             })
             .collect();
@@ -601,6 +815,10 @@ impl ReportDelta {
                     a.temporal_pairs.clone(),
                     b.temporal_pairs.clone(),
                     |left, right| same_pairs(left, right),
+                ),
+                duplicate_rows_exact_limit: SettingComparison::new(
+                    a.duplicate_rows_exact_limit,
+                    b.duplicate_rows_exact_limit,
                 ),
                 unique_count_exact_limits: [
                     &a.unique_count_exact_limits,
@@ -690,6 +908,9 @@ pub struct ReportSide {
     /// The temporal pairs the side declared, `None` when it did not record
     /// them.
     temporal_pairs: Option<Vec<TemporalPair>>,
+    /// Distinct rows the row tracker counted exactly before `duplicate_rows`
+    /// became an estimate, `None` when not recorded.
+    duplicate_rows_exact_limit: Option<usize>,
     unique_count_exact_limits: Option<BTreeMap<String, usize>>,
     unique_keys: Option<crate::UniqueKeySettings>,
     /// Whether the source declares its columns up front, so the column set
@@ -723,6 +944,18 @@ struct DimensionSide {
     sample_evidence: Evidence,
 }
 
+/// The numeric column statistics a comparison reads, already settled to their
+/// serialized precision.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct NumericColumnStats {
+    pub(crate) min: Option<f64>,
+    pub(crate) max: Option<f64>,
+    pub(crate) mean: Option<f64>,
+    pub(crate) std_dev: Option<f64>,
+    pub(crate) exact_min: Option<String>,
+    pub(crate) exact_max: Option<String>,
+}
+
 /// What a comparison reads about one column.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ColumnSide {
@@ -747,6 +980,10 @@ pub(crate) struct ColumnSide {
     /// Whether `unique_count` is an estimate, `None` when the side did not
     /// record it. Only `Some(false)` makes the count exact.
     pub(crate) unique_count_is_approximate: Option<bool>,
+    /// Numeric statistics (`min`, `max`, `mean`, `std_dev`, plus exact `min`
+    /// and `max` strings), `None` when non-numeric, empty/all-null, or not
+    /// recorded.
+    pub(crate) numeric_stats: Option<NumericColumnStats>,
     /// The column's exact recorded quartiles differ. False when they
     /// coincide, are estimates, or were not recorded.
     pub(crate) quartiles_differ: bool,
@@ -903,6 +1140,154 @@ fn at_precision(value: Option<f64>) -> Option<f64> {
     value.filter(|value| value.is_finite()).map(rounded_2)
 }
 
+/// A data extreme (`min`, `max`) at its serialized precision, settled so a live
+/// report and its saved JSON compare alike near `4e11`.
+fn at_value_precision(value: Option<f64>) -> Option<f64> {
+    value
+        .filter(|value| value.is_finite())
+        .map(|value| normalize_zero(settled_rounded_4(value)))
+}
+
+/// A moment statistic (`mean`, `std_dev`) at its serialized precision.
+fn at_statistic_precision(value: Option<f64>) -> Option<f64> {
+    value
+        .filter(|value| value.is_finite())
+        .map(|value| normalize_zero(rounded_statistic(value)))
+}
+
+fn numeric_stats_from_profile(
+    stats: &ColumnStats,
+    total_count: usize,
+    null_count: usize,
+) -> Option<NumericColumnStats> {
+    if null_count >= total_count {
+        return None;
+    }
+    let ColumnStats::Numeric(stats) = stats else {
+        return None;
+    };
+    let min = at_value_precision(Some(stats.min));
+    let max = at_value_precision(Some(stats.max));
+    let mean = at_statistic_precision(Some(stats.mean));
+    let std_dev = at_statistic_precision(stats.std_dev);
+    let exact_min = min.and_then(|_| stats.exact.as_ref().map(|exact| exact.min.clone()));
+    let exact_max = max.and_then(|_| stats.exact.as_ref().map(|exact| exact.max.clone()));
+    (min.is_some() || max.is_some() || mean.is_some() || std_dev.is_some()).then_some(
+        NumericColumnStats {
+            min,
+            max,
+            mean,
+            std_dev,
+            exact_min,
+            exact_max,
+        },
+    )
+}
+
+fn column_statistics(
+    side_a: Option<&ColumnSide>,
+    side_b: Option<&ColumnSide>,
+    scan_a: Evidence,
+    scan_b: Evidence,
+) -> BTreeMap<ColumnStatistic, StatisticChange> {
+    let mut stats = BTreeMap::new();
+    let stat_evidence = |stat: ColumnStatistic| Sides {
+        a: scan_a.and(statistic_sample_evidence(stat)),
+        b: scan_b.and(statistic_sample_evidence(stat)),
+    };
+
+    let null_a = side_a
+        .and_then(|column| column.counts)
+        .map(|(_, nulls)| nulls);
+    let null_b = side_b
+        .and_then(|column| column.counts)
+        .map(|(_, nulls)| nulls);
+    if null_a.is_some() || null_b.is_some() {
+        stats.insert(
+            ColumnStatistic::NullCount,
+            StatisticChange::from_counts(
+                null_a,
+                null_b,
+                stat_evidence(ColumnStatistic::NullCount),
+                None,
+            ),
+        );
+    }
+
+    let unique_a = side_a.and_then(|column| column.unique_count);
+    let unique_b = side_b.and_then(|column| column.unique_count);
+    if unique_a.is_some() || unique_b.is_some() {
+        let approximate = Some(Sides {
+            a: side_a
+                .and_then(|column| column.unique_count.and(column.unique_count_is_approximate)),
+            b: side_b
+                .and_then(|column| column.unique_count.and(column.unique_count_is_approximate)),
+        });
+        stats.insert(
+            ColumnStatistic::UniqueCount,
+            StatisticChange::from_counts(
+                unique_a,
+                unique_b,
+                stat_evidence(ColumnStatistic::UniqueCount),
+                approximate,
+            ),
+        );
+    }
+
+    let num_a = side_a.and_then(|column| column.numeric_stats.as_ref());
+    let num_b = side_b.and_then(|column| column.numeric_stats.as_ref());
+
+    let min_a = num_a.and_then(|s| s.min);
+    let min_b = num_b.and_then(|s| s.min);
+    if min_a.is_some() || min_b.is_some() {
+        stats.insert(
+            ColumnStatistic::Min,
+            StatisticChange::from_extreme(
+                min_a,
+                min_b,
+                num_a.and_then(|s| s.exact_min.clone()),
+                num_b.and_then(|s| s.exact_min.clone()),
+                stat_evidence(ColumnStatistic::Min),
+            ),
+        );
+    }
+
+    let max_a = num_a.and_then(|s| s.max);
+    let max_b = num_b.and_then(|s| s.max);
+    if max_a.is_some() || max_b.is_some() {
+        stats.insert(
+            ColumnStatistic::Max,
+            StatisticChange::from_extreme(
+                max_a,
+                max_b,
+                num_a.and_then(|s| s.exact_max.clone()),
+                num_b.and_then(|s| s.exact_max.clone()),
+                stat_evidence(ColumnStatistic::Max),
+            ),
+        );
+    }
+
+    let mean_a = num_a.and_then(|s| s.mean);
+    let mean_b = num_b.and_then(|s| s.mean);
+    if mean_a.is_some() || mean_b.is_some() {
+        stats.insert(
+            ColumnStatistic::Mean,
+            StatisticChange::from_moment(mean_a, mean_b, stat_evidence(ColumnStatistic::Mean)),
+        );
+    }
+
+    let std_a = num_a.and_then(|s| s.std_dev);
+    let std_b = num_b.and_then(|s| s.std_dev);
+    if std_a.is_some() || std_b.is_some() {
+        stats.insert(
+            ColumnStatistic::StdDev,
+            StatisticChange::from_moment(std_a, std_b, stat_evidence(ColumnStatistic::StdDev)),
+        );
+    }
+
+    stats
+}
+
 impl ReportSide {
     pub(crate) fn fingerprint_absence(&self, column: &ColumnSide) -> &'static str {
         match self.reference.evidence.gap() {
@@ -996,6 +1381,11 @@ impl ReportSide {
                     ),
                     unique_count: column.unique_count,
                     unique_count_is_approximate: column.unique_count_is_approximate,
+                    numeric_stats: numeric_stats_from_profile(
+                        &column.stats,
+                        column.total_count,
+                        column.null_count,
+                    ),
                     quartiles_differ: match &column.stats {
                         ColumnStats::Numeric(stats) => {
                             exact_quartiles_differ(stats.quartiles.as_ref(), stats.is_approximate)
@@ -1044,6 +1434,9 @@ impl ReportSide {
                 .analysis_settings
                 .as_ref()
                 .and_then(|settings| settings.temporal_pairs.clone()),
+            duplicate_rows_exact_limit: quality
+                .and_then(|assessment| assessment.metrics.uniqueness.as_ref())
+                .and_then(|uniqueness| uniqueness.duplicate_rows_exact_limit),
             unique_count_exact_limits: report
                 .analysis_settings
                 .as_ref()
@@ -1407,13 +1800,15 @@ impl ReportSide {
             dimensions,
             score_bounds: quality.and_then(|quality| quality.score_bounds.clone()),
             columns: first_of_each_name(summary.columns.into_iter().map(|column| {
+                let counts = column.total_count.zip(column.null_count);
+                let populated = counts.is_none_or(|(total, nulls)| nulls < total);
                 ColumnSide {
                     name: column.name,
                     null_pct: at_precision(column.null_percentage),
                     // A name this build does not know comes from a later release and
                     // reads as unrecorded, since this build has no type to name it with.
                     data_type: column.data_type.as_deref().and_then(DataType::from_name),
-                    counts: column.total_count.zip(column.null_count),
+                    counts,
                     native_type: column.native_type,
                     fingerprint: column.fingerprint,
                     // The flat summary keeps no date statistics, so it does
@@ -1421,6 +1816,9 @@ impl ReportSide {
                     mixed_slash_order: false,
                     unique_count: column.unique_count,
                     unique_count_is_approximate: column.unique_count_is_approximate,
+                    numeric_stats: populated
+                        .then(|| column.stats.as_ref().and_then(summary_numeric_stats))
+                        .flatten(),
                     quartiles_differ: column.stats.as_ref().is_some_and(summary_quartiles_differ),
                     max_text_length: column.stats.as_ref().and_then(summary_max_text_length),
                     forms: column.type_homogeneity.as_ref().and_then(summary_forms),
@@ -1461,6 +1859,9 @@ impl ReportSide {
                 .analysis_settings
                 .as_ref()
                 .and_then(|settings| settings.temporal_pairs.clone()),
+            duplicate_rows_exact_limit: quality
+                .and_then(|quality| quality.uniqueness.as_ref())
+                .and_then(|uniqueness| uniqueness.duplicate_rows_exact_limit),
             unique_count_exact_limits: summary
                 .analysis_settings
                 .as_ref()
@@ -1677,8 +2078,10 @@ struct SummaryColumn {
     /// `unique_count` is exact; that reads as unrecorded, never as exact.
     #[serde(default)]
     unique_count_is_approximate: Option<bool>,
-    /// Read only for its quartiles, through [`summary_quartiles_differ`]:
-    /// statistics no comparison reads do not make a summary unreadable.
+    /// Read leniently for numeric statistics ([`summary_numeric_stats`]),
+    /// quartiles ([`summary_quartiles_differ`]) and text lengths
+    /// ([`summary_max_text_length`]): statistics no comparison reads do not
+    /// make a summary unreadable.
     #[serde(default)]
     stats: Option<serde_json::Value>,
     /// Read leniently, through [`summary_forms`]: a classification this build
@@ -1708,6 +2111,36 @@ fn summary_forms(forms: &serde_json::Value) -> Option<TypeHomogeneity> {
         .checked_add(forms.boolean)?
         .checked_add(forms.text)?;
     Some(forms)
+}
+
+/// Numeric statistics (`min`, `max`, `mean`, `std_dev`, plus exact `min` and
+/// `max` strings) from a flat summary column's `stats`. Returns `None` when
+/// the object holds none of those numeric fields.
+fn summary_numeric_stats(stats: &serde_json::Value) -> Option<NumericColumnStats> {
+    let number = |name: &str| stats.get(name).and_then(serde_json::Value::as_f64);
+    let min = at_value_precision(number("min"));
+    let max = at_value_precision(number("max"));
+    let mean = at_statistic_precision(number("mean"));
+    let std_dev = at_statistic_precision(number("std_dev"));
+    let exact = stats.get("exact");
+    let exact_field = |name: &str| {
+        exact
+            .and_then(|exact| exact.get(name))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
+    let exact_min = min.and_then(|_| exact_field("min"));
+    let exact_max = max.and_then(|_| exact_field("max"));
+    (min.is_some() || max.is_some() || mean.is_some() || std_dev.is_some()).then_some(
+        NumericColumnStats {
+            min,
+            max,
+            mean,
+            std_dev,
+            exact_min,
+            exact_max,
+        },
+    )
 }
 
 /// [`exact_quartiles_differ`] over a summary column's `stats`. A shape this
@@ -1824,6 +2257,8 @@ struct SummaryUniqueness {
     key_column: Option<String>,
     #[serde(default)]
     key_values_checked: Option<usize>,
+    #[serde(default)]
+    duplicate_rows_exact_limit: Option<usize>,
 }
 
 impl SummaryQuality {
@@ -1918,5 +2353,35 @@ mod tests {
         assert_eq!(at_precision(Some(f64::NAN)), None);
         assert_eq!(at_precision(Some(f64::INFINITY)), None);
         assert_eq!(at_precision(Some(12.345)), Some(12.35));
+    }
+
+    #[test]
+    fn statistic_change_rejects_malformed_exact_strings_without_defaulting() {
+        let change = StatisticChange::from_extreme(
+            Some(10.0),
+            Some(20.0),
+            Some("not-a-decimal".into()),
+            Some("20".into()),
+            complete(),
+        );
+        assert_eq!(change.delta, None);
+        assert_eq!(change.rel_pct, None);
+    }
+
+    #[test]
+    fn statistic_change_computes_negative_and_zero_rel_pct() {
+        let neg_up = StatisticChange::from_extreme(Some(-10.0), Some(-5.0), None, None, complete());
+        assert_eq!(neg_up.delta, Some(StatisticValue::Float(5.0)));
+        assert_eq!(neg_up.rel_pct, Some(50.0));
+
+        let neg_down =
+            StatisticChange::from_extreme(Some(-10.0), Some(-20.0), None, None, complete());
+        assert_eq!(neg_down.delta, Some(StatisticValue::Float(-10.0)));
+        assert_eq!(neg_down.rel_pct, Some(-100.0));
+
+        let from_zero =
+            StatisticChange::from_extreme(Some(0.0), Some(15.0), None, None, complete());
+        assert_eq!(from_zero.delta, Some(StatisticValue::Float(15.0)));
+        assert_eq!(from_zero.rel_pct, None);
     }
 }
