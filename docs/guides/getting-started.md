@@ -43,7 +43,7 @@ report = dp.profile("sales.csv")
 # High-level summary
 print(f"Rows: {report.rows}")
 print(f"Columns: {report.columns}")
-print(f"Quality: {report.quality_score}")
+print(report.explain())  # the columns that cost each quality dimension its points
 
 # Access columns directly (dict-like)
 col = report["price"]
@@ -186,6 +186,12 @@ sampled. Inspect them programmatically with
 share first with `print(report.explain())`. When a `min_quality_score` or
 `min_dimension_scores` gate fails, its message includes up to the three worst
 failing scored contributions.
+
+The overall score averages over columns and dimensions, so one broken column
+moves it little: 40 empty `customer_id` cells in a three-column file of 200
+rows still score 97.2. Gate on rules that name the column, such as
+`max_null_count`, `unique_columns` or `max_null_percentage_increase`, and read
+`explain()` to see where a dimension lost its points.
 
 ### Completeness
 

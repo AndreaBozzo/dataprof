@@ -15,7 +15,7 @@ import dataprof as dp
 
 report = dp.profile("data.csv")
 print(f"{report.rows} rows, {report.columns} columns")
-print(f"Quality: {report.quality_score}")
+print(report.explain())  # the columns that cost each quality dimension its points
 ```
 
 ### Access columns directly
@@ -319,8 +319,8 @@ report = dp.profile("s3_landing/orders_2024-03-17.csv")
 
 result = report.check(
     min_rows=10,
-    min_quality_score=90,
     max_null_count={"order_id": 0},
+    unique_columns=["order_id"],
     max_duplicate_rows=0,
     require_metrics=["quality"],
 )
@@ -359,11 +359,10 @@ result = report.check(
     max_null_count={"order_id": 0},
     baseline=baseline,
     allow_missing_baseline=True,
-    max_quality_score_drop=5,
+    max_null_percentage_increase={"*": 5},
     max_row_count_drop=10,
     max_row_count_growth=20,
     forbid_removed_columns=True,
-    timeliness_clock="rolling",
 )
 print(result.verdict)
 for check in [*result.violations, *result.unevaluated]:

@@ -12,7 +12,7 @@
 
 </div>
 
-dataprof profiles CSV, JSON, JSONL, Parquet, DataFrames and Arrow tables in one call: types, nulls, distributions, patterns and a quality score. Then it gates your pipeline on what it found, including changes from a saved baseline. A Rust library with a Python package on top; local profiling needs no server, account or network access.
+dataprof profiles CSV, JSON, JSONL, Parquet, DataFrames and Arrow tables in one call: types, nulls, distributions, patterns, and quality dimensions that name the columns behind them. Then it gates your pipeline on what it found, including changes from a saved baseline. A Rust library with a Python package on top; local profiling needs no server, account or network access.
 
 ## Install
 
@@ -28,7 +28,7 @@ Wheels for CPython 3.11 to 3.15 on Linux, macOS and Windows, with no Python depe
 import dataprof as dp
 
 report = dp.profile("orders.csv")        # also .json, .jsonl, .parquet, DataFrames, dicts
-print(report.rows, "rows,", report.columns, "columns, quality", report.quality_score)
+print(report.rows, "rows,", report.columns, "columns")
 
 amount = report["amount"]
 print(amount.data_type, amount.mean, amount.null_percentage)
@@ -44,31 +44,39 @@ for finding in report.findings():
 # info sensitive_pattern email
 ```
 
+Ask which columns cost each quality dimension its points:
+
+```python
+print(report.explain())
+# completeness: 93.3
+#   - customer_id, 40 of 200 null cells
+```
+
 ## Gate a pipeline
 
 State what "good enough" means and get a verdict: `pass`, `fail`, or `inconclusive` when the data can't prove it either way.
 
 ```python
-result = report.check(
-    min_quality_score=90, max_null_count={"customer_id": 0}, max_null_percentage={"*": 20}
-)
+result = report.check(max_null_count={"customer_id": 0}, max_null_percentage={"*": 20})
 print(result)  # the verdict, then each failed or unevaluated check
 if result.verdict != "pass":
     raise SystemExit(f"quality gate: {result.verdict}")
 ```
+
+Gate on rules that name a column. The overall score is an average over columns and dimensions: in a three-column file of 200 rows, 40 empty `customer_id` cells still score 97.2, so `min_quality_score=90` passes it while `max_null_count` fails it.
 
 Other checks cover freshness (`max_date_age`, `max_date_gap`), volume (`min_rows`, `max_row_count_drop`), keys (`unique_columns`) and schema drift (`forbid_removed_columns`). See the [cookbook](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/guides/examples.md#freshness-and-missing-days).
 
 Or from CI, with no code at all:
 
 ```bash
-python -m dataprof.check orders.csv --min-quality 90 --max-null "*=20"
+python -m dataprof.check orders.csv --max-null-count "customer_id=0" --max-null "*=20"
 # exit 0 = pass, 1 = fail, 2 = inconclusive, 3 = an argument, policy, input, baseline or output error
 
-# Or against the last accepted run: fail if quality drops more than 5 points.
-# A rolling clock lets each run judge its dates against its own day.
-python -m dataprof.check orders.csv --min-quality 90 --baseline accepted.json \
-  --allow-missing-baseline --max-quality-drop 5 --timeliness-clock rolling --promote accepted.json
+# Or against the last accepted run: fail if rows fall by more than 10%,
+# a column's nulls rise by more than 5 points, or a column disappears.
+python -m dataprof.check orders.csv --baseline accepted.json --allow-missing-baseline \
+  --max-row-drop 10 --max-null-increase "*=5" --forbid-removed-columns --promote accepted.json
 ```
 
 `--promote` writes the baseline only on a pass, and `--allow-missing-baseline` lets the first run go without one. See the [checkpoint recipe](https://github.com/AndreaBozzo/dataprof/blob/HEAD/examples/README.md#4-baseline-checkpoint). In GitHub Actions, use [dataprof-action](https://github.com/AndreaBozzo/dataprof-action): `uses: AndreaBozzo/dataprof-action@v2`.
@@ -92,7 +100,7 @@ use dataprof::{Profiler, QualityPolicy, Verdict};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let report = Profiler::new().analyze_file("orders.csv")?;
-    let result = QualityPolicy::new().min_quality_score(90.0).evaluate(&report)?;
+    let result = QualityPolicy::new().max_null_count("customer_id", 0).evaluate(&report)?;
     assert_eq!(result.verdict, Verdict::Pass);
     Ok(())
 }

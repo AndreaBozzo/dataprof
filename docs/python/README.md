@@ -82,7 +82,7 @@ import dataprof as dp
 # Profile a file
 report = dp.profile("data.csv")
 print(f"{report.rows} rows, {report.columns} columns")
-print(f"Quality score: {report.quality_score}")
+print(report.explain())  # the columns that cost each quality dimension its points
 
 # Access columns directly
 col = report["age"]
