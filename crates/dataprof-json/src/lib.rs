@@ -2016,3 +2016,8 @@ mod tests {
         assert_eq!(report.column_profiles.len(), 2);
     }
 }
+
+/// Compiles the README examples as doctests, without showing the README twice.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

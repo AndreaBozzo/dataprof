@@ -2467,3 +2467,8 @@ mod async_tests {
         assert!(err.contains("random access"), "unexpected error: {err}");
     }
 }
+
+/// Compiles the README examples as doctests, without showing the README twice.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

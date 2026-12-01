@@ -1440,3 +1440,8 @@ mod tests {
         );
     }
 }
+
+/// Compiles the README examples as doctests, without showing the README twice.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

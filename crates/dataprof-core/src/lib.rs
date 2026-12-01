@@ -79,3 +79,8 @@ pub use stop_condition::{
 };
 pub use text_units::{TextLengthUnit, char_len};
 pub use validation::validate_unique_column_names;
+
+/// Compiles the README examples as doctests, without showing the README twice.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

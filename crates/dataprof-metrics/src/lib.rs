@@ -38,3 +38,8 @@ pub use stats::{
     calculate_numeric_stats, calculate_text_stats, parse_date_value, parse_dual_date,
     spill_largest_exact_sets,
 };
+
+/// Compiles the README examples as doctests, without showing the README twice.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

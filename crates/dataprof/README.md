@@ -29,6 +29,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+## Cargo features
+
+| Facade feature | Enables | Pulls in |
+| --- | --- | --- |
+| `default` | Local Parquet and the Arrow-backed CSV engine | `parquet`, which enables `arrow` |
+| `arrow` | Columnar CSV engine and conversion from Arrow errors | Arrow 60.1-compatible crates and the Arrow support in `dataprof-parquet`, `dataprof-core`, and `dataprof-engines` |
+| `parquet` | Local Parquet files and Parquet buffers | `arrow`, Parquet 60.1-compatible crates, `bytes`, and Parquet support in the engines and partial analysis |
+| `async-streaming` | Async profiling from streams, files, and URLs | `tokio/full`, `bytes`, `async-trait`, and `reqwest` with streaming and Rustls, even for an in-memory CSV |
+| `parquet-async` | Parquet over HTTP Range requests | `parquet`, `async-streaming`, and Parquet's async reader |
+| `database` | Database configuration and query analysis | `dataprof-db`, `tokio/full`, and database error support in `dataprof-core`. Choose a backend to connect |
+| `postgres` | PostgreSQL queries | `database`, `tokio/full`, and SQLx's PostgreSQL backend |
+| `mysql` | MySQL and MariaDB queries | `database`, `tokio/full`, and SQLx's MySQL backend |
+| `sqlite` | SQLite queries | `database`, `tokio/full`, and SQLx's SQLite backend |
+| `all-db` | All three database backends | `postgres`, `mysql`, and `sqlite` |
+
 ## Embed dataprof
 
 For CSV, JSON, or JSONL buffers and async readers, enable `async-streaming`

@@ -62,3 +62,8 @@ pub use parser::{
     analyze_parquet_with_quality, analyze_parquet_with_quality_dims,
     analyze_parquet_with_quality_dims_and_hints, is_parquet_file,
 };
+
+/// Compiles the README examples as doctests, without showing the README twice.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

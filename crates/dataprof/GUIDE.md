@@ -2,21 +2,8 @@
 
 Start with [`Profiler`] and the default feature set. For CSV, JSON, and JSONL
 without Arrow or Parquet, use `default-features = false` in the dependency.
-Additional features are opt-in. The dependency column lists the main additions
-beyond the base build.
-
-| Facade feature | Enables | Pulls in |
-| --- | --- | --- |
-| `default` | Local Parquet and the Arrow-backed CSV engine | `parquet`, which enables `arrow` |
-| `arrow` | Columnar CSV engine and conversion from Arrow errors | Arrow 60.1-compatible crates and the Arrow support in `dataprof-parquet`, `dataprof-core`, and `dataprof-engines` |
-| `parquet` | Local Parquet files and [Parquet buffers][Parquet bytes] | `arrow`, Parquet 60.1-compatible crates, `bytes`, and Parquet support in the engines and partial analysis |
-| `async-streaming` | Async profiling from [streams][async stream], [files][async file], and [URLs][async URL] | `tokio/full`, `bytes`, `async-trait`, and `reqwest` with streaming and Rustls, even for an in-memory CSV |
-| `parquet-async` | Parquet over [HTTP Range requests][async URL] | `parquet`, `async-streaming`, and Parquet's async reader |
-| `database` | Database configuration and [query analysis][query profiling] | `dataprof-db`, `tokio/full`, and database error support in `dataprof-core`. Choose a backend to connect |
-| `postgres` | PostgreSQL queries | `database`, `tokio/full`, and SQLx's PostgreSQL backend |
-| `mysql` | MySQL and MariaDB queries | `database`, `tokio/full`, and SQLx's MySQL backend |
-| `sqlite` | SQLite queries | `database`, `tokio/full`, and SQLx's SQLite backend |
-| `all-db` | All three database backends | `postgres`, `mysql`, and `sqlite` |
+Additional features are opt-in; the feature table above lists what each one
+enables and the main dependencies it adds beyond the base build.
 
 ## Profile a file
 

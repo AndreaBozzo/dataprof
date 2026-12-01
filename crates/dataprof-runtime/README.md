@@ -22,4 +22,14 @@ assert!(report.column_profiles.is_empty());
 assert!(report.quality.is_none());
 ```
 
+## Serialized report contract
+
+`ProfileReport` serialization is versioned apart from the crate release,
+through `REPORT_SCHEMA_VERSION`. The
+[JSON Schema 2020-12 artifact](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/schema/profile-report.v1.schema.json)
+describes every supported v1 dialect and is the contract for saved reports
+and downstream validators; the
+[report schema guide](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/schema/README.md)
+covers the numeric contract.
+
 [API reference](https://docs.rs/dataprof-runtime)
