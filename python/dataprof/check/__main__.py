@@ -5,11 +5,13 @@ from __future__ import annotations
 import argparse
 import errno
 import json
+import math
 import os
 import stat
 import sys
 from argparse import ArgumentParser
 from collections.abc import Sequence
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -95,9 +97,15 @@ def _named_number(text: str) -> tuple[str, float]:
     if not separator or not name:
         raise argparse.ArgumentTypeError("expected COLUMN=VALUE")
     try:
-        return name, float(value)
+        number = float(value)
     except ValueError as exc:
         raise argparse.ArgumentTypeError("expected COLUMN=VALUE") from exc
+    # A non-finite bound is refused by the policy with its own message.
+    if math.isfinite(number) and Fraction(value.strip()) != Fraction(repr(number)):
+        raise argparse.ArgumentTypeError(
+            f"{value} would be compared as {number!r}; give a value a float holds exactly"
+        )
+    return name, number
 
 
 # The names profile_file() accepts for --engine/--format/--metric, mirroring

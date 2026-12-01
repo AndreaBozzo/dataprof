@@ -1080,8 +1080,8 @@ if not result.passed:
 | `unique_columns` | `Sequence[str \| Sequence[str]]` | Columns whose non-null values must not repeat, such as a business key; whole-row duplicates miss a reused key whenever another column differs (0.14+). An ordered group such as `["country", "year"]` checks a key over several columns, profiled with `unique_keys` (0.15+) |
 | `max_date_age` | `dict[str, int]` | Days a column's newest date may lie before the timeliness reference date the report recorded, so a feed that stopped moving fails: `{"published_at": 3}`. Names its columns; there is no `"*"` form (0.14+) |
 | `max_date_gap` | `dict[str, int]` | Days the largest gap between a column's consecutive distinct dates may span, so a daily file that lost a period from its middle fails: `{"published_at": 1}` allows no missing day. Names its columns; there is no `"*"` form (0.14+) |
-| `min_value` | `dict[str, float]` | Inclusive lower bound for a numeric column's reported minimum: `{"amount": 0}`. Names its columns; there is no `"*"` form |
-| `max_value` | `dict[str, float]` | Inclusive upper bound for a numeric column's reported maximum: `{"amount": 1e6}`. Names its columns; there is no `"*"` form |
+| `min_value` | `dict[str, float]` | Inclusive lower bound for a numeric column's reported minimum: `{"amount": 0}`. Names its columns; there is no `"*"` form (0.15+) |
+| `max_value` | `dict[str, float]` | Inclusive upper bound for a numeric column's reported maximum: `{"amount": 1e6}`. Names its columns; there is no `"*"` form (0.15+) |
 | `require_metrics` | `list[str]` | Metrics that must have been analyzed: `"quality"`, or a dimension name |
 | `scope` | `str` | `"full_source"` (default) or `"observed"` |
 | `baseline` | `ProfileReport` | A saved report to measure change from |
@@ -1194,14 +1194,16 @@ within the bound passes on a complete scan or under `"observed"` scope, and is
 (sampling, truncation, or skipped records). Integer and decimal columns that
 carry exact order statistics (`stats.exact`) compare their exact string against
 the bound without rounding through `f64`, so `9007199254740993` fails
-`max_value={"id": 9007199254740992}`. Float columns compare at the 4-decimal
-precision the report serializes (`round_4`), so a live report and one loaded
+`max_value={"id": 9007199254740992}`. Float columns compare at the 4 decimals
+the report shows, so a live report and one loaded
 from JSON agree (for example, `-0.00001` shows as `0.0` and passes
 `min_value={"x": 0}`). Non-numeric columns (text, date, boolean, nested) and
 columns with no numeric statistics (all null, zero rows, statistics skipped)
 are `not_assessed`; dates are out of scope here (`max_date_age` and
-`max_date_gap` cover date columns). A non-finite bound, or `min_value > max_value`
-on the same column, raises `ValueError`. The rule needs no quality assessment.
+`max_date_gap` cover date columns). A non-finite bound, a bound a float cannot
+hold exactly (an integer past 2**53, or a `Decimal` with more digits than a
+float keeps), or `min_value > max_value` on the same column, raises
+`ValueError`. The rule needs no quality assessment.
 A policy that cannot be evaluated as written -- a threshold
 outside the range, an unknown dimension, no requirement at all -- raises
 `ValueError` rather than failing the dataset: a misconfigured gate is not a

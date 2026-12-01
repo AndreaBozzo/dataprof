@@ -21,6 +21,7 @@ from collections.abc import (
     Sequence as _Sequence,
 )
 from dataclasses import dataclass as _dataclass, field as _field
+from fractions import Fraction as _Fraction
 from typing import TYPE_CHECKING, Any as _Any, Literal as _Literal
 
 from ._dataprof import __version__ as _version, finding_codes as _finding_codes
@@ -433,7 +434,32 @@ def _value_bound(code: str, value: _Any, subject: str) -> float:
             code,
             f"{code} threshold for `{subject}` must be a finite number, got {value!r}",
         )
+    if not _float_bound_is_exact(value, number):
+        raise _PolicyFieldError(
+            code,
+            f"{code} threshold for `{subject}` is {value!r}, which the gate would compare "
+            f"as {number!r}; give a value a float holds exactly",
+        )
     return 0.0 if number == 0.0 else number
+
+
+def _float_bound_is_exact(value: _Any, number: float) -> bool:
+    """Whether ``number``, the float the Rust gate receives, still says ``value``.
+
+    The gate compares exact integer and decimal extremes against the bound's
+    shortest decimal form, so ``Decimal("0.10")`` and ``0.1`` are the same
+    bound. An integer past 2**53, or a decimal with more digits than a float
+    keeps, would be compared as a different number, so it is refused rather
+    than rounded. A float is its own bound; anything that is not a rational
+    number (a numpy float32, say) has no exact form to compare and is kept.
+    """
+    if isinstance(value, float):
+        return True
+    try:
+        exact = _Fraction(value)
+    except (TypeError, ValueError):
+        return True
+    return exact == _Fraction(repr(number))
 
 
 def _value_bounds(code: str, value: _Any) -> dict[str, float]:

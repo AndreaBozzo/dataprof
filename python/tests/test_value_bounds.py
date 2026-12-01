@@ -409,3 +409,36 @@ def test_invalid_value_bounds_raise_value_error(kwargs: dict[str, Any]):
     report = dp.profile({"amount": [1, 2, 3]})
     with pytest.raises(ValueError):
         report.check(**kwargs)
+
+
+@pytest.mark.parametrize(
+    "bound",
+    [2**53 + 1, -(2**53) - 1, Decimal("0.12345678901234567891"), Fraction(1, 3)],
+    ids=["int_past_2_53", "negative_int_past_2_53", "decimal_past_float_digits", "fraction"],
+)
+def test_a_bound_a_float_cannot_hold_is_refused(bound: Any, tmp_path: Path, capsys: Any):
+    # The gate receives an f64. A bound that converts to another number would
+    # be compared as that number: max_value=2**53 + 1 failed a column whose
+    # maximum is exactly 2**53 + 1.
+    report = dp.profile({"id": [1, 2]})
+    with pytest.raises(ValueError, match="float holds exactly"):
+        report.check(min_value={"id": bound})
+    with pytest.raises(ValueError, match="float holds exactly"):
+        report.check(max_value={"id": bound})
+
+    csv = tmp_path / "ids.csv"
+    csv.write_text("id\n1\n2\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as excinfo:
+        entrypoint.main([str(csv), "--max-value", f"id={bound}", "--json"])
+    assert excinfo.value.code == 3
+    assert json.loads(capsys.readouterr().out)["error"]["kind"] == "argument"
+
+
+@pytest.mark.parametrize(
+    "bound",
+    [2**53, Decimal("0.10"), Fraction(1, 10), 0.1, 99.99],
+    ids=["int_2_53", "decimal_0_10", "fraction_1_10", "float_0_1", "float_99_99"],
+)
+def test_a_bound_a_float_holds_is_accepted(bound: Any):
+    report = dp.profile({"x": [0.1, 2.0]})
+    assert report.check(max_value={"x": bound}).verdict in {"pass", "fail"}
