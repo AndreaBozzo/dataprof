@@ -49,9 +49,22 @@ impl IncrementalProfiler {
     }
 
     /// Enable or disable in-pass SHA-256 content digest computation.
+    ///
+    /// A [`CsvParserConfig`] set with `content_digest = false` also disables
+    /// it: either opt-out wins.
     pub fn content_digest(mut self, enabled: bool) -> Self {
         self.content_digest = enabled;
         self
+    }
+
+    /// Whether this engine hashes the raw file bytes: on unless this engine's
+    /// own setting or its CSV configuration turns it off.
+    fn hashes_content(&self) -> bool {
+        self.content_digest
+            && self
+                .csv_config
+                .as_ref()
+                .is_none_or(|config| config.content_digest)
     }
 
     /// Set the whole analysis selection at once, replacing any selection the
@@ -205,7 +218,7 @@ impl IncrementalProfiler {
         // the quote check at the end only needs to scan from here.
         let mut last_chunk_offset = 0u64;
         let mut source_exhausted = true;
-        let mut hasher = self.content_digest.then(ContentHasher::new);
+        let mut hasher = self.hashes_content().then(ContentHasher::new);
         let mut hashed_bytes = 0u64;
 
         // Extract the max_rows limit (if any) for per-row stop checking

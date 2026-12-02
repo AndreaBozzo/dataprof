@@ -977,11 +977,15 @@ pub fn analyze_json_file_with_options(
         config.format = grammar_for_extension(file_path);
     }
     let config = &config;
-    let metadata = std::fs::metadata(file_path).map_err(|error| map_io_error(file_path, error))?;
     dataprof_core::binary_input::reject_binary_input(file_path)?;
     let start = std::time::Instant::now();
 
     let file = std::fs::File::open(file_path).map_err(|error| map_io_error(file_path, error))?;
+    // Size and mtime come from the handle that is read and hashed, so they
+    // describe the same file even if the path is replaced meanwhile.
+    let metadata = file
+        .metadata()
+        .map_err(|error| map_io_error(file_path, error))?;
     let hashing = HashingReader::new(file, config.content_digest);
     let digest_outcome = hashing.outcome();
     let buf_reader = std::io::BufReader::new(hashing);

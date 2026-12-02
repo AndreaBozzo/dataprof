@@ -1374,10 +1374,12 @@ impl Profiler {
                 }
             }
             FileFormat::Csv | FileFormat::Json | FileFormat::Jsonl => {
-                let metadata = tokio::fs::metadata(path).await.map_err(|e| {
+                let file = tokio::fs::File::open(path).await.map_err(|e| {
                     DataProfilerError::io_with_source(format!("{}: {e}", path.display()), e)
                 })?;
-                let file = tokio::fs::File::open(path).await.map_err(|e| {
+                // From the handle that is read and hashed, so size and mtime
+                // describe the same file even if the path is replaced meanwhile.
+                let metadata = file.metadata().await.map_err(|e| {
                     DataProfilerError::io_with_source(format!("{}: {e}", path.display()), e)
                 })?;
                 let path_str = path.display().to_string();

@@ -831,8 +831,9 @@ pub struct SourceIdentity {
     pub http: Option<HttpSourceIdentity>,
     /// Lowercase hexadecimal SHA-256 digest of the raw file bytes as stored on
     /// disk (matching `sha256sum`). Recorded only when every byte of a local
-    /// file was hashed consistently; `None` when not computed, when a scan
-    /// stopped early, or for non-file sources.
+    /// file was hashed consistently; `None` when not computed, when a CSV or
+    /// JSON scan stopped early, or for non-file sources. An opted-in Parquet
+    /// digest covers the whole file on disk, so a row cap does not remove it.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

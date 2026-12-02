@@ -1380,6 +1380,16 @@ fn local_file_routes_record_content_sha256_and_withhold_when_stopped_or_disabled
             None,
         ),
         (
+            // The engine's own setting stays on; the CSV configuration's
+            // opt-out alone must still withhold the digest.
+            "csv incremental engine, csv config disabled",
+            dataprof_engines::streaming::IncrementalProfiler::new()
+                .csv_config(dataprof_csv::CsvParserConfig::default().with_content_digest(false))
+                .analyze_file(&csv_path)
+                .unwrap(),
+            None,
+        ),
+        (
             "csv incremental max_rows",
             Profiler::new()
                 .engine(EngineType::Incremental)
@@ -1477,6 +1487,14 @@ fn local_file_routes_record_content_sha256_and_withhold_when_stopped_or_disabled
                 .engine(EngineType::Columnar)
                 .content_digest(false)
                 .analyze_file(&csv_path)
+                .unwrap(),
+            None,
+        ));
+        cases.push((
+            "csv columnar engine, csv config disabled",
+            dataprof_parquet::ArrowProfiler::new()
+                .csv_config(dataprof_csv::CsvParserConfig::default().with_content_digest(false))
+                .analyze_csv_file(&csv_path)
                 .unwrap(),
             None,
         ));

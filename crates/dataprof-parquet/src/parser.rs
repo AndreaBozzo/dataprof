@@ -569,6 +569,8 @@ pub fn analyze_parquet_with_options(
     })?;
     let metadata = file.metadata()?;
     let file_size_bytes = metadata.len();
+    // decode-audit: no-data — without an mtime the file cannot be shown
+    // unchanged, so no digest is recorded; no timestamp is invented.
     let mtime_before = metadata.modified().ok();
     let modified_at = dataprof_core::source::file_modified_at(&metadata);
 

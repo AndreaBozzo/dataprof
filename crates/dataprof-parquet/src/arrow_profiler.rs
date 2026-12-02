@@ -141,6 +141,12 @@ struct CsvDecodeOutcome {
     /// Lowercase hex SHA-256 of the raw file bytes when enabled and the decode
     /// read through to EOF.
     content_sha256: Option<String>,
+    /// Size of the file this decode read, from its own open handle, so the
+    /// reported size and mtime describe the bytes profiled and hashed even
+    /// when the path was replaced since an earlier open.
+    size_bytes: u64,
+    /// Modification time of that same handle; see [`Self::size_bytes`].
+    modified_at: Option<String>,
 }
 
 /// Why an Arrow decode stopped short.
@@ -176,9 +182,22 @@ impl ArrowProfiler {
     }
 
     /// Enable or disable in-pass SHA-256 content digest computation.
+    ///
+    /// A [`CsvParserConfig`] set with `content_digest = false` also disables
+    /// it: either opt-out wins.
     pub fn content_digest(mut self, enabled: bool) -> Self {
         self.content_digest = enabled;
         self
+    }
+
+    /// Whether this engine hashes the raw file bytes: on unless this engine's
+    /// own setting or its CSV configuration turns it off.
+    fn hashes_content(&self) -> bool {
+        self.content_digest
+            && self
+                .csv_config
+                .as_ref()
+                .is_none_or(|config| config.content_digest)
     }
 
     /// Set the whole analysis selection at once, replacing any selection the
@@ -379,7 +398,12 @@ impl ArrowProfiler {
         let schema = Arc::new(Schema::new(fields));
 
         let file = File::open(file_path).map_err(|error| CsvDecodeFailure::Other(error.into()))?;
-        let hashing = HashingReader::new(file, self.content_digest);
+        let file_metadata = file
+            .metadata()
+            .map_err(|error| CsvDecodeFailure::Other(error.into()))?;
+        let size_bytes = file_metadata.len();
+        let modified_at = dataprof_core::source::file_modified_at(&file_metadata);
+        let hashing = HashingReader::new(file, self.hashes_content());
         let digest_outcome = hashing.outcome();
 
         // No field at all means the `csv` crate found no record: the file is
@@ -415,6 +439,8 @@ impl ArrowProfiler {
                 peak_memory_mb: memory_sampler.peak_mb(),
                 unterminated_quote: quote_outcome.at_end(),
                 content_sha256: digest_outcome.at_end(),
+                size_bytes,
+                modified_at,
             });
         }
         let mut arrow_builder = ReaderBuilder::new(schema)
@@ -584,16 +610,13 @@ impl ArrowProfiler {
             peak_memory_mb: memory_sampler.peak_mb(),
             unterminated_quote: quote_outcome.at_end(),
             content_sha256: digest_outcome.at_end(),
+            size_bytes,
+            modified_at,
         })
     }
 
     pub fn analyze_csv_file(&self, file_path: &Path) -> Result<ProfileReport, DataProfilerError> {
         let start = std::time::Instant::now();
-        let file = File::open(file_path)?;
-        let metadata = file.metadata()?;
-        let file_size_bytes = metadata.len();
-        let modified_at = dataprof_core::source::file_modified_at(&metadata);
-        let _file_size_mb = file_size_bytes as f64 / 1_048_576.0;
 
         // Only the header is needed up front. What the body looks like comes
         // from the decoder, and from `pre_scan` only when Arrow cannot say.
@@ -684,6 +707,8 @@ impl ArrowProfiler {
             peak_memory_mb,
             unterminated_quote,
             content_sha256,
+            size_bytes: file_size_bytes,
+            modified_at,
         } = outcome;
         let truncated = scan.as_ref().is_some_and(|scan| scan.has_more_rows);
         // Either pass that reached the end of the file answers; they read it

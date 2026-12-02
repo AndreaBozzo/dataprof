@@ -1151,7 +1151,7 @@ what it promotes.
 | `http.etag` | string | the HTTP `ETag` header verbatim as sent by the server (including quotes and any weak `W/` prefix); absent when the server sent none |
 | `http.last_modified` | string | the HTTP `Last-Modified` header verbatim as sent by the server; absent when the server sent none |
 | `http.pinned` | boolean | `true` when every byte the report read came from one single HTTP response (streaming CSV/JSON/JSONL) or from ranged responses verified against a strong `ETag` (HTTP Parquet with a strong `ETag`); `false` otherwise |
-| `content_sha256` | string (`^[0-9a-f]{64}$`) | lowercase hexadecimal SHA-256 digest of a local file's raw on-disk bytes (matching `sha256sum`); computed in-pass by default on complete CSV, JSON, and JSONL file reads, opt-in via `content_digest` on Parquet (verified against size and mtime before and after the hash read), and absent on early-stopped scans, bytes, in-memory, database, and HTTP reads |
+| `content_sha256` | string (`^[0-9a-f]{64}$`) | lowercase hexadecimal SHA-256 digest of a local file's raw on-disk bytes (matching `sha256sum`); computed in-pass by default on complete CSV, JSON, and JSONL file reads, opt-in via `content_digest` on Parquet (verified against size and mtime before and after the hash read), and absent on early-stopped CSV/JSON/JSONL scans, bytes, in-memory, database, and HTTP reads; an opted-in Parquet digest covers the whole file, so a `max_rows` cap keeps it |
 
 dataprof neither interprets nor verifies `version`. Complete local-file CSV,
 JSON, and JSONL reads record `content_sha256` in-pass by default (unless
