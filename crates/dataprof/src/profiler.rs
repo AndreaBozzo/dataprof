@@ -1011,17 +1011,22 @@ impl Profiler {
         file_path: &Path,
         options: &AnalysisOptions,
     ) -> Result<ProfileReport, DataProfilerError> {
-        let route = self.csv_route()?;
-        let (csv_config, csv_metadata) = self.csv_config_for_file(file_path)?;
-        let report = match route {
-            CsvRoute::Incremental => self
-                .incremental_engine(options, csv_config)
-                .analyze_file(file_path),
+        match self.csv_route()? {
             #[cfg(feature = "arrow")]
-            CsvRoute::Columnar => self
-                .arrow_engine(options, csv_config)
-                .analyze_csv_file(file_path),
+            CsvRoute::Columnar => {
+                // Open the path once and reuse that handle for delimiter
+                // detection and every columnar pass (#1465).
+                let file = std::fs::File::open(file_path)?;
+                self.run_columnar_csv_opened_file(file, file_path, options)
+            }
+            CsvRoute::Incremental => {
+                let (csv_config, csv_metadata) = self.csv_config_for_file(file_path)?;
+                self.incremental_engine(options, csv_config)
+                    .analyze_file(file_path)
+                    .map(|report| with_csv_metadata(report, csv_metadata))
+            }
             CsvRoute::Adaptive => {
+                let (csv_config, csv_metadata) = self.csv_config_for_file(file_path)?;
                 let adaptive = AdaptiveProfiler::from_engines(
                     self.incremental_engine(options, csv_config.clone()),
                 );
@@ -1030,10 +1035,46 @@ impl Profiler {
                 // Format already resolved here; skip the engine's
                 // extension-based Parquet redetection so explicit `.format()`
                 // overrides win.
-                adaptive.analyze_csv_file(file_path)
+                adaptive
+                    .analyze_csv_file(file_path)
+                    .map(|report| with_csv_metadata(report, csv_metadata))
+            }
+        }
+    }
+
+    /// Profile an already-opened CSV file on the columnar engine, detecting
+    /// the delimiter (when not configured) from the same handle before passing
+    /// it on (#1465). `file_path` is used only for display and error messages.
+    #[cfg(feature = "arrow")]
+    fn run_columnar_csv_opened_file(
+        &self,
+        file: std::fs::File,
+        file_path: &Path,
+        options: &AnalysisOptions,
+    ) -> Result<ProfileReport, DataProfilerError> {
+        use std::io::Seek;
+
+        let (csv_config, csv_metadata) = match self.config.csv_delimiter {
+            Some(delimiter) => (
+                self.csv_parser_config(),
+                CsvSourceMetadata::configured(delimiter),
+            ),
+            None => {
+                (&file).rewind()?;
+                let (detection, _) = dataprof_csv::detect_delimiter_detailed_with_head(
+                    &mut std::io::BufReader::new(&file),
+                )?;
+                let delimiter = dataprof_csv::detection_byte(&detection);
+                (
+                    self.csv_parser_config().with_delimiter(delimiter),
+                    CsvSourceMetadata::detected(detection),
+                )
             }
         };
-        report.map(|report| with_csv_metadata(report, csv_metadata))
+        let report = self
+            .arrow_engine(options, csv_config)
+            .analyze_csv_opened_file(file, file_path)?;
+        Ok(with_csv_metadata(report, Some(csv_metadata)))
     }
 
     /// The incremental CSV engine, configured for this request.
@@ -1601,4 +1642,119 @@ pub fn quick_quality_check_source(source: &DataSource) -> Result<Option<f64>, Da
     let profiler = Profiler::new();
     let report = profiler.analyze_source(source)?;
     Ok(report.quality_score())
+}
+
+#[cfg(all(test, feature = "arrow"))]
+mod tests {
+    use super::*;
+    use dataprof_core::ColumnStats;
+    use std::io::Write;
+    use tempfile::NamedTempFile;
+
+    #[test]
+    fn columnar_facade_reads_only_the_opened_handle() -> Result<(), DataProfilerError> {
+        let bytes_a = b"a_code;a_val\n1;10\n2;20\n";
+        let bytes_b = b"b_x,b_y,b_z\n100,200,300\n400,500,600\n700,800,900\n";
+        assert_ne!(bytes_a.len(), bytes_b.len());
+
+        let mut file_a = NamedTempFile::new()?;
+        file_a.write_all(bytes_a)?;
+        file_a.flush()?;
+
+        let mut file_b = NamedTempFile::new()?;
+        file_b.write_all(bytes_b)?;
+        file_b.flush()?;
+
+        let cases = [
+            ("detected_delimiter", None, Some(2usize)),
+            ("configured_delimiter", Some(b';'), None),
+        ];
+
+        let mut wrong = Vec::new();
+        for (name, configured_delimiter, expected_header_fields) in cases {
+            let mut profiler = Profiler::new().engine(EngineType::Columnar);
+            if let Some(delim) = configured_delimiter {
+                profiler = profiler.csv_delimiter(delim);
+            }
+            let options = profiler.analysis_options();
+            let opened_a = std::fs::File::open(file_a.path())?;
+            let report =
+                match profiler.run_columnar_csv_opened_file(opened_a, file_b.path(), &options) {
+                    Ok(report) => report,
+                    Err(error) => {
+                        wrong.push(format!("{name}: analyze failed: {error}"));
+                        continue;
+                    }
+                };
+
+            let columns: Vec<&str> = report
+                .column_profiles
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect();
+            if columns != ["a_code", "a_val"] {
+                wrong.push(format!(
+                    "{name}: columns got {columns:?}, want [\"a_code\", \"a_val\"]"
+                ));
+            }
+            match report.column_profiles.iter().find(|c| c.name == "a_val") {
+                Some(col) => match &col.stats {
+                    ColumnStats::Numeric(stats) => {
+                        if (stats.mean - 15.0).abs() > 1e-9 {
+                            wrong.push(format!("{name}: a_val.mean got {}, want 15.0", stats.mean));
+                        }
+                    }
+                    other => wrong.push(format!("{name}: a_val.stats got {other:?}")),
+                },
+                None => wrong.push(format!("{name}: missing column a_val")),
+            }
+            if report.execution.rows_processed != 2 {
+                wrong.push(format!(
+                    "{name}: rows_processed got {}, want 2",
+                    report.execution.rows_processed
+                ));
+            }
+            match &report.data_source {
+                DataSource::File {
+                    path,
+                    size_bytes,
+                    csv_metadata,
+                    ..
+                } => {
+                    let want_path = file_b.path().display().to_string();
+                    if *path != want_path {
+                        wrong.push(format!("{name}: path got {path:?}, want {want_path:?}"));
+                    }
+                    if *size_bytes != bytes_a.len() as u64 {
+                        wrong.push(format!(
+                            "{name}: size_bytes got {size_bytes}, want {}",
+                            bytes_a.len()
+                        ));
+                    }
+                    match csv_metadata {
+                        Some(meta) => {
+                            if meta.delimiter != ";" {
+                                wrong.push(format!(
+                                    "{name}: csv_metadata.delimiter got {:?}, want \";\"",
+                                    meta.delimiter
+                                ));
+                            }
+                            let got_fields =
+                                meta.delimiter_detection.as_ref().map(|d| d.header_fields);
+                            if got_fields != expected_header_fields {
+                                wrong.push(format!(
+                                    "{name}: delimiter_detection.header_fields got {got_fields:?}, want {expected_header_fields:?}"
+                                ));
+                            }
+                        }
+                        None => wrong.push(format!("{name}: csv_metadata is None")),
+                    }
+                }
+                other => wrong.push(format!("{name}: expected DataSource::File, got {other:?}")),
+            }
+        }
+
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        Ok(())
+    }
 }
