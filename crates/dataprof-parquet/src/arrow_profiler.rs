@@ -18,6 +18,7 @@ use dataprof_runtime::{
     StreamReservoirSampler, TextLengths, build_column_profile,
 };
 use std::fs::File;
+use std::io::Seek;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -253,21 +254,22 @@ impl ArrowProfiler {
 
     /// The source wrapped so it reports whether it ended inside a quoted field,
     /// with the delimiter and quote this profile parses it with.
-    fn quote_tracked(&self, file: File) -> dataprof_csv::QuoteTrackingReader<File> {
+    fn quote_tracked<R: std::io::Read>(&self, reader: R) -> dataprof_csv::QuoteTrackingReader<R> {
         let (delimiter, quote) = match self.csv_config {
             Some(ref config) => (config.delimiter.unwrap_or(b','), config.quote_char),
             None => (b',', b'"'),
         };
-        dataprof_csv::QuoteTrackingReader::new(file, delimiter, quote)
+        dataprof_csv::QuoteTrackingReader::new(reader, delimiter, quote)
     }
 
     /// Read the first record and stop: the header row, or, under
     /// `has_header=false`, the first data row, which is what the column count
     /// and the generated `column_N` names come from. Either way this reads one
     /// record rather than the body.
-    fn read_headers(&self, file_path: &Path) -> Result<csv::StringRecord, DataProfilerError> {
+    fn read_headers(&self, mut file: &File) -> Result<csv::StringRecord, DataProfilerError> {
+        file.rewind()?;
         let (builder, _) = self.csv_reader_builder();
-        let mut reader = builder.from_path(file_path)?;
+        let mut reader = builder.from_reader(file);
         Ok(reader.headers()?.clone())
     }
 
@@ -283,10 +285,11 @@ impl ArrowProfiler {
     /// cost was measured rather than assumed: on a 123 MB / 2M-row CSV it adds
     /// ~1.4s to a ~6.5s profile, about 18% (best of five, warm cache). Keeping
     /// it off the common path is what #549 was about.
-    fn pre_scan(&self, file_path: &Path) -> Result<CsvPreScan, DataProfilerError> {
+    fn pre_scan(&self, mut file: &File) -> Result<CsvPreScan, DataProfilerError> {
+        file.rewind()?;
         let (builder, max_rows) = self.csv_reader_builder();
 
-        let source = self.quote_tracked(File::open(file_path)?);
+        let source = self.quote_tracked(file);
         let quote_outcome = source.outcome();
         let mut reader = builder.from_reader(source);
         let header_width = reader.headers()?.len();
@@ -337,6 +340,7 @@ impl ArrowProfiler {
     #[allow(clippy::too_many_arguments)]
     fn decode_csv(
         &self,
+        mut file: &File,
         file_path: &Path,
         header_names: &[String],
         max_fields: usize,
@@ -366,7 +370,8 @@ impl ArrowProfiler {
         }
         let schema = Arc::new(Schema::new(fields));
 
-        let file = File::open(file_path).map_err(|error| CsvDecodeFailure::Other(error.into()))?;
+        file.rewind()
+            .map_err(|error| CsvDecodeFailure::Other(error.into()))?;
 
         // No field at all means the `csv` crate found no record: the file is
         // empty or holds only blank lines, which it skips. Arrow cannot decode
@@ -572,14 +577,29 @@ impl ArrowProfiler {
     }
 
     pub fn analyze_csv_file(&self, file_path: &Path) -> Result<ProfileReport, DataProfilerError> {
-        let start = std::time::Instant::now();
         let file = File::open(file_path)?;
+        self.analyze_csv_opened_file(file, file_path)
+    }
+
+    /// Profile an already-opened CSV file, using `file_path` only for display
+    /// in the report and error messages.
+    ///
+    /// Every pass rewinds `file` instead of reopening `file_path`, so one
+    /// profile reads one file handle even when the path is replaced underneath
+    /// it (#1465).
+    #[doc(hidden)]
+    pub fn analyze_csv_opened_file(
+        &self,
+        file: File,
+        file_path: &Path,
+    ) -> Result<ProfileReport, DataProfilerError> {
+        let start = std::time::Instant::now();
         let file_size_bytes = file.metadata()?.len();
         let _file_size_mb = file_size_bytes as f64 / 1_048_576.0;
 
         // Only the header is needed up front. What the body looks like comes
         // from the decoder, and from `pre_scan` only when Arrow cannot say.
-        let headers = self.read_headers(file_path)?;
+        let headers = self.read_headers(&file)?;
         let has_header = self
             .csv_config
             .as_ref()
@@ -614,7 +634,7 @@ impl ArrowProfiler {
         // far as the cap rather than to the end of the file, and one record
         // further tells the caller whether the profile was cut short.
         let mut scan = match max_rows {
-            Some(_) => Some(self.pre_scan(file_path)?),
+            Some(_) => Some(self.pre_scan(&file)?),
             None => None,
         };
 
@@ -626,6 +646,7 @@ impl ArrowProfiler {
         let outcome = loop {
             let max_fields = scan.as_ref().map_or(header_width, |scan| scan.max_fields);
             match self.decode_csv(
+                &file,
                 file_path,
                 &header_names,
                 max_fields,
@@ -645,7 +666,7 @@ impl ArrowProfiler {
                     }
                     // Strict parsing rejects inside the pre-scan, with the field
                     // counts named. Flexible parsing gets the width to retry at.
-                    let rescan = self.pre_scan(file_path)?;
+                    let rescan = self.pre_scan(&file)?;
                     if rescan.max_fields <= header_width {
                         return Err(map_arrow_csv_error(file_path, error));
                     }
@@ -1685,6 +1706,214 @@ mod tests {
         assert_eq!(all_null.total_count, 6);
         assert_eq!(all_null.null_count, 6);
         assert_eq!(all_null.unique_count, Some(0));
+        Ok(())
+    }
+
+    #[test]
+    fn analyze_csv_opened_file_reads_only_the_opened_handle() -> Result<(), DataProfilerError> {
+        use std::io::SeekFrom;
+
+        struct Case<'a> {
+            name: &'a str,
+            file_a: &'a [u8],
+            file_b: &'a [u8],
+            config: CsvParserConfig,
+            seek_a_to_end: bool,
+            expected_columns: &'a [&'a str],
+            expected_mean: Option<(&'a str, f64)>,
+            expected_rows: usize,
+            expected_ragged: Option<usize>,
+            expected_truncation: Option<TruncationReason>,
+            expected_unterminated_quote: Option<bool>,
+        }
+
+        let cases = [
+            Case {
+                name: "plain",
+                file_a: b"a_id,a_score\n1,10\n2,20\n3,30\n",
+                file_b: b"b_x,b_y,b_z\n100,200,300\n400,500,600\n700,800,900\n1000,1100,1200\n",
+                config: CsvParserConfig::default(),
+                seek_a_to_end: true,
+                expected_columns: &["a_id", "a_score"],
+                expected_mean: Some(("a_score", 20.0)),
+                expected_rows: 3,
+                expected_ragged: Some(0),
+                expected_truncation: None,
+                expected_unterminated_quote: Some(false),
+            },
+            Case {
+                name: "retry_wide_record",
+                file_a: b"a_key,a_val\n1,10,extra1,extra2\n2,30\n",
+                file_b: b"b_col1,b_col2\n999,888\n777,666\n555,444\n",
+                config: CsvParserConfig::default(),
+                seek_a_to_end: false,
+                expected_columns: &["a_key", "a_val"],
+                expected_mean: Some(("a_val", 20.0)),
+                expected_rows: 2,
+                expected_ragged: Some(1),
+                expected_truncation: None,
+                expected_unterminated_quote: Some(false),
+            },
+            Case {
+                name: "row_cap_prescan",
+                file_a: b"a_name,a_amt\nfirst,40\nsecond,60,surplus\nthird,80\n",
+                file_b: b"b_only,b_num\nonly,999\n",
+                config: CsvParserConfig::default().max_rows(Some(2)),
+                seek_a_to_end: false,
+                expected_columns: &["a_name", "a_amt"],
+                expected_mean: Some(("a_amt", 50.0)),
+                expected_rows: 2,
+                expected_ragged: Some(1),
+                expected_truncation: Some(TruncationReason::MaxRows(2)),
+                expected_unterminated_quote: None,
+            },
+            Case {
+                name: "header_only",
+                file_a: b"a_h1,a_h2\n",
+                file_b: b"b_h1,b_h2,b_h3\n1,2,3\n4,5,6\n",
+                config: CsvParserConfig::default(),
+                seek_a_to_end: false,
+                expected_columns: &["a_h1", "a_h2"],
+                expected_mean: None,
+                expected_rows: 0,
+                expected_ragged: Some(0),
+                expected_truncation: None,
+                expected_unterminated_quote: Some(false),
+            },
+            Case {
+                name: "blank_lines_only",
+                file_a: b"\n\n\n",
+                file_b: b"\"unclosed_in_b\n",
+                config: CsvParserConfig::default(),
+                seek_a_to_end: false,
+                expected_columns: &[],
+                expected_mean: None,
+                expected_rows: 0,
+                expected_ragged: Some(0),
+                expected_truncation: None,
+                expected_unterminated_quote: Some(false),
+            },
+        ];
+
+        let mut wrong = Vec::new();
+        for case in cases {
+            assert_ne!(
+                case.file_a.len(),
+                case.file_b.len(),
+                "{}: fixtures must have distinct sizes so size_bytes discriminates A from B",
+                case.name
+            );
+
+            let mut file_a = NamedTempFile::new()?;
+            file_a.write_all(case.file_a)?;
+            file_a.flush()?;
+
+            let mut file_b = NamedTempFile::new()?;
+            file_b.write_all(case.file_b)?;
+            file_b.flush()?;
+
+            let mut opened_a = File::open(file_a.path())?;
+            if case.seek_a_to_end {
+                opened_a.seek(SeekFrom::End(0))?;
+            }
+
+            let report = match ArrowProfiler::new()
+                .csv_config(case.config)
+                .analyze_csv_opened_file(opened_a, file_b.path())
+            {
+                Ok(report) => report,
+                Err(error) => {
+                    wrong.push(format!("{}: analyze failed: {error}", case.name));
+                    continue;
+                }
+            };
+
+            let columns: Vec<&str> = report
+                .column_profiles
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect();
+            if columns != case.expected_columns {
+                wrong.push(format!(
+                    "{}: columns got {:?}, want {:?}",
+                    case.name, columns, case.expected_columns
+                ));
+            }
+
+            if let Some((col_name, want_mean)) = case.expected_mean {
+                match report.column_profiles.iter().find(|c| c.name == col_name) {
+                    Some(col) => match &col.stats {
+                        ColumnStats::Numeric(stats) => {
+                            if (stats.mean - want_mean).abs() > 1e-9 {
+                                wrong.push(format!(
+                                    "{}: {col_name}.mean got {}, want {want_mean}",
+                                    case.name, stats.mean
+                                ));
+                            }
+                        }
+                        other => wrong.push(format!(
+                            "{}: {col_name}.stats expected Numeric, got {other:?}",
+                            case.name
+                        )),
+                    },
+                    None => wrong.push(format!("{}: missing column {col_name}", case.name)),
+                }
+            }
+
+            if report.execution.rows_processed != case.expected_rows {
+                wrong.push(format!(
+                    "{}: rows_processed got {}, want {}",
+                    case.name, report.execution.rows_processed, case.expected_rows
+                ));
+            }
+            if report.execution.ragged_row_count != case.expected_ragged {
+                wrong.push(format!(
+                    "{}: ragged_row_count got {:?}, want {:?}",
+                    case.name, report.execution.ragged_row_count, case.expected_ragged
+                ));
+            }
+            if report.execution.truncation_reason != case.expected_truncation {
+                wrong.push(format!(
+                    "{}: truncation_reason got {:?}, want {:?}",
+                    case.name, report.execution.truncation_reason, case.expected_truncation
+                ));
+            }
+            if report.execution.unterminated_quote != case.expected_unterminated_quote {
+                wrong.push(format!(
+                    "{}: unterminated_quote got {:?}, want {:?}",
+                    case.name,
+                    report.execution.unterminated_quote,
+                    case.expected_unterminated_quote
+                ));
+            }
+
+            match &report.data_source {
+                DataSource::File {
+                    path, size_bytes, ..
+                } => {
+                    let want_path = file_b.path().display().to_string();
+                    if *path != want_path {
+                        wrong.push(format!(
+                            "{}: data_source.path got {path:?}, want {want_path:?}",
+                            case.name
+                        ));
+                    }
+                    let want_size = case.file_a.len() as u64;
+                    if *size_bytes != want_size {
+                        wrong.push(format!(
+                            "{}: size_bytes got {size_bytes}, want {want_size}",
+                            case.name
+                        ));
+                    }
+                }
+                other => wrong.push(format!(
+                    "{}: expected DataSource::File, got {other:?}",
+                    case.name
+                )),
+            }
+        }
+
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
         Ok(())
     }
 }
