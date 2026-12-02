@@ -38,7 +38,6 @@ from ._inputs import (
     _columns_from_csv_bytes,
     _columns_from_dict,
     _columns_from_records,
-    _is_list_of_dicts,
     _NonStandardJsonConstant,
     _scan_json_array_records,
     _scan_jsonl_records,
@@ -612,10 +611,13 @@ def profile(
         _warn_if_config_ignored()
         return _profile_python_columns(_columns_from_dict(source), "dataframe")
 
-    if _is_list_of_dicts(source):
-        _warn_if_config_ignored()
-        record_columns, record_rows = _columns_from_records(source, max_rows)
-        return _profile_python_columns(record_columns, "dataframe", row_count=record_rows)
+    invalid_row_type = None
+    if isinstance(source, list):
+        invalid_row_type = next((type(row) for row in source if not isinstance(row, dict)), None)
+        if invalid_row_type is None:
+            _warn_if_config_ignored()
+            record_columns, record_rows = _columns_from_records(source, max_rows)
+            return _profile_python_columns(record_columns, "dataframe", row_count=record_rows)
 
     if isinstance(source, (bytes, bytearray, memoryview, _io.BytesIO)):
         if format is None:
@@ -773,6 +775,13 @@ def profile(
         _warn_if_config_ignored()
         rust_report = _profile_arrow(source, name or "arrow_data", max_rows, _df_config())
         return ProfileReport(rust_report)._record_source_version(source_version)
+
+    if invalid_row_type is not None:
+        raise TypeError(
+            "A list source must contain one dict per row. "
+            f"Found {invalid_row_type.__module__}.{invalid_row_type.__qualname__}. "
+            "Pass the engine's Arrow output from toArrow(), .arrow(), or fetch_record_batch()."
+        )
 
     # A dataset that only exports through a scanner (lance.dataset(), for
     # one) is lazy like a pyarrow Dataset: name the call that reads it, and

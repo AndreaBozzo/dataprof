@@ -1,6 +1,9 @@
 use crate::binary_input::BinarySignature;
 use crate::shell_hint::Shell;
 use crate::source::FileFormat;
+use std::fs::Metadata;
+use std::io::{self, ErrorKind};
+use std::path::Path;
 use thiserror::Error;
 
 /// The re-encode remedy for a non-UTF-8 file at `path` that looks like
@@ -72,6 +75,18 @@ pub fn redact_credentials(input: &str) -> String {
     out
 }
 
+fn io_error_hint(source: Option<&(dyn std::error::Error + Send + Sync + 'static)>) -> &'static str {
+    if source
+        .and_then(|error| error.downcast_ref::<io::Error>())
+        .is_some_and(|error| error.kind() == ErrorKind::IsADirectory)
+    {
+        "A directory cannot be profiled as one source yet. Profile one part file or run \
+         `python -m dataprof.check DIR` to check each supported file separately."
+    } else {
+        "Check file permissions and disk space"
+    }
+}
+
 /// Boxed originating error retained by the variants that can carry a cause.
 ///
 /// `Box` rather than `Arc` is deliberate. `thiserror` renders a boxed source
@@ -130,7 +145,7 @@ pub enum DataProfilerError {
         source: Option<ErrorSource>,
     },
 
-    #[error("I/O error: {message}\nCheck file permissions and disk space")]
+    #[error("I/O error: {message}\n{}", io_error_hint(.source.as_deref()))]
     #[non_exhaustive]
     IoError {
         message: String,
@@ -470,6 +485,20 @@ impl DataProfilerError {
             suggestion: suggestion.into(),
             source: Some(Box::new(original)),
         }
+    }
+
+    /// Reject a directory before a file reader opens it.
+    ///
+    /// Callers handle missing metadata according to their existing I/O policies.
+    pub fn reject_directory(path: &Path, metadata: Option<&Metadata>) -> Result<(), Self> {
+        if metadata.is_some_and(Metadata::is_dir) {
+            let message = format!("{} is a directory", path.display());
+            return Err(Self::io_error(io::Error::new(
+                ErrorKind::IsADirectory,
+                message,
+            )));
+        }
+        Ok(())
     }
 
     /// Create an I/O error that retains `original` as its source.
