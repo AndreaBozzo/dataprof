@@ -747,6 +747,52 @@ impl ReportGenerator {
     }
 }
 
+/// HTTP validators observed during a remote read.
+///
+/// Recorded under [`SourceIdentity::http`] whenever a report was read over
+/// HTTP, including when the server sent no validator headers (in which case
+/// both `etag` and `last_modified` are `None`).
+#[derive(
+    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[non_exhaustive]
+pub struct HttpSourceIdentity {
+    /// The HTTP `ETag` header verbatim as sent by the server (including quotes
+    /// and any weak `W/` prefix). `None` when the server sent no usable `ETag`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    #[schemars(with = "String")]
+    pub etag: Option<String>,
+    /// The HTTP `Last-Modified` header verbatim as sent by the server. `None`
+    /// when the server sent no usable `Last-Modified` header.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    #[schemars(with = "String")]
+    pub last_modified: Option<String>,
+    /// Whether every byte the report read came from one consistent HTTP
+    /// representation: true when all bytes came from one single HTTP response,
+    /// or when every ranged read was verified against a strong `ETag`. False
+    /// otherwise.
+    pub pinned: bool,
+}
+
+impl HttpSourceIdentity {
+    /// HTTP validators observed during a remote read.
+    pub fn new(etag: Option<String>, last_modified: Option<String>, pinned: bool) -> Self {
+        Self {
+            etag,
+            last_modified,
+            pinned,
+        }
+    }
+}
+
 /// Which data a report describes, as far as the caller or the read can say.
 ///
 /// [`DataSource`] says where the data was read from; a path or a stream name
@@ -774,6 +820,27 @@ pub struct SourceIdentity {
     )]
     #[schemars(with = "String")]
     pub version: Option<String>,
+    /// HTTP validators observed during a remote HTTP read; see
+    /// [`HttpSourceIdentity`]. `None` when no HTTP read happened.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    #[schemars(with = "HttpSourceIdentity")]
+    pub http: Option<HttpSourceIdentity>,
+    /// Lowercase hexadecimal SHA-256 digest of the raw file bytes as stored on
+    /// disk (matching `sha256sum`). Recorded only when every byte of a local
+    /// file was hashed consistently; `None` when not computed, when a CSV or
+    /// JSON scan stopped early, or for non-file sources. An opted-in Parquet
+    /// digest covers the whole file on disk, so a row cap does not remove it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "dataprof_core::serde_helpers::deserialize_sha256_hex"
+    )]
+    #[schemars(with = "String", regex(pattern = "^[0-9a-f]{64}$"))]
+    pub content_sha256: Option<String>,
 }
 
 impl SourceIdentity {
@@ -781,6 +848,27 @@ impl SourceIdentity {
     pub fn with_version(version: impl Into<String>) -> Self {
         Self {
             version: Some(version.into()),
+            http: None,
+            content_sha256: None,
+        }
+    }
+
+    /// An identity holding HTTP validators from a remote read.
+    pub fn with_http(http: HttpSourceIdentity) -> Self {
+        Self {
+            version: None,
+            http: Some(http),
+            content_sha256: None,
+        }
+    }
+
+    /// An identity holding the lowercase hex SHA-256 digest of the file's raw
+    /// on-disk bytes.
+    pub fn with_content_sha256(digest: impl Into<String>) -> Self {
+        Self {
+            version: None,
+            http: None,
+            content_sha256: Some(digest.into()),
         }
     }
 }
@@ -868,9 +956,9 @@ pub struct ProfileReport {
     pub generator: Option<ReportGenerator>,
     /// Which data the report describes; see [`SourceIdentity`].
     ///
-    /// `None` when nothing was recorded: no profiling path sets it on its
-    /// own, so a caller that knows the version it profiled sets it. Loading
-    /// and saving keep it. Additive field.
+    /// `None` when nothing was recorded: HTTP routes record [`HttpSourceIdentity`]
+    /// automatically, and callers that know the version they profiled supply
+    /// `version`. Loading and saving keep it. Additive field.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "SourceIdentity")]
     pub source_identity: Option<SourceIdentity>,

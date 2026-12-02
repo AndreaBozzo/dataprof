@@ -251,7 +251,9 @@ pub enum DataSource {
         format: FileFormat,
         /// File size in bytes
         size_bytes: u64,
-        /// Last modification timestamp (ISO 8601 / RFC 3339)
+        /// Last modification timestamp from filesystem metadata (RFC 3339 UTC,
+        /// second precision, e.g. `2026-12-01T14:03:00Z`). `None` when
+        /// unavailable or not recorded.
         #[serde(skip_serializing_if = "Option::is_none")]
         modified_at: Option<String>,
         /// Parquet-specific metadata (only present for Parquet files)
@@ -418,6 +420,15 @@ impl DataSource {
         }
     }
 
+    /// Last modification timestamp of a file source (RFC 3339 UTC, second
+    /// precision), when recorded.
+    pub fn modified_at(&self) -> Option<&str> {
+        match self {
+            Self::File { modified_at, .. } => modified_at.as_deref(),
+            _ => None,
+        }
+    }
+
     /// The format a file, bytes or stream source was parsed as. `None` for a
     /// query or dataframe source, and for a stream that recorded none.
     pub fn format(&self) -> Option<&FileFormat> {
@@ -465,6 +476,25 @@ impl DataSource {
             _ => None,
         }
     }
+}
+
+/// Format a filesystem modification time as RFC 3339 UTC with second precision
+/// (e.g. `2026-12-01T14:03:00Z`).
+///
+/// Returns `None` when the platform or filesystem does not provide a
+/// modification time (`Metadata::modified` returns `Err`), so absence means
+/// not recorded rather than an epoch or default timestamp.
+pub fn file_modified_at(metadata: &std::fs::Metadata) -> Option<String> {
+    // decode-audit: no-data — a platform or filesystem without mtime has no
+    // timestamp to record; keeping `None` distinguishes absence from an epoch.
+    let modified = metadata.modified().ok()?;
+    Some(format_system_time_rfc3339_secs(modified))
+}
+
+/// Format a [`std::time::SystemTime`] as RFC 3339 UTC with second precision.
+pub fn format_system_time_rfc3339_secs(time: std::time::SystemTime) -> String {
+    let utc: chrono::DateTime<chrono::Utc> = time.into();
+    utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
 #[cfg(test)]
@@ -594,5 +624,21 @@ mod tests {
         assert_eq!(object_store, StreamSourceSystem::ObjectStore);
         assert_eq!(message_queue, StreamSourceSystem::MessageQueue);
         assert_eq!(database, StreamSourceSystem::Database);
+    }
+
+    #[test]
+    fn test_format_system_time_rfc3339_secs() {
+        use std::time::{Duration, UNIX_EPOCH};
+
+        // Exact second and subsecond truncation to RFC 3339 UTC.
+        let t = UNIX_EPOCH + Duration::new(1_764_597_780, 987_654_321);
+        assert_eq!(format_system_time_rfc3339_secs(t), "2025-12-01T14:03:00Z");
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("probe.csv");
+        std::fs::write(&path, "a\n1\n").unwrap();
+        let meta = std::fs::metadata(&path).unwrap();
+        let expected = format_system_time_rfc3339_secs(meta.modified().unwrap());
+        assert_eq!(file_modified_at(&meta).as_deref(), Some(expected.as_str()));
     }
 }

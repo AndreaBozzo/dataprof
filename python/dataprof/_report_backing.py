@@ -646,9 +646,9 @@ def _read_generator(document: dict[str, Any]) -> dict[str, Any] | None:
 def _read_source_identity(document: dict[str, Any]) -> dict[str, Any] | None:
     """Read `source_identity` as the Rust reader reads `SourceIdentity`.
 
-    A missing key records nothing: None. `version` is absent where none was
-    supplied; an explicit null or a value of the wrong type is an error, as
-    it is in Rust. Members from a later writer are ignored.
+    A missing key records nothing: None. `version` and `http` are absent where
+    none were recorded; an explicit null or a value of the wrong type is an
+    error, as it is in Rust. Members from a later writer are ignored.
     """
     if "source_identity" not in document:
         return None
@@ -663,6 +663,40 @@ def _read_source_identity(document: dict[str, Any]) -> dict[str, Any] | None:
                 f"from_dict(): 'source_identity.version' must be a string, got {version!r}."
             )
         read["version"] = version
+    if "http" in identity:
+        http = identity["http"]
+        if not isinstance(http, dict):
+            raise ValueError(
+                f"from_dict(): 'source_identity.http' must be a mapping, got {http!r}."
+            )
+        if "pinned" not in http or not isinstance(http["pinned"], bool):
+            raise ValueError(
+                "from_dict(): 'source_identity.http.pinned' must be a boolean, "
+                f"got {http.get('pinned')!r}."
+            )
+        read_http: dict[str, Any] = {"pinned": http["pinned"]}
+        for field in ("etag", "last_modified"):
+            if field in http:
+                value = http[field]
+                if not isinstance(value, str):
+                    raise ValueError(
+                        f"from_dict(): 'source_identity.http.{field}' must be a string, "
+                        f"got {value!r}."
+                    )
+                read_http[field] = value
+        read["http"] = read_http
+    if "content_sha256" in identity:
+        digest = identity["content_sha256"]
+        if not (
+            isinstance(digest, str)
+            and len(digest) == 64
+            and all(ch in "0123456789abcdef" for ch in digest)
+        ):
+            raise ValueError(
+                "from_dict(): 'source_identity.content_sha256' must be "
+                f"64 lowercase hexadecimal digits, got {digest!r}."
+            )
+        read["content_sha256"] = digest
     return read
 
 
@@ -817,6 +851,9 @@ def _report_from_dict(document: dict[str, Any]) -> _ReportView:
     values["source"] = document.get("source")
     values["source_type"] = document.get("source_type")
     values["source_format"] = _read_source_format(document)
+    # Flat summaries carry no `data_source`, so file mtime is not recorded;
+    # additive unknown keys cannot spoof it.
+    values["modified_at"] = None
     # Only these additive fields have legacy defaults. Unknown measurements
     # stay absent; in particular an unknown history is not an empty history.
     values["ragged_row_count"] = _read_field(

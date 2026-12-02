@@ -15,7 +15,11 @@ from ._dataprof import (  # type: ignore[import-not-found]
     RecordBatch,
 )
 
-def analyze_file(path: str | PathLike[str], config: ProfilerConfig | None = None) -> ProfileReport:
+def analyze_file(
+    path: str | PathLike[str],
+    config: ProfilerConfig | None = None,
+    source_version: str | None = None,
+) -> ProfileReport:
     """Analyze a file with optional config. Format auto-detected from extension."""
     ...
 

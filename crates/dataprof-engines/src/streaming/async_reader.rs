@@ -6,10 +6,10 @@ use dataprof_core::{
     AnalysisOptions, ChunkSize, CsvSourceMetadata, DataProfilerError, DataSource,
     ExecutionMetadata, FileFormat, JsonErrorPolicy, Locale, MetricPack, ProgressSink,
     QualityDimension, RowSampler, SamplingStrategy, SchemaStabilityTracker, SemanticHints,
-    StopCondition, StopEvaluator, TruncationReason,
+    StopCondition, StopEvaluator, TruncationReason, content_digest::HashingReader,
 };
 use dataprof_runtime::{
-    ProfileReport, ReportAssembler, StreamingColumnCollection, profile_builder,
+    ProfileReport, ReportAssembler, SourceIdentity, StreamingColumnCollection, profile_builder,
 };
 
 use dataprof_json::record::{
@@ -171,6 +171,9 @@ struct ReaderOutcome {
     /// The delimiter a CSV source was split on and how it was chosen; `None`
     /// for JSON.
     csv_metadata: Option<CsvSourceMetadata>,
+    /// Lowercase hex SHA-256 of the raw stream bytes when content hashing was
+    /// enabled and the reader observed EOF.
+    content_sha256: Option<String>,
 }
 
 /// Fold one row into the statistics, the way the sync JSON scanner does.
@@ -306,6 +309,7 @@ pub struct AsyncStreamingProfiler {
     json_error_policy: JsonErrorPolicy,
     csv_flexible: bool,
     csv_delimiter: Option<u8>,
+    content_digest: bool,
 }
 
 /// Bytes per chunk when [`ChunkSize::Adaptive`] is in effect. A stream has no
@@ -326,7 +330,18 @@ impl AsyncStreamingProfiler {
             json_error_policy: JsonErrorPolicy::default(),
             csv_flexible: true,
             csv_delimiter: None,
+            content_digest: false,
         }
+    }
+
+    /// Enable or disable in-pass SHA-256 content digest computation.
+    ///
+    /// Defaults to `false` so arbitrary streams, bytes, and HTTP responses do
+    /// not record `source_identity.content_sha256`; local file routes enable it
+    /// when configured.
+    pub fn content_digest(mut self, enabled: bool) -> Self {
+        self.content_digest = enabled;
+        self
     }
 
     pub fn chunk_size(mut self, chunk_size: ChunkSize) -> Self {
@@ -441,6 +456,7 @@ impl AsyncStreamingProfiler {
         let source_info = source.source_info();
         let format = source_info.format.clone();
         let buffer_len = source.buffer_len();
+        let http_identity = source.http_identity();
 
         match format {
             FileFormat::Csv | FileFormat::Json | FileFormat::Jsonl => {}
@@ -517,6 +533,7 @@ impl AsyncStreamingProfiler {
         let byte_budget = self.stop_condition.max_bytes();
         let csv_flexible = self.csv_flexible;
         let csv_delimiter = self.csv_delimiter;
+        let content_digest = self.content_digest;
         let reader_format = format.clone();
         let reader_handle = tokio::task::spawn_blocking(move || match reader_format {
             FileFormat::Csv => Self::reader_task(
@@ -526,6 +543,7 @@ impl AsyncStreamingProfiler {
                 byte_budget,
                 csv_flexible,
                 csv_delimiter,
+                content_digest,
             ),
             FileFormat::Json | FileFormat::Jsonl => Self::json_reader_task(
                 sync_reader,
@@ -534,11 +552,8 @@ impl AsyncStreamingProfiler {
                 reader_format,
                 json_error_policy,
                 record_cap,
-            )
-            .map(|unread_after_fault| ReaderOutcome {
-                unread_after_fault,
-                ..ReaderOutcome::default()
-            }),
+                content_digest,
+            ),
             _ => unreachable!(),
         });
 
@@ -686,7 +701,11 @@ impl AsyncStreamingProfiler {
 
         progress_tracker.emit_finished(is_truncated);
 
-        Ok(ReportAssembler::new(data_source, execution)
+        let content_sha256 = execution
+            .source_exhausted
+            .then_some(reader_outcome.content_sha256)
+            .flatten();
+        let mut assembler = ReportAssembler::new(data_source, execution)
             .columns(column_profiles)
             .with_quality_data(sample_columns)
             .with_lexical_tallies(column_stats.lexical_tallies())
@@ -694,8 +713,14 @@ impl AsyncStreamingProfiler {
             .with_row_duplicates(column_stats.row_duplicate_summary())
             .with_composite_keys(column_stats.composite_key_summaries()?)
             .with_row_completeness(column_stats.row_completeness_summary())
-            .with_analysis_options(&self.options)
-            .build())
+            .with_analysis_options(&self.options);
+        if http_identity.is_some() || content_sha256.is_some() {
+            let mut identity = SourceIdentity::default();
+            identity.http = http_identity;
+            identity.content_sha256 = content_sha256;
+            assembler = assembler.with_source_identity(identity);
+        }
+        Ok(assembler.build())
     }
 
     /// Map a `csv` crate error, pointing a strict-mode field-count failure at
@@ -727,11 +752,15 @@ impl AsyncStreamingProfiler {
         byte_budget: Option<u64>,
         flexible: bool,
         delimiter: Option<u8>,
+        content_digest: bool,
     ) -> Result<ReaderOutcome, DataProfilerError> {
         use std::io::Read;
 
         let mut builder = csv::ReaderBuilder::new();
         builder.has_headers(true).flexible(flexible);
+
+        let sync_reader = HashingReader::new(sync_reader, content_digest);
+        let digest_outcome = sync_reader.outcome();
 
         // A stream cannot be rewound, so detection reads the head into memory
         // and chains it back in front of the rest — the parser still sees the
@@ -883,6 +912,7 @@ impl AsyncStreamingProfiler {
         }
 
         outcome.unterminated_quote = quote_outcome.at_end();
+        outcome.content_sha256 = digest_outcome.at_end();
         Ok(outcome)
     }
 
@@ -902,11 +932,14 @@ impl AsyncStreamingProfiler {
         format: FileFormat,
         error_policy: JsonErrorPolicy,
         record_cap: Option<usize>,
-    ) -> Result<bool, DataProfilerError> {
+        content_digest: bool,
+    ) -> Result<ReaderOutcome, DataProfilerError> {
         use serde_json::Value;
         use std::io::BufRead;
 
-        let buf_reader = std::io::BufReader::new(sync_reader);
+        let hashing = HashingReader::new(sync_reader, content_digest);
+        let digest_outcome = hashing.outcome();
+        let buf_reader = std::io::BufReader::new(hashing);
         let buf_reader =
             dataprof_core::Utf8BomReader::new(buf_reader).map_err(DataProfilerError::from)?;
         // The BOM is part of the source and therefore of progress/byte
@@ -1090,7 +1123,10 @@ impl AsyncStreamingProfiler {
                                     false,
                                 )?
                             {
-                                return Ok(unread_after_fault);
+                                return Ok(ReaderOutcome {
+                                    unread_after_fault,
+                                    ..ReaderOutcome::default()
+                                });
                             }
                         }
                         JsonRecord::NonObject(kind) => {
@@ -1352,7 +1388,10 @@ impl AsyncStreamingProfiler {
                                         false,
                                     )?
                                 {
-                                    return Ok(unread_after_fault);
+                                    return Ok(ReaderOutcome {
+                                        unread_after_fault,
+                                        ..ReaderOutcome::default()
+                                    });
                                 }
                             }
                             JsonRecord::NonObject(kind) => {
@@ -1530,7 +1569,11 @@ impl AsyncStreamingProfiler {
             });
         }
 
-        Ok(unread_after_fault)
+        Ok(ReaderOutcome {
+            unread_after_fault,
+            content_sha256: digest_outcome.at_end(),
+            ..ReaderOutcome::default()
+        })
     }
 
     /// Receive parsed chunks and feed them into StreamingColumnCollection.

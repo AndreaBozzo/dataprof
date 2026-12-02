@@ -1147,14 +1147,32 @@ what it promotes.
 | field | values | meaning |
 | --- | --- | --- |
 | `version` | string | the version of the source the caller supplied (`source_version=`, `--source-version`), recorded verbatim: a table snapshot ID, a commit version, a load or batch ID |
+| `http` | object | HTTP validators observed during a remote HTTP read; absent when no HTTP read happened |
+| `http.etag` | string | the HTTP `ETag` header verbatim as sent by the server (including quotes and any weak `W/` prefix); absent when the server sent none |
+| `http.last_modified` | string | the HTTP `Last-Modified` header verbatim as sent by the server; absent when the server sent none |
+| `http.pinned` | boolean | `true` when every byte the report read came from one single HTTP response (streaming CSV/JSON/JSONL) or from ranged responses verified against a strong `ETag` (HTTP Parquet with a strong `ETag`); `false` otherwise |
+| `content_sha256` | string (`^[0-9a-f]{64}$`) | lowercase hexadecimal SHA-256 digest of a local file's raw on-disk bytes (matching `sha256sum`); computed in-pass by default on complete CSV, JSON, and JSONL file reads, opt-in via `content_digest` on Parquet (verified against size and mtime before and after the hash read), and absent on early-stopped CSV/JSON/JSONL scans, bytes, in-memory, database, and HTTP reads; an opted-in Parquet digest covers the whole file, so a `max_rows` cap keeps it |
 
-dataprof neither interprets nor verifies `version`. No profiling path records
-an identity on its own, so the object is absent unless the caller supplied
-one, and it is absent from every document written before 0.14. Each member
-names its kind of identity; a later release may add others, such as a digest
-of the bytes read, and this reader ignores members it does not know, so an
+dataprof neither interprets nor verifies `version`. Complete local-file CSV,
+JSON, and JSONL reads record `content_sha256` in-pass by default (unless
+disabled with `content_digest=false`); local Parquet files record it when
+`content_digest=true` is opted in and the file's size and mtime stay unchanged.
+Byte-buffer, DataFrame, Arrow, database, and non-HTTP stream paths record no
+`source_identity` unless the caller supplied `version`; HTTP routes record
+`http` automatically.
+Local-file reads (both synchronous `analyze_file` / `profile` and asynchronous
+`profile_file`, across CSV, JSON, JSONL, and Parquet) record a `file` source
+with `path`, `format`, `size_bytes` from filesystem metadata, and
+`data_source.modified_at` in the canonical document as RFC 3339 UTC with second
+precision (e.g. `2026-12-01T14:03:00Z`), leaving `modified_at` absent when the
+platform or filesystem provides no mtime. The `source_identity` object is absent from every
+document written before 0.14. Each member names its kind of identity; a later
+release may add others, and this reader ignores members it does not know, so an
 object holding none it knows reads back as `{}`. An explicit `null`, for the
-object or for `version`, and a value of the wrong type are malformed.
+object, for `version`, for `http`, for `http.etag` / `http.last_modified`, or
+for `content_sha256`, a missing or non-boolean `http.pinned`, a malformed
+`content_sha256` (anything other than 64 lowercase hexadecimal digits), and a
+value of the wrong type are malformed.
 
 The identity is provenance, not a metric: two input paths over the same
 logical data carry different identities, so like `data_source` it stays
@@ -1192,16 +1210,20 @@ remain valid.
 ## v1 widening: optional stream `source_system`
 
 `data_source.source_system` on a `stream` source is no longer required (#1219).
-It is present when the caller declared the system the stream came from (`file`
-for `profile_file`, `http` for `profile_url`, `arrow_c_stream` for an Arrow
-stream) and absent when it declared none. Report assembly used to write `http`
-for every undeclared source, so a report claimed a network read for data that
-never crossed one.
+It is present when the caller declared the system the stream came from (`http`
+for `profile_url`, `arrow_c_stream` for an Arrow stream) and absent when it
+declared none. Report assembly used to write `http` for every undeclared
+source, so a report claimed a network read for data that never crossed one.
 
-In the same change, an async source that is a buffer already in memory and
-declares no system records a `bytes` source, with the buffer's length as
+In the same change (#1219), an async source that is a buffer already in memory
+and declares no system records a `bytes` source, with the buffer's length as
 `size_bytes`, as the synchronous bytes route does. `dataprof.asyncio.profile_bytes`
 now records the same `bytes` source as `dataprof.profile` for the same input.
+Likewise, `Profiler::profile_file` and `dataprof.asyncio.profile_file` record a
+`file` source with `path`, `format`, `size_bytes`, and `modified_at` from
+filesystem metadata for CSV, JSON, JSONL, and Parquet (#866), matching the
+synchronous file route. Historical v1 reports written with `type: "stream"` and
+`source_system: "file"` remain valid and read back unchanged.
 
 This is a widening: stored v1 reports remain valid, and a stored `http` value
 reads back unchanged. A consumer that read `source_system` as always present
@@ -1210,8 +1232,8 @@ must treat it as optional; absent means "not recorded", never `http`.
 ## v1 additive change: stream `format`
 
 A `stream` source records the format it was parsed as in
-`data_source.format` (#1042): `csv`, `json` or `jsonl` for the async routes
-(`profile_file`, `profile_url`, `profile_stream`), and `arrow` for an Arrow C
+`data_source.format` (#1042): `csv`, `json` or `jsonl` for the async stream
+routes (`profile_url`, `profile_stream`), and `arrow` for an Arrow C
 stream (#1230). It is absent in every document written before 0.14. `arrow` is
 a new `FileFormat` value: no file, bytes or URL route records it, and a reader
 built before 0.14 reads it as an unknown format.

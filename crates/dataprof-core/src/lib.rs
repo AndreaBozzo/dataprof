@@ -14,6 +14,8 @@ pub mod analysis_options;
 pub mod binary_input;
 pub mod classification;
 pub mod config;
+#[doc(hidden)]
+pub mod content_digest;
 pub mod errors;
 pub mod execution;
 #[doc(hidden)]

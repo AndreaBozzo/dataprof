@@ -202,6 +202,11 @@ def test_the_check_entrypoint_prints_the_build_and_version(tmp_path: Path) -> No
     )
     assert result.returncode == 0, result.stderr
     verdict = json.loads(result.stdout)
+    import hashlib
+
     assert verdict["generator"] == dp.profile(ROWS).generator
     assert verdict["generator"]["version"] == dp.__version__
-    assert verdict["source_identity"] == {"version": "load 7"}
+    assert verdict["source_identity"] == {
+        "version": "load 7",
+        "content_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+    }

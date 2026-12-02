@@ -16,9 +16,10 @@ use std::path::Path;
 use dataprof_core::{
     AnalysisOptions, ColumnProfile, CsvSourceMetadata, DataProfilerError, DataSource,
     DelimiterDetection, ExecutionMetadata, FileFormat, TruncationReason,
+    content_digest::HashingReader,
 };
 use dataprof_runtime::{
-    ProfileReport, ReportAssembler, StreamingColumnCollection, profile_builder,
+    ProfileReport, ReportAssembler, SourceIdentity, StreamingColumnCollection, profile_builder,
 };
 
 mod encoding;
@@ -50,6 +51,9 @@ pub struct CsvParserConfig {
     pub has_header: bool,
     /// Maximum rows to process (None = all rows).
     pub max_rows: Option<usize>,
+    /// Compute the SHA-256 content digest of the raw file bytes during a full
+    /// file scan and record it in `source_identity.content_sha256`.
+    pub content_digest: bool,
 }
 
 impl Default for CsvParserConfig {
@@ -61,6 +65,7 @@ impl Default for CsvParserConfig {
             trim_whitespace: false,
             has_header: true,
             max_rows: None,
+            content_digest: true,
         }
     }
 }
@@ -89,6 +94,12 @@ impl CsvParserConfig {
     /// Set maximum number of rows to evaluate.
     pub fn max_rows(mut self, max: Option<usize>) -> Self {
         self.max_rows = max;
+        self
+    }
+
+    /// Enable or disable SHA-256 content digest computation on file scans.
+    pub fn with_content_digest(mut self, enabled: bool) -> Self {
+        self.content_digest = enabled;
         self
     }
 }
@@ -682,12 +693,18 @@ pub fn analyze_csv_file_with_options(
     config: &CsvParserConfig,
     options: &AnalysisOptions,
 ) -> Result<ProfileReport, DataProfilerError> {
-    let metadata = std::fs::metadata(file_path).map_err(|error| map_io_error(file_path, error))?;
     dataprof_core::binary_input::reject_binary_input(file_path)?;
     let start = std::time::Instant::now();
 
     let file = std::fs::File::open(file_path).map_err(|error| map_io_error(file_path, error))?;
-    let buf_reader = std::io::BufReader::new(file);
+    // Size and mtime come from the handle that is read and hashed, so they
+    // describe the same file even if the path is replaced meanwhile.
+    let metadata = file
+        .metadata()
+        .map_err(|error| map_io_error(file_path, error))?;
+    let hashing = HashingReader::new(file, config.content_digest);
+    let digest_outcome = hashing.outcome();
+    let buf_reader = std::io::BufReader::new(hashing);
 
     let scan = scan_csv(buf_reader, config, options)?;
     let column_stats = &scan.column_stats;
@@ -703,7 +720,7 @@ pub fn analyze_csv_file_with_options(
         path: file_path.display().to_string(),
         format: FileFormat::Csv,
         size_bytes: metadata.len(),
-        modified_at: None,
+        modified_at: dataprof_core::source::file_modified_at(&metadata),
         parquet_metadata: None,
         csv_metadata: Some(scan.csv_metadata.clone()),
     };
@@ -719,7 +736,11 @@ pub fn analyze_csv_file_with_options(
         execution = execution.with_truncation(reason);
     }
 
-    Ok(ReportAssembler::new(file_source, execution)
+    let content_sha256 = execution
+        .source_exhausted
+        .then(|| digest_outcome.at_end())
+        .flatten();
+    let mut assembler = ReportAssembler::new(file_source, execution)
         .with_analysis_options(options)
         .columns(column_profiles)
         .with_quality_data(sample_columns)
@@ -727,8 +748,11 @@ pub fn analyze_csv_file_with_options(
         .with_timeliness_tallies(column_stats.timeliness_tallies())
         .with_row_duplicates(column_stats.row_duplicate_summary())
         .with_composite_keys(column_stats.composite_key_summaries()?)
-        .with_row_completeness(column_stats.row_completeness_summary())
-        .build())
+        .with_row_completeness(column_stats.row_completeness_summary());
+    if let Some(digest) = content_sha256 {
+        assembler = assembler.with_source_identity(SourceIdentity::with_content_sha256(digest));
+    }
+    Ok(assembler.build())
 }
 
 fn map_io_error(file_path: &Path, error: std::io::Error) -> DataProfilerError {

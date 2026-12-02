@@ -364,7 +364,7 @@ pub(crate) fn profile_stream(
     let mut assembler = ReportAssembler::new(
         DataSource::Stream {
             topic: name,
-            batch_id: "0".to_string(),
+            batch_id: "all".to_string(),
             partition: None,
             consumer_group: None,
             source_system: Some(StreamSourceSystem::Custom("arrow_c_stream".to_string())),

@@ -9,24 +9,46 @@ use crate::CsvParserConfig;
 pub struct MemoryMappedCsvReader {
     mmap: Mmap,
     file_size: u64,
+    modified_at: Option<String>,
 }
 
 impl MemoryMappedCsvReader {
     pub fn new(path: &Path) -> Result<Self> {
         let file = File::open(path)?;
-        let file_size = file.metadata()?.len();
+        let metadata = file.metadata()?;
+        let file_size = metadata.len();
+        let modified_at = dataprof_core::source::file_modified_at(&metadata);
 
         // Safety: The file is opened read-only and we hold the File handle for the
         // lifetime of the Mmap. The file must not be concurrently modified.
         #[allow(unsafe_code)]
         let mmap = unsafe { Mmap::map(&file)? };
 
-        Ok(Self { mmap, file_size })
+        Ok(Self {
+            mmap,
+            file_size,
+            modified_at,
+        })
     }
 
     /// Get file size in bytes.
     pub fn file_size(&self) -> u64 {
         self.file_size
+    }
+
+    /// Last modification timestamp from the metadata call that yielded
+    /// [`Self::file_size`] (RFC 3339 UTC, second precision), when available.
+    pub fn modified_at(&self) -> Option<&str> {
+        self.modified_at.as_deref()
+    }
+
+    /// Borrow the raw mapped bytes for a chunk at `[offset..offset + len]`.
+    pub fn chunk_bytes(&self, offset: u64, len: usize) -> &[u8] {
+        let start = usize::try_from(offset)
+            .unwrap_or(self.mmap.len())
+            .min(self.mmap.len());
+        let end = start.saturating_add(len).min(self.mmap.len());
+        &self.mmap[start..end]
     }
 
     /// Parse CSV records from memory-mapped data in chunks.

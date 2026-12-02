@@ -11,9 +11,9 @@ use std::path::Path;
 use crate::record_batch_analyzer::RecordBatchAnalyzer;
 use dataprof_core::{
     AnalysisOptions, DataProfilerError, DataSource, ExecutionMetadata, FileFormat, ParquetMetadata,
-    QualityDimension, SemanticHints, TruncationReason,
+    QualityDimension, SemanticHints, TruncationReason, content_digest::hash_file_if_unchanged,
 };
-use dataprof_runtime::{ProfileReport, ReportAssembler};
+use dataprof_runtime::{ProfileReport, ReportAssembler, SourceIdentity};
 
 /// Shared file/bytes/HTTP sampling plan. Fixed-size planning stays independent
 /// of row-group layout and reader batch size, and never allocates per row.
@@ -214,6 +214,11 @@ pub struct ParquetConfig {
     pub batch_size: usize,
     /// Sample at most this many rows across the file. `None` reads it all.
     pub max_rows: Option<usize>,
+    /// Compute the SHA-256 content digest of the whole local Parquet file on
+    /// disk (opt-in; default `false`). Recorded in
+    /// `source_identity.content_sha256` only when file size and mtime match
+    /// before and after the hash read.
+    pub content_digest: bool,
 }
 
 impl Default for ParquetConfig {
@@ -221,6 +226,7 @@ impl Default for ParquetConfig {
         Self {
             batch_size: 8192,
             max_rows: None,
+            content_digest: false,
         }
     }
 }
@@ -231,6 +237,13 @@ impl ParquetConfig {
             batch_size,
             ..Default::default()
         }
+    }
+
+    /// Enable or disable whole-file SHA-256 content digest computation on
+    /// local Parquet file reads (default `false`).
+    pub fn with_content_digest(mut self, enabled: bool) -> Self {
+        self.content_digest = enabled;
+        self
     }
 
     /// Cap the number of rows read from the file.
@@ -514,8 +527,15 @@ fn options_from_dims_and_hints(
 /// Where the Parquet bytes came from. The reader and every statistic are shared;
 /// only the report's [`DataSource`] differs.
 enum ParquetOrigin {
-    File { path: String, size_bytes: u64 },
-    Memory { name: String, byte_len: u64 },
+    File {
+        path: String,
+        size_bytes: u64,
+        modified_at: Option<String>,
+    },
+    Memory {
+        name: String,
+        byte_len: u64,
+    },
 }
 
 pub fn analyze_parquet_with_config_dims_and_hints(
@@ -547,17 +567,34 @@ pub fn analyze_parquet_with_options(
             DataProfilerError::from(error)
         }
     })?;
-    let file_size_bytes = file.metadata()?.len();
+    let metadata = file.metadata()?;
+    let file_size_bytes = metadata.len();
+    // decode-audit: no-data — without an mtime the file cannot be shown
+    // unchanged, so no digest is recorded; no timestamp is invented.
+    let mtime_before = metadata.modified().ok();
+    let modified_at = dataprof_core::source::file_modified_at(&metadata);
 
-    analyze_parquet_chunks(
+    let mut report = analyze_parquet_chunks(
         file,
         ParquetOrigin::File {
             path: file_path.display().to_string(),
             size_bytes: file_size_bytes,
+            modified_at,
         },
         config,
         options,
-    )
+    )?;
+
+    if config.content_digest
+        && let Some(digest) = hash_file_if_unchanged(file_path, file_size_bytes, mtime_before)?
+    {
+        report
+            .source_identity
+            .get_or_insert_with(SourceIdentity::default)
+            .content_sha256 = Some(digest);
+    }
+
+    Ok(report)
 }
 
 fn analyze_parquet_chunks<R: ChunkReader + 'static>(
@@ -661,11 +698,15 @@ fn analyze_parquet_chunks<R: ChunkReader + 'static>(
     }
 
     let data_source = match origin {
-        ParquetOrigin::File { path, size_bytes } => DataSource::File {
+        ParquetOrigin::File {
+            path,
+            size_bytes,
+            modified_at,
+        } => DataSource::File {
             path,
             format: FileFormat::Parquet,
             size_bytes,
-            modified_at: None,
+            modified_at,
             parquet_metadata,
             csv_metadata: None,
         },

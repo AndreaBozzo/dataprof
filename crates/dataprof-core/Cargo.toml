@@ -24,6 +24,7 @@ log = { workspace = true }
 rand = { workspace = true }
 rand_chacha = { workspace = true }
 schemars = { workspace = true }
+sha2 = { workspace = true }
 sysinfo = { workspace = true }
 arrow = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["sync"], optional = true }

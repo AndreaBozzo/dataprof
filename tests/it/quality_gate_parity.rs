@@ -207,7 +207,7 @@ fn rust_gate_matches_the_shared_fixture() {
         );
         assert_eq!(
             object.remove("source_identity"),
-            Some(serde_json::Value::Null),
+            Some(serde_json::to_value(&report.source_identity).unwrap()),
             "{name}: source_identity"
         );
         assert_eq!(

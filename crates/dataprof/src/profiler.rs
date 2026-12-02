@@ -11,7 +11,7 @@ use dataprof_core::{
 use dataprof_db::DatabaseConfig;
 use dataprof_engines::adaptive::AdaptiveProfiler;
 use dataprof_partial as partial;
-use dataprof_runtime::{ProfileReport, QualityPolicy};
+use dataprof_runtime::{ProfileReport, QualityPolicy, SourceIdentity};
 
 /// Which engine to use for profiling
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -85,6 +85,12 @@ pub struct ProfilerConfig {
     pub temporal_columns: Vec<String>,
     /// Start/end column pairs timeliness compares as given.
     pub temporal_pairs: Vec<(String, String)>,
+    /// Whether to compute the SHA-256 content digest of local files.
+    /// `None` uses the format default (enabled for CSV/JSON/JSONL, opt-in for Parquet).
+    pub content_digest: Option<bool>,
+    /// Caller-supplied version of the source, recorded verbatim under
+    /// `source_identity.version`.
+    pub source_version: Option<String>,
     /// Database connection configuration. Required for `analyze_query()`.
     #[cfg(feature = "database")]
     pub database_config: Option<DatabaseConfig>,
@@ -116,6 +122,8 @@ impl Default for ProfilerConfig {
             identifier_columns: Vec::new(),
             temporal_columns: Vec::new(),
             temporal_pairs: Vec::new(),
+            content_digest: None,
+            source_version: None,
             #[cfg(feature = "database")]
             database_config: None,
         }
@@ -416,6 +424,26 @@ impl Profiler {
         self
     }
 
+    /// Enable or disable SHA-256 content digest computation for local files,
+    /// recorded under `source_identity.content_sha256`.
+    ///
+    /// For Parquet files this triggers a streaming whole-file SHA-256 read
+    /// verified against file size and mtime before and after the read.
+    pub fn content_digest(mut self, enabled: bool) -> Self {
+        self.config.content_digest = Some(enabled);
+        self
+    }
+
+    /// Record the caller's version of the source verbatim under
+    /// `source_identity.version` (e.g. a snapshot ID, commit SHA, or load ID).
+    ///
+    /// Empty or whitespace-only values are rejected with
+    /// [`DataProfilerError::InvalidConfiguration`] before any scan runs.
+    pub fn source_version(mut self, version: impl Into<String>) -> Self {
+        self.config.source_version = Some(version.into());
+        self
+    }
+
     /// Set the progress update interval (default: 500ms)
     pub fn progress_interval(mut self, interval: Duration) -> Self {
         self.config.progress_interval = interval;
@@ -464,6 +492,7 @@ impl Profiler {
         &self,
         file_path: P,
     ) -> Result<ProfileReport, DataProfilerError> {
+        self.validate_source_version()?;
         let path = file_path.as_ref();
 
         let metadata = std::fs::metadata(path);
@@ -521,6 +550,7 @@ impl Profiler {
         } else {
             result?
         };
+        let report = self.apply_source_version(report);
         self.validate_semantic_hints(&options, &report)?;
         if bracket {
             let execution = &report.execution;
@@ -661,7 +691,8 @@ impl Profiler {
 
     /// Build a `CsvParserConfig` from the profiler's CSV settings.
     fn csv_parser_config(&self) -> dataprof_csv::CsvParserConfig {
-        let mut csv_config = dataprof_csv::CsvParserConfig::default();
+        let mut csv_config = dataprof_csv::CsvParserConfig::default()
+            .with_content_digest(self.text_content_digest());
         if let Some(d) = self.config.csv_delimiter {
             csv_config = csv_config.with_delimiter(d);
         }
@@ -669,6 +700,37 @@ impl Profiler {
             csv_config.flexible = f;
         }
         csv_config
+    }
+
+    fn text_content_digest(&self) -> bool {
+        self.config.content_digest.unwrap_or(true)
+    }
+
+    #[cfg(feature = "parquet")]
+    fn parquet_content_digest(&self) -> bool {
+        self.config.content_digest.unwrap_or(false)
+    }
+
+    fn validate_source_version(&self) -> Result<(), DataProfilerError> {
+        if let Some(ref version) = self.config.source_version
+            && version.trim().is_empty()
+        {
+            return Err(DataProfilerError::invalid_config(
+                "source_version must not be empty: an empty version identifies no data.",
+                "Pass a non-empty string identifying the source version, or omit source_version().",
+            ));
+        }
+        Ok(())
+    }
+
+    fn apply_source_version(&self, mut report: ProfileReport) -> ProfileReport {
+        if let Some(ref version) = self.config.source_version {
+            report
+                .source_identity
+                .get_or_insert_with(SourceIdentity::default)
+                .version = Some(version.clone());
+        }
+        report
     }
 
     /// Reject semantic hints that could not bind to the profiled data.
@@ -808,7 +870,8 @@ impl Profiler {
     /// leaving the grammar to be detected.
     fn json_config_for_stop(&self) -> dataprof_json::JsonParserConfig {
         let config = dataprof_json::JsonParserConfig::default()
-            .with_error_policy(self.config.json_error_policy);
+            .with_error_policy(self.config.json_error_policy)
+            .with_content_digest(self.text_content_digest());
         match self.stop_max_rows() {
             Some(max) => config.with_max_rows(max),
             None => config,
@@ -818,7 +881,8 @@ impl Profiler {
     /// A Parquet config carrying the configured row cap, if any.
     #[cfg(feature = "parquet")]
     fn parquet_config_for_stop(&self) -> dataprof_parquet::ParquetConfig {
-        let config = dataprof_parquet::ParquetConfig::default();
+        let config = dataprof_parquet::ParquetConfig::default()
+            .with_content_digest(self.parquet_content_digest());
         match self.stop_max_rows() {
             Some(max) => config.with_max_rows(max),
             None => config,
@@ -1025,7 +1089,8 @@ impl Profiler {
             .stop_condition(self.config.stop_condition.clone())
             .progress(self.progress_sink.clone(), self.config.progress_interval)
             .analysis_options(options.clone())
-            .csv_config(csv_config);
+            .csv_config(csv_config)
+            .content_digest(self.text_content_digest());
         match self.config.memory_limit_mb {
             Some(mb) => profiler.memory_limit_mb(mb),
             None => profiler,
@@ -1043,7 +1108,8 @@ impl Profiler {
         // engine evaluates the stop condition itself, so only set it here.
         let profiler = dataprof_engines::columnar::ArrowProfiler::new()
             .analysis_options(options.clone())
-            .csv_config(csv_config.max_rows(self.stop_max_rows()));
+            .csv_config(csv_config.max_rows(self.stop_max_rows()))
+            .content_digest(self.text_content_digest());
         match self.config.memory_limit_mb {
             Some(mb) => profiler.memory_limit_mb(mb),
             None => profiler,
@@ -1110,15 +1176,17 @@ impl Profiler {
     /// # }
     /// ```
     pub async fn analyze_query(&self, query: &str) -> Result<ProfileReport, DataProfilerError> {
+        self.validate_source_version()?;
         // Semantic hints are rejected inside `analyze_database_with_options`,
         // before it connects — the database boundary is what lacks the
         // capability.
-        dataprof_db::analyze_database_with_options(
+        let report = dataprof_db::analyze_database_with_options(
             self.database_config()?,
             query,
             &self.analysis_options(),
         )
-        .await
+        .await?;
+        Ok(self.apply_source_version(report))
     }
 
     /// Profile a database query without computing quality metrics.
@@ -1129,6 +1197,7 @@ impl Profiler {
         &self,
         query: &str,
     ) -> Result<ProfileReport, DataProfilerError> {
+        self.validate_source_version()?;
         // The configured selection minus the quality pack, rather than a
         // separate code path: statistics, patterns, and the locale still apply.
         let packs = self
@@ -1139,7 +1208,10 @@ impl Profiler {
             .collect();
         let options = self.analysis_options().with_metric_packs(Some(packs));
 
-        dataprof_db::analyze_database_with_options(self.database_config()?, query, &options).await
+        let report =
+            dataprof_db::analyze_database_with_options(self.database_config()?, query, &options)
+                .await?;
+        Ok(self.apply_source_version(report))
     }
 
     /// The configured database connection, or the error that says none was set.
@@ -1178,8 +1250,17 @@ impl Profiler {
         &self,
         source: impl dataprof_engines::streaming::AsyncDataSource,
     ) -> Result<ProfileReport, DataProfilerError> {
+        self.profile_stream_with_digest(source, false).await
+    }
+
+    async fn profile_stream_with_digest(
+        &self,
+        source: impl dataprof_engines::streaming::AsyncDataSource,
+        content_digest: bool,
+    ) -> Result<ProfileReport, DataProfilerError> {
         use dataprof_engines::streaming::AsyncStreamingProfiler;
 
+        self.validate_source_version()?;
         let source_info = source.source_info();
         // A fully materialized byte buffer supports random access: route it to
         // the same blocking Parquet reader the sync path uses, so
@@ -1202,7 +1283,8 @@ impl Profiler {
             .sampling(self.config.sampling.clone())
             .stop_condition(self.config.stop_condition.clone())
             .json_error_policy(self.config.json_error_policy)
-            .progress(self.progress_sink.clone(), self.config.progress_interval);
+            .progress(self.progress_sink.clone(), self.config.progress_interval)
+            .content_digest(content_digest);
 
         if let Some(mb) = self.config.memory_limit_mb {
             profiler = profiler.memory_limit_mb(mb);
@@ -1216,7 +1298,7 @@ impl Profiler {
         let options = self.analysis_options();
         profiler = profiler.analysis_options(options.clone());
 
-        let report = profiler.analyze_stream(source).await?;
+        let report = self.apply_source_version(profiler.analyze_stream(source).await?);
         self.validate_semantic_hints(&options, &report)?;
         Ok(report)
     }
@@ -1252,6 +1334,7 @@ impl Profiler {
             .map_err(|e| {
                 DataProfilerError::streaming_error(&format!("Blocking task failed: {e}"))
             })??;
+            let report = self.apply_source_version(report);
             self.validate_semantic_hints(&options, &report)?;
             Ok(report)
         }
@@ -1286,6 +1369,7 @@ impl Profiler {
     ) -> Result<ProfileReport, DataProfilerError> {
         use dataprof_engines::streaming::async_source::AsyncSourceInfo;
 
+        self.validate_source_version()?;
         let path = file_path.as_ref();
         let metadata = tokio::fs::metadata(path).await;
         DataProfilerError::reject_directory(path, metadata.as_ref().ok())?;
@@ -1322,6 +1406,7 @@ impl Profiler {
                         // the same answer the other JoinError sites give.
                         DataProfilerError::streaming_error(&format!("Blocking task failed: {e}"))
                     })??;
+                    let report = self.apply_source_version(report);
                     self.validate_semantic_hints(&options, &report)?;
                     Ok(report)
                 }
@@ -1333,16 +1418,31 @@ impl Profiler {
                 }
             }
             FileFormat::Csv | FileFormat::Json | FileFormat::Jsonl => {
-                let metadata = metadata.map_err(|e| {
-                    DataProfilerError::io_with_source(format!("{}: {e}", path.display()), e)
-                })?;
                 let file = tokio::fs::File::open(path).await.map_err(|e| {
                     DataProfilerError::io_with_source(format!("{}: {e}", path.display()), e)
                 })?;
-                let info = AsyncSourceInfo::new(path.display().to_string(), format)
-                    .size_hint(Some(metadata.len()))
-                    .source_system(dataprof_core::StreamSourceSystem::Custom("file".into()));
-                self.profile_stream((file, info)).await
+                // From the handle that is read and hashed, so size and mtime
+                // describe the same file even if the path is replaced meanwhile.
+                let metadata = file.metadata().await.map_err(|e| {
+                    DataProfilerError::io_with_source(format!("{}: {e}", path.display()), e)
+                })?;
+                let path_str = path.display().to_string();
+                let size_bytes = metadata.len();
+                let modified_at = dataprof_core::source::file_modified_at(&metadata);
+                let info = AsyncSourceInfo::new(path_str.clone(), format.clone())
+                    .size_hint(Some(size_bytes));
+                let mut report = self
+                    .profile_stream_with_digest((file, info), self.text_content_digest())
+                    .await?;
+                report.data_source = DataSource::File {
+                    path: path_str,
+                    format,
+                    size_bytes,
+                    modified_at,
+                    parquet_metadata: None,
+                    csv_metadata: report.data_source.csv_metadata().cloned(),
+                };
+                Ok(report)
             }
             FileFormat::Unknown(ref ext) => Err(DataProfilerError::UnsupportedDataSource {
                 message: format!(
@@ -1410,6 +1510,7 @@ impl Profiler {
     pub async fn profile_url(&self, url: &str) -> Result<ProfileReport, DataProfilerError> {
         use dataprof_engines::streaming::async_source::{AsyncSourceInfo, ReqwestSource};
 
+        self.validate_source_version()?;
         // Validate URL shape up-front so callers get a clear error instead of
         // reqwest's opaque "builder error" when the scheme is missing or wrong.
         if !(url.starts_with("http://") || url.starts_with("https://")) {
@@ -1441,6 +1542,7 @@ impl Profiler {
                         &options,
                     )
                     .await?;
+                    let report = self.apply_source_version(report);
                     self.validate_semantic_hints(&options, &report)?;
                     Ok(report)
                 }

@@ -1103,6 +1103,14 @@ impl PyProfileReport {
         self.inner.data_source.format().map(ToString::to_string)
     }
 
+    /// Last modification timestamp of a file source (RFC 3339 UTC, second
+    /// precision), or None for non-file sources and reports that did not
+    /// record it.
+    #[getter]
+    fn modified_at(&self) -> Option<&str> {
+        self.inner.data_source.modified_at()
+    }
+
     /// Source library for DataFrame sources (e.g. "pandas", "polars")
     #[getter]
     fn source_library(&self) -> Option<String> {
@@ -1751,7 +1759,9 @@ impl PyProfileReport {
     }
 
     /// Which data the report describes, as a dict with ``version`` where the
-    /// caller supplied one.
+    /// caller supplied one, ``http`` (``etag``, ``last_modified``, ``pinned``)
+    /// when read over HTTP, and ``content_sha256`` (lowercase hex SHA-256 of
+    /// raw file bytes) when a local file was hashed in full.
     ///
     /// None when nothing was recorded. A stored report keeps the value it was
     /// written with.
@@ -1763,6 +1773,20 @@ impl PyProfileReport {
         let dict = PyDict::new(py);
         if let Some(version) = &identity.version {
             dict.set_item("version", version)?;
+        }
+        if let Some(http) = &identity.http {
+            let http_dict = PyDict::new(py);
+            if let Some(etag) = &http.etag {
+                http_dict.set_item("etag", etag)?;
+            }
+            if let Some(last_modified) = &http.last_modified {
+                http_dict.set_item("last_modified", last_modified)?;
+            }
+            http_dict.set_item("pinned", http.pinned)?;
+            dict.set_item("http", http_dict)?;
+        }
+        if let Some(content_sha256) = &identity.content_sha256 {
+            dict.set_item("content_sha256", content_sha256)?;
         }
         Ok(Some(dict))
     }

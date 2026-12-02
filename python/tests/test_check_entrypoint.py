@@ -1911,14 +1911,16 @@ def test_multi_source_delegates_combined_verdict_to_library(
 
 
 def test_multi_source_propagates_source_version(tmp_path: Path):
+    import hashlib
+
     a = _write_csv(tmp_path / "a.csv", "id\n1\n")
     b = _write_csv(tmp_path / "b.csv", "id\n2\n")
     res = run_check(a, b, "--min-rows", "1", "--source-version", "load-42", "--json")
     assert res.returncode == 0, res.stderr
     doc = json.loads(res.stdout)
     assert [entry["result"]["source_identity"] for entry in doc["sources"]] == [
-        {"version": "load-42"},
-        {"version": "load-42"},
+        {"version": "load-42", "content_sha256": hashlib.sha256(a.read_bytes()).hexdigest()},
+        {"version": "load-42", "content_sha256": hashlib.sha256(b.read_bytes()).hexdigest()},
     ]
 
 

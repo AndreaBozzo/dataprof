@@ -45,10 +45,6 @@ fn stream_routes(
     let rt = runtime();
     vec![
         (
-            "profile_file",
-            rt.block_on(capped().profile_file(path)).unwrap(),
-        ),
-        (
             "reader from an undeclared system",
             rt.block_on(async {
                 let handle = tokio::fs::File::open(path).await.unwrap();
@@ -142,7 +138,12 @@ fn a_capped_async_csv_stream_declares_its_columns() {
 fn a_stream_saved_without_a_format_stays_conservative() {
     let csv = file(".csv", NO_NOTE_CSV);
     let report = runtime()
-        .block_on(capped().profile_file(csv.path()))
+        .block_on(async {
+            let handle = tokio::fs::File::open(csv.path()).await.unwrap();
+            capped()
+                .profile_stream((handle, AsyncSourceInfo::new("pipe", FileFormat::Csv)))
+                .await
+        })
         .unwrap();
 
     let text = serde_json::to_string(&report).unwrap();
@@ -168,7 +169,12 @@ fn a_stream_saved_without_a_format_stays_conservative() {
 fn a_csv_stream_without_its_split_leaves_the_delimiter_rules_unevaluated() {
     let csv = file(".csv", NO_NOTE_CSV);
     let report = runtime()
-        .block_on(capped().profile_file(csv.path()))
+        .block_on(async {
+            let handle = tokio::fs::File::open(csv.path()).await.unwrap();
+            capped()
+                .profile_stream((handle, AsyncSourceInfo::new("pipe", FileFormat::Csv)))
+                .await
+        })
         .unwrap();
     let unevaluated = |report: &ProfileReport| {
         report

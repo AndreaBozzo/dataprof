@@ -148,12 +148,29 @@ fn async_cases() -> Vec<Case> {
         )))
         .unwrap()
     };
+    let stream = |path: &std::path::Path, profiler: Profiler| {
+        rt.block_on(async {
+            let handle = tokio::fs::File::open(path).await.unwrap();
+            profiler
+                .profile_stream((handle, AsyncSourceInfo::new("orders", FileFormat::Csv)))
+                .await
+        })
+        .unwrap()
+    };
     vec![
         (
             "async csv file",
             rt.block_on(Profiler::new().profile_file(orders.path()))
                 .unwrap(),
             rt.block_on(capped().profile_file(no_note.path())).unwrap(),
+            "file",
+            "csv",
+            "failed",
+        ),
+        (
+            "async csv stream",
+            stream(orders.path(), Profiler::new()),
+            stream(no_note.path(), capped()),
             "stream",
             "csv",
             "failed",

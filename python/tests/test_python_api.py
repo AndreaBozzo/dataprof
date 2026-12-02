@@ -888,6 +888,7 @@ class TestNamespace:
             "unique_keys",
             "unique_keys_exact_limit",
             "source_version",
+            "content_digest",
         }
         actual_params = set(sig.parameters.keys())
         assert actual_params == expected_params, (
@@ -904,6 +905,8 @@ class TestNamespace:
         expected_props = [
             "source",
             "source_type",
+            "source_format",
+            "modified_at",
             "rows",
             "columns",
             "column_profiles",

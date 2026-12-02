@@ -47,6 +47,7 @@ def profile(
     unique_keys: list[list[str]] | None = None,
     unique_keys_exact_limit: int | None = None,
     source_version: str | None = None,
+    content_digest: bool | None = None,
 ) -> ProfileReport:
     """Profile a data source (file path, DataFrame, or Arrow object)."""
     ...
@@ -80,6 +81,7 @@ def profile_file(
     unique_keys: list[list[str]] | None = None,
     unique_keys_exact_limit: int | None = None,
     source_version: str | None = None,
+    content_digest: bool | None = None,
 ) -> ProfileReport:
     """Profile a file path with file-oriented options."""
     ...

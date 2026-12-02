@@ -1,10 +1,11 @@
 //! An async report records the source it read, not a transport it guessed
-//! (#1219). A buffer already in memory is the `bytes` source the synchronous
-//! route records; a stream whose caller declared no system records none, where
-//! report assembly used to fill in `http`.
+//! (#1219, #866). A buffer already in memory is the `bytes` source the
+//! synchronous route records; `Profiler::profile_file` records the `file`
+//! source the synchronous route records; a stream whose caller declared no
+//! system records none, where report assembly used to fill in `http`.
 //!
 //! `python/tests/test_async_source_provenance.py` is the Python twin; it also
-//! covers the sync bytes and URL routes.
+//! covers the sync bytes, sync/async file, and URL routes.
 
 use std::io::Write;
 
@@ -102,8 +103,21 @@ fn every_async_source_records_what_it_read() {
         (
             "profile_file",
             source_of(&rt.block_on(profiler.profile_file(file.path())).unwrap()),
-            json!({"type": "stream", "topic": path, "batch_id": "<uuid>",
-                   "source_system": "file", "format": "csv", "csv_metadata": "<recorded>"}),
+            {
+                let mut expected = json!({
+                    "type": "file",
+                    "path": path,
+                    "format": "csv",
+                    "size_bytes": CSV.len(),
+                    "csv_metadata": "<recorded>",
+                });
+                if let Some(mtime) = dataprof_core::source::file_modified_at(
+                    &std::fs::metadata(file.path()).unwrap(),
+                ) {
+                    expected["modified_at"] = json!(mtime);
+                }
+                expected
+            },
         ),
     ];
 

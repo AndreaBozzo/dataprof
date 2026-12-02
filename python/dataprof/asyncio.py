@@ -126,6 +126,7 @@ async def profile_bytes(
     unique_keys: list[list[str]] | None = None,
     unique_keys_exact_limit: int | None = None,
     source_version: str | None = None,
+    content_digest: bool | None = None,
 ) -> _ProfileReport:
     """Profile in-memory bytes asynchronously.
 
@@ -170,6 +171,7 @@ async def profile_bytes(
             "unique_count_exact_limits": unique_count_exact_limits,
             "unique_keys": unique_keys,
             "unique_keys_exact_limit": unique_keys_exact_limit,
+            "content_digest": content_digest,
         }
     )
     if config is not None and config.engine == "columnar":
@@ -210,6 +212,7 @@ async def profile_file(
     unique_keys: list[list[str]] | None = None,
     unique_keys_exact_limit: int | None = None,
     source_version: str | None = None,
+    content_digest: bool | None = None,
 ) -> _ProfileReport:
     """Profile a local file asynchronously.
 
@@ -261,6 +264,7 @@ async def profile_file(
             "unique_count_exact_limits": unique_count_exact_limits,
             "unique_keys": unique_keys,
             "unique_keys_exact_limit": unique_keys_exact_limit,
+            "content_digest": content_digest,
         }
     )
     # Name a missing file the way the sync API does, not as a Rust I/O error.
@@ -298,12 +302,18 @@ async def profile_url(
     unique_keys: list[list[str]] | None = None,
     unique_keys_exact_limit: int | None = None,
     source_version: str | None = None,
+    content_digest: bool | None = None,
 ) -> _ProfileReport:
     """Profile data from a remote URL asynchronously.
 
     Supports CSV, JSON, and JSONL when async streaming is compiled in.
     Remote Parquet uses HTTP Range requests and additionally requires the
     ``parquet-async`` feature.
+
+    Records HTTP validators under ``report.source_identity["http"]``
+    (``etag``, ``last_modified``, ``pinned``). ``pinned`` is ``True`` for a
+    single-response stream (CSV, JSON, JSONL) and for ranged Parquet pinned
+    against a strong ``ETag``, and ``False`` otherwise.
 
     For Parquet, ``max_rows`` selects up to 32 ranges spread across the source;
     ``report.sampled_row_ranges`` records the exact selection. Other formats
@@ -353,6 +363,7 @@ async def profile_url(
             "unique_count_exact_limits": unique_count_exact_limits,
             "unique_keys": unique_keys,
             "unique_keys_exact_limit": unique_keys_exact_limit,
+            "content_digest": content_digest,
         }
     )
     rust_report = await _profile_url_async(url, format, config)

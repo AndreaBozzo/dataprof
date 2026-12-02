@@ -19,7 +19,7 @@ use dataprof_metrics::{
     compute_value_hint_bindings, compute_value_hint_bindings_from_tallies,
 };
 
-use crate::{AnalysisSettings, ProfileReport, QualityAnalysisStatus};
+use crate::{AnalysisSettings, ProfileReport, QualityAnalysisStatus, SourceIdentity};
 
 /// Builder for constructing a [`ProfileReport`].
 pub struct ReportAssembler {
@@ -53,6 +53,8 @@ pub struct ReportAssembler {
     /// date statistics an engine kept for the quality pass are dropped once
     /// quality is computed (#1305).
     include_statistics: bool,
+    /// Identity of the profiled data (e.g. HTTP validators from a remote read).
+    source_identity: Option<SourceIdentity>,
     /// Test seam for the failure branch. No input path can currently make
     /// `MetricsCalculator` return `Err`: both of its error constructions sit
     /// behind an emptiness check that has already returned by then. The branch
@@ -84,6 +86,7 @@ impl ReportAssembler {
             reference_date: None,
             pattern_locale: None,
             include_statistics: true,
+            source_identity: None,
             #[cfg(test)]
             forced_quality_failure: None,
         }
@@ -254,6 +257,13 @@ impl ReportAssembler {
         self
     }
 
+    /// Record the identity of the profiled data (such as HTTP validators from
+    /// a remote read).
+    pub fn with_source_identity(mut self, identity: SourceIdentity) -> Self {
+        self.source_identity = Some(identity);
+        self
+    }
+
     /// Build the final [`ProfileReport`].
     ///
     /// This does not fail. A quality computation that returns an error leaves
@@ -303,6 +313,7 @@ impl ReportAssembler {
             semantics.value_facts = None;
         }
         report.composite_keys = self.composite_keys;
+        report.source_identity = self.source_identity;
         report
     }
 

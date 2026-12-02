@@ -22,6 +22,7 @@ from dataprof._dataprof import (  # type: ignore[import-not-found]
 )
 
 from ._columns import column_to_dict
+from ._report import _check_source_version
 
 
 def _normalize_pathlike(path: str | _os.PathLike[str], *, arg_name: str = "path") -> str:
@@ -37,8 +38,13 @@ def _normalize_pathlike(path: str | _os.PathLike[str], *, arg_name: str = "path"
 def analyze_file(
     path: str | _os.PathLike[str],
     config: ProfilerConfig | None = None,
+    source_version: str | None = None,
 ) -> ProfileReport:
-    return _analyze_file(_normalize_pathlike(path), config)
+    _check_source_version(source_version)
+    report = _analyze_file(_normalize_pathlike(path), config)
+    if source_version is not None:
+        report._record_source_version(source_version)
+    return report
 
 
 def analyze_csv_to_arrow(path: str | _os.PathLike[str]) -> RecordBatch:

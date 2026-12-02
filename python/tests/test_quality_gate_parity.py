@@ -75,7 +75,7 @@ def test_python_gate_matches_the_shared_fixture(
         # Provenance, compared on its own: the build differs between the two
         # sides of the parity check, and is no part of the decision (#1063).
         assert document.pop("generator") == report.generator, case["name"]
-        assert document.pop("source_identity") is None, case["name"]
+        assert document.pop("source_identity") == report.source_identity, case["name"]
         assert document == case["expected"], f"{case['name']}: {case['why']}"
 
 
