@@ -102,6 +102,7 @@ pub fn json(data: &[u8]) {
                 format,
                 error_policy,
                 max_rows: Some(MAX_ROWS),
+                ..Default::default()
             };
             let mut observed_rows = 0;
             let mut names = Vec::new();
