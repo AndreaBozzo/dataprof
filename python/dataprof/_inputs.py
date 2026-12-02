@@ -13,10 +13,6 @@ from typing import Any as _Any
 from ._dataprof import _detect_csv_delimiter, _jsonl_line_error
 
 
-def _is_list_of_dicts(source: object) -> bool:
-    return isinstance(source, list) and all(isinstance(row, dict) for row in source)
-
-
 def _bytes_buffer(source: bytes | bytearray | memoryview | _io.BytesIO) -> _io.BytesIO:
     if isinstance(source, _io.BytesIO):
         return _io.BytesIO(source.getvalue())

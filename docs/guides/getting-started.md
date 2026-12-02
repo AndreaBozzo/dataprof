@@ -623,5 +623,6 @@ See the [Database Connectors Guide](database-connectors.md) for connection strin
 - [Examples Cookbook](examples.md) -- copy-pasteable recipes for common tasks
 - [Python API Guide](../python/README.md) -- full API reference
 - [Rust Guide](../rust/README.md) for profiling inputs, reports, and policies
+- [Profile a query result](query-results.md) with Arrow and a saved baseline
 - [Database Connectors](database-connectors.md) -- advanced database setup
 - [Contributing](../CONTRIBUTING.md) -- how to contribute to dataprof

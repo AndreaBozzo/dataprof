@@ -160,8 +160,12 @@ fn analysis_error_to_py_uncaused(err: &DataProfilerError) -> PyErr {
         // A read that failed because the source changed under it: an I/O
         // condition a caller can retry, not an analysis failure (#865).
         DataProfilerError::SourceChanged { .. } => PyIOError::new_err(message),
-        DataProfilerError::IoError { .. } => {
-            if message.to_ascii_lowercase().contains("permission denied") {
+        DataProfilerError::IoError { source, .. } => {
+            let is_directory = source
+                .as_deref()
+                .and_then(|error| error.downcast_ref::<std::io::Error>())
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::IsADirectory);
+            if !is_directory && message.to_ascii_lowercase().contains("permission denied") {
                 PyPermissionError::new_err(message)
             } else {
                 PyIOError::new_err(message)

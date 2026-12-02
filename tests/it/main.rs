@@ -57,6 +57,7 @@ mod decimal_widths;
 #[cfg(feature = "parquet")]
 mod declared_decimals;
 mod digit_codes;
+mod directory_source;
 mod distinct_drop_gate;
 mod duplicate_rows_exact_limit;
 mod encoding_sample_boundary;

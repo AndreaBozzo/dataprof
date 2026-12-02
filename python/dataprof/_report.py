@@ -1240,7 +1240,8 @@ class ProfileReport:
                 still decides a failure, and the other outcome is
                 ``evidence_incomplete``. An allowance of 100 passes whatever
                 the scans missed, since a count cannot fall by more. A
-                different column set leaves it ``schema_changed``.
+                different column set does not stop it: a file wiped to a
+                blank line or republished under a new header is decided.
             max_row_count_growth: How far the row count may grow, in percent
                 of the baseline's, 0 or more, as a join that fans out or a
                 file published twice. The mirror of ``max_row_count_drop``:

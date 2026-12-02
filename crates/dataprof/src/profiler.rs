@@ -495,13 +495,14 @@ impl Profiler {
         self.validate_source_version()?;
         let path = file_path.as_ref();
 
-        // Fail fast with the real path so a missing file is never reported as
-        // `'unknown'` by a downstream parser's context-free error conversion.
-        // Only `NotFound` short-circuits here — a permission or other I/O error
-        // must not masquerade as `FileNotFound`, so it falls through and the
-        // engine surfaces the accurate category. `symlink_metadata` avoids
-        // following a dangling link to a false "found".
-        if std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        let metadata = std::fs::metadata(path);
+        DataProfilerError::reject_directory(path, metadata.as_ref().ok())?;
+
+        // Give missing files their path. Leave other errors and dangling links
+        // to the reader, which reports the failure at the point of use.
+        if metadata.is_err()
+            && std::fs::symlink_metadata(path)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
         {
             return Err(DataProfilerError::file_not_found(
                 path.display().to_string(),
@@ -530,7 +531,7 @@ impl Profiler {
         } else {
             None
         };
-        let source_bytes = std::fs::metadata(path).ok().map(|meta| meta.len());
+        let source_bytes = metadata.ok().map(|meta| meta.len());
         let started = std::time::Instant::now();
         if bracket {
             self.progress_sink.emit(ProgressEvent::Started {
@@ -1329,6 +1330,8 @@ impl Profiler {
 
         self.validate_source_version()?;
         let path = file_path.as_ref();
+        let metadata = tokio::fs::metadata(path).await;
+        DataProfilerError::reject_directory(path, metadata.as_ref().ok())?;
         let format = self.resolve_format(path);
         if !matches!(format, FileFormat::Parquet) {
             dataprof_core::binary_input::reject_binary_input_with_format(
