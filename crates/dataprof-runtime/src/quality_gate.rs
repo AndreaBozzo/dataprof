@@ -836,6 +836,9 @@ pub enum NotEvaluated {
     /// count spilled into a sketch, a key count reached its tracking limit,
     /// or a report did not record whether its distinct count is exact.
     ApproximateCount,
+    /// Columns of a key group hold slash dates that read in either order and
+    /// settle on opposite orders, so the group was not counted under both.
+    SlashOrderConflict,
     /// The two reports profiled different column sets, and the requirement
     /// is about a dataset-level score, whose subject is the column set. The
     /// result's `baseline.schema` names the columns that differ.
@@ -3181,7 +3184,8 @@ impl QualityPolicy {
             .iter()
             .flatten()
             .find(|summary| summary.columns == columns);
-        let witnessed = summary.filter(|summary| summary.repeated_rows > 0);
+        let witnessed =
+            summary.filter(|summary| summary.repeated_rows > 0 && !summary.slash_order_conflict);
         let mut check = Check {
             code: CheckCode::UniqueKey,
             column: None,
@@ -3214,7 +3218,12 @@ impl QualityPolicy {
                     .to_string();
             return check;
         };
-        if witnessed.is_some() {
+        if summary.slash_order_conflict {
+            check.status = CheckStatus::NotEvaluated(NotEvaluated::SlashOrderConflict);
+            check.message = "columns of this key hold ambiguous slash dates in opposite day and \
+                             month orders. Write them in one order, or as ISO dates."
+                .to_string();
+        } else if witnessed.is_some() {
             check.observed = Some(MetricValue::Count(summary.repeated_rows));
             check.status = CheckStatus::Failed;
             check.message = "some key tuples occur more than once".to_string();
@@ -5195,6 +5204,9 @@ fn not_evaluated_change(mut check: Check, reason: NotEvaluated, subject: &str) -
         // Only a `forbid_finding` check, which is not a rule about change,
         // carries this reason.
         NotEvaluated::FindingNotEvaluated { .. } => FINDING_NOT_EVALUATED.to_string(),
+        NotEvaluated::SlashOrderConflict => {
+            format!("{subject} reads ambiguous slash dates in opposite orders")
+        }
     };
     check.status = CheckStatus::NotEvaluated(reason);
     check

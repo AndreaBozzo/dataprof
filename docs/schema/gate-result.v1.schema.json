@@ -1071,6 +1071,19 @@
           "type": "object"
         },
         {
+          "description": "Columns of a key group hold slash dates that read in either order and\nsettle on opposite orders, so the group was not counted under both.",
+          "properties": {
+            "reason": {
+              "const": "slash_order_conflict",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The two reports profiled different column sets, and the requirement\nis about a dataset-level score, whose subject is the column set. The\nresult's `baseline.schema` names the columns that differ.",
           "properties": {
             "reason": {

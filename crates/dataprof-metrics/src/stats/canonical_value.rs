@@ -57,6 +57,20 @@ pub fn encode_text(value: Option<&str>, output: &mut Vec<u8>) {
 /// already has, from `lexical_class(raw.trim())` or `LexicalTally::record`.
 /// Skips classifying the value a second time on routes that tally it.
 pub(crate) fn encode_classified_text(raw: &str, class: LexicalClass, output: &mut Vec<u8>) {
+    encode_classified_text_in_order(raw, class, false, output);
+}
+
+/// [`encode_text`] with an ambiguous slash date read month first.
+pub(crate) fn encode_text_month_first(raw: &str, output: &mut Vec<u8>) {
+    encode_classified_text_in_order(raw, lexical_class(raw.trim()), true, output);
+}
+
+fn encode_classified_text_in_order(
+    raw: &str,
+    class: LexicalClass,
+    month_first: bool,
+    output: &mut Vec<u8>,
+) {
     let value = raw.trim();
     match class {
         LexicalClass::Numeric if !is_digit_code_token(value) => encode_number(value, output),
@@ -72,7 +86,7 @@ pub(crate) fn encode_classified_text(raw: &str, class: LexicalClass, output: &mu
                     ZONED,
                     output,
                 );
-            } else if let Some((date, time)) = parse_local_date_or_datetime(value) {
+            } else if let Some((date, time)) = parse_local_date_or_datetime(value, month_first) {
                 if let Some(time) = time {
                     let time = time.and_utc();
                     timestamp(
@@ -89,6 +103,22 @@ pub(crate) fn encode_classified_text(raw: &str, class: LexicalClass, output: &mu
             }
         }
         LexicalClass::Numeric | LexicalClass::Text => tagged(TEXT, raw.as_bytes(), output),
+    }
+}
+
+#[cfg(feature = "arrow")]
+/// The text of one non-null cell of a string array, `None` for other types.
+pub(crate) fn arrow_text(array: &dyn Array, index: usize) -> Option<&str> {
+    use arrow_array::cast::AsArray;
+
+    if array.is_null(index) {
+        return None;
+    }
+    match array.data_type() {
+        DataType::Utf8 => Some(array.as_string::<i32>().value(index)),
+        DataType::LargeUtf8 => Some(array.as_string::<i64>().value(index)),
+        DataType::Utf8View => Some(array.as_string_view().value(index)),
+        _ => None,
     }
 }
 

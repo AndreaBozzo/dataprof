@@ -175,15 +175,20 @@ pub(crate) fn slash_reading(trimmed: &str) -> SlashReading {
 /// The evidence [`resolve_slash_order`] decides from, counted value by value
 /// so a stream can decide it over every value it read.
 #[derive(Debug, Clone, Copy, Default)]
-struct SlashTally {
+pub(crate) struct SlashTally {
     slash_dates: usize,
     day_only: usize,
     month_only: usize,
 }
 
 impl SlashTally {
-    fn observe(&mut self, trimmed: &str) -> SlashReading {
+    pub(crate) fn observe(&mut self, trimmed: &str) -> SlashReading {
         let reading = slash_reading(trimmed);
+        self.record(reading);
+        reading
+    }
+
+    pub(crate) fn record(&mut self, reading: SlashReading) {
         match reading {
             SlashReading::None => {}
             SlashReading::Ambiguous => self.slash_dates += 1,
@@ -196,16 +201,15 @@ impl SlashTally {
                 self.month_only += 1;
             }
         }
-        reading
     }
 
-    fn merge(&mut self, other: &Self) {
+    pub(crate) fn merge(&mut self, other: &Self) {
         self.slash_dates += other.slash_dates;
         self.day_only += other.day_only;
         self.month_only += other.month_only;
     }
 
-    fn order(&self) -> Option<SlashDateOrder> {
+    pub(crate) fn order(&self) -> Option<SlashDateOrder> {
         match (self.slash_dates, self.day_only, self.month_only) {
             (0, _, _) => None,
             (_, 0, 0) => Some(SlashDateOrder::AssumedDayFirst),
@@ -785,10 +789,13 @@ fn parse_flexible_full(s: &str, month_first: bool) -> Option<ParsedDateTime> {
     None
 }
 
-/// The date or wall-clock time of one text cell, with day first for an
-/// ambiguous slash date. An offset-bearing value is handled by the caller.
-pub(crate) fn parse_local_date_or_datetime(s: &str) -> Option<(NaiveDate, Option<NaiveDateTime>)> {
-    parse_flexible_full(s, false).map(|parsed| (parsed.date, parsed.datetime))
+/// The date or wall-clock time of one text cell, an ambiguous slash date read
+/// in the given order. An offset-bearing value is handled by the caller.
+pub(crate) fn parse_local_date_or_datetime(
+    s: &str,
+    month_first: bool,
+) -> Option<(NaiveDate, Option<NaiveDateTime>)> {
+    parse_flexible_full(s, month_first).map(|parsed| (parsed.date, parsed.datetime))
 }
 
 /// Parse a date value using the same reading as [`DateTimeAccumulator`]

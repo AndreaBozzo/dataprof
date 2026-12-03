@@ -4,12 +4,13 @@ use std::collections::{HashMap, hash_map::Entry};
 
 #[cfg(feature = "arrow")]
 use arrow_array::Array;
-use dataprof_core::{AnalysisOptions, DataProfilerError};
+use dataprof_core::{AnalysisOptions, DataProfilerError, is_null_like_token};
 use twox_hash::XxHash3_128;
 
+use super::canonical_value::{NULL_TAG, encode_text, encode_text_month_first, sample_value};
 #[cfg(feature = "arrow")]
-use super::canonical_value::encode_arrow;
-use super::canonical_value::{NULL_TAG, encode_text, sample_value};
+use super::canonical_value::{arrow_text, encode_arrow};
+use super::datetime::{SlashReading, SlashTally, reads_month_first, slash_reading};
 
 const SAMPLE_LIMIT: usize = 5;
 const LENGTH_BYTES: usize = size_of::<u64>();
@@ -37,6 +38,11 @@ pub struct CompositeKeySummary {
     pub is_exact: bool,
     /// Up to five repeated keys in canonical form, with null cells preserved.
     pub sample_repeated_keys: Vec<Vec<Option<String>>>,
+    /// Whether two columns of the group hold ambiguous slash dates and settle
+    /// on opposite orders (#1470). The counts then read every ambiguous date
+    /// day first and decide nothing. Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub slash_order_conflict: bool,
 }
 
 /// Reuses one buffer per requested column and one for the framed key.
@@ -44,11 +50,65 @@ pub struct CompositeKeySummary {
 #[derive(Default)]
 pub struct CompositeKeyTracker {
     fields: HashMap<String, usize>,
-    values: Vec<Vec<u8>>,
+    values: Vec<Cell>,
     keys: Vec<Key>,
     frame: Vec<u8>,
     limit: usize,
     unsupported_field: Option<String>,
+}
+
+/// One requested column: its cell in the current row, and the evidence its
+/// slash order is decided from.
+#[derive(Default)]
+struct Cell {
+    /// The encoded cell, an ambiguous slash date read day first.
+    day_first: Vec<u8>,
+    /// The same cell read month first. Empty when the two readings are equal.
+    month_first: Vec<u8>,
+    /// How the cell reads as a slash date, counted once the row is finished.
+    reading: Option<SlashReading>,
+    slash: SlashTally,
+    /// Whether some cell of the column differed between its two readings.
+    ambiguous: bool,
+}
+
+impl Cell {
+    fn clear(&mut self) {
+        self.day_first.clear();
+        self.month_first.clear();
+        self.reading = None;
+    }
+
+    fn read_text(&mut self, text: &str) {
+        let trimmed = text.trim();
+        if is_null_like_token(trimmed) {
+            return;
+        }
+        let reading = slash_reading(trimmed);
+        self.reading = Some(reading);
+        if reading == SlashReading::Ambiguous {
+            encode_text_month_first(text, &mut self.month_first);
+            if self.month_first == self.day_first {
+                self.month_first.clear();
+            }
+        }
+    }
+
+    fn finish_row(&mut self) {
+        if let Some(reading) = self.reading {
+            self.slash.record(reading);
+        }
+        self.ambiguous |= !self.month_first.is_empty();
+        self.clear();
+    }
+
+    fn encoded(&self, month_first: bool) -> &[u8] {
+        if month_first && !self.month_first.is_empty() {
+            &self.month_first
+        } else {
+            &self.day_first
+        }
+    }
 }
 
 struct Key {
@@ -56,6 +116,15 @@ struct Key {
     fields: Vec<usize>,
     counted: usize,
     skipped: usize,
+    /// The keys with every ambiguous slash date read day first.
+    day_first: Counts,
+    /// The same rows read month first. Kept from the first row whose key
+    /// differs between the two, so a group without such a row counts once.
+    month_first: Option<Counts>,
+}
+
+#[derive(Clone, Default)]
+struct Counts {
     occurrences: HashMap<u128, usize>,
     overflowed: bool,
     samples: Vec<Vec<u8>>,
@@ -82,12 +151,13 @@ impl CompositeKeyTracker {
                 fields,
                 counted: 0,
                 skipped: 0,
-                occurrences: HashMap::new(),
-                overflowed: false,
-                samples: Vec::new(),
+                day_first: Counts::default(),
+                month_first: None,
             });
         }
-        tracker.values.resize_with(tracker.fields.len(), Vec::new);
+        tracker
+            .values
+            .resize_with(tracker.fields.len(), Cell::default);
         tracker
     }
 
@@ -104,8 +174,12 @@ impl CompositeKeyTracker {
     /// Record a text cell. A missing field in the row is implicitly null.
     pub fn text_field(&mut self, name: &str, value: Option<&str>) {
         if let Some(&index) = self.fields.get(name) {
-            self.values[index].clear();
-            encode_text(value, &mut self.values[index]);
+            let cell = &mut self.values[index];
+            cell.clear();
+            encode_text(value, &mut cell.day_first);
+            if let Some(text) = value {
+                cell.read_text(text);
+            }
         }
     }
 
@@ -118,13 +192,17 @@ impl CompositeKeyTracker {
         row: usize,
     ) -> Result<(), DataProfilerError> {
         if let Some(&index) = self.fields.get(name) {
-            self.values[index].clear();
-            encode_arrow(array, row, &mut self.values[index]).map_err(|error| {
+            let cell = &mut self.values[index];
+            cell.clear();
+            encode_arrow(array, row, &mut cell.day_first).map_err(|error| {
                 DataProfilerError::invalid_config(
                     &format!("unique_keys cannot read column {name:?}: {error}"),
                     "Choose scalar key columns.",
                 )
             })?;
+            if let Some(text) = arrow_text(array, row) {
+                cell.read_text(text);
+            }
         }
         Ok(())
     }
@@ -136,30 +214,32 @@ impl CompositeKeyTracker {
         }
     }
 
-    /// Count the row and clear its cells. The tag and byte length of each
-    /// payload delimit values even when text and binary contain separators.
+    /// Count the row and clear its cells.
     pub fn finish_row(&mut self) {
         for key in &mut self.keys {
-            let mut all_null = true;
-            self.frame.clear();
-            for &index in &key.fields {
-                let cell = self.values[index].as_slice();
-                let (tag, payload) = cell.split_first().unwrap_or((&NULL_TAG, &[]));
-                all_null &= *tag == NULL_TAG;
-                self.frame.push(*tag);
-                self.frame
-                    .extend_from_slice(&(payload.len() as u64).to_be_bytes());
-                self.frame.extend_from_slice(payload);
-            }
+            let ambiguous = key
+                .fields
+                .iter()
+                .any(|&index| !self.values[index].month_first.is_empty());
+            let all_null = frame_key(&key.fields, &self.values, false, &mut self.frame);
             if all_null {
                 key.skipped += 1;
-            } else {
-                key.counted += 1;
-                key.observe(&self.frame, self.limit);
+                continue;
+            }
+            key.counted += 1;
+            if ambiguous && key.month_first.is_none() {
+                key.month_first = Some(key.day_first.clone());
+            }
+            key.day_first.observe(&self.frame, self.limit);
+            if let Some(month_first) = &mut key.month_first {
+                if ambiguous {
+                    frame_key(&key.fields, &self.values, true, &mut self.frame);
+                }
+                month_first.observe(&self.frame, self.limit);
             }
         }
         for value in &mut self.values {
-            value.clear();
+            value.finish_row();
         }
     }
 
@@ -169,24 +249,24 @@ impl CompositeKeyTracker {
         if self.unsupported_field.is_none() {
             self.unsupported_field = other.unsupported_field;
         }
+        for (own, incoming) in self.values.iter_mut().zip(&other.values) {
+            own.slash.merge(&incoming.slash);
+            own.ambiguous |= incoming.ambiguous;
+        }
         for (own, incoming) in self.keys.iter_mut().zip(other.keys) {
             debug_assert_eq!(own.columns, incoming.columns);
             own.counted += incoming.counted;
             own.skipped += incoming.skipped;
-            own.overflowed |= incoming.overflowed;
-            for (digest, count) in incoming.occurrences {
-                let room = own.occurrences.len() < self.limit;
-                match own.occurrences.entry(digest) {
-                    Entry::Occupied(mut entry) => *entry.get_mut() += count,
-                    Entry::Vacant(entry) if room => {
-                        entry.insert(count);
-                    }
-                    Entry::Vacant(_) => own.overflowed = true,
-                }
+            // A side without a month-first copy read the same keys either way.
+            if own.month_first.is_some() || incoming.month_first.is_some() {
+                let month_first = incoming
+                    .month_first
+                    .unwrap_or_else(|| incoming.day_first.clone());
+                own.month_first
+                    .get_or_insert_with(|| own.day_first.clone())
+                    .merge(month_first, self.limit);
             }
-            for sample in incoming.samples {
-                own.sample(&sample);
-            }
+            own.day_first.merge(incoming.day_first, self.limit);
         }
     }
 
@@ -198,11 +278,71 @@ impl CompositeKeyTracker {
                 "Choose scalar key columns.",
             ));
         }
-        Ok(self.keys.iter().map(Key::summary).collect())
+        Ok(self
+            .keys
+            .iter()
+            .map(|key| key.summary(&self.values))
+            .collect())
     }
 }
 
+/// Write a key with the tag and byte length of each payload, which delimit
+/// values even when text and binary contain separators. Returns whether every
+/// cell is null.
+fn frame_key(fields: &[usize], cells: &[Cell], month_first: bool, frame: &mut Vec<u8>) -> bool {
+    let mut all_null = true;
+    frame.clear();
+    for &index in fields {
+        let cell = cells[index].encoded(month_first);
+        let (tag, payload) = cell.split_first().unwrap_or((&NULL_TAG, &[]));
+        all_null &= *tag == NULL_TAG;
+        frame.push(*tag);
+        frame.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+        frame.extend_from_slice(payload);
+    }
+    all_null
+}
+
 impl Key {
+    /// The counts under the order the group's columns settle on. Only a column
+    /// with a date that differs between the readings has a say. A `Mixed`
+    /// column reads its ambiguous dates day first, as its statistics do.
+    fn summary(&self, cells: &[Cell]) -> CompositeKeySummary {
+        let orders = || {
+            self.fields
+                .iter()
+                .map(|&index| &cells[index])
+                .filter(|cell| cell.ambiguous)
+                .map(|cell| reads_month_first(cell.slash.order()))
+        };
+        let any_month_first = orders().any(|month_first| month_first);
+        let conflict = any_month_first && orders().any(|month_first| !month_first);
+        let counts = match &self.month_first {
+            Some(month_first) if any_month_first && !conflict => month_first,
+            _ => &self.day_first,
+        };
+        counts.summary(self, conflict)
+    }
+}
+
+impl Counts {
+    fn merge(&mut self, incoming: Self, limit: usize) {
+        self.overflowed |= incoming.overflowed;
+        for (digest, count) in incoming.occurrences {
+            let room = self.occurrences.len() < limit;
+            match self.occurrences.entry(digest) {
+                Entry::Occupied(mut entry) => *entry.get_mut() += count,
+                Entry::Vacant(entry) if room => {
+                    entry.insert(count);
+                }
+                Entry::Vacant(_) => self.overflowed = true,
+            }
+        }
+        for sample in incoming.samples {
+            self.sample(&sample);
+        }
+    }
+
     fn observe(&mut self, frame: &[u8], limit: usize) {
         let digest = XxHash3_128::oneshot(frame);
         let room = self.occurrences.len() < limit;
@@ -233,7 +373,7 @@ impl Key {
         }
     }
 
-    fn summary(&self) -> CompositeKeySummary {
+    fn summary(&self, key: &Key, slash_order_conflict: bool) -> CompositeKeySummary {
         let (repeated_rows, distinct_repeated_keys) = self
             .occurrences
             .values()
@@ -241,9 +381,9 @@ impl Key {
                 (rows + count - 1, distinct + usize::from(count > 1))
             });
         CompositeKeySummary {
-            columns: self.columns.clone(),
-            rows_counted: self.counted,
-            rows_skipped_all_null: self.skipped,
+            columns: key.columns.clone(),
+            rows_counted: key.counted,
+            rows_skipped_all_null: key.skipped,
             distinct_keys: self.occurrences.len(),
             repeated_rows,
             distinct_repeated_keys,
@@ -253,6 +393,7 @@ impl Key {
                 .iter()
                 .map(|frame| read_sample(frame))
                 .collect(),
+            slash_order_conflict,
         }
     }
 }
@@ -300,5 +441,170 @@ impl UniqueKeySettings {
             groups: options.unique_keys().to_vec(),
             exact_limit: options.unique_keys_exact_limit(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tracker() -> CompositeKeyTracker {
+        CompositeKeyTracker::new(
+            &AnalysisOptions::default().with_unique_keys(vec![vec!["a".into(), "b".into()]]),
+        )
+    }
+
+    fn count(tracker: &mut CompositeKeyTracker, rows: &[(&str, &str)]) {
+        for (a, b) in rows {
+            tracker.text_field("a", Some(a));
+            tracker.text_field("b", Some(b));
+            tracker.finish_row();
+        }
+    }
+
+    fn only(tracker: &CompositeKeyTracker) -> CompositeKeySummary {
+        tracker.summaries().unwrap().remove(0)
+    }
+
+    /// Every rotation of the rows, whole and cut in two at every point.
+    fn every_split(rows: &[(&str, &str)]) -> Vec<CompositeKeySummary> {
+        let mut found = Vec::new();
+        for start in 0..rows.len() {
+            let mut rotated = rows.to_vec();
+            rotated.rotate_left(start);
+            for cut in 0..=rows.len() {
+                let mut left = tracker();
+                count(&mut left, &rotated[..cut]);
+                let mut right = tracker();
+                count(&mut right, &rotated[cut..]);
+                left.merge(right);
+                found.push(only(&left));
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn an_ambiguous_date_is_read_in_its_columns_order_however_rows_are_split() {
+        /// What it shows, the rows, the repeated rows and whether it conflicts.
+        type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], usize, bool);
+        let cases: [Case; 9] = [
+            (
+                "month first, a repeat",
+                &[
+                    ("12/31/2024", "Z"),
+                    ("01/02/2024", "A"),
+                    ("2024-01-02", "A"),
+                ],
+                1,
+                false,
+            ),
+            (
+                "month first, none",
+                &[
+                    ("12/31/2024", "Z"),
+                    ("01/02/2024", "A"),
+                    ("2024-02-01", "A"),
+                ],
+                0,
+                false,
+            ),
+            (
+                "day first",
+                &[
+                    ("31/12/2024", "Z"),
+                    ("01/02/2024", "A"),
+                    ("2024-02-01", "A"),
+                ],
+                1,
+                false,
+            ),
+            (
+                "assumed day first",
+                &[("01/02/2024", "A"), ("2024-02-01", "A")],
+                1,
+                false,
+            ),
+            (
+                "mixed reads day first",
+                &[
+                    ("12/31/2024", "Z"),
+                    ("31/12/2024", "Z"),
+                    ("01/02/2024", "A"),
+                    ("2024-02-01", "A"),
+                ],
+                2,
+                false,
+            ),
+            (
+                "a datetime",
+                &[
+                    ("12/31/2024", "Z"),
+                    ("01/02/2024 10:00:00", "A"),
+                    ("2024-01-02T10:00:00", "A"),
+                ],
+                1,
+                false,
+            ),
+            (
+                "both columns month first",
+                &[
+                    ("12/31/2024", "12/30/2024"),
+                    ("01/02/2024", "03/04/2024"),
+                    ("2024-01-02", "2024-03-04"),
+                ],
+                1,
+                false,
+            ),
+            (
+                "opposite orders",
+                &[
+                    ("12/31/2024", "31/12/2024"),
+                    ("01/02/2024", "03/04/2024"),
+                    ("2024-01-02", "2024-04-03"),
+                ],
+                0,
+                true,
+            ),
+            (
+                "opposite orders, one ambiguous column",
+                &[
+                    ("12/31/2024", "31/12/2024"),
+                    ("01/02/2024", "03/03/2024"),
+                    ("2024-01-02", "2024-03-03"),
+                ],
+                1,
+                false,
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (label, rows, repeated, conflict) in cases {
+            for found in every_split(rows) {
+                let got = (found.repeated_rows, found.slash_order_conflict);
+                if got != (repeated, conflict) || found.rows_counted != rows.len() {
+                    wrong.push(format!("{label}: {got:?}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn a_group_counts_twice_only_from_its_first_ambiguous_row() {
+        let mut keys = tracker();
+        count(
+            &mut keys,
+            &[
+                ("2024-01-02", "A"),
+                ("31/12/2024", "B"),
+                ("03/03/2024", "C"),
+            ],
+        );
+        assert!(keys.keys[0].month_first.is_none());
+        count(&mut keys, &[("01/02/2024", "A")]);
+        assert_eq!(
+            keys.keys[0].month_first.as_ref().unwrap().occurrences.len(),
+            3
+        );
     }
 }
