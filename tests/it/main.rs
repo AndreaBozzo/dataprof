@@ -74,6 +74,7 @@ mod execution_controls;
 mod findings_parity;
 mod findings_unrecorded_facts;
 mod forbid_findings;
+mod gate_result_schema;
 mod json_array_fault_drain;
 mod json_fieldless_rows;
 mod json_float_digits;

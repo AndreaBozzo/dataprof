@@ -46,6 +46,7 @@ EXPECTED_SURFACE: dict[str, frozenset[str]] = {
             "ProfilerConfig",
             "QualityCheck",
             "QualityGateResult",
+            "GATE_RESULT_SCHEMA_VERSION",
             "REPORT_SCHEMA_VERSION",
             "RecordBatch",
             "RowCountEstimate",

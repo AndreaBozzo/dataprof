@@ -9,6 +9,11 @@ from __future__ import annotations as _annotations
 # and load through a compatibility path. See ProfileReport.from_dict().
 REPORT_SCHEMA_VERSION = 1
 
+# Version of the gate result document written by QualityGateResult.to_dict() and
+# to_json(), and by `python -m dataprof.check --json`. Independent of the report
+# schema version and of the package version.
+GATE_RESULT_SCHEMA_VERSION = 1
+
 # The seven quality dimensions, in scoring order. Keeping one list rather than
 # several is the point: duplicated copies of this exact set are what drifted.
 _QUALITY_DIMENSIONS = (

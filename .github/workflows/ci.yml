@@ -127,7 +127,7 @@ jobs:
           cargo clippy --lib --tests --all-features -- -D warnings
           echo "Clippy analysis passed"
 
-      - name: Check profile report schema drift
+      - name: Check schema drift
         run: |
           cargo run --example generate_profile_schema
           if [ -n "$(git status --porcelain -- docs/schema/)" ]; then

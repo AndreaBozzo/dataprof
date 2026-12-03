@@ -55,11 +55,13 @@ pub use profile_report::{
     MetricSemantics, PatternLocale, ProfileReport, QualityAnalysisStatus, REPORT_SCHEMA_VERSION,
     ReportGenerator, SourceIdentity, TemporalPair,
 };
+#[doc(hidden)]
+pub use quality_gate::gate_result_schema_document;
 pub use quality_gate::{
     BaselineComparison, BaselineReading, Check, CheckBounds, CheckCode, CheckStatus, Diagnostic,
-    DiagnosticCode, Evidence, EvidenceGap, Expectation, GateResult, KeyRepeats, MetricValue,
-    NotEvaluated, PolicyError, PolicyScope, QualityPolicy, RequiredMetric, SettingDifference,
-    TimelinessClockRule, UniqueKeyEvidence, Verdict,
+    DiagnosticCode, Evidence, EvidenceGap, Expectation, GATE_RESULT_SCHEMA_VERSION, GateResult,
+    KeyRepeats, MetricValue, NotEvaluated, PolicyError, PolicyScope, QualityPolicy, RequiredMetric,
+    SettingDifference, TimelinessClockRule, UniqueKeyEvidence, Verdict,
 };
 pub use report_assembler::ReportAssembler;
 pub use report_delta::{

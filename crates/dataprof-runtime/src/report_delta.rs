@@ -111,7 +111,7 @@ pub struct Sides<T> {
 }
 
 /// Which report a side is, and how much of its source it read.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
 #[non_exhaustive]
 pub struct ReportReference {
     /// The report's identifier. `None` for a flat summary, which does not
@@ -137,7 +137,7 @@ pub struct ReportReference {
 /// The two reports a comparison read, and whether one build wrote both.
 ///
 /// Serialized as `{"a": ..., "b": ..., "same_build": ...}`.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
 #[non_exhaustive]
 pub struct ReportPair {
     /// The first report.
@@ -640,7 +640,7 @@ pub struct ConfigurationComparison {
 }
 
 /// Which columns each side has.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
 #[non_exhaustive]
 pub struct SchemaChange {
     /// In `b` only, in `b`'s order.

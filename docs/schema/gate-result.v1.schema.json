@@ -1,0 +1,1651 @@
+{
+  "$defs": {
+    "BaselineComparison": {
+      "description": "The two reports a baseline-relative evaluation compared, and how their\ncolumn sets differ.",
+      "properties": {
+        "diagnostics": {
+          "description": "The schema changes from the baseline, whatever the policy states. A\ndiagnostic never moves the verdict. Empty when nothing changed.",
+          "items": {
+            "$ref": "#/$defs/Diagnostic"
+          },
+          "type": "array"
+        },
+        "reports": {
+          "$ref": "#/$defs/ReportPair",
+          "description": "`a` is the baseline and `b` the report evaluated, as in a\n[`ReportDelta`] between them, with whether one build wrote both."
+        },
+        "schema": {
+          "$ref": "#/$defs/SchemaChange",
+          "description": "Columns added, removed and shared."
+        },
+        "timeliness_clock": {
+          "$ref": "#/$defs/TimelinessClockRule",
+          "description": "The clock rule the timeliness and overall score rules read."
+        }
+      },
+      "required": [
+        "reports",
+        "schema",
+        "diagnostics",
+        "timeliness_clock"
+      ],
+      "type": "object"
+    },
+    "BaselineReading": {
+      "description": "What the baseline said about the metric a rule about change reads.",
+      "properties": {
+        "bounds": {
+          "$ref": "#/$defs/CheckBounds",
+          "description": "Where the baseline's whole-source score lies, when its score came\nfrom a retained sample and the baseline bounds it, and a full-source\nscore drop rule was decided on it. Absent otherwise."
+        },
+        "change": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MetricValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The check's `observed` minus the baseline's, at the report's\nserialized precision: in points, or, for a rule on a relative change\nsuch as `max_distinct_drop` and the row count rules, in percent of the\nbaseline's value, or, for `max_null_count_increase`, in nulls.\n`None` when either side has no value."
+        },
+        "evidence": {
+          "$ref": "#/$defs/Evidence",
+          "description": "Whether the data behind the baseline's value covers its whole source."
+        },
+        "observed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MetricValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The baseline's value, or `None` when it carries none."
+        }
+      },
+      "required": [
+        "observed",
+        "evidence",
+        "change"
+      ],
+      "type": "object"
+    },
+    "Check": {
+      "description": "One requirement and what the report said about it.",
+      "oneOf": [
+        {
+          "description": "Evaluated and met.",
+          "properties": {
+            "status": {
+              "const": "passed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Evaluated and violated.",
+          "properties": {
+            "status": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/NotEvaluated",
+          "description": "Not evaluated, for this reason.",
+          "properties": {
+            "status": {
+              "const": "not_evaluated",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A change rule on an explicitly allowed first run without a baseline.",
+          "properties": {
+            "status": {
+              "const": "not_applicable",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "baseline": {
+          "$ref": "#/$defs/BaselineReading",
+          "description": "The baseline's side of a rule about change. Absent on every other\nrule."
+        },
+        "bounds": {
+          "$ref": "#/$defs/CheckBounds",
+          "description": "Where the whole-source value lies, when `observed` came from a retained\nsample and the report bounds it. A full-source requirement is decided\non this interval rather than on `observed`: it passes when the whole\ninterval meets the requirement, fails when none of it does, and is\notherwise not evaluated."
+        },
+        "code": {
+          "$ref": "#/$defs/CheckCode",
+          "description": "Which requirement this is."
+        },
+        "column": {
+          "description": "The column it concerns, when it concerns one.",
+          "type": "string"
+        },
+        "dimension": {
+          "$ref": "#/$defs/QualityDimension",
+          "description": "The quality dimension it concerns, when it concerns one."
+        },
+        "evidence": {
+          "$ref": "#/$defs/Evidence",
+          "description": "Whether the data behind `observed` covers the whole source."
+        },
+        "expected": {
+          "$ref": "#/$defs/Expectation",
+          "description": "The constraint applied."
+        },
+        "finding": {
+          "$ref": "#/$defs/FindingCode",
+          "description": "The findings code a `forbid_finding` check concerns. Absent on every\nother rule."
+        },
+        "findings": {
+          "description": "The findings a `forbid_finding` check found, each with its column and\nevidence, in the order [`FindingsResult::findings`] lists them. Empty,\nand not serialized, when there are none and on every other rule.",
+          "items": {
+            "$ref": "#/$defs/Finding"
+          },
+          "type": "array"
+        },
+        "key": {
+          "$ref": "#/$defs/UniqueKeyEvidence",
+          "description": "The key group this check concerns, with repeat evidence on failure."
+        },
+        "message": {
+          "description": "A fixed sentence naming the outcome.\n\nMeasured values and thresholds belong in `observed` and `expected`,\nso the prose need not format or round them.",
+          "type": "string"
+        },
+        "observed": {
+          "$ref": "#/$defs/MetricValue",
+          "description": "The numeric value read from the report, when the check reports one."
+        },
+        "scope": {
+          "$ref": "#/$defs/PolicyScope",
+          "description": "What the requirement is a statement about."
+        }
+      },
+      "required": [
+        "code",
+        "expected",
+        "scope",
+        "evidence",
+        "message"
+      ],
+      "type": "object"
+    },
+    "CheckBounds": {
+      "description": "The interval a sampled score was decided on.",
+      "properties": {
+        "confidence_level": {
+          "description": "Probability that every interval in the report holds at once.",
+          "format": "double",
+          "type": "number"
+        },
+        "lower": {
+          "description": "Lowest value the whole-source score can take.",
+          "format": "double",
+          "type": "number"
+        },
+        "upper": {
+          "description": "Highest value the whole-source score can take.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "lower",
+        "upper",
+        "confidence_level"
+      ],
+      "type": "object"
+    },
+    "CheckCode": {
+      "description": "Stable identifier for the requirement a check came from.\n\nPart of the serialized contract: a CI system matches on these, so they do\nnot change when the prose does.",
+      "oneOf": [
+        {
+          "const": "min_rows",
+          "description": "The scan must have read at least the threshold's number of rows.",
+          "type": "string"
+        },
+        {
+          "const": "min_quality_score",
+          "description": "The overall quality score must be at least the threshold.",
+          "type": "string"
+        },
+        {
+          "const": "min_dimension_score",
+          "description": "One ISO 25012 dimension score must be at least the threshold.",
+          "type": "string"
+        },
+        {
+          "const": "max_null_percentage",
+          "description": "A column's null percentage must be at most the threshold.",
+          "type": "string"
+        },
+        {
+          "const": "max_null_count",
+          "description": "A column's null count must be at most the threshold.",
+          "type": "string"
+        },
+        {
+          "const": "max_duplicate_rows",
+          "description": "The duplicate-row count must be at most the threshold.",
+          "type": "string"
+        },
+        {
+          "const": "unique_column",
+          "description": "No non-null value of a column may occur more than once.",
+          "type": "string"
+        },
+        {
+          "const": "unique_key",
+          "description": "No key tuple with a non-null cell may occur more than once.",
+          "type": "string"
+        },
+        {
+          "const": "max_date_age",
+          "description": "A column's newest date may lie at most the threshold's number of days\nbefore the timeliness reference date.",
+          "type": "string"
+        },
+        {
+          "const": "max_date_gap",
+          "description": "The largest gap between a column's consecutive distinct days may be\nat most the threshold's number of days.",
+          "type": "string"
+        },
+        {
+          "const": "min_value",
+          "description": "A numeric column's minimum value must be at least the threshold.",
+          "type": "string"
+        },
+        {
+          "const": "max_value",
+          "description": "A numeric column's maximum value must be at most the threshold.",
+          "type": "string"
+        },
+        {
+          "const": "column_type",
+          "description": "A column's inferred type must match the declared type.",
+          "type": "string"
+        },
+        {
+          "const": "require_metric",
+          "description": "A metric must have been analyzed at all.",
+          "type": "string"
+        },
+        {
+          "const": "max_quality_score_drop",
+          "description": "The overall quality score may drop at most the threshold's number of\npoints below the baseline's.",
+          "type": "string"
+        },
+        {
+          "const": "max_dimension_score_drop",
+          "description": "One dimension score may drop at most the threshold's number of points\nbelow the baseline's.",
+          "type": "string"
+        },
+        {
+          "const": "max_row_count_drop",
+          "description": "The row count may fall at most the threshold's percentage of the\nbaseline's.",
+          "type": "string"
+        },
+        {
+          "const": "max_row_count_growth",
+          "description": "The row count may grow at most the threshold's percentage of the\nbaseline's.",
+          "type": "string"
+        },
+        {
+          "const": "max_null_percentage_increase",
+          "description": "A column's null percentage may rise at most the threshold's number of\npoints above the baseline's.",
+          "type": "string"
+        },
+        {
+          "const": "max_null_count_increase",
+          "description": "A column's null count may rise at most the threshold's number of nulls\nabove the baseline's.",
+          "type": "string"
+        },
+        {
+          "const": "forbid_value_changes",
+          "description": "The canonical values of a named column must match the baseline.",
+          "type": "string"
+        },
+        {
+          "const": "max_distinct_drop",
+          "description": "A column's distinct count may fall at most the threshold's percentage\nof the baseline's, unless its distinct share of non-null values held.",
+          "type": "string"
+        },
+        {
+          "const": "require_column",
+          "description": "A named column must be profiled.",
+          "type": "string"
+        },
+        {
+          "const": "forbid_removed_column",
+          "description": "A column the baseline profiled must still be profiled.",
+          "type": "string"
+        },
+        {
+          "const": "forbid_added_column",
+          "description": "A column the report profiled must be one the baseline profiled.",
+          "type": "string"
+        },
+        {
+          "const": "forbid_finding",
+          "description": "The report must hold no finding with the named code.",
+          "type": "string"
+        }
+      ]
+    },
+    "Diagnostic": {
+      "anyOf": [
+        {
+          "oneOf": [
+            {
+              "description": "The setting differs between the two reports for this column.",
+              "properties": {
+                "reason": {
+                  "const": "setting_changed",
+                  "type": "string"
+                },
+                "setting": {
+                  "description": "The configuration field that differs.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "reason",
+                "setting"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "At least one side did not record the setting, so it cannot be shown\nto be the same.",
+              "properties": {
+                "reason": {
+                  "const": "setting_unrecorded",
+                  "type": "string"
+                },
+                "setting": {
+                  "description": "The configuration field that is unrecorded.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "reason",
+                "setting"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        {
+          "not": {
+            "required": [
+              "reason"
+            ]
+          }
+        }
+      ],
+      "description": "A schema change between the baseline and the report.\n\nA warning, not a fourth verdict: it is reported whatever the policy\nstates, and no rule decides on it. A requirement that would fail on it is\na policy entry of its own.",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/DiagnosticCode",
+          "description": "What changed."
+        },
+        "column": {
+          "description": "The column it changed in.",
+          "type": "string"
+        },
+        "data_type": {
+          "description": "The inferred type on each side, `a` being the baseline. Present on\n[`DiagnosticCode::ColumnTypeChanged`] only.",
+          "properties": {
+            "a": {
+              "enum": [
+                "string",
+                "identifier",
+                "integer",
+                "float",
+                "date",
+                "boolean",
+                "nested"
+              ],
+              "type": "string"
+            },
+            "b": {
+              "enum": [
+                "string",
+                "identifier",
+                "integer",
+                "float",
+                "date",
+                "boolean",
+                "nested"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "a",
+            "b"
+          ],
+          "type": "object"
+        },
+        "message": {
+          "description": "A fixed sentence naming the change, free of numbers and names, like a\ncheck's message.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "column",
+        "message"
+      ],
+      "type": "object"
+    },
+    "DiagnosticCode": {
+      "description": "Stable identifier for a kind of schema change.\n\nPart of the serialized contract, like [`CheckCode`].",
+      "oneOf": [
+        {
+          "const": "column_added",
+          "description": "The report profiled a column the baseline did not. Without a reason,\nthe baseline profiled every column it selected that its source had,\nand this was not among them.",
+          "type": "string"
+        },
+        {
+          "const": "column_removed",
+          "description": "The baseline profiled a column the report did not. Without a reason,\nthe report's selection included it, so it was not in what the report\nread. With one, the report's column selection left it out or was not\nrecorded.",
+          "type": "string"
+        },
+        {
+          "const": "column_type_changed",
+          "description": "The column holds values on both sides and its inferred type differs.\nA column whose values are all null on a side establishes no type there.",
+          "type": "string"
+        },
+        {
+          "const": "column_all_null",
+          "description": "The column held values in the baseline, and every value read for it\nin the report is null.",
+          "type": "string"
+        }
+      ]
+    },
+    "Evidence": {
+      "description": "Whether the data behind a number covers the whole source.",
+      "oneOf": [
+        {
+          "description": "Every row of the source is behind the number.",
+          "properties": {
+            "coverage": {
+              "const": "complete",
+              "type": "string"
+            }
+          },
+          "required": [
+            "coverage"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Some of the source is not, for this reason.",
+          "properties": {
+            "coverage": {
+              "const": "incomplete",
+              "type": "string"
+            },
+            "reason": {
+              "$ref": "#/$defs/EvidenceGap",
+              "description": "The gap between what was read and the whole source."
+            }
+          },
+          "required": [
+            "coverage",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "EvidenceGap": {
+      "description": "Why the data behind a number falls short of the whole source.",
+      "oneOf": [
+        {
+          "const": "truncated",
+          "description": "Profiling stopped before the source was exhausted.",
+          "type": "string"
+        },
+        {
+          "const": "sampled",
+          "description": "Rows were sampled rather than all read.",
+          "type": "string"
+        },
+        {
+          "const": "records_skipped",
+          "description": "Records were skipped because they could not be turned into rows.",
+          "type": "string"
+        },
+        {
+          "const": "quality_sampled",
+          "description": "Every row was scanned, but this metric was computed from a retained\nsample of them.",
+          "type": "string"
+        },
+        {
+          "const": "coverage_unrecorded",
+          "description": "The report does not record how its numbers were obtained: which quality\ncomponents were sampled, or, in a flat summary from an older release,\nwhether the scan read the whole source. Only reachable for a report\nread back from a document written before dataprof recorded it; a\nprofiling run always records it. Unknown coverage is not full\ncoverage, so a full-source requirement is left unevaluated.",
+          "type": "string"
+        }
+      ]
+    },
+    "EvidenceValue": {
+      "anyOf": [
+        {
+          "description": "A count of rows or values.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "description": "A 0..=100 percentage.",
+          "format": "double",
+          "type": "number"
+        },
+        {
+          "description": "A name from the report: a lexical type, a pattern, a reason.",
+          "type": "string"
+        },
+        {
+          "description": "A yes/no property of the evidence.",
+          "type": "boolean"
+        }
+      ],
+      "description": "One value a finding read from the report, or a threshold it applied.\n\nPercentages follow the report's 2dp serialization convention; counts are\nwhole numbers and are not widened into rounded floats."
+    },
+    "Expectation": {
+      "description": "The constraint a check applied.",
+      "oneOf": [
+        {
+          "description": "The observed value must be at least `value`.",
+          "properties": {
+            "comparison": {
+              "const": "at_least",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/MetricValue",
+              "description": "The threshold."
+            }
+          },
+          "required": [
+            "comparison",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The observed value must be at most `value`.",
+          "properties": {
+            "comparison": {
+              "const": "at_most",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/MetricValue",
+              "description": "The threshold."
+            }
+          },
+          "required": [
+            "comparison",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The observed column type must be `value`, or one that refines it:\na declared `string` accepts an inferred `identifier`.",
+          "properties": {
+            "comparison": {
+              "const": "is_type",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/MetricValue",
+              "description": "The declared type."
+            }
+          },
+          "required": [
+            "comparison",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The metric must have been analyzed. No number is compared.",
+          "properties": {
+            "comparison": {
+              "const": "analyzed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "comparison"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The change from the baseline, `observed` minus the baseline's value,\nmust be at least `value` points. A permitted drop is a negative value.",
+          "properties": {
+            "comparison": {
+              "const": "change_at_least",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/MetricValue",
+              "description": "The threshold, in points."
+            }
+          },
+          "required": [
+            "comparison",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The change from the baseline must be at most `value` points.",
+          "properties": {
+            "comparison": {
+              "const": "change_at_most",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/MetricValue",
+              "description": "The threshold, in points."
+            }
+          },
+          "required": [
+            "comparison",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The change from the baseline as a percentage of the baseline's value,\n`(observed - baseline) / baseline * 100`, must be at least `value`. A\npermitted drop is a negative value.",
+          "properties": {
+            "comparison": {
+              "const": "relative_change_at_least",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/MetricValue",
+              "description": "The threshold, in percent of the baseline's value."
+            }
+          },
+          "required": [
+            "comparison",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The change from the baseline as a percentage of the baseline's value\nmust be at most `value`.",
+          "properties": {
+            "comparison": {
+              "const": "relative_change_at_most",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/MetricValue",
+              "description": "The threshold, in percent of the baseline's value."
+            }
+          },
+          "required": [
+            "comparison",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The column must be profiled. No number is compared.",
+          "properties": {
+            "comparison": {
+              "const": "present",
+              "type": "string"
+            }
+          },
+          "required": [
+            "comparison"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The column must be one the baseline profiled. No number is compared.",
+          "properties": {
+            "comparison": {
+              "const": "in_baseline",
+              "type": "string"
+            }
+          },
+          "required": [
+            "comparison"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The column's fingerprint must equal the baseline's.",
+          "properties": {
+            "comparison": {
+              "const": "unchanged",
+              "type": "string"
+            }
+          },
+          "required": [
+            "comparison"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Finding": {
+      "description": "Something in the report that deserves attention.",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/FindingCode",
+          "description": "Which rule produced it."
+        },
+        "column": {
+          "description": "The column it concerns, absent for a finding about the whole report.",
+          "type": "string"
+        },
+        "evidence": {
+          "additionalProperties": {
+            "$ref": "#/$defs/EvidenceValue"
+          },
+          "description": "The metric values and thresholds that caused it, by name. Never a raw\ncell value.",
+          "type": "object"
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity",
+          "description": "How much attention it asks for. Always `code.severity()`."
+        },
+        "summary": {
+          "description": "A fixed sentence naming what was observed.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "severity",
+        "evidence",
+        "summary"
+      ],
+      "type": "object"
+    },
+    "FindingCode": {
+      "description": "Stable identifier for the rule a finding came from.\n\nPart of the contract: a consumer matches on these, so they do not change\nwhen the prose does. Declared in alphabetical order, which is the order\nfindings of equal severity sort in.",
+      "oneOf": [
+        {
+          "const": "all_null",
+          "description": "Every value of a column is null.",
+          "type": "string"
+        },
+        {
+          "const": "constant_column",
+          "description": "Every non-null value of a column is the same one.",
+          "type": "string"
+        },
+        {
+          "const": "delimiter_ambiguous",
+          "description": "Delimiter detection found a second candidate that read the sampled CSV\nrecords as well as the one it chose.",
+          "type": "string"
+        },
+        {
+          "const": "duplicate_rows",
+          "description": "The source holds exact duplicate rows.",
+          "type": "string"
+        },
+        {
+          "const": "future_dates",
+          "description": "Date values lie after the time the report was produced.",
+          "type": "string"
+        },
+        {
+          "const": "header_not_split",
+          "description": "No delimiter detection tries splits the CSV header, so the source was\nread as one column, while a character outside them splits the header\nand every sampled record alike.",
+          "type": "string"
+        },
+        {
+          "const": "key_duplicates",
+          "description": "The declared key column holds a non-null value more than once.",
+          "type": "string"
+        },
+        {
+          "const": "locale_numbers",
+          "description": "At least half of a column's text values are numbers written with a\ndecimal comma or digit-group separators, which no numeric statistic\nincludes.",
+          "type": "string"
+        },
+        {
+          "const": "mixed_types",
+          "description": "A column's values split across lexical types.",
+          "type": "string"
+        },
+        {
+          "const": "null_heavy",
+          "description": "A column's null share is at or above the policy threshold.",
+          "type": "string"
+        },
+        {
+          "const": "partial_scan",
+          "description": "The scan stopped early or sampled rows.",
+          "type": "string"
+        },
+        {
+          "const": "ragged_rows",
+          "description": "Rows had a different field count from the header and were recovered.",
+          "type": "string"
+        },
+        {
+          "const": "records_skipped",
+          "description": "Errors were counted while reading the source.",
+          "type": "string"
+        },
+        {
+          "const": "sensitive_pattern",
+          "description": "A column matches a pattern for personal or financial data.",
+          "type": "string"
+        },
+        {
+          "const": "temporal_order_violations",
+          "description": "Start dates fall after their paired end dates.",
+          "type": "string"
+        },
+        {
+          "const": "unterminated_quote",
+          "description": "A CSV source ended inside a quoted field.",
+          "type": "string"
+        }
+      ]
+    },
+    "HttpSourceIdentity": {
+      "description": "HTTP validators observed during a remote read.\n\nRecorded under [`SourceIdentity::http`] whenever a report was read over\nHTTP, including when the server sent no validator headers (in which case\nboth `etag` and `last_modified` are `None`).",
+      "properties": {
+        "etag": {
+          "description": "The HTTP `ETag` header verbatim as sent by the server (including quotes\nand any weak `W/` prefix). `None` when the server sent no usable `ETag`.",
+          "type": "string"
+        },
+        "last_modified": {
+          "description": "The HTTP `Last-Modified` header verbatim as sent by the server. `None`\nwhen the server sent no usable `Last-Modified` header.",
+          "type": "string"
+        },
+        "pinned": {
+          "description": "Whether every byte the report read came from one consistent HTTP\nrepresentation: true when all bytes came from one single HTTP response,\nor when every ranged read was verified against a strong `ETag`. False\notherwise.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "pinned"
+      ],
+      "type": "object"
+    },
+    "KeyRepeats": {
+      "description": "Counts and examples of repeated keys observed by a failed check.",
+      "properties": {
+        "distinct_repeated_keys": {
+          "description": "Number of distinct tuples observed at least twice.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "is_exact": {
+          "description": "Whether the counts are exact over the scanned rows. Otherwise the\ncounts are lower bounds. The check's scan evidence describes coverage.",
+          "type": "boolean"
+        },
+        "sample_repeated_keys": {
+          "description": "Up to five repeated tuples, with null cells preserved.",
+          "items": {
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": "array"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "distinct_repeated_keys",
+        "sample_repeated_keys",
+        "is_exact"
+      ],
+      "type": "object"
+    },
+    "MetricValue": {
+      "anyOf": [
+        {
+          "description": "A count of rows or values.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "description": "A 0..=100 percentage or score, or a change in one, in points.",
+          "format": "double",
+          "type": "number"
+        },
+        {
+          "description": "A number of whole days. An age is negative when the date lies after\nthe reference date.",
+          "format": "int64",
+          "type": "integer"
+        },
+        {
+          "description": "A change in a count of rows or values, this report's minus the\nbaseline's: negative when the count fell.",
+          "format": "int64",
+          "type": "integer"
+        },
+        {
+          "description": "A numeric data value or value bound. Float observations are rounded to\n4 decimal places (`rounded_4`) before wrapping here; bounds and exact\nextremes keep their finite `f64` representation.",
+          "format": "double",
+          "type": "number"
+        },
+        {
+          "description": "A lowercase [`DataType`] name, as [`DataType::name`] spells it (for\nexample `\"integer\"`).",
+          "enum": [
+            "string",
+            "identifier",
+            "integer",
+            "float",
+            "date",
+            "boolean",
+            "nested"
+          ],
+          "type": "string"
+        }
+      ],
+      "description": "A number a check read, or a threshold it compared against.\n\nPercentages follow the report's 2dp serialization convention; counts are\nwhole numbers and are not widened into rounded floats."
+    },
+    "NotEvaluated": {
+      "description": "Why a requirement was not evaluated.\n\nAbsence is never read as zero and never as a pass. Each variant names a\ndifferent thing a caller may want to fix: a run that did not ask for the\nmetric, a dimension with nothing to measure, a column that was not\nprofiled, or a scan that does not reach as far as the requirement does.",
+      "oneOf": [
+        {
+          "description": "The report carries no quality assessment, for this recorded reason.",
+          "properties": {
+            "quality_status": {
+              "description": "The report's `quality_status` state, verbatim.",
+              "type": "string"
+            },
+            "reason": {
+              "const": "quality_unavailable",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason",
+            "quality_status"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Quality was computed, but this dimension had nothing to assess — no\nnumeric values, no dates, no confidently detected pattern — or it was\nwithheld because the run profiled a subset of columns.",
+          "properties": {
+            "reason": {
+              "const": "not_assessed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The report holds no profile for the named column, and its column\nselection does not show the source lacks it: the run's `columns=`\nselection left it out, or the report predates the record of its\nselection. On a check with no column, the run profiled a `columns=`\nselection, which may have left source columns out.",
+          "properties": {
+            "reason": {
+              "const": "column_not_profiled",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The requirement asks about the full source, the evidence does not reach\nthat far, and nothing observed settles it regardless.",
+          "properties": {
+            "gap": {
+              "$ref": "#/$defs/EvidenceGap",
+              "description": "The gap between the evidence and the requirement's scope."
+            },
+            "reason": {
+              "const": "evidence_incomplete",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason",
+            "gap"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The baseline carries no value to measure a change from: it did not\nassess the metric, did not profile the column, or read no values for\nit.",
+          "properties": {
+            "reason": {
+              "const": "not_in_baseline",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The requirement needs an exact count. A duplicate-row or distinct\ncount spilled into a sketch, a key count reached its tracking limit,\nor a report did not record whether its distinct count is exact.",
+          "properties": {
+            "reason": {
+              "const": "approximate_count",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The two reports profiled different column sets, and the requirement\nis about a dataset-level score, whose subject is the column set. The\nresult's `baseline.schema` names the columns that differ.",
+          "properties": {
+            "reason": {
+              "const": "schema_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The overall score averages a different set of assessed dimensions on\neach side, because a dimension was requested, or had something to\nassess, on one side only.",
+          "properties": {
+            "reason": {
+              "const": "dimensions_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A measurement definition the requirement depends on is not recorded\nidentically on both sides: one side predates the record, or the two\ndiffer. Either way the same data may measure differently.",
+          "properties": {
+            "definition": {
+              "description": "The `metric_semantics` key.",
+              "type": "string"
+            },
+            "reason": {
+              "const": "definition_not_comparable",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason",
+            "definition"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "At least one side has no fingerprint for the column.",
+          "properties": {
+            "baseline_cause": {
+              "description": "Why the baseline has no fingerprint, when it has none.",
+              "type": "string"
+            },
+            "current_cause": {
+              "description": "Why the current report has no fingerprint, when it has none.",
+              "type": "string"
+            },
+            "reason": {
+              "const": "fingerprint_unavailable",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A setting that moves the score on unchanged data differs between the\ntwo reports.",
+          "properties": {
+            "reason": {
+              "const": "setting_changed",
+              "type": "string"
+            },
+            "setting": {
+              "description": "The configuration field that differs.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason",
+            "setting"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A setting that moves the score on unchanged data is not recorded on\nat least one side, so it cannot be shown to be the same.",
+          "properties": {
+            "reason": {
+              "const": "setting_unrecorded",
+              "type": "string"
+            },
+            "setting": {
+              "description": "The configuration field that is unrecorded.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason",
+            "setting"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The findings rule a `forbid_finding` check reads could not look at\nall of the report, and found nothing where it did look.",
+          "properties": {
+            "reason": {
+              "const": "finding_not_evaluated",
+              "type": "string"
+            },
+            "rules": {
+              "description": "The rule's entries in [`FindingsResult::not_evaluated`], each with\nits own reason and the columns it covers.",
+              "items": {
+                "$ref": "#/$defs/UnevaluatedRule"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "reason",
+            "rules"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PolicyScope": {
+      "description": "What the requirements in a policy are statements about.\n\nA profiler reads what it is given. Whether that supports a claim about the\nwhole source depends on what is being claimed, so the policy says which\nquestion it asks rather than letting the evaluator guess.",
+      "oneOf": [
+        {
+          "const": "full_source",
+          "description": "The entire source. A requirement is evaluated only when the evidence\ncovers it, or when the observed data already witnesses a violation that\nfurther scanning cannot retract.",
+          "type": "string"
+        },
+        {
+          "const": "observed",
+          "description": "Whatever the metric actually measured — the scanned rows, the retained\nquality sample, the profiled columns. Always evaluable, and says\nnothing about the rows that were not read.",
+          "type": "string"
+        }
+      ]
+    },
+    "QualityDimension": {
+      "description": "ISO 25012 quality dimensions that can be selectively requested.",
+      "enum": [
+        "completeness",
+        "consistency",
+        "uniqueness",
+        "accuracy",
+        "timeliness",
+        "validity",
+        "precision"
+      ],
+      "type": "string"
+    },
+    "ReportGenerator": {
+      "description": "The dataprof build that produced a report.\n\n`version` alone cannot tell a development build from the release it\nfollows: both carry the workspace version until the next release bumps it.\nThe commit and the dirty flag tell them apart where the build knows them.\n\nAbsent `commit` and `dirty` mean the build did not record them: a crate\nbuilt from a package rather than a git checkout, or a build without a\nusable `git`. An explicit null is malformed, so neither the reader nor the\nschema accepts one.",
+      "properties": {
+        "commit": {
+          "description": "The full git commit hash the build was compiled from.",
+          "type": "string"
+        },
+        "dirty": {
+          "description": "Whether the compiled sources (`Cargo.toml`, `Cargo.lock` and `crates/`)\nhad uncommitted changes when the build ran.",
+          "type": "boolean"
+        },
+        "version": {
+          "description": "The dataprof package version, such as `\"0.13.0\"`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version"
+      ],
+      "type": "object"
+    },
+    "ReportPair": {
+      "description": "The two reports a comparison read, and whether one build wrote both.\n\nSerialized as `{\"a\": ..., \"b\": ..., \"same_build\": ...}`.",
+      "properties": {
+        "a": {
+          "$ref": "#/$defs/ReportReference",
+          "description": "The first report."
+        },
+        "b": {
+          "$ref": "#/$defs/ReportReference",
+          "description": "The second report."
+        },
+        "same_build": {
+          "description": "Whether the same build wrote both reports, read in order and stopping\nat the first answer: `None` when either side recorded no build;\n`Some(false)` when the versions differ; `None` when either side\nrecorded no commit; `Some(false)` when the commits differ; `None` when\neither side recorded no dirty flag; then `Some(true)` when both are\nclean, `Some(false)` when one is dirty, and `None` when both are dirty\nbuilds of one commit, whose uncommitted changes nothing records. A\nknown difference gives `Some(false)` even when a later field is\nmissing.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "a",
+        "b",
+        "same_build"
+      ],
+      "type": "object"
+    },
+    "ReportReference": {
+      "description": "Which report a side is, and how much of its source it read.",
+      "properties": {
+        "evidence": {
+          "$ref": "#/$defs/Evidence",
+          "description": "Whether the scan covered the whole source."
+        },
+        "generator": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReportGenerator"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The build that wrote the report, `None` when the report did not\nrecord one (before 0.13). Provenance, not a measurement: it never\nmoves a number in the comparison."
+        },
+        "id": {
+          "description": "The report's identifier. `None` for a flat summary, which does not\nrecord one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rows_processed": {
+          "description": "Rows the scan read. `None` for a flat summary that did not record it.",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "source": {
+          "description": "The source identifier: a path, a query, or an in-memory label.",
+          "type": "string"
+        },
+        "source_identity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The caller's version of the source the report describes, `None` when\nnone was recorded. Provenance, like `generator`."
+        },
+        "timestamp": {
+          "description": "When the report was generated. `None` for a flat summary.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "timestamp",
+        "source",
+        "rows_processed",
+        "evidence",
+        "generator",
+        "source_identity"
+      ],
+      "type": "object"
+    },
+    "SchemaChange": {
+      "description": "Which columns each side has.",
+      "properties": {
+        "added": {
+          "description": "In `b` only, in `b`'s order.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "common": {
+          "description": "In both, in `a`'s order.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "removed": {
+          "description": "In `a` only, in `a`'s order.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "added",
+        "removed",
+        "common"
+      ],
+      "type": "object"
+    },
+    "Severity": {
+      "description": "How much attention a finding asks for.\n\nDeclared order is priority order: warnings sort first.",
+      "oneOf": [
+        {
+          "const": "warning",
+          "description": "Likely a defect in the data or in how it was read.",
+          "type": "string"
+        },
+        {
+          "const": "info",
+          "description": "Worth knowing when reading the report; often intended.",
+          "type": "string"
+        }
+      ]
+    },
+    "SourceIdentity": {
+      "description": "Which data a report describes, as far as the caller or the read can say.\n\n[`DataSource`] says where the data was read from; a path or a stream name\nis a location, and the data behind it can change. This records an identity\nof the data itself, so a pipeline can check that what it promotes is what\nwas profiled. Each member names its kind; a later release may add others,\nsuch as a digest of the bytes read, and a reader ignores members it does\nnot know.\n\nIt is provenance, not a metric: two input paths over the same logical data\ncarry different identities, so it stays outside the serialized-value\nparity comparison.",
+      "properties": {
+        "content_sha256": {
+          "description": "Lowercase hexadecimal SHA-256 digest of the raw file bytes as stored on\ndisk (matching `sha256sum`). Recorded only when every byte of a local\nfile was hashed consistently; `None` when not computed, when a CSV or\nJSON scan stopped early, or for non-file sources. An opted-in Parquet\ndigest covers the whole file on disk, so a row cap does not remove it.",
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "http": {
+          "$ref": "#/$defs/HttpSourceIdentity",
+          "description": "HTTP validators observed during a remote HTTP read; see\n[`HttpSourceIdentity`]. `None` when no HTTP read happened."
+        },
+        "version": {
+          "description": "A version of the source supplied by the caller and recorded verbatim:\na table snapshot ID, a commit version, a load or batch ID. dataprof\nneither interprets nor verifies it.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "TimelinessClockRule": {
+      "description": "How a rule about change reads the timeliness clocks of the two reports\n(#1024).\n\nThe timeliness score counts dates later than a reference date and dates\nolder than a maximum age before it, so the same data scores differently\nagainst another date. Every report records its clock, and the policy\nstates which difference between two clocks still measures the same thing.",
+      "oneOf": [
+        {
+          "const": "fixed",
+          "description": "Both reports must record the same reference date, time zone and\nmaximum age. The default, and what a pipeline that passes a fixed\n`reference_date` to every run wants.",
+          "type": "string"
+        },
+        {
+          "const": "rolling",
+          "description": "Each report measures against its own run date: when both read a\nrolling clock, in the same time zone and with the same maximum age,\ntheir reference dates may differ and the scores are compared as\nmeasured. A fixed clock on either side still needs the same date on\nboth.",
+          "type": "string"
+        }
+      ]
+    },
+    "UnevaluatedRule": {
+      "description": "A rule that could not be evaluated, and why.",
+      "oneOf": [
+        {
+          "description": "The report carries no quality assessment, for this recorded reason.",
+          "properties": {
+            "quality_status": {
+              "description": "The report's `quality_status` state, verbatim.",
+              "type": "string"
+            },
+            "reason": {
+              "const": "quality_unavailable",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason",
+            "quality_status"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Quality was computed, but the dimension the rule reads had nothing to\nassess in this run.",
+          "properties": {
+            "reason": {
+              "const": "not_assessed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The number the rule reads is an estimate, which witnesses nothing: an\nestimated duplicate or distinct count is not evidence that a duplicate\nexists.",
+          "properties": {
+            "reason": {
+              "const": "estimated",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The count the rule reads is zero, but it came from the retained quality\nsample rather than every scanned row, so it rules nothing out for the\nrows the sample left behind. A nonzero count is still reported.",
+          "properties": {
+            "reason": {
+              "const": "sampled",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The report does not record what the rule needs to tell a zero from an\nunmeasured value: a document written before dataprof recorded it\n(ragged rows before 0.10, quality sample coverage before 0.12, how the\nkey column was chosen before 0.13), a flat summary that omits it, or a\nCSV scan that stopped before the end of its source, where the quote\nstate at the end was never checked.",
+          "properties": {
+            "reason": {
+              "const": "unrecorded",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The metric the rule reads was not computed for these columns: the\nmetric pack was not selected, or the column type does not carry it.",
+          "properties": {
+            "reason": {
+              "const": "not_computed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "These columns had no values for the rule to look at.",
+          "properties": {
+            "reason": {
+              "const": "no_values",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/FindingCode",
+          "description": "The rule."
+        },
+        "columns": {
+          "description": "For a column rule, the columns it could not look at, in report order.\nEmpty for a rule about the whole report.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "type": "object"
+    },
+    "UniqueKeyEvidence": {
+      "description": "Subject and repeat evidence of a [`CheckCode::UniqueKey`] check.",
+      "properties": {
+        "columns": {
+          "description": "Columns in the order used to profile and display the key.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "repeats": {
+          "$ref": "#/$defs/KeyRepeats",
+          "description": "Evidence of a witnessed repeat, present on failure."
+        }
+      },
+      "required": [
+        "columns"
+      ],
+      "type": "object"
+    },
+    "Verdict": {
+      "description": "The overall outcome of a policy.",
+      "oneOf": [
+        {
+          "const": "pass",
+          "description": "Every applicable requirement was evaluated and met.",
+          "type": "string"
+        },
+        {
+          "const": "fail",
+          "description": "At least one requirement was conclusively violated.",
+          "type": "string"
+        },
+        {
+          "const": "inconclusive",
+          "description": "Nothing was violated, and at least one requirement could not be\nevaluated. Not a pass: the gate has no answer, not a positive one.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "https://andreabozzo.github.io/dataprof/schema/gate-result.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The structured result of evaluating a [`QualityPolicy`].",
+  "properties": {
+    "baseline": {
+      "$ref": "#/$defs/BaselineComparison",
+      "description": "The reports compared, when the policy was evaluated against a\nbaseline. Absent otherwise."
+    },
+    "baseline_missing": {
+      "const": true,
+      "description": "This run explicitly allowed a missing baseline and used none.",
+      "type": "boolean"
+    },
+    "checks": {
+      "description": "Every requirement, in evaluation order.",
+      "items": {
+        "$ref": "#/$defs/Check"
+      },
+      "type": "array"
+    },
+    "evidence": {
+      "$ref": "#/$defs/Evidence",
+      "description": "Whether the scan itself covered the whole source. A single check's\nevidence can be weaker still, when its metric came from a retained\nsample of the scanned rows."
+    },
+    "generator": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ReportGenerator"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The build that wrote the report evaluated, which decided the metrics\nthe verdict reads. `None` (serialized as `null`) when the report did\nnot record one. The build evaluating the policy can be another."
+    },
+    "schema_version": {
+      "const": 1,
+      "description": "Version of the serialized result document, [`GATE_RESULT_SCHEMA_VERSION`].",
+      "type": "integer"
+    },
+    "scope": {
+      "$ref": "#/$defs/PolicyScope",
+      "description": "The scope every requirement was evaluated under."
+    },
+    "source_identity": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SourceIdentity"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The caller's version of the source the report describes, `None`\n(serialized as `null`) when none was recorded."
+    },
+    "verdict": {
+      "$ref": "#/$defs/Verdict",
+      "description": "The overall outcome."
+    }
+  },
+  "required": [
+    "schema_version",
+    "verdict",
+    "scope",
+    "evidence",
+    "checks",
+    "generator",
+    "source_identity"
+  ],
+  "title": "GateResult",
+  "type": "object"
+}

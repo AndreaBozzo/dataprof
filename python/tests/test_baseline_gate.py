@@ -458,6 +458,7 @@ def test_the_document_keeps_the_absolute_shape_and_adds_the_baseline():
     document = relative.to_dict()
     assert json.loads(relative.to_json()) == document
     assert list(document) == [
+        "schema_version",
         "verdict",
         "scope",
         "evidence",

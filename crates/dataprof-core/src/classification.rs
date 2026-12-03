@@ -24,6 +24,18 @@ pub enum DataType {
 }
 
 impl DataType {
+    /// Every type, in declared order.
+    #[doc(hidden)]
+    pub const ALL: [Self; 7] = [
+        Self::String,
+        Self::Identifier,
+        Self::Integer,
+        Self::Float,
+        Self::Date,
+        Self::Boolean,
+        Self::Nested,
+    ];
+
     /// The lowercase name that flat summaries, the Python bindings and the quality
     /// gate's diagnostics show, such as `"integer"`. Serde keeps the variant name;
     /// this is the one other spelling, kept in one place so a new variant gets it.
