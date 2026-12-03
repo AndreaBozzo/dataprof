@@ -38,7 +38,7 @@ pub struct PairOrderCounts {
     /// Rows where both columns parsed as calendar dates (independent of slash
     /// order).
     pub pairs_checked: usize,
-    /// Rows whose start is after their end ([`DateReading::is_after`]), indexed by `[usize::from(start_mf)][usize::from(end_mf)]`.
+    /// Rows whose start is after their end (`DateReading::is_after`), indexed by `[usize::from(start_mf)][usize::from(end_mf)]`.
     pub violations: [[usize; 2]; 2],
 }
 
