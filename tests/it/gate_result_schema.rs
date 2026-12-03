@@ -8,6 +8,7 @@ use dataprof::{
     QualityPolicy, ReportSide, Verdict,
 };
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 fn committed_schema() -> Value {
     serde_json::from_str(include_str!("../../docs/schema/gate-result.v1.schema.json"))
@@ -75,69 +76,243 @@ fn the_committed_schema_is_current_and_valid_draft_2020_12() {
     );
 }
 
-/// The names v1 published. The drift test makes a new code update the schema;
+/// Every list of names in the schema, by definition and property.
+fn name_lists(node: &Value, key: &str, lists: &mut BTreeMap<String, Vec<String>>) {
+    let mut add = |name: &str| {
+        lists
+            .entry(key.to_string())
+            .or_default()
+            .push(name.to_string());
+    };
+    if let Some(name) = node.get("const").and_then(Value::as_str) {
+        add(name);
+    }
+    for name in node
+        .get("enum")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        add(name.as_str().expect("the schema enumerates names only"));
+    }
+    match node {
+        Value::Array(items) => items.iter().for_each(|item| name_lists(item, key, lists)),
+        Value::Object(fields) => {
+            for (field, child) in fields {
+                match field.as_str() {
+                    "const" | "enum" => {}
+                    "$defs" => {
+                        for (name, definition) in child.as_object().unwrap() {
+                            name_lists(definition, name, lists);
+                        }
+                    }
+                    "properties" => {
+                        for (name, property) in child.as_object().unwrap() {
+                            name_lists(property, &format!("{key}.{name}"), lists);
+                        }
+                    }
+                    _ => name_lists(child, key, lists),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The names v1 published. The drift test makes a new name update the schema;
 /// this makes a removed or renamed one visible, which is not additive.
 #[test]
-fn the_schema_keeps_the_published_codes_verdicts_and_statuses() {
-    let schema = committed_schema();
-    let names = |definition: &str| -> Vec<String> {
-        schema["$defs"][definition]["oneOf"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|variant| variant["const"].as_str().unwrap().to_string())
-            .collect()
-    };
-    assert_eq!(names("Verdict"), ["pass", "fail", "inconclusive"]);
-    assert_eq!(names("PolicyScope"), ["full_source", "observed"]);
-    assert_eq!(
-        names("CheckCode"),
-        [
-            "min_rows",
-            "min_quality_score",
-            "min_dimension_score",
-            "max_null_percentage",
-            "max_null_count",
-            "max_duplicate_rows",
-            "unique_column",
-            "unique_key",
-            "max_date_age",
-            "max_date_gap",
-            "min_value",
-            "max_value",
-            "column_type",
-            "require_metric",
-            "max_quality_score_drop",
-            "max_dimension_score_drop",
-            "max_row_count_drop",
-            "max_row_count_growth",
-            "max_null_percentage_increase",
-            "max_null_count_increase",
-            "forbid_value_changes",
-            "max_distinct_drop",
-            "require_column",
-            "forbid_removed_column",
-            "forbid_added_column",
-            "forbid_finding",
-        ]
-    );
-    let coverage: Vec<&str> = schema["$defs"]["Evidence"]["oneOf"]
-        .as_array()
-        .unwrap()
+fn the_schema_keeps_every_published_name() {
+    let mut actual = BTreeMap::new();
+    name_lists(&committed_schema(), "GateResult", &mut actual);
+    let published: &[(&str, &[&str])] = &[
+        (
+            "Check.status",
+            &["passed", "failed", "not_evaluated", "not_applicable"],
+        ),
+        (
+            "CheckCode",
+            &[
+                "min_rows",
+                "min_quality_score",
+                "min_dimension_score",
+                "max_null_percentage",
+                "max_null_count",
+                "max_duplicate_rows",
+                "unique_column",
+                "unique_key",
+                "max_date_age",
+                "max_date_gap",
+                "min_value",
+                "max_value",
+                "column_type",
+                "require_metric",
+                "max_quality_score_drop",
+                "max_dimension_score_drop",
+                "max_row_count_drop",
+                "max_row_count_growth",
+                "max_null_percentage_increase",
+                "max_null_count_increase",
+                "forbid_value_changes",
+                "max_distinct_drop",
+                "require_column",
+                "forbid_removed_column",
+                "forbid_added_column",
+                "forbid_finding",
+            ],
+        ),
+        (
+            "Diagnostic.data_type.a",
+            &[
+                "string",
+                "identifier",
+                "integer",
+                "float",
+                "date",
+                "boolean",
+                "nested",
+            ],
+        ),
+        (
+            "Diagnostic.data_type.b",
+            &[
+                "string",
+                "identifier",
+                "integer",
+                "float",
+                "date",
+                "boolean",
+                "nested",
+            ],
+        ),
+        (
+            "Diagnostic.reason",
+            &["setting_changed", "setting_unrecorded"],
+        ),
+        (
+            "DiagnosticCode",
+            &[
+                "column_added",
+                "column_removed",
+                "column_type_changed",
+                "column_all_null",
+            ],
+        ),
+        ("Evidence.coverage", &["complete", "incomplete"]),
+        (
+            "EvidenceGap",
+            &[
+                "truncated",
+                "sampled",
+                "records_skipped",
+                "quality_sampled",
+                "coverage_unrecorded",
+            ],
+        ),
+        (
+            "Expectation.comparison",
+            &[
+                "at_least",
+                "at_most",
+                "is_type",
+                "analyzed",
+                "change_at_least",
+                "change_at_most",
+                "relative_change_at_least",
+                "relative_change_at_most",
+                "present",
+                "in_baseline",
+                "unchanged",
+            ],
+        ),
+        (
+            "FindingCode",
+            &[
+                "all_null",
+                "constant_column",
+                "delimiter_ambiguous",
+                "duplicate_rows",
+                "future_dates",
+                "header_not_split",
+                "key_duplicates",
+                "locale_numbers",
+                "mixed_types",
+                "null_heavy",
+                "partial_scan",
+                "ragged_rows",
+                "records_skipped",
+                "sensitive_pattern",
+                "temporal_order_violations",
+                "unterminated_quote",
+            ],
+        ),
+        (
+            "MetricValue",
+            &[
+                "string",
+                "identifier",
+                "integer",
+                "float",
+                "date",
+                "boolean",
+                "nested",
+            ],
+        ),
+        (
+            "NotEvaluated.reason",
+            &[
+                "quality_unavailable",
+                "not_assessed",
+                "column_not_profiled",
+                "evidence_incomplete",
+                "not_in_baseline",
+                "approximate_count",
+                "schema_changed",
+                "dimensions_changed",
+                "definition_not_comparable",
+                "fingerprint_unavailable",
+                "setting_changed",
+                "setting_unrecorded",
+                "finding_not_evaluated",
+            ],
+        ),
+        ("PolicyScope", &["full_source", "observed"]),
+        (
+            "QualityDimension",
+            &[
+                "completeness",
+                "consistency",
+                "uniqueness",
+                "accuracy",
+                "timeliness",
+                "validity",
+                "precision",
+            ],
+        ),
+        ("Severity", &["warning", "info"]),
+        ("TimelinessClockRule", &["fixed", "rolling"]),
+        (
+            "UnevaluatedRule.reason",
+            &[
+                "quality_unavailable",
+                "not_assessed",
+                "estimated",
+                "sampled",
+                "unrecorded",
+                "not_computed",
+                "no_values",
+            ],
+        ),
+        ("Verdict", &["pass", "fail", "inconclusive"]),
+    ];
+    let published: BTreeMap<String, Vec<String>> = published
         .iter()
-        .map(|variant| variant["properties"]["coverage"]["const"].as_str().unwrap())
+        .map(|(key, names)| {
+            let names = names.iter().map(|name| name.to_string()).collect();
+            (key.to_string(), names)
+        })
         .collect();
-    assert_eq!(coverage, ["complete", "incomplete"]);
-    let statuses: Vec<&str> = schema["$defs"]["Check"]["oneOf"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|variant| variant["properties"]["status"]["const"].as_str().unwrap())
-        .collect();
-    assert_eq!(
-        statuses,
-        ["passed", "failed", "not_evaluated", "not_applicable"]
-    );
+    assert_eq!(actual, published);
 }
 
 /// The schema spells type names from `DataType::ALL`, which nothing else ties
