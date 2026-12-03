@@ -176,12 +176,14 @@ impl DecimalScaleHistogram {
     }
 }
 
-/// Whether the third `/` field starts with exactly four digits. The order
+/// Whether the third `/` field starts with exactly four digits, past the
+/// whitespace the date reader skips (`13/02/ 2026`). The order
 /// resolver also reads `13/2/5` as the year 5; in a text column that is a code,
 /// so only a date with a full year counts toward mixed orders.
 fn has_four_digit_slash_year(trimmed: &str) -> bool {
     trimmed.splitn(3, '/').nth(2).is_some_and(|field| {
         field
+            .trim_ascii_start()
             .bytes()
             .take_while(|byte| byte.is_ascii_digit())
             .count()
@@ -1864,6 +1866,7 @@ mod tests {
             "2026-02-13",
             "99/99/2026",
             "13/02/2026 10:30",
+            "13/02/ 2026",
             "13/2/5",
             "2/13/7",
             "13/02/26",
@@ -1873,7 +1876,7 @@ mod tests {
         let slash = whole.slash_order_counts();
         assert_eq!(slash.day_only_fixed, 1);
         assert_eq!(slash.month_only_fixed, 1);
-        assert_eq!(slash.day_only_other, 2);
+        assert_eq!(slash.day_only_other, 3);
         assert_eq!(slash.month_only_other, 2);
         assert_eq!(slash.ambiguous_other, 1);
         assert_eq!(slash.majority_order(), Some("day_first"));

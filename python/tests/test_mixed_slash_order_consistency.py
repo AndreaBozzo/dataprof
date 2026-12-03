@@ -23,6 +23,7 @@ import pytest
 
 try:
     import dataprof as dp
+    from dataprof import _dataprof
 except ImportError:
     pytest.skip(
         "dataprof native extension not built. Run: maturin develop",
@@ -229,10 +230,10 @@ def test_async_file_and_sqlite_routes(tmp_path: Path) -> None:
             )
         )
 
-        try:
-            from dataprof._dataprof import analyze_database_async
-        except ImportError:
+        # The database bindings can be compiled without the SQLite connector.
+        if not _dataprof._compiled_capabilities["sqlite"]:
             return out
+        from dataprof._dataprof import analyze_database_async
 
         db_path = tmp_path / "slash_consistency.db"
         conn = sqlite3.connect(db_path)

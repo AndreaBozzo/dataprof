@@ -962,6 +962,18 @@ fn gate_names_majority_order_and_legacy_baseline_is_not_comparable() {
         .evaluate_against(&report, &ReportSide::from_report(&legacy))
         .unwrap();
 
+    let dimensions: Vec<_> = comparison.checks.iter().map(|c| c.dimension).collect();
+    assert_eq!(dimensions.len(), 3, "{dimensions:?}");
+    for expected in [
+        None,
+        Some(QualityDimension::Consistency),
+        Some(QualityDimension::Completeness),
+    ] {
+        assert!(
+            dimensions.contains(&expected),
+            "{expected:?} in {dimensions:?}"
+        );
+    }
     for check in &comparison.checks {
         match check.dimension {
             None | Some(QualityDimension::Consistency) => {
