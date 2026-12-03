@@ -1488,22 +1488,29 @@ impl PythonProfileReportDocument {
 /// interoperability contract.
 #[doc(hidden)]
 pub fn profile_report_schema_document() -> serde_json::Value {
+    let mut document = schema_document::<SerializedProfileReport>(&format!(
+        "profile-report.v{REPORT_SCHEMA_VERSION}"
+    ));
+    make_compatibility_defaults_optional(&mut document);
+    document
+}
+
+/// The committed form of a serialized document's JSON Schema: published under
+/// `name`, open to additive properties, in one key order.
+pub(crate) fn schema_document<T: schemars::JsonSchema>(name: &str) -> serde_json::Value {
     let settings = schemars::generate::SchemaSettings::draft2020_12().for_serialize();
-    let schema = settings
-        .into_generator()
-        .into_root_schema_for::<SerializedProfileReport>();
+    let schema = settings.into_generator().into_root_schema_for::<T>();
     let mut document =
         serde_json::to_value(schema).expect("a Schemars schema must serialize to a JSON document");
-    let object = document
+    document
         .as_object_mut()
-        .expect("a root Schemars schema must be a JSON object");
-    object.insert(
-        "$id".to_string(),
-        serde_json::Value::String(format!(
-            "https://andreabozzo.github.io/dataprof/schema/profile-report.v{REPORT_SCHEMA_VERSION}.schema.json"
-        )),
-    );
-    make_compatibility_defaults_optional(&mut document);
+        .expect("a root Schemars schema must be a JSON object")
+        .insert(
+            "$id".to_string(),
+            serde_json::Value::String(format!(
+                "https://andreabozzo.github.io/dataprof/schema/{name}.schema.json"
+            )),
+        );
     allow_additive_properties(&mut document);
     canonicalize_key_order(&mut document);
     document

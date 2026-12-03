@@ -250,12 +250,20 @@ use crate::findings::{
 };
 use crate::profile_report::{
     ColumnSelection, MetricSemantics, ProfileReport, QualityAnalysisStatus, ReportGenerator,
-    SourceIdentity,
+    SourceIdentity, schema_document,
 };
 use crate::report_delta::{
     ColumnChange, ColumnSide, ConfigurationComparison, RecordedHints, ReportDelta, ReportPair,
     ReportSide, SchemaChange, ScoreChange, Sides, fingerprint_definition,
 };
+
+/// Version of the serialized [`GateResult`] document.
+///
+/// Independent of the package version and of `REPORT_SCHEMA_VERSION`. It
+/// changes when a change to the document is not additive; new check codes,
+/// reasons and optional fields keep it. A document without the field was
+/// written before 0.15.
+pub const GATE_RESULT_SCHEMA_VERSION: u32 = 1;
 
 /// Scores and percentages in a report live on a 0..=100 scale, and so do the
 /// thresholds compared against them.
@@ -388,7 +396,7 @@ impl std::error::Error for PolicyError {}
 /// older than a maximum age before it, so the same data scores differently
 /// against another date. Every report records its clock, and the policy
 /// states which difference between two clocks still measures the same thing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum TimelinessClockRule {
@@ -433,7 +441,7 @@ impl std::str::FromStr for TimelinessClockRule {
 /// A profiler reads what it is given. Whether that supports a claim about the
 /// whole source depends on what is being claimed, so the policy says which
 /// question it asks rather than letting the evaluator guess.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum PolicyScope {
@@ -472,7 +480,7 @@ impl std::str::FromStr for PolicyScope {
 }
 
 /// Why the data behind a number falls short of the whole source.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum EvidenceGap {
@@ -507,7 +515,7 @@ impl fmt::Display for EvidenceGap {
 }
 
 /// Whether the data behind a number covers the whole source.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
 #[serde(tag = "coverage", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Evidence {
@@ -550,7 +558,9 @@ impl Evidence {
 ///
 /// Part of the serialized contract: a CI system matches on these, so they do
 /// not change when the prose does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum CheckCode {
@@ -654,7 +664,7 @@ impl fmt::Display for CheckCode {
 ///
 /// Percentages follow the report's 2dp serialization convention; counts are
 /// whole numbers and are not widened into rounded floats.
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, schemars::JsonSchema)]
 #[serde(untagged)]
 #[non_exhaustive]
 pub enum MetricValue {
@@ -674,7 +684,7 @@ pub enum MetricValue {
     Value(f64),
     /// A lowercase [`DataType`] name, as [`DataType::name`] spells it (for
     /// example `"integer"`).
-    Type(&'static str),
+    Type(#[schemars(schema_with = "data_type_name_schema")] &'static str),
 }
 
 impl fmt::Display for MetricValue {
@@ -693,7 +703,7 @@ impl fmt::Display for MetricValue {
 }
 
 /// The constraint a check applied.
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, schemars::JsonSchema)]
 #[serde(tag = "comparison", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Expectation {
@@ -782,7 +792,7 @@ impl fmt::Display for Expectation {
 /// different thing a caller may want to fix: a run that did not ask for the
 /// metric, a dimension with nothing to measure, a column that was not
 /// profiled, or a scan that does not reach as far as the requirement does.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
 #[serde(tag = "reason", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum NotEvaluated {
@@ -838,9 +848,11 @@ pub enum NotEvaluated {
     FingerprintUnavailable {
         /// Why the baseline has no fingerprint, when it has none.
         #[serde(skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "String")]
         baseline_cause: Option<&'static str>,
         /// Why the current report has no fingerprint, when it has none.
         #[serde(skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "String")]
         current_cause: Option<&'static str>,
     },
     /// A setting that moves the score on unchanged data differs between the
@@ -868,7 +880,7 @@ pub enum NotEvaluated {
 }
 
 /// What happened to one requirement.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
 #[serde(tag = "status", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum CheckStatus {
@@ -885,18 +897,19 @@ pub enum CheckStatus {
 const NO_BASELINE: &str = "no baseline was used for this run";
 
 /// Subject and repeat evidence of a [`CheckCode::UniqueKey`] check.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[non_exhaustive]
 pub struct UniqueKeyEvidence {
     /// Columns in the order used to profile and display the key.
     pub columns: Vec<String>,
     /// Evidence of a witnessed repeat, present on failure.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "KeyRepeats")]
     pub repeats: Option<KeyRepeats>,
 }
 
 /// Counts and examples of repeated keys observed by a failed check.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[non_exhaustive]
 pub struct KeyRepeats {
     /// Number of distinct tuples observed at least twice.
@@ -909,25 +922,29 @@ pub struct KeyRepeats {
 }
 
 /// One requirement and what the report said about it.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, schemars::JsonSchema)]
 #[non_exhaustive]
 pub struct Check {
     /// Which requirement this is.
     pub code: CheckCode,
     /// The column it concerns, when it concerns one.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
     pub column: Option<String>,
     /// The quality dimension it concerns, when it concerns one.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "QualityDimension")]
     pub dimension: Option<QualityDimension>,
     /// The findings code a `forbid_finding` check concerns. Absent on every
     /// other rule.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "FindingCode")]
     pub finding: Option<FindingCode>,
     /// The constraint applied.
     pub expected: Expectation,
     /// The numeric value read from the report, when the check reports one.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "MetricValue")]
     pub observed: Option<MetricValue>,
     /// What the requirement is a statement about.
     pub scope: PolicyScope,
@@ -939,10 +956,12 @@ pub struct Check {
     /// interval meets the requirement, fails when none of it does, and is
     /// otherwise not evaluated.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "CheckBounds")]
     pub bounds: Option<CheckBounds>,
     /// The baseline's side of a rule about change. Absent on every other
     /// rule.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "BaselineReading")]
     pub baseline: Option<BaselineReading>,
     /// The findings a `forbid_finding` check found, each with its column and
     /// evidence, in the order [`FindingsResult::findings`] lists them. Empty,
@@ -951,6 +970,7 @@ pub struct Check {
     pub findings: Vec<Finding>,
     /// The key group this check concerns, with repeat evidence on failure.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "UniqueKeyEvidence")]
     pub key: Option<UniqueKeyEvidence>,
     /// Passed, failed, not evaluated, or not applicable.
     #[serde(flatten)]
@@ -978,7 +998,7 @@ impl Check {
 }
 
 /// What the baseline said about the metric a rule about change reads.
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, schemars::JsonSchema)]
 #[non_exhaustive]
 pub struct BaselineReading {
     /// The baseline's value, or `None` when it carries none.
@@ -995,12 +1015,13 @@ pub struct BaselineReading {
     /// from a retained sample and the baseline bounds it, and a full-source
     /// score drop rule was decided on it. Absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "CheckBounds")]
     pub bounds: Option<CheckBounds>,
 }
 
 /// The two reports a baseline-relative evaluation compared, and how their
 /// column sets differ.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, schemars::JsonSchema)]
 #[non_exhaustive]
 pub struct BaselineComparison {
     /// `a` is the baseline and `b` the report evaluated, as in a
@@ -1018,7 +1039,9 @@ pub struct BaselineComparison {
 /// Stable identifier for a kind of schema change.
 ///
 /// Part of the serialized contract, like [`CheckCode`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum DiagnosticCode {
@@ -1055,7 +1078,8 @@ impl fmt::Display for DiagnosticCode {
 /// A warning, not a fourth verdict: it is reported whatever the policy
 /// states, and no rule decides on it. A requirement that would fail on it is
 /// a policy entry of its own.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, schemars::JsonSchema)]
+#[schemars(transform = require_known_setting_difference)]
 #[non_exhaustive]
 pub struct Diagnostic {
     /// What changed.
@@ -1068,6 +1092,7 @@ pub struct Diagnostic {
         skip_serializing_if = "Option::is_none",
         serialize_with = "serialize_data_types"
     )]
+    #[schemars(schema_with = "data_type_sides_schema")]
     pub data_type: Option<Sides<DataType>>,
     /// A recorded setting that can produce the change on unchanged data,
     /// when one can. Serialized flat, as a check's reason is.
@@ -1086,7 +1111,7 @@ pub struct Diagnostic {
 /// removed column, and `identifier_columns` on a type change to or from
 /// `identifier`, the one type a setting assigns. An input path that types the
 /// same data differently is not recorded, so it cannot be named here (#906).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
 #[serde(tag = "reason", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum SettingDifference {
@@ -1105,6 +1130,55 @@ pub enum SettingDifference {
     },
 }
 
+/// The [`DataType`] names a gate result writes.
+fn data_type_name_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "string",
+        "enum": DataType::ALL.each_ref().map(DataType::name),
+    })
+}
+
+/// A [`Diagnostic::data_type`] as [`serialize_data_types`] writes it.
+fn data_type_sides_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let name = data_type_name_schema(generator);
+    schemars::json_schema!({
+        "type": "object",
+        "properties": { "a": name, "b": name },
+        "required": ["a", "b"],
+    })
+}
+
+/// The schema of a flattened `Option` accepts anything on its `None` side, so
+/// a malformed reason would match there. Limit that side to no reason at all.
+fn require_known_setting_difference(schema: &mut schemars::Schema) {
+    let absent = schema
+        .get_mut("anyOf")
+        .and_then(serde_json::Value::as_array_mut)
+        .and_then(|sides| {
+            sides
+                .iter_mut()
+                .find(|side| side.as_object().is_some_and(serde_json::Map::is_empty))
+        })
+        .expect("a flattened Option has an unconstrained None side");
+    *absent = serde_json::json!({ "not": { "required": ["reason"] } });
+}
+
+fn gate_schema_version_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "integer",
+        "const": GATE_RESULT_SCHEMA_VERSION,
+    })
+}
+
+/// JSON Schema 2020-12 for a serialized [`GateResult`].
+///
+/// Used by the repository's schema generator and drift tests. The committed
+/// document under `docs/schema/` is the public contract.
+#[doc(hidden)]
+pub fn gate_result_schema_document() -> serde_json::Value {
+    schema_document::<GateResult>(&format!("gate-result.v{GATE_RESULT_SCHEMA_VERSION}"))
+}
+
 fn serialize_data_types<S: serde::Serializer>(
     types: &Option<Sides<DataType>>,
     serializer: S,
@@ -1119,7 +1193,7 @@ fn serialize_data_types<S: serde::Serializer>(
 }
 
 /// The interval a sampled score was decided on.
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, schemars::JsonSchema)]
 #[non_exhaustive]
 pub struct CheckBounds {
     /// Lowest value the whole-source score can take.
@@ -1133,7 +1207,7 @@ pub struct CheckBounds {
 }
 
 /// The overall outcome of a policy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Verdict {
@@ -1157,9 +1231,12 @@ impl fmt::Display for Verdict {
 }
 
 /// The structured result of evaluating a [`QualityPolicy`].
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, schemars::JsonSchema)]
 #[non_exhaustive]
 pub struct GateResult {
+    /// Version of the serialized result document, [`GATE_RESULT_SCHEMA_VERSION`].
+    #[schemars(schema_with = "gate_schema_version_schema")]
+    pub schema_version: u32,
     /// The overall outcome.
     pub verdict: Verdict,
     /// The scope every requirement was evaluated under.
@@ -1173,9 +1250,11 @@ pub struct GateResult {
     /// The reports compared, when the policy was evaluated against a
     /// baseline. Absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "BaselineComparison")]
     pub baseline: Option<BaselineComparison>,
     /// This run explicitly allowed a missing baseline and used none.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[schemars(extend("const" = true))]
     pub baseline_missing: bool,
     /// The build that wrote the report evaluated, which decided the metrics
     /// the verdict reads. `None` (serialized as `null`) when the report did
@@ -1906,6 +1985,7 @@ impl QualityPolicy {
             self.record_inapplicable_changes(&mut checks, evidence);
         }
         GateResult {
+            schema_version: GATE_RESULT_SCHEMA_VERSION,
             verdict: verdict_of(&checks),
             scope: self.scope,
             evidence,
@@ -2135,6 +2215,7 @@ impl QualityPolicy {
         }
         let diagnostics = schema_diagnostics(baseline, &current, &delta);
         Ok(GateResult {
+            schema_version: GATE_RESULT_SCHEMA_VERSION,
             verdict: verdict_of(&checks),
             scope: self.scope,
             evidence: scan_evidence(&report.execution),
@@ -7401,6 +7482,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&result).unwrap(),
             json!({
+                "schema_version": 1,
                 "verdict": "fail",
                 "scope": "full_source",
                 "evidence": {"coverage": "complete"},

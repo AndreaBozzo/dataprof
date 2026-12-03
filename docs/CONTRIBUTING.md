@@ -459,6 +459,11 @@ attributes:
 5. For an incompatible change, add a new versioned artifact and keep every
    schema still supported by readers.
 
+The quality gate result has its own schema, `gate-result.v1.schema.json`, and
+`GATE_RESULT_SCHEMA_VERSION`. A change to a serialized `GateResult` type follows
+the same steps with `cargo test --test it gate_result_schema::`, under the
+[rules for v1](schema/README.md#gate-result-json-schema).
+
 ### PR Size
 
 Small PRs are easier to review and merge. A good default is one behavior change

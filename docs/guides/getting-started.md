@@ -152,8 +152,9 @@ python -m dataprof.check orders.csv --min-rows 1 --min-quality 90 \
 
 Exit codes are `0` pass, `1` fail, `2` inconclusive, and `3` for an argument,
 policy, input, baseline or output error. `--report` writes the full report for
-all three verdicts. On the first run, the change rules are `not_applicable` and
-the absolute rules decide the verdict. A metric definition that changed or was
+all three verdicts. `verdict.json` follows a versioned
+[JSON Schema](../schema/README.md#gate-result-json-schema). On the first run,
+the change rules are `not_applicable` and the absolute rules decide the verdict. A metric definition that changed or was
 not recorded can leave an affected change rule `definition_not_comparable`. Inspect it before
 regenerating the baseline with the current build. Retyping a column appears in
 baseline diagnostics; it does not itself fail the gate.

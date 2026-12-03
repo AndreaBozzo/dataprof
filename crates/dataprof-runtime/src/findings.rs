@@ -66,7 +66,9 @@ const PERSONAL_IDENTIFIER_PATTERNS: [&str; 2] = ["Codice Fiscale (IT)", "SSN (US
 /// How much attention a finding asks for.
 ///
 /// Declared order is priority order: warnings sort first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Severity {
@@ -90,7 +92,9 @@ impl fmt::Display for Severity {
 /// Part of the contract: a consumer matches on these, so they do not change
 /// when the prose does. Declared in alphabetical order, which is the order
 /// findings of equal severity sort in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum FindingCode {
@@ -268,7 +272,7 @@ impl std::str::FromStr for FindingCode {
 ///
 /// Percentages follow the report's 2dp serialization convention; counts are
 /// whole numbers and are not widened into rounded floats.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, schemars::JsonSchema)]
 #[serde(untagged)]
 #[non_exhaustive]
 pub enum EvidenceValue {
@@ -283,7 +287,7 @@ pub enum EvidenceValue {
 }
 
 /// Something in the report that deserves attention.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, schemars::JsonSchema)]
 #[non_exhaustive]
 pub struct Finding {
     /// Which rule produced it.
@@ -292,6 +296,7 @@ pub struct Finding {
     pub severity: Severity,
     /// The column it concerns, absent for a finding about the whole report.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
     pub column: Option<String>,
     /// The metric values and thresholds that caused it, by name. Never a raw
     /// cell value.
@@ -301,7 +306,7 @@ pub struct Finding {
 }
 
 /// Why a rule produced no finding without having looked.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
 #[serde(tag = "reason", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum NotEvaluatedReason {
@@ -352,7 +357,7 @@ impl NotEvaluatedReason {
 }
 
 /// A rule that could not be evaluated, and why.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
 #[non_exhaustive]
 pub struct UnevaluatedRule {
     /// The rule.

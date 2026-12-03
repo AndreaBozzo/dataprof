@@ -21,7 +21,7 @@ breaking public API change.
 | Quality metric DTOs | `AccuracyMetrics`, `CompletenessMetrics`, `ConsistencyMetrics`, `MetricConfidence`, `TimelinessMetrics`, `UniquenessMetrics` |
 | Format entry points | `CsvParserConfig`, `analyze_csv_file`, `analyze_csv_from_reader`, `JsonFormat`, `JsonParserConfig`, `analyze_json_file`, `analyze_json_from_reader` |
 | Analysis helpers | `MetricsCalculator`, `analyze_column_fast`, `detect_patterns`, `infer_type`, `calculate_numeric_stats`, `calculate_text_stats` |
-| Quality gate | `QualityPolicy`, `GateResult`, `Check`, `CheckBounds`, `CheckCode`, `CheckStatus`, `Evidence`, `EvidenceGap`, `Expectation`, `MetricValue`, `NotEvaluated`, `PolicyError`, `PolicyScope`, `RequiredMetric`, `Verdict` |
+| Quality gate | `QualityPolicy`, `GATE_RESULT_SCHEMA_VERSION`, `GateResult`, `Check`, `CheckBounds`, `CheckCode`, `CheckStatus`, `Evidence`, `EvidenceGap`, `Expectation`, `MetricValue`, `NotEvaluated`, `PolicyError`, `PolicyScope`, `RequiredMetric`, `Verdict` |
 
 ## Feature-Gated Stable Surface
 
@@ -124,7 +124,7 @@ implementation modules and their dependency boundaries behind this surface.
 
 | Module | Exports |
 | --- | --- |
-| `dataprof` | `Capabilities`, `capabilities`, `REPORT_SCHEMA_VERSION`, `profile`, `profile_file`, `Profiler`, `ProfileReport`, `ProfilerConfig`, `ColumnProfile`, `DataQualityMetrics`, `SamplingStrategy`, `StopCondition`, `ProgressEvent`, `list_patterns`, `infer_schema`, `quick_row_count`, `analyze_structure`, `SchemaResult`, `RowCountEstimate`, `StructureColumnSummary`, `StructureReport`, `RecordBatch`, `column_to_dict`, `asyncio`, `__version__`, `analyze_database_async`, `count_table_rows_async`, `get_table_schema_async`, `test_connection_async` |
+| `dataprof` | `Capabilities`, `capabilities`, `GATE_RESULT_SCHEMA_VERSION`, `REPORT_SCHEMA_VERSION`, `profile`, `profile_file`, `Profiler`, `ProfileReport`, `ProfilerConfig`, `ColumnProfile`, `DataQualityMetrics`, `SamplingStrategy`, `StopCondition`, `ProgressEvent`, `list_patterns`, `infer_schema`, `quick_row_count`, `analyze_structure`, `SchemaResult`, `RowCountEstimate`, `StructureColumnSummary`, `StructureReport`, `RecordBatch`, `column_to_dict`, `asyncio`, `__version__`, `analyze_database_async`, `count_table_rows_async`, `get_table_schema_async`, `test_connection_async` |
 | `dataprof.agent` | `AgentGuard`, `AgentSecurityError`, `AgentTimeoutError`, `PathNotAllowedError`, `ResourceLimitExceededError`, `SandboxPolicy` |
 | `dataprof.asyncio` | `profile_bytes`, `profile_file`, `profile_url`, `infer_schema_stream`, `quick_row_count_stream` |
 | `dataprof.interop` | `analyze_file`, `profile_dataframe`, `profile_arrow`, `analyze_csv_to_arrow`, `analyze_parquet_to_arrow`, `column_to_dict`, `ProfilerConfig`, `ProfileReport`, `ColumnProfile`, `DataQualityMetrics`, `RecordBatch` |

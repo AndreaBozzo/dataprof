@@ -790,6 +790,7 @@ fn the_document_keeps_the_absolute_shape_and_adds_the_baseline() {
     assert_eq!(
         keys,
         [
+            "schema_version",
             "verdict",
             "scope",
             "evidence",
