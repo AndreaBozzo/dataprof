@@ -60,6 +60,7 @@ class QualityGateResult:
     generator: dict[str, Any] | None
     source_identity: dict[str, Any] | None
     baseline_missing: bool
+    schema_version: int
 
     def __init__(
         self,
@@ -71,6 +72,7 @@ class QualityGateResult:
         generator: dict[str, Any] | None = ...,
         source_identity: dict[str, Any] | None = ...,
         baseline_missing: bool = ...,
+        schema_version: int = ...,
     ) -> None: ...
     @property
     def passed(self) -> bool: ...
@@ -92,6 +94,7 @@ def _summary_lines(
 def _real_number(value: Any) -> float: ...
 def _float_bound_is_exact(value: Any, number: float) -> bool: ...
 def _column_types(value: Any) -> dict[str, str]: ...
+def _result_from_document(document: dict[str, Any]) -> QualityGateResult: ...
 
 class _PolicyFieldError(ValueError):
     key: str

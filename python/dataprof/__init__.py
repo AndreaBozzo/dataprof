@@ -43,11 +43,15 @@ from ._gate import (
 )
 from ._profiler import Profiler as Profiler
 from ._report import ProfileReport as ProfileReport
-from ._report_schema import REPORT_SCHEMA_VERSION as REPORT_SCHEMA_VERSION
+from ._report_schema import (
+    GATE_RESULT_SCHEMA_VERSION as GATE_RESULT_SCHEMA_VERSION,
+    REPORT_SCHEMA_VERSION as REPORT_SCHEMA_VERSION,
+)
 
 __all__ = [
     "Capabilities",
     "capabilities",
+    "GATE_RESULT_SCHEMA_VERSION",
     "REPORT_SCHEMA_VERSION",
     "analyze_database_async",
     "count_table_rows_async",

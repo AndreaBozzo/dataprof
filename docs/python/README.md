@@ -1907,9 +1907,10 @@ unevaluated; an explicit `--require-metric` requirement fails if it is absent.
 
 Human summaries go to stderr and include the verdict, checks that did not
 pass, and any schema-change diagnostics. With `--json`, a single-source
-check writes the `QualityGateResult.to_json()` document to stdout,
-byte-identical to earlier releases unless `--allow-missing-baseline` took
-effect, which adds `"baseline_missing": true`. Top-level
+check writes the `QualityGateResult.to_json()` document to stdout. It starts
+with `"schema_version": 1` from 0.15 and follows the
+[gate result schema](../schema/README.md#gate-result-json-schema);
+`"baseline_missing": true` appears when `--allow-missing-baseline` took effect. Top-level
 errors (exit `3`) write an error object instead of a result
 document:
 `{"error": {"kind": "argument" | "policy" | "input" | "baseline" | "output", "message": "...", "path": "..."}}`,
@@ -1967,6 +1968,7 @@ stdout:
     {
       "path": "drop/orders.csv",
       "result": {
+        "schema_version": 1,
         "verdict": "pass",
         "scope": "full_source",
         "evidence": {"coverage": "complete"},
@@ -1978,6 +1980,7 @@ stdout:
     {
       "path": "drop/customers.csv",
       "result": {
+        "schema_version": 1,
         "verdict": "fail",
         "scope": "full_source",
         "evidence": {"coverage": "complete"},

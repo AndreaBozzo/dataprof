@@ -277,6 +277,10 @@ if let Some(quality) = &report.quality {
 # }
 ```
 
+A serialized [`GateResult`] carries `schema_version`
+([`GATE_RESULT_SCHEMA_VERSION`]) and follows the
+[gate result schema](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/schema/README.md#gate-result-json-schema).
+
 ## Save and load a report
 
 Use [`ProfileReport::to_json`] for the canonical persisted document. Add

@@ -1750,3 +1750,46 @@ completeness alone (`100 - missing_values_ratio`), while
 against a baseline without `completeness_scoring` leaves `completeness` and
 overall score drop rules `definition_not_comparable`. The field is additive and
 not `required`; an explicit `null` is malformed.
+
+# Gate result JSON Schema
+
+[`gate-result.v1.schema.json`](gate-result.v1.schema.json) is the
+machine-readable contract of a quality gate result: what Rust writes when it
+serializes `GateResult`, what Python writes in `QualityGateResult.to_dict()` and
+`to_json()`, and what `python -m dataprof.check --json` prints for one source.
+In a run of several sources, each `sources[].result` is such a document. The
+object around them, and the `{"error": ...}` object of an exit with code 3, are
+not described by this schema.
+
+Every result carries `schema_version`, equal to Rust's
+`GATE_RESULT_SCHEMA_VERSION` and Python's `dataprof.GATE_RESULT_SCHEMA_VERSION`.
+It is independent of the package version and of the report's `schema_version`.
+A result without it was written before 0.15 and does not validate.
+
+Version 1 stays version 1 when a release adds an optional property, or a name to
+any list except four: `verdict`, check `status`, `scope` and evidence
+`coverage`. Check codes, finding codes, comparisons and reasons, for example,
+can grow. The published file then lists the new name, so validate with the
+schema of the release that wrote the result, or a later one. Version 2 is needed
+to add to one of the four, to remove or rename a property or a name, to change
+a type, or to make a property optional that was always written. A consumer can
+therefore match `verdict` and `status` exhaustively, and should decide an unknown
+check `code` by its `status`.
+
+The schema accepts unknown properties. It does not say which checks a policy
+produces, which fields go with a check code, or that the verdict follows from
+the checks.
+
+```python
+import json
+import jsonschema
+
+with open("gate-result.v1.schema.json", encoding="utf-8") as file:
+    schema = json.load(file)
+jsonschema.Draft202012Validator(schema).validate(result.to_dict())
+```
+
+The published copy is at
+<https://andreabozzo.github.io/dataprof/schema/gate-result.v1.schema.json>.
+`cargo run --example generate_profile_schema` regenerates it from the Rust types,
+and CI fails when the committed file differs.

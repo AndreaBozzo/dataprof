@@ -25,7 +25,11 @@ from fractions import Fraction as _Fraction
 from typing import TYPE_CHECKING, Any as _Any, Literal as _Literal
 
 from ._dataprof import __version__ as _version, finding_codes as _finding_codes
-from ._report_schema import _DATA_TYPES, _QUALITY_DIMENSIONS
+from ._report_schema import (
+    _DATA_TYPES,
+    _QUALITY_DIMENSIONS,
+    GATE_RESULT_SCHEMA_VERSION as _SCHEMA_VERSION,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - import cycle only matters to type checkers
     from ._dataprof import ProfileReport as _RustProfileReport
@@ -177,6 +181,8 @@ class QualityGateResult:
     source_identity: dict[str, _Any] | None = None
     #: True when a missing baseline was explicitly allowed and none was used.
     baseline_missing: bool = False
+    #: Version of the result document (``dataprof.GATE_RESULT_SCHEMA_VERSION``).
+    schema_version: int = _SCHEMA_VERSION
 
     @property
     def passed(self) -> bool:
@@ -207,6 +213,7 @@ class QualityGateResult:
     def to_dict(self) -> dict[str, _Any]:
         """The result as a JSON-ready document, as the Rust layer writes it."""
         document: dict[str, _Any] = {
+            "schema_version": self.schema_version,
             "verdict": self.verdict,
             "scope": self.scope,
             "evidence": dict(self.evidence),
@@ -977,4 +984,5 @@ def _result_from_document(document: dict[str, _Any]) -> QualityGateResult:
         generator=document["generator"],
         source_identity=document["source_identity"],
         baseline_missing=document.get("baseline_missing", False),
+        schema_version=document["schema_version"],
     )

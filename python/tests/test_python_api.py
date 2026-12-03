@@ -766,6 +766,7 @@ class TestNamespace:
         expected = {
             "Capabilities",
             "capabilities",
+            "GATE_RESULT_SCHEMA_VERSION",
             "REPORT_SCHEMA_VERSION",
             "profile",
             "profile_file",
