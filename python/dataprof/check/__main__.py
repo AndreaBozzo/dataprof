@@ -26,6 +26,7 @@ from dataprof._gate import (
     _PolicyFieldError,
     _summary_lines,
 )
+from dataprof._paths import _url_hint, _url_scheme
 
 _EXIT_CODES = {"pass": 0, "fail": 1, "inconclusive": 2}
 _ERROR_EXIT_CODE = 3
@@ -1183,6 +1184,10 @@ def main(argv: list[str] | None = None) -> int:
     """
     parser = _parser(argv)
     args = parser.parse_args(argv)
+    for source in args.sources:
+        scheme = _url_scheme(source)
+        if scheme is not None and not os.path.lexists(source):
+            parser.error(_url_hint(scheme))
     single = len(args.sources) == 1 and not _is_directory(args.sources[0])
     if single and args.report is not None:
         # Validate the unconditional report path against the inputs before
