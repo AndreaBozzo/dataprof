@@ -595,7 +595,8 @@ describe the analyzed non-null values, which may be a sample of the column.
 
 ### `ProfilerConfig`
 
-Reusable configuration object:
+Reusable configuration object accepted by `dataprof.analyze_database_async()`
+and `dataprof.interop.analyze_file()`:
 
 ```python
 config = dp.ProfilerConfig(
@@ -608,7 +609,21 @@ config = dp.ProfilerConfig(
     positive_columns=["pressure"],
     identifier_columns=["order_id", "customer_id"],
 )
+
+import dataprof.interop as dp_interop
+
+report = dp_interop.analyze_file("data.csv", config=config)
 ```
+
+`dataprof.analyze_database_async()` needs a build with database support. It
+raises an error when the config sets `positive_columns`, `identifier_columns`,
+`temporal_columns` or `temporal_pairs`, and it does not apply `max_rows`: put a
+`LIMIT` in the query instead.
+
+The synchronous `dp.profile()` and `dp.profile_file()` functions, and the
+`dataprof.asyncio.profile_file()`, `dataprof.asyncio.profile_bytes()`, and
+`dataprof.asyncio.profile_url()` functions, do not accept a `config=` object.
+Pass individual configuration options directly as keyword arguments instead.
 
 ### `SamplingStrategy`
 
