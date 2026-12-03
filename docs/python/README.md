@@ -606,14 +606,15 @@ config = dp.ProfilerConfig(
     identifier_columns=["order_id", "customer_id"],
 )
 
-# Requires a build with database and SQLite support:
-await dp.analyze_database_async(
-    "sqlite:///app.db", "SELECT * FROM users", config=config
-)
-
 import dataprof.interop as dp_interop
-dp_interop.analyze_file("data.csv", config=config)
+
+report = dp_interop.analyze_file("data.csv", config=config)
 ```
+
+`dataprof.analyze_database_async()` needs a build with database support. It
+raises an error when the config sets `positive_columns`, `identifier_columns`,
+`temporal_columns` or `temporal_pairs`, and it does not apply `max_rows`: put a
+`LIMIT` in the query instead.
 
 The synchronous `dp.profile()` and `dp.profile_file()` functions, and the
 `dataprof.asyncio.profile_file()`, `dataprof.asyncio.profile_bytes()`, and
