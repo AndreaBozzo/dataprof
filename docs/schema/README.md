@@ -1794,7 +1794,7 @@ score drop rules `definition_not_comparable`. The field is additive and not
 
 | field | values | meaning |
 | --- | --- | --- |
-| `temporal_pair_order` | `"timestamp"` | timeliness compares a start/end pair by its full timestamps, normalized to UTC, when both values have a time and both or neither have an offset, and by calendar day otherwise |
+| `temporal_pair_order` | `"timestamp"` | timeliness compares a start/end pair by its full timestamps when both values have a time: as UTC instants when both have an offset, as written when neither has one. It compares any other pair by calendar day |
 
 Through 0.14 every pair was compared by calendar day, so an end before its start
 on the same day was not counted (#1471). A date covers its whole day: paired with

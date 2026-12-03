@@ -793,9 +793,10 @@ strings. Unparseable dates on inferred `date` columns are scored under
 consistency as `invalid_dates`. `temporal_pairs=[("valid_from", "valid_until")]`
 declares start/end pairs that timeliness compares row by row, for names no role
 word pairs; the remaining temporal columns are still paired by name. From 0.15 a
-pair is compared by its full timestamps, after conversion to UTC, when both
-values have a time and both or neither have an offset. Otherwise it is compared
-by calendar day: an end date equal to the day of its start timestamp is in order.
+pair is compared by its full timestamps when both values have a time: as UTC
+instants when both have an offset, as written when neither has one. Otherwise it
+is compared by calendar day, the UTC day for a value with an offset: an end date
+equal to the day of its start timestamp is in order.
 Through 0.14 every pair was compared by calendar day.
 
 Timeliness judges dates against today's UTC date unless `reference_date` fixes
