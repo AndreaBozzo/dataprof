@@ -604,6 +604,7 @@ def profile(
         source_format: str | None = None,
         source_bytes: int | None = None,
         csv_source: tuple[str, tuple[int, str | None, str | None] | None] | None = None,
+        columns_declared: bool = True,
     ) -> ProfileReport:
         rust_report = _profile_columns(
             columns,
@@ -616,6 +617,7 @@ def profile(
             source_format,
             source_bytes,
             csv_source,
+            columns_declared,
         )
         return ProfileReport(rust_report)._record_source_version(source_version)
 
@@ -632,7 +634,9 @@ def profile(
         if invalid_row_type is None:
             _warn_if_config_ignored()
             record_columns, record_rows = _columns_from_records(source, max_rows)
-            return _profile_python_columns(record_columns, "dataframe", row_count=record_rows)
+            return _profile_python_columns(
+                record_columns, "dataframe", row_count=record_rows, columns_declared=False
+            )
 
     if isinstance(source, (bytes, bytearray, memoryview, _io.BytesIO)):
         if format is None:

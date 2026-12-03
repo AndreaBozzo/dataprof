@@ -775,6 +775,13 @@
               "minimum": 0,
               "type": "integer"
             },
+            "columns_declared": {
+              "description": "Whether the source listed its columns before its rows, as a frame,\na table or a mapping of columns does. `false` for a list of\nrecords, whose columns are the keys of the records read. Absent in\nreports written before 0.15.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
             "memory_bytes": {
               "description": "Memory usage in bytes (if available)",
               "format": "uint64",
@@ -2579,6 +2586,10 @@
             "$ref": "#/$defs/PythonColumnDocument"
           },
           "type": "array"
+        },
+        "columns_declared": {
+          "description": "Whether a dataframe source listed its columns before its rows (#1469).\nAbsent for another kind of source and in summaries written before 0.15.",
+          "type": "boolean"
         },
         "composite_keys": {
           "items": {

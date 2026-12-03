@@ -102,7 +102,7 @@
 //! selection included the column, and its column set covers the whole source.
 //! A source that declares its columns up front (a CSV header, a Parquet
 //! schema, a DataFrame, a query result) covers it however few rows were read;
-//! for JSON, JSONL and streams the columns are the keys of the records read,
+//! for JSON, JSONL and a list of records the columns are the keys of the records read,
 //! so only a scan of every record does. Otherwise the rule is unevaluated:
 //! [`NotEvaluated::SettingChanged`] or [`NotEvaluated::SettingUnrecorded`] on
 //! the setting `columns`, [`NotEvaluated::ColumnNotProfiled`] for a required

@@ -495,6 +495,7 @@ pub fn profile_dataframe(
             row_count: num_rows,
             column_count: num_cols,
             memory_bytes,
+            columns_declared: Some(true),
         },
         exec,
     )
@@ -637,6 +638,7 @@ pub fn profile_arrow(
             row_count: num_rows,
             column_count: num_cols,
             memory_bytes,
+            columns_declared: Some(true),
         },
         exec,
     )

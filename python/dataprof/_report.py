@@ -309,6 +309,16 @@ class ProfileReport:
         return self._report.source_format
 
     @property
+    def columns_declared(self) -> bool | None:
+        """Whether a dataframe source listed its columns before its rows.
+
+        ``False`` for a list of records, whose columns are the keys of the
+        records read. ``None`` for another kind of source, and for a report
+        written before 0.15.
+        """
+        return self._report.columns_declared
+
+    @property
     def modified_at(self) -> str | None:
         """Last modification timestamp of a file source (RFC 3339 UTC, second precision).
 
@@ -856,6 +866,11 @@ class ProfileReport:
             **(
                 {"source_format": self._report.source_format}
                 if self._report.source_format is not None
+                else {}
+            ),
+            **(
+                {"columns_declared": self._report.columns_declared}
+                if self._report.columns_declared is not None
                 else {}
             ),
             "execution": {

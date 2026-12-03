@@ -1265,6 +1265,20 @@ only the rows read, as before. Like `data_source`, it is provenance and stays
 outside the serialized-value parity comparison. Stored v1 reports remain
 valid.
 
+## v1 additive change: `columns_declared`
+
+A dataframe source records whether it listed its columns before its rows
+(#1469): `data_source.columns_declared` in the Rust dialect, a top-level
+`columns_declared` in the flat summary. It is `true` for a frame, an Arrow table
+or a mapping of columns, and `false` for a list of records, whose columns are
+the keys of the records read. Another kind of source does not record it.
+
+The gate's column rules read a capped source with `false` as covering only the
+rows read. Without the field, a Rust document covers its columns unless its
+`source_library` is `python`, which both a list of records and a mapping of
+columns recorded, and a flat summary covers them only on a complete scan. Stored
+v1 reports remain valid.
+
 ## v1 additive change: summary `exact_dimensions`
 
 The Python dialect, the flat `to_dict()` summary, records

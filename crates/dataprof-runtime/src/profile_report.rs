@@ -1013,6 +1013,11 @@ struct PythonProfileReportDocument {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "FileFormat")]
     source_format: Option<FileFormat>,
+    /// Whether a dataframe source listed its columns before its rows (#1469).
+    /// Absent for another kind of source and in summaries written before 0.15.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "bool")]
+    columns_declared: Option<bool>,
     execution: PythonExecutionDocument,
     columns: Vec<PythonColumnDocument>,
     quality: Option<PythonQualityDocument>,
@@ -1479,6 +1484,7 @@ impl PythonProfileReportDocument {
                 DataSource::Bytes { .. } => PythonSourceType::Bytes,
             },
             source_format: report.data_source.format().cloned(),
+            columns_declared: report.data_source.columns_declared(),
             execution: serde_json::from_value(execution)?,
             columns,
             quality,

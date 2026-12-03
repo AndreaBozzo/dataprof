@@ -63,7 +63,7 @@ pub type PyColumn = (String, Vec<Option<String>>, Vec<usize>);
 // `#[derive(FromPyObject)]`. Same reasoning as `PyProfilerConfig::new`.
 #[allow(clippy::too_many_arguments)]
 #[pyfunction]
-#[pyo3(signature = (columns, name = "dataframe".to_string(), max_rows = None, config = None, error_count = 0, row_count = None, source_type = "dataframe".to_string(), source_format = None, source_bytes = None, csv_source = None))]
+#[pyo3(signature = (columns, name = "dataframe".to_string(), max_rows = None, config = None, error_count = 0, row_count = None, source_type = "dataframe".to_string(), source_format = None, source_bytes = None, csv_source = None, columns_declared = true))]
 pub fn profile_columns(
     py: Python<'_>,
     mut columns: Vec<PyColumn>,
@@ -76,6 +76,7 @@ pub fn profile_columns(
     source_format: Option<String>,
     source_bytes: Option<u64>,
     csv_source: Option<CsvSourceArg>,
+    columns_declared: bool,
 ) -> PyResult<PyProfileReport> {
     let start = std::time::Instant::now();
 
@@ -373,6 +374,7 @@ pub fn profile_columns(
             row_count: num_rows,
             column_count: num_cols,
             memory_bytes: Some(source_memory_bytes),
+            columns_declared: Some(columns_declared),
         }
     };
 

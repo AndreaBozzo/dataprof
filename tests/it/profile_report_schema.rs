@@ -285,6 +285,7 @@ fn every_data_source_variant_is_schema_valid() {
             row_count: 1,
             column_count: 1,
             memory_bytes: Some(8),
+            columns_declared: Some(false),
         },
         DataSource::Stream {
             topic: "events".to_string(),

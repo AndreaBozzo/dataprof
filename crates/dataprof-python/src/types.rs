@@ -1120,6 +1120,13 @@ impl PyProfileReport {
         }
     }
 
+    /// Whether a dataframe source listed its columns before its rows. None for
+    /// another kind of source, and for a report that did not record it.
+    #[getter]
+    fn columns_declared(&self) -> Option<bool> {
+        self.inner.data_source.columns_declared()
+    }
+
     /// Memory usage in bytes for DataFrame sources
     #[getter]
     fn memory_bytes(&self) -> Option<u64> {

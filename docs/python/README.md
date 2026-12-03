@@ -344,6 +344,7 @@ Returned by `profile()` and all analysis functions.
 | `source` | `str` | Source identifier (file path, table name, etc.) |
 | `source_type` | `str` | `"file"`, `"bytes"`, `"query"`, `"dataframe"`, `"stream"` |
 | `source_format` | `str \| None` | The format a file, bytes or stream source was parsed as: `"csv"`, `"json"`, `"jsonl"`, `"parquet"`, or `"arrow"` for an Arrow C stream. `None` for query and dataframe sources, for a stream that recorded none, and for summaries written before 0.14 |
+| `columns_declared` | `bool \| None` | Whether a dataframe source listed its columns before its rows: `True` for a frame, an Arrow table or a dict of columns, `False` for a list of records, whose columns are the keys of the records read. `None` for another kind of source, and before 0.15 |
 | `modified_at` | `str \| None` | Last modification timestamp of a file source (RFC 3339 UTC, second precision) read from `data_source.modified_at` in the canonical document. `None` for non-file sources, when the filesystem provides no mtime, and for reports loaded from a flat `to_dict()` summary, which carries no `data_source` |
 | `engine` | `str \| None` | Engine or parser that produced the report |
 | `rows` | `int` | Number of rows processed |
@@ -1693,10 +1694,12 @@ without it shows its source lacks it: it recorded its column selection
 and its column set covers the whole source. A CSV header, a Parquet schema, a
 DataFrame or a query result lists every column however few rows were read.
 CSV, Parquet and Arrow streams also declare their columns, so capped runs can
-decide column-presence checks. For JSON and JSONL, only a scan of every record
-decides under `scope="full_source"`. Flat `to_dict()` summaries written from
+decide column-presence checks. For JSON, JSONL and a list of records (0.15+),
+only a scan of every record decides under `scope="full_source"`. Flat `to_dict()` summaries written from
 0.14 record `source_format`, so capped CSV and Parquet baselines can decide
-schema checks. Older file summaries need complete scan coverage. Otherwise the
+schema checks. Older file summaries need complete scan coverage, and so do
+dataframe summaries written before 0.15, which do not record
+`columns_declared`. Otherwise the
 check is unevaluated, with `setting_changed` or `setting_unrecorded` on the
 setting `columns`, `column_not_profiled` for a required column the run did not select, or
 `evidence_incomplete`.
