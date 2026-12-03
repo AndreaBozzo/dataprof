@@ -59,8 +59,9 @@ pub use dataprof_core::{
     RecoveryKind, RowCountEstimate, SampledScoreEstimator, SamplingStrategy, SchemaResult,
     SemanticHintBinding, SemanticHintKind, SemanticHints, ShapeMomentEstimator,
     SlashDateConsistency, SlashDateOrder, StatisticRounding, StopCondition, StopEvaluator,
-    StructureColumnSummary, StructureReport, TextLengthUnit, TextStats, TimelinessStaleness,
-    TruncationReason, TypeHomogeneity, ValueFacts, validate_unique_column_names,
+    StructureColumnSummary, StructureReport, TemporalPairOrder, TextLengthUnit, TextStats,
+    TimelinessStaleness, TruncationReason, TypeHomogeneity, ValueFacts,
+    validate_unique_column_names,
 };
 pub use dataprof_csv::{
     CsvParserConfig, analyze_csv_file, analyze_csv_file_with_options, analyze_csv_from_reader,

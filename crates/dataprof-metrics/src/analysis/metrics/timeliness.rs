@@ -12,8 +12,8 @@ use crate::quality::{
     TimelinessClockMode,
 };
 use crate::stats::datetime::{
-    DateTimeAccumulator, DualDate, TimelinessWindow, parse_dual_date, reads_month_first,
-    resolve_slash_order,
+    DateTimeAccumulator, DualDate, TimelinessWindow, parse_date_reading, parse_dual_date,
+    reads_month_first, resolve_slash_order,
 };
 use crate::types::{ColumnProfile, ColumnStats, DataType, SlashDateOrder};
 use chrono::{NaiveDate, Utc};
@@ -38,7 +38,7 @@ pub struct PairOrderCounts {
     /// Rows where both columns parsed as calendar dates (independent of slash
     /// order).
     pub pairs_checked: usize,
-    /// Rows with `start > end`, indexed by `[usize::from(start_mf)][usize::from(end_mf)]`.
+    /// Rows whose start is after their end ([`DateReading::is_after`]), indexed by `[usize::from(start_mf)][usize::from(end_mf)]`.
     pub violations: [[usize; 2]; 2],
 }
 
@@ -47,23 +47,23 @@ impl PairOrderCounts {
     pub fn observe(&mut self, start: DualDate, end: DualDate) {
         self.pairs_checked += 1;
         if start.day_first == start.month_first && end.day_first == end.month_first {
-            if start.day_first > end.day_first {
+            if start.day_first.is_after(&end.day_first) {
                 self.violations[0][0] += 1;
                 self.violations[0][1] += 1;
                 self.violations[1][0] += 1;
                 self.violations[1][1] += 1;
             }
         } else {
-            if start.day_first > end.day_first {
+            if start.day_first.is_after(&end.day_first) {
                 self.violations[0][0] += 1;
             }
-            if start.day_first > end.month_first {
+            if start.day_first.is_after(&end.month_first) {
                 self.violations[0][1] += 1;
             }
-            if start.month_first > end.day_first {
+            if start.month_first.is_after(&end.day_first) {
                 self.violations[1][0] += 1;
             }
-            if start.month_first > end.month_first {
+            if start.month_first.is_after(&end.month_first) {
                 self.violations[1][1] += 1;
             }
         }
@@ -1248,8 +1248,8 @@ impl<'a> TimelinessCalculator<'a> {
                 // Invalid calendar values are already reported by
                 // `invalid_date_values` and cannot form a meaningful pair.
                 let (Some(start_date), Some(end_date)) = (
-                    extract_date(start_val, start_order),
-                    extract_date(end_val, end_order),
+                    parse_date_reading(start_val, start_order),
+                    parse_date_reading(end_val, end_order),
                 ) else {
                     continue;
                 };
@@ -1257,7 +1257,7 @@ impl<'a> TimelinessCalculator<'a> {
                 // Compare parsed dates. The previous string comparison only held
                 // for ISO values: `DD/MM/YYYY` and `MM/DD/YYYY` sort by day and
                 // month first, which both hid real inversions and invented ones.
-                if start_date > end_date {
+                if start_date.is_after(&end_date) {
                     pair_violations += 1;
                 }
             }
@@ -2098,6 +2098,94 @@ mod tests {
 
     fn date(text: &str) -> Option<DualDate> {
         crate::stats::datetime::parse_dual_date(text)
+    }
+
+    #[test]
+    fn pairs_compare_times_where_both_values_allow_it() {
+        let wrong: Vec<String> = [
+            // Two times, neither with an offset.
+            ("2026-04-04T12:00:00", "2026-04-04T10:00:00", true),
+            ("2026-04-04 12:00:00", "2026-04-04T14:00:00", false),
+            ("2026-04-04T12:00:00", "2026-04-04T12:00:00", false),
+            ("2026-04-04T12:00:00.5", "2026-04-04T12:00:00.25", true),
+            (
+                "2026-04-04T12:00:00.000000002",
+                "2026-04-04T12:00:00.000000001",
+                true,
+            ),
+            ("13/04/2026 12:00:00", "13/04/2026 10:00:00", true),
+            ("03/04/2026 12:00:00", "03/04/2026 10:00:00", true),
+            // Two instants: the written hours or days do not decide.
+            ("2026-04-04T12:00:00+02:00", "2026-04-04T11:00:00Z", false),
+            ("2026-04-04T12:00:00Z", "2026-04-04T13:00:00+02:00", true),
+            ("2026-04-05T00:30:00+02:00", "2026-04-04T23:00:00Z", false),
+            // An offset on one side only: by UTC day.
+            ("2026-04-04T12:00:00Z", "2026-04-04T10:00:00", false),
+            ("2026-04-04T12:00:00", "2026-04-04T10:00:00Z", false),
+            ("2026-04-05T12:00:00", "2026-04-04T23:00:00Z", true),
+            ("2026-04-04T23:00:00-05:00", "2026-04-04T23:30:00", true),
+            // A date on one side: by day.
+            ("2026-04-04T12:00:00", "2026-04-04", false),
+            ("2026-04-04", "2026-04-04T00:00:00Z", false),
+            ("2026-04-05", "2026-04-04T23:00:00", true),
+            ("2026-04-04", "2026-04-04", false),
+            ("2026-04-05", "2026-04-04", true),
+        ]
+        .into_iter()
+        .flat_map(|(start, end, violated)| {
+            let mut tracked = TemporalPairTracker::new(&[]);
+            tracked.register_columns(&["start_date".into(), "end_date".into()]);
+            tracked.record_text("start_date", Some(start));
+            tracked.record_text("end_date", Some(end));
+            tracked.finish_row();
+            let pair = ("start_date".to_string(), "end_date".to_string());
+            let mut read = TemporalPairTracker::new(&[]);
+            read.register_columns(&["start_date".into(), "end_date".into()]);
+            for (name, value) in [("start_date", start), ("end_date", end)] {
+                let reading = DateTimeAccumulator::new().update_returning_date(value);
+                read.record_date(name, reading);
+            }
+            read.finish_row();
+            let data = HashMap::from([
+                (pair.0.clone(), vec![start.to_string()]),
+                (pair.1.clone(), vec![end.to_string()]),
+            ]);
+            let retained = metrics_for(&config(), &data, &["start_date", "end_date"]);
+            let expected = (1, usize::from(violated));
+            [
+                ("text", tracked.finish()[&pair]),
+                ("read", read.finish()[&pair]),
+            ]
+            .into_iter()
+            .map(|(label, counts)| {
+                (
+                    label,
+                    (counts.pairs_checked, counts.violations_for(false, false)),
+                )
+            })
+            .chain([(
+                "retained",
+                (
+                    retained.temporal_pairs_checked,
+                    retained.temporal_violations,
+                ),
+            )])
+            .filter(|(_, found)| *found != expected)
+            .map(|(label, found)| format!("{label}: {start} to {end}: {found:?}"))
+            .collect::<Vec<_>>()
+        })
+        .collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn an_ambiguous_slash_datetime_compares_its_time_in_each_order() {
+        // 3 April or 4 March. Read alike, the end is two hours early. Read apart,
+        // the days decide.
+        let mut counts = PairOrderCounts::default();
+        let value = |text| date(text).unwrap();
+        counts.observe(value("03/04/2026 12:00:00"), value("03/04/2026 10:00:00"));
+        assert_eq!(counts.violations, [[1, 1], [0, 1]]);
     }
 
     #[test]

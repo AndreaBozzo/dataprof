@@ -10,7 +10,8 @@ use dataprof::{
     QualityAnalysisStatus, QualityAssessment, QualityContribution, QualityDimension,
     QualityMetrics, QualityPolicy, QualityScores, RangeRuleCount, SampledScoreEstimator,
     ScoreInterval, SemanticHintKind, ShapeMomentEstimator, SlashDateConsistency, SourceIdentity,
-    StatisticRounding, TextLengthUnit, TimelinessStaleness, TruncationReason, ValueFacts,
+    StatisticRounding, TemporalPairOrder, TextLengthUnit, TimelinessStaleness, TruncationReason,
+    ValueFacts,
 };
 
 /// Python wrapper for Pattern metrics
@@ -1653,6 +1654,14 @@ impl PyProfileReport {
                 "slash_date_consistency",
                 match slash_consistency {
                     SlashDateConsistency::MajorityOrder => "majority_order",
+                },
+            )?;
+        }
+        if let Some(pair_order) = semantics.temporal_pair_order {
+            dict.set_item(
+                "temporal_pair_order",
+                match pair_order {
+                    TemporalPairOrder::Timestamp => "timestamp",
                 },
             )?;
         }

@@ -1788,6 +1788,23 @@ a baseline without `slash_date_consistency` leaves `consistency` and overall
 score drop rules `definition_not_comparable`. The field is additive and not
 `required`; an explicit `null` is malformed.
 
+## v1 additive change: `metric_semantics.temporal_pair_order`
+
+`metric_semantics` gains one definition:
+
+| field | values | meaning |
+| --- | --- | --- |
+| `temporal_pair_order` | `"timestamp"` | timeliness compares a start/end pair by its full timestamps, normalized to UTC, when both values have a time and both or neither have an offset, and by calendar day otherwise |
+
+Through 0.14 every pair was compared by calendar day, so an end before its start
+on the same day was not counted (#1471). A date covers its whole day: paired with
+a timestamp of that day, on either side, it is in order. A timestamp with an
+offset, paired with one without, is compared by its UTC day. Future and stale
+dates keep calendar-day arithmetic. A quality gate comparing against a baseline
+without `temporal_pair_order` leaves `timeliness` and overall score drop rules
+`definition_not_comparable`. The field is additive and not `required`; an
+explicit `null` is malformed.
+
 # Gate result JSON Schema
 
 [`gate-result.v1.schema.json`](gate-result.v1.schema.json) is the

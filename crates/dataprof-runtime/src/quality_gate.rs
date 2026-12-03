@@ -5094,6 +5094,8 @@ enum Definition {
     CompletenessScoring,
     /// How consistency scores a column with mixed slash-date order (#1451).
     SlashDateConsistency,
+    /// What timeliness compares in a start/end pair (#1471).
+    TemporalPairOrder,
 }
 
 impl Definition {
@@ -5114,6 +5116,7 @@ impl Definition {
             Self::AccuracyScoring => "accuracy_scoring",
             Self::CompletenessScoring => "completeness_scoring",
             Self::SlashDateConsistency => "slash_date_consistency",
+            Self::TemporalPairOrder => "temporal_pair_order",
         }
     }
 
@@ -5143,7 +5146,8 @@ impl Definition {
             | Self::PrecisionScoring
             | Self::AccuracyScoring
             | Self::CompletenessScoring
-            | Self::SlashDateConsistency => true,
+            | Self::SlashDateConsistency
+            | Self::TemporalPairOrder => true,
         }
     }
 
@@ -5172,6 +5176,7 @@ impl Definition {
             Self::SlashDateConsistency => {
                 agree(&a.slash_date_consistency, &b.slash_date_consistency)
             }
+            Self::TemporalPairOrder => agree(&a.temporal_pair_order, &b.temporal_pair_order),
         }
     }
 }
@@ -5249,6 +5254,7 @@ fn score_definitions(dimension: Option<QualityDimension>) -> &'static [Definitio
             Definition::AccuracyScoring,
             Definition::CompletenessScoring,
             Definition::SlashDateConsistency,
+            Definition::TemporalPairOrder,
         ],
         Some(QualityDimension::Validity) => &[
             Definition::NullTokens,
@@ -5293,6 +5299,7 @@ fn score_definitions(dimension: Option<QualityDimension>) -> &'static [Definitio
             Definition::DateForms,
             Definition::ValueFacts,
             Definition::TimelinessStaleness,
+            Definition::TemporalPairOrder,
         ],
         Some(QualityDimension::Completeness) => {
             &[Definition::NullTokens, Definition::CompletenessScoring]

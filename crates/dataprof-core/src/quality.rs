@@ -350,6 +350,22 @@ pub enum SlashDateConsistency {
     MajorityOrder,
 }
 
+/// What timeliness compares in a start/end pair, as recorded in a report's
+/// metric semantics.
+///
+/// Through 0.14 pairs were compared by calendar day, so an end before its start
+/// on the same day was not counted. Reports from earlier releases omit this
+/// definition.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum TemporalPairOrder {
+    /// The full timestamps when both values have a time, and both or neither
+    /// have an offset. The calendar days otherwise (#1471).
+    Timestamp,
+}
+
 /// High-level categories of analysis that can be selectively enabled.
 #[derive(
     Debug,
