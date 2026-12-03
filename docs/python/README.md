@@ -1,8 +1,8 @@
 # Python API Guide
 
 Complete reference for the `dataprof` Python package (v0.14.1). Options
-marked 0.14 need that release or later, and options marked 0.14.1 need that
-patch.
+marked 0.14 need that release or later, options marked 0.14.1 need that patch,
+and options marked 0.15+ are on master and not yet released.
 
 For upgrade-sensitive changes to sampling, execution controls, quality scores,
 parser behavior, semantic hints, and exception types, read the
@@ -117,7 +117,8 @@ dp.profile(
     max_rows=None,                   # int -- row cap; Parquet samples across the file
     name=None,                       # str -- label for DataFrame/Arrow sources
     csv_delimiter=None,              # str -- override auto-detection (e.g. ";")
-    csv_flexible=None,               # bool -- allow variable column counts
+    csv_flexible=None,               # bool -- False refuses rows of another width (default: read and reported)
+    jsonl_on_error="skip",           # "skip" | "strict" -- malformed JSON and JSONL records
     sampling=None,                   # SamplingStrategy
     stop_condition=None,             # StopCondition
     on_progress=None,                # Callable[[ProgressEvent], None]
@@ -133,8 +134,8 @@ dp.profile(
     reference_date=None,             # datetime.date | "YYYY-MM-DD" -- the date timeliness measures against
     duplicate_rows_exact_limit=None, # int -- distinct rows counted exactly for duplicate rows (default 1,000,000)
     unique_count_exact_limits=None,  # dict[str, int] -- exact distinct limits for named columns
-    unique_keys=None,                # list[list[str]] -- column groups whose repeated keys are counted
-    unique_keys_exact_limit=None,    # int -- distinct keys kept per group (default 1,000,000)
+    unique_keys=None,                # list[list[str]] -- column groups whose repeated keys are counted (0.15+)
+    unique_keys_exact_limit=None,    # int -- distinct keys kept per group (default 1,000,000, 0.15+)
     source_version=None,             # str -- the caller's version of the source, recorded verbatim
     content_digest=None,             # bool | None -- SHA-256 of local file bytes (default: on for CSV/JSON/JSONL, opt-in for Parquet)
 ) -> ProfileReport
@@ -414,7 +415,9 @@ A gate deciding on a report should branch on this before reading
 both leave the score `None`, and they are not the same verdict.
 
 ```python
-report = dataprof.profile("data.csv")
+import dataprof as dp
+
+report = dp.profile("data.csv")
 if report.quality_status != "computed":
     raise SystemExit(f"no quality to gate on: {report.quality_status}")
 ```
@@ -444,6 +447,7 @@ report.quality_summary()         # single-row dict for quality tracking
 report.explain()                 # failing contributions per dimension, worst share first
 report.to_html()                 # embeddable HTML (same as the notebook display)
 report.to_markdown()             # GitHub-flavored markdown table
+report.to_llm_context(max_tokens=1000, include_samples=False)  # short text for a model
 report.compare(other)            # dict of quality/schema/null deltas vs another report
 report.save("report.json")      # save to JSON
 report.save("report.csv")       # save column profiles to CSV
@@ -592,6 +596,24 @@ describe the analyzed non-null values, which may be a sample of the column.
 | `match_percentage` | `float` | Percentage of analyzed non-null values passing validation (0.0--100.0) |
 
 ## Configuration
+
+### `Profiler`
+
+A builder for the options of `profile()`, as chained methods. Call
+`.profile(source)` to run it:
+
+```python
+report = dp.Profiler().engine("incremental").max_rows(5000).profile("data.csv")
+```
+
+It has one method per option of `profile()` except `jsonl_on_error`, and
+`.stop_when()` for a stop condition by name.
+
+### `list_patterns()`
+
+`dp.list_patterns(locale=None)` lists the pattern detectors as dicts with
+`name`, `category`, `locale`, `regex` and `min_threshold`. With a locale it
+returns the universal detectors and that locale's own.
 
 ### `ProfilerConfig`
 
@@ -838,6 +860,15 @@ on live reports and on reports reloaded with `load()`, `from_json()`, or
 
 ## Export Methods
 
+### `to_llm_context()`
+
+`report.to_llm_context(max_tokens=1000, include_samples=False)` renders a short
+text summary for a language model: shape, caveats, quality flags, schema and
+detected pattern names. The output is cut to about `max_tokens`, estimated as
+one token per four characters. Cell values are left out by default, and values
+of a detected sensitive pattern are never shown. `include_samples=True` adds the
+numeric minimum and maximum of columns that pattern detection cleared.
+
 ### `to_dataframe()` / `to_polars()` / `to_arrow()`
 
 All three return an enriched table of column profiles with rounded values:
@@ -854,12 +885,14 @@ table = report.to_arrow()
 ```
 
 Columns included: `name`, `data_type`, `total_count`, `null_count`, `null_percentage`,
-`unique_count`, `uniqueness_ratio`, `locale_number_count`, `dominant_type`,
-`dominant_type_share`,
+`unique_count`, `unique_count_is_approximate`, `uniqueness_ratio`, `invalid_count`,
+`locale_number_count`, `zero_padded_count`, `pattern_values_checked`,
+`dominant_type`, `dominant_type_share`,
 `min`, `max`, `mean`, `std_dev`, `variance`,
 `median`, `mode`, `skewness`, `kurtosis`, `coefficient_of_variation`, `q1`, `q2`,
-`q3`, `iqr`, `is_approximate`, `min_length`, `max_length`, `avg_length`,
-`top_pattern`, `top_pattern_pct`.
+`q3`, `iqr`, `is_approximate`, `outlier_count`, `min_length`, `max_length`,
+`avg_length`, `true_count`, `false_count`, `true_ratio`, `top_pattern`,
+`top_pattern_pct`, `top_pattern_category`, `top_pattern_confidence`.
 
 ### `describe()`
 
@@ -1795,8 +1828,10 @@ A score decided on its interval also carries `bounds`:
 }
 ```
 
-`message` carries no numbers on purpose: `observed` and `expected` hold those,
-so nothing depends on how a float was formatted into a sentence.
+Read `observed` and `expected` for the numbers of a check, so that nothing
+depends on how one was formatted into a sentence. `message` is for people and
+can hold details of its own: a failed score floor names its worst
+contributions, and a date gap its days and dates.
 
 **Combining verdicts across several sources.** When one pipeline run checks
 several tables or partition files, `dp.combine_verdicts(results)` reduces an
@@ -2253,10 +2288,12 @@ large JSONL files retain their sampled density estimate.
 
 ## Async API
 
-The `dataprof.asyncio` module provides async variants for use in web frameworks, stream processors, and other async contexts. These helpers ship in the published wheels.
+The `dataprof.asyncio` module provides async variants for use in web frameworks, stream processors, and other async contexts. These helpers ship in the published wheels. Use `await` inside an `async` function or a notebook.
 
 ```python
 from dataprof.asyncio import profile_file, profile_bytes, profile_url
+
+csv_bytes = b"id,amount\n1,10\n2,20\n"
 
 # Async file profiling
 report = await profile_file("data.csv", max_rows=10000)
@@ -2491,14 +2528,12 @@ interface carries producer error text, which is retained as `__cause__`, rather
 than the original Python exception object. Existing Table, C Array, pandas
 DataFrame, and polars DataFrame adapters retain their behavior.
 
-The `RecordBatch` class supports zero-copy exchange via the [Arrow PyCapsule interface](https://arrow.apache.org/docs/format/CDataInterface/PyCapsuleInterface.html):
+`dataprof.RecordBatch` holds column statistics, one row per profiled column. It supports zero-copy exchange via the [Arrow PyCapsule interface](https://arrow.apache.org/docs/format/CDataInterface/PyCapsuleInterface.html):
 
 ```python
-import dataprof as dp
-import pyarrow as pa
+import dataprof.interop as dp_interop
 
-# Profile a PyArrow table directly
-report = dp.profile(table)
+batch = dp_interop.analyze_csv_to_arrow("data.csv")
 
 # RecordBatch properties
 batch.num_rows
