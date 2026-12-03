@@ -108,6 +108,15 @@
 //! the setting `columns`, [`NotEvaluated::ColumnNotProfiled`] for a required
 //! column the run did not select, or [`NotEvaluated::EvidenceIncomplete`].
 //!
+//! A rule over every column still leaves one check, naming no column, when it
+//! has no column to look at (#1473). A null rule on a report without columns is
+//! [`NotEvaluated::NotAssessed`], or [`NotEvaluated::EvidenceIncomplete`] when
+//! the scan left part of the source out; a change rule on two reports that
+//! share no column is one of those or [`NotEvaluated::NotInBaseline`]. A
+//! baseline without columns leaves `forbid_removed_columns`
+//! [`NotEvaluated::NotInBaseline`]. A report whose source has no columns meets
+//! `forbid_added_columns`, since none was added.
+//!
 //! # Unique columns
 //!
 //! [`QualityPolicy::unique_columns`] fails a column whose non-null values
@@ -2177,7 +2186,7 @@ impl QualityPolicy {
         if let Some(percent) = self.max_row_count_growth {
             checks.push(self.row_count_change_check(&delta, RowCountRule::Growth, percent));
         }
-        checks.extend(self.null_increase_checks(&delta));
+        checks.extend(self.null_increase_checks(&delta, baseline, &current));
         checks.extend(self.null_count_increase_checks(&delta, baseline, &current));
         checks.extend(self.fingerprint_checks(&delta, &sides));
         checks.extend(self.distinct_drop_checks(&delta, baseline, &current));
@@ -2185,6 +2194,16 @@ impl QualityPolicy {
         // other side's columns for each one.
         let (baseline_names, current_names) = (column_names(baseline), column_names(&current));
         if self.forbid_removed_columns {
+            if baseline.columns().is_empty() {
+                checks.push(self.unnamed_column_check(
+                    CheckCode::ForbidRemovedColumn,
+                    Expectation::Present,
+                    baseline,
+                    &current,
+                    CheckStatus::NotEvaluated(NotEvaluated::NotInBaseline),
+                    "the baseline has no columns, so there is none to look for",
+                ));
+            }
             for column in baseline.columns() {
                 checks.push(self.forbid_removed_check(
                     baseline,
@@ -2211,6 +2230,15 @@ impl QualityPolicy {
                 && let Some(reason) = unenumerated_columns(&current)
             {
                 checks.push(self.unprofiled_columns_check(baseline, &current, reason));
+            } else if current.columns().is_empty() {
+                checks.push(self.unnamed_column_check(
+                    CheckCode::ForbidAddedColumn,
+                    Expectation::InBaseline,
+                    baseline,
+                    &current,
+                    CheckStatus::Passed,
+                    "the report has no columns, so none was added",
+                ));
             }
         }
         let diagnostics = schema_diagnostics(baseline, &current, &delta);
@@ -2778,6 +2806,13 @@ impl QualityPolicy {
             checks.push(self.null_percentage_check(column, profile, scan, *max));
         }
         if let Some(max) = self.max_null_percentage_any {
+            if report.column_profiles.is_empty() {
+                checks.push(self.no_columns_check(
+                    CheckCode::MaxNullPercentage,
+                    MetricValue::Percentage(max),
+                    scan,
+                ));
+            }
             for profile in &report.column_profiles {
                 if !self.max_null_percentage.contains_key(&profile.name) {
                     checks.push(self.null_percentage_check(
@@ -2848,6 +2883,38 @@ impl QualityPolicy {
         check
     }
 
+    /// The check of a rule over every column when the report has none, so the
+    /// rule is never met by having nothing to look at.
+    fn no_columns_check(&self, code: CheckCode, max: MetricValue, scan: Evidence) -> Check {
+        let (reason, message) = match (self.scope, scan.gap()) {
+            (PolicyScope::FullSource, Some(gap)) => (
+                NotEvaluated::EvidenceIncomplete { gap },
+                "no column was found in the part of the source the report read, and the rest \
+                 may hold some",
+            ),
+            _ => (
+                NotEvaluated::NotAssessed,
+                "the report has no columns, so this rule had nothing to look at",
+            ),
+        };
+        Check {
+            code,
+            column: None,
+            dimension: None,
+            finding: None,
+            findings: Vec::new(),
+            key: None,
+            expected: Expectation::AtMost { value: max },
+            observed: None,
+            scope: self.scope,
+            evidence: scan,
+            bounds: None,
+            baseline: None,
+            status: CheckStatus::NotEvaluated(reason),
+            message: message.to_string(),
+        }
+    }
+
     /// The null-count ceilings, in the same order as the null-percentage
     /// ones: named columns in name order, then every other profiled column in
     /// report order.
@@ -2861,6 +2928,13 @@ impl QualityPolicy {
             checks.push(self.null_count_check(column, profile, scan, *max));
         }
         if let Some(max) = self.max_null_count_any {
+            if report.column_profiles.is_empty() {
+                checks.push(self.no_columns_check(
+                    CheckCode::MaxNullCount,
+                    MetricValue::Count(max),
+                    scan,
+                ));
+            }
             for profile in &report.column_profiles {
                 if !self.max_null_count.contains_key(&profile.name) {
                     checks.push(self.null_count_check(&profile.name, Some(profile), scan, max));
@@ -3903,13 +3977,28 @@ impl QualityPolicy {
     /// One check per named column, in name order, then one per other column
     /// both reports profiled, in the baseline's order. A column only the
     /// evaluated report has gets no rule unless the policy names it.
-    fn null_increase_checks(&self, delta: &ReportDelta) -> Vec<Check> {
+    fn null_increase_checks(
+        &self,
+        delta: &ReportDelta,
+        baseline: &ReportSide,
+        current: &ReportSide,
+    ) -> Vec<Check> {
         let index = ColumnIndex::new(delta);
         let mut checks = Vec::new();
         for (column, points) in &self.max_null_percentage_increase {
             checks.push(self.null_increase_check(delta, &index, column, *points));
         }
         if let Some(points) = self.max_null_percentage_increase_any {
+            if delta.schema.common.is_empty() {
+                checks.push(self.no_shared_columns_check(
+                    CheckCode::MaxNullPercentageIncrease,
+                    Expectation::ChangeAtMost {
+                        value: MetricValue::Percentage(points),
+                    },
+                    baseline,
+                    current,
+                ));
+            }
             for column in &delta.schema.common {
                 if !self.max_null_percentage_increase.contains_key(column) {
                     checks.push(self.null_increase_check(delta, &index, column, points));
@@ -4019,6 +4108,16 @@ impl QualityPolicy {
             checks.push(self.null_count_increase_check(delta, &sides, column, *nulls));
         }
         if let Some(nulls) = self.max_null_count_increase_any {
+            if delta.schema.common.is_empty() {
+                checks.push(self.no_shared_columns_check(
+                    CheckCode::MaxNullCountIncrease,
+                    Expectation::ChangeAtMost {
+                        value: MetricValue::Count(nulls),
+                    },
+                    baseline,
+                    current,
+                ));
+            }
             for column in &delta.schema.common {
                 if !self.max_null_count_increase.contains_key(column) {
                     checks.push(self.null_count_increase_check(delta, &sides, column, nulls));
@@ -4259,6 +4358,14 @@ impl QualityPolicy {
             checks.push(self.distinct_drop_check(delta, &sides, &facts, column, *percent));
         }
         if let Some(percent) = self.max_distinct_drop_any {
+            if delta.schema.common.is_empty() {
+                checks.push(self.no_shared_columns_check(
+                    CheckCode::MaxDistinctDrop,
+                    distinct_drop_expectation(percent),
+                    baseline,
+                    current,
+                ));
+            }
             for column in &delta.schema.common {
                 if !self.max_distinct_drop.contains_key(column) {
                     checks.push(self.distinct_drop_check(delta, &sides, &facts, column, percent));
@@ -4561,17 +4668,69 @@ impl QualityPolicy {
                  a column the baseline lacked"
             }
         };
+        self.unnamed_column_check(
+            CheckCode::ForbidAddedColumn,
+            Expectation::InBaseline,
+            baseline,
+            current,
+            CheckStatus::NotEvaluated(reason),
+            message,
+        )
+    }
+
+    /// The check of a change rule over every shared column when the two
+    /// reports share none.
+    fn no_shared_columns_check(
+        &self,
+        code: CheckCode,
+        expected: Expectation,
+        baseline: &ReportSide,
+        current: &ReportSide,
+    ) -> Check {
+        let gap = current
+            .schema_evidence()
+            .gap()
+            .or(baseline.schema_evidence().gap())
+            .filter(|_| self.scope == PolicyScope::FullSource);
+        let (reason, message) = match gap {
+            Some(gap) => (
+                NotEvaluated::EvidenceIncomplete { gap },
+                "the two reports share no column, and a part of a source that was not read may \
+                 hold one",
+            ),
+            None if current.columns().is_empty() => (
+                NotEvaluated::NotAssessed,
+                "the report has no columns, so this rule had nothing to look at",
+            ),
+            None => (
+                NotEvaluated::NotInBaseline,
+                "the baseline shares no column with the report, so this rule had nothing to \
+                 compare",
+            ),
+        };
+        self.unnamed_column_check(
+            code,
+            expected,
+            baseline,
+            current,
+            CheckStatus::NotEvaluated(reason),
+            message,
+        )
+    }
+
+    /// A check about a column set that names no column.
+    fn unnamed_column_check(
+        &self,
+        code: CheckCode,
+        expected: Expectation,
+        baseline: &ReportSide,
+        current: &ReportSide,
+        status: CheckStatus,
+        message: &str,
+    ) -> Check {
         Check {
             column: None,
-            ..self.column_check(
-                CheckCode::ForbidAddedColumn,
-                "",
-                Expectation::InBaseline,
-                current,
-                Some(baseline),
-                CheckStatus::NotEvaluated(reason),
-                message,
-            )
+            ..self.column_check(code, "", expected, current, Some(baseline), status, message)
         }
     }
 
@@ -6488,6 +6647,100 @@ mod tests {
             .with_quality_data(sample_data())
             .skip_quality()
             .build()
+    }
+
+    /// Every rule on its own leaves a check, whichever side has no columns
+    /// (#1473). A field added to the policy stops this from compiling until it
+    /// is listed here.
+    #[test]
+    fn every_rule_leaves_a_check_when_there_are_no_columns() {
+        let new = QualityPolicy::new;
+        let QualityPolicy {
+            min_rows: _,
+            min_quality_score: _,
+            min_dimension_scores: _,
+            max_null_percentage: _,
+            max_null_percentage_any: _,
+            max_null_count: _,
+            max_null_count_any: _,
+            max_duplicate_rows: _,
+            unique_columns: _,
+            unique_keys: _,
+            max_date_age: _,
+            max_date_gap: _,
+            min_value: _,
+            max_value: _,
+            column_types: _,
+            require_metrics: _,
+            max_quality_score_drop: _,
+            max_dimension_score_drops: _,
+            max_null_percentage_increase: _,
+            max_null_percentage_increase_any: _,
+            max_null_count_increase: _,
+            max_null_count_increase_any: _,
+            forbid_value_changes: _,
+            max_distinct_drop: _,
+            max_distinct_drop_any: _,
+            max_row_count_drop: _,
+            max_row_count_growth: _,
+            require_columns: _,
+            forbid_removed_columns: _,
+            forbid_added_columns: _,
+            forbid_findings: _,
+            // Not rules.
+            timeliness_clock: _,
+            scope: _,
+        } = new();
+        let policies = [
+            new().min_rows(0),
+            new().min_quality_score(0.0),
+            new().min_dimension_score(QualityDimension::Completeness, 0.0),
+            new().max_null_percentage("id", 100.0),
+            new().max_null_percentage_any(100.0),
+            new().max_null_count("id", 5),
+            new().max_null_count_any(5),
+            new().max_duplicate_rows(5),
+            new().unique_columns(["id"]),
+            new().unique_keys([["id", "note"]]),
+            new().max_date_age("id", 1),
+            new().max_date_gap("id", 1),
+            new().min_value("id", 0.0),
+            new().max_value("id", 9.0),
+            new().column_type("id", DataType::String),
+            new().require_quality(),
+            new().max_quality_score_drop(100.0),
+            new().max_dimension_score_drop(QualityDimension::Completeness, 100.0),
+            new().max_null_percentage_increase("id", 100.0),
+            new().max_null_percentage_increase_any(100.0),
+            new().max_null_count_increase("id", 5),
+            new().max_null_count_increase_any(5),
+            new().forbid_value_changes(["id"]),
+            new().max_distinct_drop("id", 100.0),
+            new().max_distinct_drop_any(100.0),
+            new().max_row_count_drop(100.0),
+            new().max_row_count_growth(100.0),
+            new().require_columns(["id"]),
+            new().forbid_removed_columns(),
+            new().forbid_added_columns(),
+            new().forbid_findings([FindingCode::AllNull]),
+        ];
+        let empty = ReportAssembler::new(source(), ExecutionMetadata::new(0, 0, 0)).build();
+        let full = complete_report();
+        let mut silent = Vec::new();
+        for policy in policies {
+            for scope in [PolicyScope::FullSource, PolicyScope::Observed] {
+                let policy = policy.clone().scope(scope);
+                for (report, baseline) in [(&empty, &full), (&full, &empty), (&empty, &empty)] {
+                    let result = policy
+                        .evaluate_against(report, &ReportSide::from_report(baseline))
+                        .unwrap();
+                    if result.checks.is_empty() {
+                        silent.push(format!("{policy:?}"));
+                    }
+                }
+            }
+        }
+        assert!(silent.is_empty(), "{}", silent.join("\n"));
     }
 
     #[test]

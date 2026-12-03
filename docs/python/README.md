@@ -1131,7 +1131,7 @@ if not result.passed:
 | `min_rows` | `int` | Floor for the number of rows the scan read |
 | `min_quality_score` | `float` | Floor for the overall score, 0--100. When it fails, `check.message` names up to the three worst failing scored contributions |
 | `min_dimension_scores` | `dict[str, float]` | Floor per ISO 25012 dimension, 0--100. When a dimension fails, `check.message` names up to its three worst failing scored contributions |
-| `max_null_percentage` | `dict[str, float] \| float` | Ceiling for a column's null percentage, 0--100. `"*"` sets the limit for every column without its own entry; a bare number means the same as `{"*": number}` |
+| `max_null_percentage` | `dict[str, float] \| float` | Ceiling for a column's null percentage, 0--100. `"*"` sets the limit for every column without its own entry; a bare number means the same as `{"*": number}`. On a report without columns a `"*"` limit leaves one check with no column, `not_evaluated` (0.15+) |
 | `max_null_count` | `dict[str, int] \| int` | Ceiling for a column's null count, decided on the exact count (0.13.1+). Same shape as `max_null_percentage`; `{"customer_id": 0}` means no nulls at any row count |
 | `max_duplicate_rows` | `int` | Ceiling for the duplicate-row count |
 | `unique_columns` | `Sequence[str \| Sequence[str]]` | Columns whose non-null values must not repeat, such as a business key; whole-row duplicates miss a reused key whenever another column differs (0.14+). An ordered group such as `["country", "year"]` checks a key over several columns, profiled with `unique_keys` (0.15+) |
@@ -1518,7 +1518,8 @@ unevaluated, with one of these reasons:
   column that appeared or vanished changes what is measured. A column's own
   rule is not affected and still decides the verdict, and a new column gets a
   rule only when the policy names it: `"*"` covers the columns both reports
-  have. The row count rules are decided on any column set (0.15+), since
+  have. When they share none, a `"*"` rule leaves one `not_evaluated` check with
+  no column (0.15+). The row count rules are decided on any column set (0.15+), since
   rows are counted the same way whatever the columns are;
 - `dimensions_changed`, for the overall score, when a dimension was assessed
   on one side only, since the overall score averages the assessed ones;
