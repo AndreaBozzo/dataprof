@@ -5092,6 +5092,8 @@ enum Definition {
     /// Which components participate in the completeness score (cell share only;
     /// `incomplete_rows` reported as an unscored diagnostic).
     CompletenessScoring,
+    /// How consistency scores a column with mixed slash-date order (#1451).
+    SlashDateConsistency,
 }
 
 impl Definition {
@@ -5111,6 +5113,7 @@ impl Definition {
             Self::PrecisionScoring => "precision_scoring",
             Self::AccuracyScoring => "accuracy_scoring",
             Self::CompletenessScoring => "completeness_scoring",
+            Self::SlashDateConsistency => "slash_date_consistency",
         }
     }
 
@@ -5139,7 +5142,8 @@ impl Definition {
             | Self::TimelinessStaleness
             | Self::PrecisionScoring
             | Self::AccuracyScoring
-            | Self::CompletenessScoring => true,
+            | Self::CompletenessScoring
+            | Self::SlashDateConsistency => true,
         }
     }
 
@@ -5165,6 +5169,9 @@ impl Definition {
             Self::PrecisionScoring => agree(&a.precision_scoring, &b.precision_scoring),
             Self::AccuracyScoring => agree(&a.accuracy_scoring, &b.accuracy_scoring),
             Self::CompletenessScoring => agree(&a.completeness_scoring, &b.completeness_scoring),
+            Self::SlashDateConsistency => {
+                agree(&a.slash_date_consistency, &b.slash_date_consistency)
+            }
         }
     }
 }
@@ -5241,6 +5248,7 @@ fn score_definitions(dimension: Option<QualityDimension>) -> &'static [Definitio
             Definition::PrecisionScoring,
             Definition::AccuracyScoring,
             Definition::CompletenessScoring,
+            Definition::SlashDateConsistency,
         ],
         Some(QualityDimension::Validity) => &[
             Definition::NullTokens,
@@ -5270,6 +5278,7 @@ fn score_definitions(dimension: Option<QualityDimension>) -> &'static [Definitio
             Definition::DateForms,
             Definition::ValueFacts,
             Definition::TimelinessStaleness,
+            Definition::SlashDateConsistency,
         ],
         Some(QualityDimension::Precision) => &[
             Definition::NullTokens,
@@ -5870,7 +5879,19 @@ fn format_contribution_detail(entry: &QualityContribution) -> String {
         "null_cells" => format!("{failing} of {checked} null cells"),
         "incomplete_rows" => format!("{failing} of {checked} incomplete rows"),
         "type_mismatch" => format!("{failing} of {checked} values outside column type"),
-        "mixed_date_formats" => format!("{failing} of {checked} dates in a minority format"),
+        "mixed_date_formats" => match rule.get("dominant_slash_order") {
+            Some(ContributionRuleValue::Text(order)) => {
+                let label = match order.as_str() {
+                    "day_first" => "day-first",
+                    "month_first" => "month-first",
+                    other => other,
+                };
+                format!(
+                    "{failing} of {checked} dates in a minority format (majority {label} order)"
+                )
+            }
+            _ => format!("{failing} of {checked} dates in a minority format"),
+        },
         "mixed_decimal_separators" => {
             format!("{failing} of {checked} values with mixed decimal separators")
         }

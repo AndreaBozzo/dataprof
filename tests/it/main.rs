@@ -91,6 +91,7 @@ mod locale_tags;
 mod memory_row_limits;
 mod metric_packs_settings;
 mod mixed_date_formats;
+mod mixed_slash_order_consistency;
 #[cfg(feature = "parquet")]
 mod nested_columns;
 mod nested_duplicate_rows;

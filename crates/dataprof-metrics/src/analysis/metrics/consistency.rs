@@ -6,8 +6,8 @@
 use super::timeliness::slash_order;
 use super::utils::{DATE_FORMAT_REGEXES, extract_date, is_likely_date_column};
 use crate::analysis::inference::{
-    LexicalTally, classify_lexical_forms, holds_digit_codes, is_date_token, is_integer_token,
-    is_null_like_token, lexical_class, parse_strict_boolean_token,
+    LexicalTally, SlashOrderCounts, classify_lexical_forms, holds_digit_codes, is_date_token,
+    is_integer_token, is_null_like_token, lexical_class, parse_strict_boolean_token,
 };
 use crate::core::errors::DataProfilerError;
 use crate::quality::{ContributionCoverage, ContributionRuleValue, QualityContribution};
@@ -67,30 +67,67 @@ fn push_date_format_contribution(
     contributions: &mut Vec<QualityContribution>,
     column: &str,
     date_formats: [usize; 4],
+    slash: SlashOrderCounts,
     sampled_window: Option<(usize, usize)>,
 ) {
     let date_sum: usize = date_formats.iter().sum();
-    if date_sum == 0 {
+    let is_mixed = slash.is_mixed();
+    if date_sum == 0 && !is_mixed {
         return;
     }
-    let mut dominant_idx = 0usize;
-    let mut dominant_count = 0usize;
-    for (idx, &count) in date_formats.iter().enumerate() {
-        if count > dominant_count {
-            dominant_count = count;
-            dominant_idx = idx;
-        }
-    }
-    let failing = date_sum.saturating_sub(dominant_count);
+
     let mut rule = BTreeMap::new();
-    rule.insert(
-        "dominant_format".to_string(),
-        ContributionRuleValue::Text(DATE_FORMAT_NAMES[dominant_idx].to_string()),
-    );
+    let (checked, failing) = if date_sum == 0 {
+        let (_, contradicting_other) = slash.contradicting();
+        if let Some(order) = slash.majority_order() {
+            rule.insert(
+                "dominant_slash_order".to_string(),
+                ContributionRuleValue::Text(order.to_string()),
+            );
+        }
+        (slash.other_total(), contradicting_other)
+    } else {
+        let (contradicting_fixed, contradicting_other) = slash.contradicting();
+        let mut effective = date_formats;
+        effective[1] = effective[1].saturating_sub(contradicting_fixed);
+        let mut dominant_idx = date_formats.iter().position(|&c| c > 0).unwrap_or(0);
+        let mut dominant_count = effective[dominant_idx];
+        for (idx, &count) in effective.iter().enumerate() {
+            if count > dominant_count {
+                dominant_count = count;
+                dominant_idx = idx;
+            }
+        }
+        let dominant_format = if dominant_idx == 1 && slash.is_month_first() {
+            "MM/DD/YYYY"
+        } else {
+            DATE_FORMAT_NAMES[dominant_idx]
+        };
+        rule.insert(
+            "dominant_format".to_string(),
+            ContributionRuleValue::Text(dominant_format.to_string()),
+        );
+        if let Some(order) = slash.majority_order()
+            && (dominant_idx == 1 || contradicting_other > 0)
+        {
+            rule.insert(
+                "dominant_slash_order".to_string(),
+                ContributionRuleValue::Text(order.to_string()),
+            );
+        }
+        let checked = if is_mixed {
+            date_sum + slash.other_total()
+        } else {
+            date_sum
+        };
+        let failing = date_sum.saturating_sub(dominant_count) + contradicting_other;
+        (checked, failing)
+    };
+
     contributions.push(QualityContribution {
         column: Some(column.to_string()),
         component: "mixed_date_formats".to_string(),
-        checked: date_sum,
+        checked,
         failing,
         scored: true,
         rule,
@@ -372,6 +409,7 @@ impl ConsistencyCalculator {
                 &mut contributions,
                 &profile.name,
                 tally.date_format_counts(),
+                tally.slash_order_counts(),
                 None,
             );
 
@@ -549,11 +587,12 @@ impl ConsistencyCalculator {
                 (col_sampled, population)
             });
 
-            let date_counts = Self::date_format_counts(column_data);
+            let (date_counts, slash_counts) = Self::date_format_and_slash_counts(column_data);
             push_date_format_contribution(
                 &mut contributions,
                 &profile.name,
                 date_counts,
+                slash_counts,
                 sampled_window,
             );
 
@@ -602,8 +641,14 @@ impl ConsistencyCalculator {
         for name in extra_names {
             let column_data = &data[name];
             let sampled_window = sampled.then_some((column_data.len(), column_data.len()));
-            let date_counts = Self::date_format_counts(column_data);
-            push_date_format_contribution(&mut contributions, name, date_counts, sampled_window);
+            let (date_counts, slash_counts) = Self::date_format_and_slash_counts(column_data);
+            push_date_format_contribution(
+                &mut contributions,
+                name,
+                date_counts,
+                slash_counts,
+                sampled_window,
+            );
             let (both_sep, single_dot, single_comma) = Self::separator_counts(column_data);
             push_decimal_separator_contribution(
                 &mut contributions,
@@ -649,29 +694,43 @@ impl ConsistencyCalculator {
         (checked, invalid)
     }
 
-    fn date_format_counts(values: &[String]) -> [usize; 4] {
+    fn date_format_and_slash_counts(values: &[String]) -> ([usize; 4], SlashOrderCounts) {
         let mut counts = [0usize; 4];
+        let mut slash = SlashOrderCounts::default();
         for value in values {
             let trimmed = value.trim();
-            if !has_date_shape(trimmed) {
+            if is_null_like_token(trimmed) {
                 continue;
             }
-            for (idx, (_, regex)) in DATE_FORMAT_REGEXES.iter().enumerate() {
-                if regex.is_match(trimmed) {
-                    counts[idx] += 1;
-                    break;
+            let mut matched_format = false;
+            if has_date_shape(trimmed) {
+                for (idx, (_, regex)) in DATE_FORMAT_REGEXES.iter().enumerate() {
+                    if regex.is_match(trimmed) {
+                        counts[idx] += 1;
+                        if idx == 1 {
+                            slash.record_fixed(trimmed);
+                        }
+                        matched_format = true;
+                        break;
+                    }
                 }
             }
+            if !matched_format {
+                slash.record_other(trimmed);
+            }
         }
-        counts
+        (counts, slash)
     }
 
     #[cfg(test)]
     fn count_mixed_date_formats(values: &[String]) -> usize {
-        let counts = Self::date_format_counts(values);
+        let (counts, slash) = Self::date_format_and_slash_counts(values);
         let sum: usize = counts.iter().sum();
-        let max = counts.iter().copied().max().unwrap_or(0);
-        sum.saturating_sub(max)
+        let (contradicting_fixed, contradicting_other) = slash.contradicting();
+        let mut effective = counts;
+        effective[1] = effective[1].saturating_sub(contradicting_fixed);
+        let max = effective.iter().copied().max().unwrap_or(0);
+        sum.saturating_sub(max) + contradicting_other
     }
 
     fn separator_counts(values: &[String]) -> (usize, usize, usize) {

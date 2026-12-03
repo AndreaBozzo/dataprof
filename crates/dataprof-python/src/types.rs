@@ -9,8 +9,8 @@ use dataprof::{
     OutlierUnits, Pattern, PatternMatchCount, PrecisionScoring, ProfileReport,
     QualityAnalysisStatus, QualityAssessment, QualityContribution, QualityDimension,
     QualityMetrics, QualityPolicy, QualityScores, RangeRuleCount, SampledScoreEstimator,
-    ScoreInterval, SemanticHintKind, ShapeMomentEstimator, SourceIdentity, StatisticRounding,
-    TextLengthUnit, TimelinessStaleness, TruncationReason, ValueFacts,
+    ScoreInterval, SemanticHintKind, ShapeMomentEstimator, SlashDateConsistency, SourceIdentity,
+    StatisticRounding, TextLengthUnit, TimelinessStaleness, TruncationReason, ValueFacts,
 };
 
 /// Python wrapper for Pattern metrics
@@ -1640,6 +1640,14 @@ impl PyProfileReport {
         }
         if let Some(algorithm) = semantics.column_fingerprint {
             dict.set_item("column_fingerprint", algorithm.as_str())?;
+        }
+        if let Some(slash_consistency) = semantics.slash_date_consistency {
+            dict.set_item(
+                "slash_date_consistency",
+                match slash_consistency {
+                    SlashDateConsistency::MajorityOrder => "majority_order",
+                },
+            )?;
         }
         Ok(Some(dict))
     }

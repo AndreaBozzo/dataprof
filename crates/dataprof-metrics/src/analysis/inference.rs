@@ -10,6 +10,7 @@ use crate::analysis::metrics::accuracy::{
 use crate::analysis::metrics::consistency::has_encoding_issue;
 use crate::analysis::metrics::precision::decimal_scale;
 use crate::analysis::metrics::utils::extract_year;
+use crate::stats::datetime::{SlashReading, may_parse_as_date, slash_reading};
 use crate::types::DataType;
 
 // Date grammar shared by type inference and the date patterns in `patterns.rs`,
@@ -175,17 +176,120 @@ impl DecimalScaleHistogram {
     }
 }
 
+/// Mergeable per-column counts of slash dates partitioned by whether they
+/// already fell into `DATE_FORMAT_REGEXES[1]` (`^\d{2}/\d{2}/\d{4}$`) or into
+/// another slash form that [`slash_reading`] recognizes (such as
+/// `%d/%m/%Y %H:%M:%S` or single-digit `D/M/YYYY`).
+///
+/// Keeping the two buckets separate lets `mixed_date_formats` penalize forced
+/// slash dates that contradict the column's majority forced order without
+/// double-counting values that already failed as a minority date format, and
+/// without growing `checked` for non-mixed columns (#1451).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SlashOrderCounts {
+    /// `NN/NN/YYYY` (`date_formats[1]`) values that parse only day-first.
+    pub day_only_fixed: usize,
+    /// `NN/NN/YYYY` (`date_formats[1]`) values that parse only month-first.
+    pub month_only_fixed: usize,
+    /// Other slash dates (`date_formats` unmatched) that parse only day-first.
+    pub day_only_other: usize,
+    /// Other slash dates (`date_formats` unmatched) that parse only month-first.
+    pub month_only_other: usize,
+    /// Other slash dates (`date_formats` unmatched) that parse in both orders.
+    pub ambiguous_other: usize,
+}
+
+impl SlashOrderCounts {
+    pub(crate) fn record_fixed(&mut self, trimmed: &str) {
+        match slash_reading(trimmed) {
+            SlashReading::DayOnly => self.day_only_fixed += 1,
+            SlashReading::MonthOnly => self.month_only_fixed += 1,
+            SlashReading::Ambiguous | SlashReading::None => {}
+        }
+    }
+
+    pub(crate) fn record_other(&mut self, trimmed: &str) {
+        if trimmed.as_bytes().contains(&b'/') && may_parse_as_date(trimmed) {
+            match slash_reading(trimmed) {
+                SlashReading::DayOnly => self.day_only_other += 1,
+                SlashReading::MonthOnly => self.month_only_other += 1,
+                SlashReading::Ambiguous => self.ambiguous_other += 1,
+                SlashReading::None => {}
+            }
+        }
+    }
+
+    pub(crate) fn merge(&mut self, other: &Self) {
+        self.day_only_fixed += other.day_only_fixed;
+        self.month_only_fixed += other.month_only_fixed;
+        self.day_only_other += other.day_only_other;
+        self.month_only_other += other.month_only_other;
+        self.ambiguous_other += other.ambiguous_other;
+    }
+
+    pub(crate) fn total_day_only(&self) -> usize {
+        self.day_only_fixed + self.day_only_other
+    }
+
+    pub(crate) fn total_month_only(&self) -> usize {
+        self.month_only_fixed + self.month_only_other
+    }
+
+    pub(crate) fn other_total(&self) -> usize {
+        self.day_only_other + self.month_only_other + self.ambiguous_other
+    }
+
+    pub(crate) fn is_mixed(&self) -> bool {
+        self.total_day_only() > 0 && self.total_month_only() > 0
+    }
+
+    /// The majority forced slash order when both forced orders are present.
+    /// Ties break in favor of `"day_first"`, so month-first values fail.
+    pub(crate) fn majority_order(&self) -> Option<&'static str> {
+        if !self.is_mixed() {
+            return None;
+        }
+        if self.total_day_only() >= self.total_month_only() {
+            Some("day_first")
+        } else {
+            Some("month_first")
+        }
+    }
+
+    /// True when forced month-first slash dates strictly outnumber forced
+    /// day-first ones (either pure month-first or month-first majority).
+    pub(crate) fn is_month_first(&self) -> bool {
+        self.total_month_only() > self.total_day_only()
+    }
+
+    /// `(contradicting_fixed, contradicting_other)` counts of forced slash
+    /// dates opposing the majority forced order (`(0, 0)` when not mixed).
+    pub(crate) fn contradicting(&self) -> (usize, usize) {
+        if !self.is_mixed() {
+            return (0, 0);
+        }
+        if self.total_day_only() >= self.total_month_only() {
+            (self.month_only_fixed, self.month_only_other)
+        } else {
+            (self.day_only_fixed, self.day_only_other)
+        }
+    }
+}
+
 /// Per-column quality counters fed beside type inference over every scanned
 /// non-null value (#788 steps 2–3).
 ///
-/// Tracks the four `DATE_FORMAT_REGEXES` date formats, decimal separator usage,
-/// encoding issues, the decimal scale histogram for precision, the six accuracy
-/// rule-bound regions, and raw temporal-hint matches.
+/// Tracks the four `DATE_FORMAT_REGEXES` date formats, slash-date order
+/// evidence, decimal separator usage, encoding issues, the decimal scale
+/// histogram for precision, the six accuracy rule-bound regions, and raw
+/// temporal-hint matches.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct ValueQualityCounters {
     /// Counts per `DATE_FORMAT_REGEXES` entry (`DATE_REGEXES[0..4]`):
     /// `YYYY-MM-DD`, `DD/MM/YYYY`, `DD-MM-YYYY`, `YYYY/MM/DD`.
     date_formats: [usize; 4],
+    /// Mergeable forced/ambiguous slash-date order counts (#1451).
+    slash_order: SlashOrderCounts,
     /// Values containing both `.` and `,`.
     both_separators: usize,
     /// Values containing exactly one `.` and no `,`.
@@ -235,6 +339,7 @@ impl ValueQualityCounters {
         for (dst, src) in self.date_formats.iter_mut().zip(other.date_formats.iter()) {
             *dst += *src;
         }
+        self.slash_order.merge(&other.slash_order);
         self.both_separators += other.both_separators;
         self.single_dot += other.single_dot;
         self.single_comma += other.single_comma;
@@ -249,8 +354,11 @@ impl ValueQualityCounters {
     #[cfg(test)]
     fn format_violations(&self) -> usize {
         let date_sum: usize = self.date_formats.iter().sum();
-        let date_max = self.date_formats.iter().copied().max().unwrap_or(0);
-        let mixed_dates = date_sum - date_max;
+        let (contradicting_fixed, contradicting_other) = self.slash_order.contradicting();
+        let mut effective = self.date_formats;
+        effective[1] = effective[1].saturating_sub(contradicting_fixed);
+        let date_max = effective.iter().copied().max().unwrap_or(0);
+        let mixed_dates = date_sum.saturating_sub(date_max) + contradicting_other;
 
         let mixed_separators = if self.single_dot > 0 && self.single_comma > 0 {
             self.single_dot.min(self.single_comma)
@@ -377,12 +485,16 @@ impl LexicalTally {
                 self.inferred_dates += usize::from(inferred_date);
                 if let Some(index) = date_format {
                     self.quality.date_formats[usize::from(index)] += 1;
+                    if index == 1 {
+                        self.quality.slash_order.record_fixed(trimmed);
+                    }
                     // ASCII `YYYY-MM-DD`, `DD/MM/YYYY`, `DD-MM-YYYY`, `YYYY/MM/DD`
                     // contain only digits, `-`, and `/`.
                     if !trimmed.is_ascii() {
                         self.quality.record_separators_and_encoding(trimmed);
                     }
                 } else {
+                    self.quality.slash_order.record_other(trimmed);
                     self.quality.record_separators_and_encoding(trimmed);
                 }
                 if extract_year(value).is_some() {
@@ -396,6 +508,7 @@ impl LexicalTally {
                 if may_be_locale_number(trimmed) && LOCALE_NUMBER_REGEX.is_match(trimmed) {
                     self.locale_numbers += 1;
                 }
+                self.quality.slash_order.record_other(trimmed);
                 self.quality.record_separators_and_encoding(trimmed);
                 if extract_year(value).is_some() {
                     self.quality.temporal_hint_matches += 1;
@@ -469,6 +582,12 @@ impl LexicalTally {
     /// `DD-MM-YYYY`, `YYYY/MM/DD`) over every recorded value.
     pub(crate) fn date_format_counts(&self) -> [usize; 4] {
         self.quality.date_formats
+    }
+
+    /// Mergeable forced/ambiguous slash-date order counts over every recorded
+    /// value (#1451).
+    pub(crate) fn slash_order_counts(&self) -> SlashOrderCounts {
+        self.quality.slash_order
     }
 
     /// `(both_separators, single_dot, single_comma)` counts over every recorded value.
@@ -1712,6 +1831,46 @@ mod tests {
             assert_eq!(left.rule_regions(), whole.rule_regions());
             assert_eq!(left.rule_numeric_count(), whole.rule_numeric_count());
             assert_eq!(left.temporal_match_count(), whole.temporal_match_count());
+        }
+    }
+
+    #[test]
+    fn slash_order_counts_merge_in_any_order_and_match_whole() {
+        let values = [
+            "13/02/2026",
+            "02/13/2026",
+            "03/04/2026",
+            "13/02/2026 10:30:00",
+            "02/13/2026 10:30:00",
+            "03/04/2026 10:30:00",
+            "13/2/2026",
+            "2/13/2026",
+            "2026-02-13",
+            "99/99/2026",
+            "13/02/2026 10:30",
+        ];
+        let whole = LexicalTally::from_values(&values);
+        let slash = whole.slash_order_counts();
+        assert_eq!(slash.day_only_fixed, 1);
+        assert_eq!(slash.month_only_fixed, 1);
+        assert_eq!(slash.day_only_other, 2);
+        assert_eq!(slash.month_only_other, 2);
+        assert_eq!(slash.ambiguous_other, 1);
+        assert_eq!(slash.majority_order(), Some("day_first"));
+        for split in 0..=values.len() {
+            let mut forward = LexicalTally::from_values(&values[..split]);
+            let right = LexicalTally::from_values(&values[split..]);
+            forward.merge(&right);
+            assert_eq!(forward, whole, "forward split at {split}");
+
+            let mut reverse = LexicalTally::from_values(&values[split..]);
+            reverse.merge(&LexicalTally::from_values(&values[..split]));
+            assert_eq!(
+                reverse.slash_order_counts(),
+                whole.slash_order_counts(),
+                "reverse split at {split}"
+            );
+            assert_eq!(reverse.format_violations(), whole.format_violations());
         }
     }
 }

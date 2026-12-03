@@ -7,7 +7,7 @@ use dataprof_core::{
     JsonNumberReading, KeyColumnSource, KeyUniquenessUnits, Locale, MetricPack, NullTokenSet,
     OutlierSpread, OutlierUnits, PatternMatchCount, PrecisionScoring, QualityScoreWeights,
     RangeRuleCount, SampledScoreEstimator, SemanticHintBinding, ShapeMomentEstimator,
-    StatisticRounding, TextLengthUnit, TimelinessStaleness, ValueFacts,
+    SlashDateConsistency, StatisticRounding, TextLengthUnit, TimelinessStaleness, ValueFacts,
 };
 use dataprof_metrics::{
     AccuracyMetrics, CompletenessMetrics, ConsistencyMetrics, MetricConfidence, PrecisionMetrics,
@@ -333,6 +333,16 @@ pub struct MetricSemantics {
     )]
     #[schemars(with = "ColumnFingerprintAlgorithm")]
     pub column_fingerprint: Option<ColumnFingerprintAlgorithm>,
+    /// How consistency scores a column with mixed slash-date order
+    /// (`slash_date_order: "mixed"`). Absent in older reports, which scored
+    /// mixed slash-date columns without penalizing contradicting orders.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    #[schemars(with = "SlashDateConsistency")]
+    pub slash_date_consistency: Option<SlashDateConsistency>,
 }
 
 /// Decode a field that may be absent (serde's `default` covers that) but,
@@ -370,6 +380,7 @@ impl MetricSemantics {
             accuracy_scoring: Some(AccuracyScoring::RulesOnly),
             completeness_scoring: Some(CompletenessScoring::CellShare),
             column_fingerprint: Some(ColumnFingerprintAlgorithm::Xxh3_128SumV1),
+            slash_date_consistency: Some(SlashDateConsistency::MajorityOrder),
         }
     }
 
@@ -400,6 +411,7 @@ impl MetricSemantics {
             accuracy_scoring,
             completeness_scoring,
             column_fingerprint,
+            slash_date_consistency,
         } = self;
         text_length_unit.is_some()
             && null_tokens.is_some()
@@ -422,6 +434,7 @@ impl MetricSemantics {
             && accuracy_scoring.is_some()
             && completeness_scoring.is_some()
             && column_fingerprint.is_some()
+            && slash_date_consistency.is_some()
     }
 }
 
@@ -2067,6 +2080,7 @@ mod tests {
             "accuracy_scoring": "rules_only",
             "completeness_scoring": "cell_share",
             "column_fingerprint": "xxh3_128_sum_v1",
+            "slash_date_consistency": "majority_order",
         });
         assert_eq!(document["metric_semantics"], recorded);
         assert_eq!(summary_value(&report)["metric_semantics"], recorded);

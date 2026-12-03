@@ -330,6 +330,26 @@ pub enum CompletenessScoring {
     CellShare,
 }
 
+/// How consistency scores a column whose slash dates force opposite day/month
+/// orders (`slash_date_order: "mixed"`), as recorded in a report's metric
+/// semantics.
+///
+/// Through 0.14, forced slash dates in opposite orders both parsed through the
+/// per-value fallback and were not counted by `mixed_date_formats`, so a mixed
+/// slash-date column scored full consistency. Reports from earlier releases
+/// omit this definition.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum SlashDateConsistency {
+    /// Forced slash dates contradicting the column's majority forced order
+    /// (ties broken in favor of day-first, so month-first values fail) fail in
+    /// `mixed_date_formats`. Ambiguous values fit either order and never fail
+    /// (#1451).
+    MajorityOrder,
+}
+
 /// High-level categories of analysis that can be selectively enabled.
 #[derive(
     Debug,
