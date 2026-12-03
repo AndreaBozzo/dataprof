@@ -591,7 +591,8 @@ describe the analyzed non-null values, which may be a sample of the column.
 
 ### `ProfilerConfig`
 
-Reusable configuration object consumed by async, database, and interop entry points:
+Reusable configuration object accepted by `dataprof.analyze_database_async()`
+and `dataprof.interop.analyze_file()`:
 
 ```python
 config = dp.ProfilerConfig(
@@ -605,15 +606,19 @@ config = dp.ProfilerConfig(
     identifier_columns=["order_id", "customer_id"],
 )
 
-# Accepted by asyncio, database, and interop calls:
-await dp.asyncio.profile_file("data.csv", config=config)
-await dp.analyze_database_async("sqlite:///app.db", "users", config=config)
+# Requires a build with database and SQLite support:
+await dp.analyze_database_async(
+    "sqlite:///app.db", "SELECT * FROM users", config=config
+)
 
 import dataprof.interop as dp_interop
 dp_interop.analyze_file("data.csv", config=config)
 ```
 
-The synchronous `dp.profile()` and `dp.profile_file()` functions do not take a `config=` object; pass configuration options directly as keyword arguments to them.
+The synchronous `dp.profile()` and `dp.profile_file()` functions, and the
+`dataprof.asyncio.profile_file()`, `dataprof.asyncio.profile_bytes()`, and
+`dataprof.asyncio.profile_url()` functions, do not accept a `config=` object.
+Pass individual configuration options directly as keyword arguments instead.
 
 ### `SamplingStrategy`
 
