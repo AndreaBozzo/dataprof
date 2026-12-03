@@ -237,7 +237,12 @@ pub struct ReqwestSource {
 #[cfg(feature = "async-streaming")]
 impl ReqwestSource {
     /// Create a new source from an HTTP response and its metadata.
-    pub fn new(response: reqwest::Response, info: AsyncSourceInfo) -> Self {
+    ///
+    /// A URL given as the label is recorded without its credentials and query.
+    pub fn new(response: reqwest::Response, mut info: AsyncSourceInfo) -> Self {
+        if info.label.contains("://") {
+            info.label = dataprof_core::redact_url(&info.label);
+        }
         Self { response, info }
     }
 }

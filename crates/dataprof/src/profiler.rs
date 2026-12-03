@@ -1516,8 +1516,9 @@ impl Profiler {
         if !(url.starts_with("http://") || url.starts_with("https://")) {
             return Err(DataProfilerError::UnsupportedDataSource {
                 message: format!(
-                    "Invalid URL '{url}': expected an http:// or https:// scheme. \
-                     For local files use `analyze_file()` instead."
+                    "Invalid URL '{}': expected an http:// or https:// scheme. \
+                     For local files use `analyze_file()` instead.",
+                    dataprof_core::redact_url(url)
                 ),
             });
         }
@@ -1556,8 +1557,13 @@ impl Profiler {
             }
             FileFormat::Csv | FileFormat::Json | FileFormat::Jsonl => {
                 let response = reqwest::get(url).await.map_err(|e| {
+                    // The error prints the requested URL with its query.
+                    let e = e.without_url();
                     DataProfilerError::streaming_with_source(
-                        format!("HTTP request failed: {e}"),
+                        format!(
+                            "HTTP request failed: {e} for url ({})",
+                            dataprof_core::redact_url(url)
+                        ),
                         "Check the URL and network connectivity",
                         e,
                     )
@@ -1566,7 +1572,7 @@ impl Profiler {
                 let status = response.status();
                 if !status.is_success() {
                     return Err(DataProfilerError::streaming_with_suggestion(
-                        format!("HTTP {status} for {url}"),
+                        format!("HTTP {status} for {}", dataprof_core::redact_url(url)),
                         "Check that the URL is public and the server is up",
                     ));
                 }
@@ -1574,7 +1580,7 @@ impl Profiler {
                 let size_hint = response.content_length();
                 let source = ReqwestSource::new(
                     response,
-                    AsyncSourceInfo::new(url.to_string(), format)
+                    AsyncSourceInfo::new(dataprof_core::redact_url(url), format)
                         .size_hint(size_hint)
                         .source_system(dataprof_core::StreamSourceSystem::Http),
                 );

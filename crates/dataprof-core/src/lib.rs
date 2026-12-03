@@ -46,7 +46,7 @@ pub const COLUMN_SAMPLE_CAPACITY: usize = 10_000;
 pub use analysis_options::AnalysisOptions;
 pub use classification::{DataType, LexicalClass, PatternCategory, TypeHomogeneity};
 pub use config::{IsoQualityConfig, QualityScoreWeights};
-pub use errors::DataProfilerError;
+pub use errors::{DataProfilerError, redact_url};
 pub use execution::{ExecutionMetadata, RecoveryEvent, RecoveryKind, TruncationReason};
 #[doc(hidden)]
 pub use io::Utf8BomReader;

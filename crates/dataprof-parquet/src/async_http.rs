@@ -2,7 +2,7 @@
 use bytes::Bytes;
 use dataprof_core::{
     AnalysisOptions, DataProfilerError, DataSource, ExecutionMetadata, FileFormat, ParquetMetadata,
-    QualityDimension, SemanticHints,
+    QualityDimension, SemanticHints, redact_url,
 };
 use dataprof_runtime::{HttpSourceIdentity, ProfileReport, ReportAssembler, SourceIdentity};
 use futures::future::BoxFuture;
@@ -83,6 +83,8 @@ impl std::error::Error for HttpReadError {
 }
 
 fn http_read_error(context: &str, source: reqwest::Error) -> parquet::errors::ParquetError {
+    // The error prints the requested URL with its query.
+    let source = source.without_url();
     parquet::errors::ParquetError::External(Box::new(HttpReadError {
         message: format!("{context}: {source}"),
         source,
@@ -119,7 +121,7 @@ fn read_error(url: &str, context: &str, error: parquet::errors::ParquetError) ->
     let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(&error);
     while let Some(current) = cause {
         if let Some(changed) = current.downcast_ref::<ObjectChanged>() {
-            return DataProfilerError::source_changed(url, changed.detail.clone());
+            return DataProfilerError::source_changed(&redact_url(url), changed.detail.clone());
         }
         if let Some(http) = current.downcast_ref::<HttpReadError>() {
             // `External` has a different Display prefix from the old `General`
@@ -197,7 +199,14 @@ impl HttpParquetReader {
                 format!("HTTP HEAD request returned status {}", head_res.status()),
                 None,
             ),
-            Err(error) => (format!("Failed to HEAD url: {}", error), Some(error)),
+            Err(error) => {
+                // The error prints the requested URL with its query.
+                let error = error.without_url();
+                (
+                    format!("Failed to HEAD url: {error} for url ({})", redact_url(url)),
+                    Some(error),
+                )
+            }
         };
 
         Self::probe_content_length_with_range(client, url)
@@ -251,6 +260,7 @@ impl HttpParquetReader {
             .send()
             .await
             .map_err(|error| {
+                let error = error.without_url();
                 ProbeFailure::transport(
                     format!("failed to fetch byte-range probe: {}", error),
                     error,
@@ -336,7 +346,10 @@ impl AsyncFileReader for HttpParquetReader {
                 req = req.header(header::IF_MATCH, etag);
             }
             let req = req.build().map_err(|e| {
-                parquet::errors::ParquetError::General(format!("invalid request: {}", e))
+                parquet::errors::ParquetError::General(format!(
+                    "invalid request: {}",
+                    e.without_url()
+                ))
             })?;
 
             let res = self
@@ -546,7 +559,7 @@ pub async fn analyze_parquet_async_http_with_options(
 
     Ok(ReportAssembler::new(
         DataSource::File {
-            path: url.to_string(),
+            path: redact_url(url),
             format: FileFormat::Parquet,
             size_bytes: content_length,
             modified_at: None,

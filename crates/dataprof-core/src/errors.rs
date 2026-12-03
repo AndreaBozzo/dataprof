@@ -64,7 +64,8 @@ pub fn redact_credentials(input: &str) -> String {
         let authority_end = tail
             .find(['/', '?', '#', ' ', '\t', '\n'])
             .unwrap_or(tail.len());
-        if let Some(at_rel) = tail[..authority_end].find('@') {
+        // The last '@': an unencoded one belongs to the password.
+        if let Some(at_rel) = tail[..authority_end].rfind('@') {
             out.push_str("***");
             rest = &tail[at_rel..]; // keep '@host...'
         } else {
@@ -73,6 +74,43 @@ pub fn redact_credentials(input: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// The form of a URL that a report or an error may carry: no user name or
+/// password, and neither the query nor the fragment, where signed URLs and API
+/// tokens put theirs. A removed part leaves `***`, so a label still shows that
+/// the request had one. The scheme, host and path stay.
+///
+/// Text without a scheme is read as a URL whose scheme is missing.
+pub fn redact_url(url: &str) -> String {
+    let end = url.find(['?', '#']).unwrap_or(url.len());
+    let (location, rest) = url.split_at(end);
+    let scheme_end = location.find("://").map_or(0, |index| index + 3);
+    let (scheme, tail) = location.split_at(scheme_end);
+    // URL parsers skip extra slashes before the authority and read a backslash
+    // as a slash.
+    let tail = tail.trim_start_matches(['/', '\\']);
+    let authority_end = tail.find(['/', '\\']).unwrap_or(tail.len());
+    let (authority, path) = tail.split_at(authority_end);
+    let (mask, host) = match authority.rfind('@') {
+        Some(at) => ("***", &authority[at..]),
+        // Not a host and port: a password whose `/` or `?` was not encoded.
+        None if !is_host_and_port(authority) => return format!("{scheme}***"),
+        None => ("", authority),
+    };
+    let suffix = match rest.chars().next() {
+        Some(mark) => format!("{mark}***"),
+        None => String::new(),
+    };
+    format!("{scheme}{mask}{host}{path}{suffix}")
+}
+
+fn is_host_and_port(authority: &str) -> bool {
+    let after_address = authority.rfind(']').map_or(0, |index| index + 1);
+    match authority[after_address..].split_once(':') {
+        Some((_, port)) => port.bytes().all(|byte| byte.is_ascii_digit()),
+        None => true,
+    }
 }
 
 fn io_error_hint(source: Option<&(dyn std::error::Error + Send + Sync + 'static)>) -> &'static str {
@@ -961,6 +999,65 @@ mod tests {
         assert!(err.suggestion().is_some());
         let hint = DataProfilerError::streaming_error("reader task panicked");
         assert!(hint.suggestion().is_none());
+    }
+
+    #[test]
+    fn redact_url_keeps_only_scheme_host_and_path() {
+        for (url, expected) in [
+            ("https://example.com/a.csv", "https://example.com/a.csv"),
+            (
+                "https://u:p@example.com:8443/a.csv",
+                "https://***@example.com:8443/a.csv",
+            ),
+            ("https://token@example.com", "https://***@example.com"),
+            (
+                "https://u:p@ss@example.com/a.csv",
+                "https://***@example.com/a.csv",
+            ),
+            (
+                "https:///u:p@example.com/a.csv",
+                "https://***@example.com/a.csv",
+            ),
+            (
+                "https://u:p@example.com\\a.csv",
+                "https://***@example.com\\a.csv",
+            ),
+            (
+                "https://example.com/a.csv?sig=s",
+                "https://example.com/a.csv?***",
+            ),
+            (
+                "https://example.com/a.csv?sig=s#t",
+                "https://example.com/a.csv?***",
+            ),
+            (
+                "https://example.com/a.csv#t",
+                "https://example.com/a.csv#***",
+            ),
+            (
+                "https://example.com?next=https://u:p@h/",
+                "https://example.com?***",
+            ),
+            (
+                "https://example.com/@team/a.csv",
+                "https://example.com/@team/a.csv",
+            ),
+            ("u:p@example.com/a.csv?sig=s", "***@example.com/a.csv?***"),
+            ("data.csv", "data.csv"),
+            ("https://u:p/w@example.com/a.csv", "https://***"),
+            ("https://u:p?w@example.com/a.csv", "https://***"),
+            ("https://[::1]:8080/a.csv", "https://[::1]:8080/a.csv"),
+        ] {
+            assert_eq!(redact_url(url), expected, "{url}");
+        }
+    }
+
+    #[test]
+    fn redact_credentials_scrubs_a_password_holding_an_at_sign() {
+        assert_eq!(
+            redact_credentials("postgresql://admin:s3@cret@db.internal/sales"),
+            "postgresql://***@db.internal/sales"
+        );
     }
 
     #[test]

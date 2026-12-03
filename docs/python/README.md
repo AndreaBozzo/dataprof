@@ -2277,6 +2277,13 @@ Every `profile_url` report records the observed HTTP validators under
 present, plus `pinned`: `True` for single-response CSV/JSON/JSONL reads and
 ranged Parquet pinned against a strong `ETag`, `False` otherwise).
 
+The report's source, and any error, name the URL without its user name and
+password (`***@`), query (`?***`) or fragment (`#***`), where signed URLs and
+tokens put their secrets. The scheme, host and path stay, so keep secrets out of
+the path, and use `source_version=` to tell apart two sources that differ only
+in the query.
+Reports saved by an earlier version can hold the whole URL.
+
 Async byte streams use the incremental engine; `engine="columnar"` is rejected.
 `profile_file()` records the same `file` source (`source_type == "file"`,
 `path`, `size_bytes`, `modified_at`, and in-pass `content_sha256` on complete
