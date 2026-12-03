@@ -363,6 +363,25 @@ def test_majority_tie_ambiguous_non_mixed_and_no_double_counting() -> None:
     assert not wrong, "\n".join(wrong)
 
 
+@pytest.mark.parametrize(
+    "values",
+    [
+        ["13/2/5", "2/13/7", "14/3/9", "3/15/2"],
+        ["13/02/26", "02/13/26", "14/03/26", "03/15/26"],
+    ],
+    ids=["codes", "two_digit_years"],
+)
+def test_values_without_a_four_digit_year_are_not_mixed_dates(
+    values: list[str], tmp_path: Path
+) -> None:
+    wrong = {}
+    for label, route in _routes(tmp_path).items():
+        score = route(label, values).to_dict()["quality"]["dimension_scores"]["consistency"]
+        if score != 100.0:
+            wrong[label] = score
+    assert not wrong
+
+
 def test_invalid_dates_stay_separate_and_gate_and_legacy_baseline(tmp_path: Path) -> None:
     # Invalid date stays in invalid_dates, contradicting slash in mixed_date_formats.
     mixed_plus_invalid = dp.profile({COL: ["13/02/2026"] * 8 + ["02/13/2026", "99/99/2026"]})

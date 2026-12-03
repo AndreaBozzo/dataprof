@@ -826,6 +826,42 @@ fn neighbouring_slash_forms_and_beyond_sample_boundary() {
         ));
     }
 
+    // Codes whose last field is no four-digit year are not dates.
+    for (label, values) in [
+        ("codes", ["13/2/5", "2/13/7", "14/3/9", "3/15/2"]),
+        (
+            "three_digits",
+            ["13/2/500", "2/13/700", "14/3/900", "3/15/200"],
+        ),
+        (
+            "two_digit_years",
+            ["13/02/26", "02/13/26", "14/03/26", "03/15/26"],
+        ),
+    ] {
+        let values: Vec<String> = values.iter().map(ToString::to_string).collect();
+        let report = profile_csv(&values);
+        let quality = report.quality.as_ref().unwrap();
+        let score = quality.scores().dimension_scores["consistency"];
+        if score != Some(100.0) {
+            wrong.push(format!("[{label}] score={score:?}"));
+        }
+        // The retained-value fallback shares the count.
+        let profile = analyze_column(COL, &values);
+        let data = HashMap::from([(COL.to_string(), values)]);
+        let retained =
+            MetricsCalculator::for_retained_values(IsoQualityConfig::default(), None, None)
+                .calculate_comprehensive_metrics(
+                    &data,
+                    &[profile],
+                    Some(&[QualityDimension::Consistency]),
+                )
+                .unwrap();
+        let failing = retained.consistency.map(|c| c.format_violations);
+        if failing != Some(0) {
+            wrong.push(format!("[{label} retained] failing={failing:?}"));
+        }
+    }
+
     // Beyond reservoir sample boundary (10,000 rows): 11,990 day-first then 10
     // month-first at the tail must be counted exactly on streaming/incremental/columnar.
     let mut large = vec!["13/02/2026".to_string(); 11_990];

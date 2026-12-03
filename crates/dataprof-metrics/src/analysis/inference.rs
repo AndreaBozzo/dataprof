@@ -176,10 +176,23 @@ impl DecimalScaleHistogram {
     }
 }
 
+/// Whether the third `/` field starts with exactly four digits. The order
+/// resolver also reads `13/2/5` as the year 5; in a text column that is a code,
+/// so only a date with a full year counts toward mixed orders.
+fn has_four_digit_slash_year(trimmed: &str) -> bool {
+    trimmed.splitn(3, '/').nth(2).is_some_and(|field| {
+        field
+            .bytes()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count()
+            == 4
+    })
+}
+
 /// Mergeable per-column counts of slash dates partitioned by whether they
 /// already fell into `DATE_FORMAT_REGEXES[1]` (`^\d{2}/\d{2}/\d{4}$`) or into
-/// another slash form that [`slash_reading`] recognizes (such as
-/// `%d/%m/%Y %H:%M:%S` or single-digit `D/M/YYYY`).
+/// another slash form with a four-digit year that [`slash_reading`] recognizes
+/// (such as `%d/%m/%Y %H:%M:%S` or single-digit `D/M/YYYY`).
 ///
 /// Keeping the two buckets separate lets `mixed_date_formats` penalize forced
 /// slash dates that contradict the column's majority forced order without
@@ -209,7 +222,10 @@ impl SlashOrderCounts {
     }
 
     pub(crate) fn record_other(&mut self, trimmed: &str) {
-        if trimmed.as_bytes().contains(&b'/') && may_parse_as_date(trimmed) {
+        if trimmed.as_bytes().contains(&b'/')
+            && may_parse_as_date(trimmed)
+            && has_four_digit_slash_year(trimmed)
+        {
             match slash_reading(trimmed) {
                 SlashReading::DayOnly => self.day_only_other += 1,
                 SlashReading::MonthOnly => self.month_only_other += 1,
@@ -1848,6 +1864,10 @@ mod tests {
             "2026-02-13",
             "99/99/2026",
             "13/02/2026 10:30",
+            "13/2/5",
+            "2/13/7",
+            "13/02/26",
+            "13/2/02026",
         ];
         let whole = LexicalTally::from_values(&values);
         let slash = whole.slash_order_counts();

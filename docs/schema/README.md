@@ -1764,7 +1764,7 @@ per-value fallback and shared the single `DD/MM/YYYY` format bucket, so a
 mixed slash-date column scored full consistency with `mixed_date_formats`
 failing 0 and `invalid_dates` failing 0. Under `"majority_order"`, every slash
 form the order resolver reads (`%d/%m/%Y`, `%m/%d/%Y`, `%d/%m/%Y %H:%M:%S`,
-`%m/%d/%Y %H:%M:%S`) is counted per column, and when both forced orders appear,
+`%m/%d/%Y %H:%M:%S`) is counted per column when it has a four-digit year, and when both forced orders appear,
 values contradicting the majority forced order fail in `mixed_date_formats`
 with `rule.dominant_slash_order` recording `"day_first"` or `"month_first"`.
 Ambiguous values (`03/04/2026`) fit either order and never fail; values failing
