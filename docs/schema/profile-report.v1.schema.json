@@ -1614,6 +1614,10 @@
           "$ref": "#/$defs/ShapeMomentEstimator",
           "description": "The estimator behind every column's `skewness` and `kurtosis`.\n\nAbsent means not recorded: through 0.12 both used a form that matches\nneither the population nor the adjusted estimators."
         },
+        "slash_date_consistency": {
+          "$ref": "#/$defs/SlashDateConsistency",
+          "description": "How consistency scores a column with mixed slash-date order\n(`slash_date_order: \"mixed\"`). Absent in older reports, which scored\nmixed slash-date columns without penalizing contradicting orders."
+        },
         "statistic_rounding": {
           "$ref": "#/$defs/StatisticRounding",
           "description": "How every column's `mean`, `std_dev`, `variance`, `skewness` and\n`kurtosis` are rounded when serialized.\n\nAbsent means not recorded: through 0.13 they kept 4 decimal places at\nany magnitude, where accumulation order could change the last digits."
@@ -3572,6 +3576,16 @@
         {
           "const": "adjusted_sample",
           "description": "Adjusted Fisher-Pearson sample skewness from three values and adjusted\nFisher sample excess kurtosis from four, as pandas computes them.",
+          "type": "string"
+        }
+      ]
+    },
+    "SlashDateConsistency": {
+      "description": "How consistency scores a column whose slash dates force opposite day/month\norders (`slash_date_order: \"mixed\"`), as recorded in a report's metric\nsemantics.\n\nThrough 0.14, forced slash dates in opposite orders both parsed through the\nper-value fallback and were not counted by `mixed_date_formats`, so a mixed\nslash-date column scored full consistency. Reports from earlier releases\nomit this definition.",
+      "oneOf": [
+        {
+          "const": "majority_order",
+          "description": "Forced slash dates contradicting the column's majority forced order\n(ties broken in favor of day-first, so month-first values fail) fail in\n`mixed_date_formats`. Ambiguous values fit either order and never fail\n(#1451).",
           "type": "string"
         }
       ]

@@ -654,6 +654,7 @@ def test_every_input_path_records_the_same_metric_semantics(engine, tmp_path):
         "accuracy_scoring": "rules_only",
         "completeness_scoring": "cell_share",
         "column_fingerprint": "xxh3_128_sum_v1",
+        "slash_date_consistency": "majority_order",
     }
     assert report.metric_semantics == expected
     assert report.to_dict()["metric_semantics"] == expected

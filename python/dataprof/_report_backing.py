@@ -508,6 +508,7 @@ _METRIC_SEMANTICS = {
     "accuracy_scoring": ("rules_only",),
     "completeness_scoring": ("cell_share",),
     "column_fingerprint": ("xxh3_128_sum_v1",),
+    "slash_date_consistency": ("majority_order",),
 }
 
 

@@ -146,7 +146,7 @@ pub fn resolve_slash_order<S: AsRef<str>>(values: &[S]) -> Option<SlashDateOrder
 
 /// How a value reads as a slash date: in which orders it parses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SlashReading {
+pub(crate) enum SlashReading {
     /// Not a slash date in either order.
     None,
     /// Only day-first (`31/12/2024`).
@@ -157,7 +157,7 @@ enum SlashReading {
     Ambiguous,
 }
 
-fn slash_reading(trimmed: &str) -> SlashReading {
+pub(crate) fn slash_reading(trimmed: &str) -> SlashReading {
     // Most values of most columns carry no slash; skip the four parses.
     if !trimmed.contains('/') {
         return SlashReading::None;
@@ -667,7 +667,7 @@ impl DateTally {
 /// too. The accumulator is offered every value of every column, so this
 /// shape check keeps the formats away from integers, decimals, free text and
 /// codes such as UUIDs, which used to cost most of the time on a wide file.
-fn may_parse_as_date(trimmed: &str) -> bool {
+pub(crate) fn may_parse_as_date(trimmed: &str) -> bool {
     let bytes = trimmed.as_bytes();
     let count = |from: usize, accept: fn(&u8) -> bool| {
         bytes[from.min(bytes.len())..]

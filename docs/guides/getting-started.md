@@ -220,8 +220,11 @@ Measures whether values conform to their expected types and formats.
 
 - `data_type_consistency` -- percentage of values matching the column's type (0–100)
 - `format_violations` -- values in a column's minority date format (`15/01/2024`
-  beside `2024-01-15`, whatever the column is called), in a minority decimal
-  separator (`1,5` beside `3.5`), or
+  beside `2024-01-15`, whatever the column is called), forced slash dates
+  contradicting the majority day/month order of a `mixed` slash-date column
+  (`02/13/2026` beside `13/02/2026`, with ties broken in favor of day-first and
+  ambiguous dates never counted), unparseable dates on inferred `date` columns,
+  values in a minority decimal separator (`1,5` beside `3.5`), or
   holding both separators (`1.234,56`, counted even when every value does).
   Counted over every non-null value read (`values_checked`) on every input
   route

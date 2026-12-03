@@ -66,7 +66,12 @@ def _format_contribution_explanation(entry: QualityContribution) -> str:
     elif component == "type_mismatch":
         body = f"{failing} of {checked} values outside column type"
     elif component == "mixed_date_formats":
-        body = f"{failing} of {checked} dates in a minority format"
+        order = rule.get("dominant_slash_order")
+        if isinstance(order, str):
+            label = {"day_first": "day-first", "month_first": "month-first"}.get(order, order)
+            body = f"{failing} of {checked} dates in a minority format (majority {label} order)"
+        else:
+            body = f"{failing} of {checked} dates in a minority format"
     elif component == "mixed_decimal_separators":
         body = f"{failing} of {checked} values with mixed decimal separators"
     elif component == "encoding_artifacts":

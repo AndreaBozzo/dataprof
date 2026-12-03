@@ -1751,6 +1751,29 @@ against a baseline without `completeness_scoring` leaves `completeness` and
 overall score drop rules `definition_not_comparable`. The field is additive and
 not `required`; an explicit `null` is malformed.
 
+## v1 additive change: `metric_semantics.slash_date_consistency`
+
+`metric_semantics` gains one definition:
+
+| field | values | meaning |
+| --- | --- | --- |
+| `slash_date_consistency` | `"majority_order"` | in a column whose slash dates force opposite day/month orders (`slash_date_order: "mixed"`), forced slash dates contradicting the majority forced order (ties broken in favor of day-first, so month-first values fail) fail in `mixed_date_formats` |
+
+Through 0.14, forced slash dates in opposite orders both parsed through the
+per-value fallback and shared the single `DD/MM/YYYY` format bucket, so a
+mixed slash-date column scored full consistency with `mixed_date_formats`
+failing 0 and `invalid_dates` failing 0. Under `"majority_order"`, every slash
+form the order resolver reads (`%d/%m/%Y`, `%m/%d/%Y`, `%d/%m/%Y %H:%M:%S`,
+`%m/%d/%Y %H:%M:%S`) is counted per column when it has a four-digit year, and when both forced orders appear,
+values contradicting the majority forced order fail in `mixed_date_formats`
+with `rule.dominant_slash_order` recording `"day_first"` or `"month_first"`.
+Ambiguous values (`03/04/2026`) fit either order and never fail; values failing
+as a minority date format are never counted a second time; `invalid_dates`
+remains for values that parse under no order. A quality gate comparing against
+a baseline without `slash_date_consistency` leaves `consistency` and overall
+score drop rules `definition_not_comparable`. The field is additive and not
+`required`; an explicit `null` is malformed.
+
 # Gate result JSON Schema
 
 [`gate-result.v1.schema.json`](gate-result.v1.schema.json) is the

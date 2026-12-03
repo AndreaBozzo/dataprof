@@ -68,7 +68,7 @@ pub use quality::{
     AccuracyComparison, AccuracyScoring, CompletenessScoring, DateForms, DateStatistics,
     JsonNumberReading, KeyColumnSource, KeyUniquenessUnits, MetricPack, OutlierSpread,
     OutlierUnits, PrecisionScoring, QualityDimension, RangeRuleCount, SampledScoreEstimator,
-    TimelinessStaleness, ValueFacts,
+    SlashDateConsistency, TimelinessStaleness, ValueFacts,
 };
 pub use sampling::{ChunkSize, ReservoirSampler, RowSampler, SamplingStrategy};
 pub use semantic::{SemanticHintBinding, SemanticHintKind, SemanticHints};
