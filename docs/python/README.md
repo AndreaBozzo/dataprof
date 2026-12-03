@@ -117,8 +117,8 @@ dp.profile(
     max_rows=None,                   # int -- row cap; Parquet samples across the file
     name=None,                       # str -- label for DataFrame/Arrow sources
     csv_delimiter=None,              # str -- override auto-detection (e.g. ";")
-    csv_flexible=None,               # bool -- False refuses rows of another width (default: read and reported)
-    jsonl_on_error="skip",           # "skip" | "strict" -- malformed JSON and JSONL records
+    csv_flexible=None,               # bool -- files: False refuses rows of another width (default: read and reported); bytes always refuse them
+    jsonl_on_error="skip",           # "skip" | "strict" -- malformed records; a syntax error inside JSON array bytes always raises
     sampling=None,                   # SamplingStrategy
     stop_condition=None,             # StopCondition
     on_progress=None,                # Callable[[ProgressEvent], None]
@@ -865,7 +865,8 @@ on live reports and on reports reloaded with `load()`, `from_json()`, or
 `report.to_llm_context(max_tokens=1000, include_samples=False)` renders a short
 text summary for a language model: shape, caveats, quality flags, schema and
 detected pattern names. The output is cut to about `max_tokens`, estimated as
-one token per four characters. Cell values are left out by default, and values
+one token per four characters; the dataset header is always kept, even when it
+is longer. Cell values are left out by default, and values
 of a detected sensitive pattern are never shown. `include_samples=True` adds the
 numeric minimum and maximum of columns that pattern detection cleared.
 

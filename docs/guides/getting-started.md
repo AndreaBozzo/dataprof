@@ -406,7 +406,8 @@ asks for `csv_delimiter`.
 
 In a CSV file, rows with another number of fields than the header are read by
 default and reported: `report.ragged_row_count` and the `ragged_rows` finding count them.
-`csv_flexible=False` refuses such a file instead:
+CSV bytes given to `profile()` refuse such a row; `profile_bytes()` in
+`dataprof.asyncio` reads it. `csv_flexible=False` refuses such a file instead:
 
 ```python
 report = dp.profile("messy.csv", csv_flexible=False)  # raises on a ragged row
