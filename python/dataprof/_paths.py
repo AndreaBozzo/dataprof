@@ -5,6 +5,7 @@ from __future__ import annotations as _annotations
 import errno as _errno
 import os as _os
 import pathlib as _pathlib
+import re as _re
 
 
 def _normalize_pathlike(path: str | _os.PathLike[str], *, arg_name: str = "path") -> str:
@@ -21,10 +22,38 @@ def _normalize_pathlike(path: str | _os.PathLike[str], *, arg_name: str = "path"
     )
 
 
+def _url_scheme(path: str | _os.PathLike[str]) -> str | None:
+    """The scheme when ``path`` is a URL rather than a path, else None.
+
+    ``Path`` collapses the ``//``. One letter is a Windows drive.
+    """
+    match = _re.match(r"([A-Za-z][A-Za-z0-9+.-]+):[/\\]", _os.fspath(path))
+    return match[1].lower() if match else None
+
+
+def _url_hint(scheme: str) -> str:
+    """Why a URL is refused where a path belongs. Never the URL, which can hold
+    credentials."""
+    if scheme in ("http", "https"):
+        return (
+            f"got a URL ({scheme}), and only local files are read here: "
+            "use dataprof.asyncio.profile_url()"
+        )
+    return (
+        f"got a URL ({scheme}), and only local files are read here: "
+        "open it with its own library and pass the bytes, a DataFrame or an Arrow stream"
+    )
+
+
 def _normalize_existing_file(path: str | _os.PathLike[str], *, arg_name: str = "path") -> str:
     normalized = _normalize_pathlike(path, arg_name=arg_name)
     try:
         _pathlib.Path(normalized).stat()
-    except FileNotFoundError:
+    except OSError as exc:
+        # Windows reports a URL as an invalid name, other systems as missing.
+        if (scheme := _url_scheme(normalized)) is not None:
+            raise FileNotFoundError(_url_hint(scheme)) from None
+        if not isinstance(exc, FileNotFoundError):
+            raise
         raise FileNotFoundError(_errno.ENOENT, _os.strerror(_errno.ENOENT), normalized) from None
     return normalized

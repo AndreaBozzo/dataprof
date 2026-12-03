@@ -29,7 +29,7 @@ uv pip install dataprof
 
 The published Python wheels cover the package API for local files, DataFrames, and Arrow objects, and the async helpers in `dataprof.asyncio`, URL profiling included. dataprof's own database helpers are not in the wheels: build the extension from source with the corresponding Rust features, or profile a query result on the wheel through the [ADBC route](../python/README.md#database-query-results-through-adbc).
 
-Options marked 0.14 below need dataprof 0.14 or later.
+Options marked 0.14 or 0.15 below need that release or later.
 
 ## Your First Profile
 
@@ -52,7 +52,7 @@ print(f"  price: mean={col.mean}, std={col.std_dev}")
 # Iterate all columns
 for name in report:
     col = report[name]
-    print(f"  {col.name}: {col.data_type}, {col.null_percentage:.1f}% null")
+    print(f"  {col.name}: {col.data_type}, {col.null_percentage}% null")
 
 # Quick pandas-like summary
 print(report.describe())
@@ -171,7 +171,7 @@ In 0.14, add `max_row_count_drop=10` and `max_row_count_growth=20` to a
 baseline check for volume changes, and `max_date_age={"published_at": 3}` for
 freshness. `max_date_gap={"published_at": 1}` checks the largest internal gap
 between consecutive distinct days; it catches a missing period even when the
-newest date is fresh. `min_value={"amount": 0}` and `max_value={"amount": 1e6}`
+newest date is fresh. In 0.15, `min_value={"amount": 0}` and `max_value={"amount": 1e6}`
 bound numeric column extremes (for example, catching `-999.99` sentinel values),
 and `column_types={"id": "integer", "amount": "float"}` checks each named
 column's inferred type against a declared contract.
@@ -281,7 +281,7 @@ Whole-row duplicates and key duplicates answer separate questions. The
 `key_duplicates` finding reads the first declared `identifier_columns` entry
 present in the report. `check(unique_columns=["order_id"])` checks that
 column directly without requiring a hint; nulls need their own count rule.
-For a key such as `["order_id", "line_no"]`, request the group with
+For a key such as `["order_id", "line_no"]` (0.15), request the group with
 `unique_keys` when profiling and pass it as a nested list to `unique_columns`.
 The CLI does both with `--unique-key order_id,line_no`.
 
@@ -405,11 +405,13 @@ detection still gets a file wrong, name the delimiter with
 1 MiB to finish the header; a header longer than that stops with an error that
 asks for `csv_delimiter`.
 
-For files with inconsistent column counts, enable flexible parsing. Delimiter
-detection still applies:
+In a CSV file, rows with another number of fields than the header are read by
+default and reported: `report.ragged_row_count` and the `ragged_rows` finding count them.
+CSV bytes given to `profile()` refuse such a row; `profile_bytes()` in
+`dataprof.asyncio` reads it. `csv_flexible=False` refuses such a file instead:
 
 ```python
-report = dp.profile("messy.csv", csv_flexible=True)
+report = dp.profile("messy.csv", csv_flexible=False)  # raises on a ragged row
 ```
 
 In 0.14, `report.csv_metadata` records the delimiter and how detection chose it.
@@ -435,6 +437,7 @@ report = dp.profile("users.json")
 report = dp.profile("events.jsonl")
 
 # Bytes need the grammar named, since there is no extension to read it from.
+payload = b'{"id": 1}\n{"id": 2}\n'
 report = dp.profile(payload, format="jsonl")
 ```
 
@@ -536,6 +539,7 @@ When embedding dataprof in a web service or processing live streams, use the asy
 ### Python
 
 These helpers ship in the published wheels; `pip install dataprof` is enough.
+Use `await` inside an `async` function or a notebook:
 
 ```python
 from dataprof.asyncio import profile_file, profile_url

@@ -65,7 +65,7 @@ if result.verdict != "pass":
 
 Gate on rules that name a column. The overall score is an average over columns and dimensions: in a three-column file of 200 rows, 40 empty `customer_id` cells still score 97.2, so `min_quality_score=90` passes it while `max_null_count` fails it.
 
-Other checks cover column types (`column_types`), value bounds (`min_value`, `max_value`), freshness (`max_date_age`, `max_date_gap`), volume (`min_rows`, `max_row_count_drop`), keys (`unique_columns`) and schema drift (`forbid_removed_columns`). See the [cookbook](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/guides/examples.md#freshness-and-missing-days).
+Other checks cover column types (`column_types`, 0.15) and value bounds (`min_value`, `max_value`, 0.15), freshness (`max_date_age`, `max_date_gap`), volume (`min_rows`, `max_row_count_drop`), keys (`unique_columns`) and schema drift (`forbid_removed_columns`). See the [cookbook](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/guides/examples.md#freshness-and-missing-days).
 
 Or from CI, with no code at all:
 
