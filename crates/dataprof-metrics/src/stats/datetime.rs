@@ -255,6 +255,8 @@ pub(crate) fn parse_zoned(trimmed: &str) -> Option<chrono::DateTime<chrono::Fixe
     if !trimmed.contains(['+', 'Z', 'z']) && trimmed.matches('-').count() < 3 {
         return None;
     }
+    // decode-audit: no-data — a value no zoned form parses carries no offset;
+    // the caller then tries the naive forms and counts it invalid if none reads.
     ZONED_DATETIMES
         .iter()
         .find_map(|format| chrono::DateTime::parse_from_str(trimmed, format).ok())
