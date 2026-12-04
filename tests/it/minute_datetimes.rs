@@ -301,14 +301,13 @@ fn an_undecided_slash_column_without_seconds_is_read_day_first() {
 
 /// Forms just past the grammar stay text, so no date column counts every
 /// value invalid: an offset hour of 24, a fraction without seconds, an offset
-/// on a dotted date, a one-digit hour.
+/// on a dotted date. A one-digit hour is a date since `single_digit_dates`.
 #[test]
 fn forms_past_the_grammar_are_not_dates() {
     for values in [
         ["2026-06-01 12:00+24", "2026-06-02 12:00+24"],
         ["2026-06-01T12:00.5", "2026-06-02T12:00.5"],
         ["01.06.2026 12:00Z", "02.06.2026 12:00Z"],
-        ["01/06/2026 8:30", "02/06/2026 9:30"],
     ] {
         let csv = fixture(".csv", &format!("t\n{}\n{}\n", values[0], values[1]));
         for engine in [EngineType::Incremental, EngineType::Columnar] {

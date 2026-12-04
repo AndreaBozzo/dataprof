@@ -1011,6 +1011,11 @@
           "const": "minute_datetimes",
           "description": "Every date form also reads as a date with a time of day after a space,\nwith or without seconds (`15.01.2024 10:30`, `2024/01/15 10:30:00`),\nand the ISO forms also without seconds and with an hour-only or basic\noffset (`2024-01-15T10:30`, `2024-01-15 10:30:00+00`) (#815).",
           "type": "string"
+        },
+        {
+          "const": "single_digit_dates",
+          "description": "As `minute_datetimes`, and the day and month of every date form may\nhave one digit (`1/2/2024`, `2024-1-5`, `5.1.2024`), as may the hour of\na dashed, dotted or slash datetime (`1/5/2024 8:30`) (#815).",
+          "type": "string"
         }
       ]
     },

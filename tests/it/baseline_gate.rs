@@ -656,18 +656,19 @@ fn partial_evidence_on_either_side_is_unevaluated_under_full_source_only() {
 #[test]
 fn a_0_14_baseline_reaches_date_forms_where_a_minute_datetime_may_be_read() {
     // `minute_datetimes` reads a slash date with hours and minutes as order
-    // evidence, 12 characters at the shortest (`1/1/2026 1:1`), which
-    // `spaced_iso_datetimes` read as text. The mixed slash order count reads
-    // it in any column (#1451), so a 0.14 baseline holds consistency open from
-    // 12 characters, and on a numeric column whose values include text (#815).
+    // evidence, which `spaced_iso_datetimes` read as text, and the mixed slash
+    // order count reads it in any column (#1451), a numeric one whose values
+    // include text too. `single_digit_dates` types `1/2/2024` (8 characters) as
+    // a date. So a 0.14 baseline holds consistency open from 8 characters
+    // (#815).
     let floats = "1.5\n".repeat(11);
     let cases = [
         (
-            format!("id,status\n1,ok\n2,fail\n3,{}\n", "x".repeat(11)),
+            format!("id,status\n1,ok\n2,fail\n3,{}\n", "x".repeat(7)),
             false,
         ),
         (
-            format!("id,status\n1,ok\n2,fail\n3,{}\n", "x".repeat(12)),
+            format!("id,status\n1,ok\n2,fail\n3,{}\n", "x".repeat(8)),
             true,
         ),
         (

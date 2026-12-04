@@ -34,10 +34,11 @@ const INFERRED_ISO_DATETIME_PATTERN: &str = concat!(
     r"(?:[Zz]|[+-](?:[01]\d|2[0-3])(?::?[0-5]\d)?)?$",
 );
 /// The time a dashed, dotted or slash date may carry after a space: hours and
-/// minutes, seconds optional, no fraction and no offset (#815).
+/// minutes, seconds optional, no fraction and no offset (#815). The hour may
+/// have one digit, as spreadsheets write `1/5/2026 8:30`.
 macro_rules! with_time {
     ($date:literal) => {
-        concat!("^", $date, r" \d{2}:\d{2}(?::\d{2})?$")
+        concat!("^", $date, r" \d{1,2}:\d{2}(?::\d{2})?$")
     };
 }
 
@@ -72,15 +73,31 @@ static DATE_REGEXES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         // the exact mismatch this pattern exists to avoid.
         Regex::new(INFERRED_ISO_DATETIME_PATTERN)
             .expect("BUG: Invalid hardcoded regex pattern for ISO datetime"),
-        // The other date forms with a time of day (#815).
-        Regex::new(with_time!(r"\d{2}/\d{2}/\d{4}"))
-            .expect("BUG: Invalid hardcoded regex pattern for DD/MM/YYYY datetime"),
-        Regex::new(with_time!(r"\d{2}-\d{2}-\d{4}"))
-            .expect("BUG: Invalid hardcoded regex pattern for DD-MM-YYYY datetime"),
-        Regex::new(with_time!(r"\d{2}\.\d{2}\.\d{4}"))
-            .expect("BUG: Invalid hardcoded regex pattern for DD.MM.YYYY datetime"),
-        Regex::new(with_time!(r"\d{4}/\d{2}/\d{2}"))
-            .expect("BUG: Invalid hardcoded regex pattern for YYYY/MM/DD datetime"),
+        // The other date forms with a time of day (#815), day and month in
+        // one digit or two.
+        Regex::new(with_time!(r"\d{1,2}/\d{1,2}/\d{4}"))
+            .expect("BUG: Invalid hardcoded regex pattern for D/M/YYYY datetime"),
+        Regex::new(with_time!(r"\d{1,2}-\d{1,2}-\d{4}"))
+            .expect("BUG: Invalid hardcoded regex pattern for D-M-YYYY datetime"),
+        Regex::new(with_time!(r"\d{1,2}\.\d{1,2}\.\d{4}"))
+            .expect("BUG: Invalid hardcoded regex pattern for D.M.YYYY datetime"),
+        Regex::new(with_time!(r"\d{4}/\d{1,2}/\d{1,2}"))
+            .expect("BUG: Invalid hardcoded regex pattern for YYYY/M/D datetime"),
+        // The date forms with a one-digit day or month (#815): US and
+        // spreadsheet exports write `1/5/2026`. Validation always took them,
+        // so a column of them was all date values and still typed as text.
+        // After the five forms above, so `date_formats` keeps counting only
+        // the two-digit ones.
+        Regex::new(r"^\d{4}-\d{1,2}-\d{1,2}$")
+            .expect("BUG: Invalid hardcoded regex pattern for YYYY-M-D date"),
+        Regex::new(r"^\d{1,2}/\d{1,2}/\d{4}$")
+            .expect("BUG: Invalid hardcoded regex pattern for D/M/YYYY date"),
+        Regex::new(r"^\d{1,2}-\d{1,2}-\d{4}$")
+            .expect("BUG: Invalid hardcoded regex pattern for D-M-YYYY date"),
+        Regex::new(r"^\d{4}/\d{1,2}/\d{1,2}$")
+            .expect("BUG: Invalid hardcoded regex pattern for YYYY/M/D date"),
+        Regex::new(r"^\d{1,2}\.\d{1,2}\.\d{4}$")
+            .expect("BUG: Invalid hardcoded regex pattern for D.M.YYYY date"),
     ]
 });
 
@@ -1549,7 +1566,7 @@ mod tests {
     fn test_date_regex_patterns_are_valid() {
         // Validate that all hardcoded regex patterns compile successfully
         // This test will fail at initialization if any pattern is invalid
-        assert_eq!(DATE_REGEXES.len(), 10);
+        assert_eq!(DATE_REGEXES.len(), 15);
     }
 
     #[test]
@@ -1598,6 +1615,18 @@ mod tests {
             "2024-01-15 10:30:00+00",
             "2024-01-15T10:30:00+0200",
             "2024-01-15T10:30:00.5+0200",
+            // A one-digit day, month or hour, as US and spreadsheet exports
+            // write them (#815).
+            "1/2/2024",
+            "12/31/2024",
+            "2024-1-5",
+            "1-2-2024",
+            "2024/1/5",
+            "5.1.2024",
+            "1/5/2024 8:30",
+            "1/5/2024 18:30:00",
+            "15.1.2024 9:30",
+            "2024/1/5 8:30",
             // Forms both lists always shared.
             "2024-01-15",
             "15.01.2024",
@@ -1628,9 +1657,16 @@ mod tests {
             "15/01/2024 10:30:00.5",
             "15.01.2024 10:30Z",
             "15-01-2024 10:30+01:00",
-            // A time needs two-digit hours and minutes, after a space.
+            // A time needs an hour and two-digit minutes, after a space; the
+            // ISO forms keep a two-digit hour.
             "15.01.2024 10",
             "15.01.2024T10:30",
+            "1/5/2024 8:3",
+            "2024-01-15 8:30",
+            // A day or month has at most two digits, a year four.
+            "123/1/2024",
+            "1/2/24",
+            "2024-1-5T10:30",
             "not a date",
         ] {
             assert!(
@@ -1649,7 +1685,7 @@ mod tests {
     /// makes any change to either set fail here until this table is updated.
     ///
     /// The four patterns the two sets share appear once, so this is the union.
-    const DATE_FORM_EXAMPLES: [(&str, &str); 13] = [
+    const DATE_FORM_EXAMPLES: [(&str, &str); 15] = [
         (r"^\d{4}-\d{2}-\d{2}$", "2024-01-15"),
         (r"^\d{2}/\d{2}/\d{4}$", "15/01/2024"),
         (r"^\d{2}-\d{2}-\d{4}$", "15-01-2024"),
@@ -1660,24 +1696,26 @@ mod tests {
             "2024-01-15 10:30:00.5+02:00",
         ),
         (
-            r"^\d{2}/\d{2}/\d{4} \d{2}:\d{2}(?::\d{2})?$",
-            "15/01/2024 10:30",
+            r"^\d{1,2}/\d{1,2}/\d{4} \d{1,2}:\d{2}(?::\d{2})?$",
+            "1/5/2024 8:30",
         ),
         (
-            r"^\d{2}-\d{2}-\d{4} \d{2}:\d{2}(?::\d{2})?$",
+            r"^\d{1,2}-\d{1,2}-\d{4} \d{1,2}:\d{2}(?::\d{2})?$",
             "15-01-2024 10:30",
         ),
         (
-            r"^\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}(?::\d{2})?$",
-            "15.01.2024 10:30:00",
+            r"^\d{1,2}\.\d{1,2}\.\d{4} \d{1,2}:\d{2}(?::\d{2})?$",
+            "15.1.2024 9:30:00",
         ),
         (
-            r"^\d{4}/\d{2}/\d{2} \d{2}:\d{2}(?::\d{2})?$",
+            r"^\d{4}/\d{1,2}/\d{1,2} \d{1,2}:\d{2}(?::\d{2})?$",
             "2024/01/15 10:30",
         ),
         (r"^\d{1,2}/\d{1,2}/\d{4}$", "1/2/2024"),
         (r"^\d{4}-\d{1,2}-\d{1,2}$", "2024-1-5"),
         (r"^\d{1,2}-\d{1,2}-\d{4}$", "1-2-2024"),
+        (r"^\d{4}/\d{1,2}/\d{1,2}$", "2024/1/5"),
+        (r"^\d{1,2}\.\d{1,2}\.\d{4}$", "5.1.2024"),
     ];
 
     #[test]

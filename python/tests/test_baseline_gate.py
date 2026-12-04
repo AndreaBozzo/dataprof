@@ -348,14 +348,15 @@ def test_a_definition_no_run_can_reach_does_not_hold_a_score_open(definition: st
 
 def test_a_0_14_baseline_reaches_date_forms_where_a_minute_datetime_may_be_read():
     # `minute_datetimes` reads a slash date with hours and minutes as order
-    # evidence, 12 characters at the shortest (`1/1/2026 1:1`), which
-    # `spaced_iso_datetimes` read as text. The mixed slash order count reads it
-    # in any column (#1451), so a 0.14 baseline holds consistency open from 12
-    # characters, and on a numeric column whose values include text (#815).
+    # evidence, which `spaced_iso_datetimes` read as text, and the mixed slash
+    # order count reads it in any column (#1451), a numeric one whose values
+    # include text too. `single_digit_dates` types `1/2/2024` (8 characters) as
+    # a date. So a 0.14 baseline holds consistency open from 8 characters
+    # (#815).
     slash = ["13/2/2026 10:30", "2/13/2026 10:30"]
     cases = (
-        (["ok", "fail", "x" * 11], False),
-        (["ok", "fail", "x" * 12], True),
+        (["ok", "fail", "x" * 7], False),
+        (["ok", "fail", "x" * 8], True),
         ([*slash, "abc", "def"], True),
         (["1.5"] * 11 + slash, True),
         (["1.5"] * 13, False),
