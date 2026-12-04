@@ -373,6 +373,31 @@ def test_a_0_14_baseline_reaches_date_forms_where_a_minute_datetime_may_be_read(
         assert (reason is not None) == held, (values, reason)
 
 
+def test_month_name_date_forms_reach_text_from_ten_characters_and_mixed_typed_columns():
+    cases = (
+        (["ok", "123456789"], False),
+        (["ok", "123456789x"], True),
+        (["1.5"] * 11 + ["1 Jan 2024", "2024-01-02"], True),
+        (["1.5"] * 11, False),
+    )
+    wrong = []
+    for values, held in cases:
+        report = dp.profile({"v": values})
+        summary = report.to_dict()
+        summary["metric_semantics"]["date_forms"] = "single_digit_dates"
+        result = report.check(
+            baseline=dp.ProfileReport.from_dict(summary),
+            max_dimension_score_drops={"consistency": 0},
+        )
+        reason = _find(result, "max_dimension_score_drop", "consistency").reason
+        expected = (
+            {"reason": "definition_not_comparable", "definition": "date_forms"} if held else None
+        )
+        if reason != expected:
+            wrong.append(f"{values}: {reason}")
+    assert not wrong, "\n".join(wrong)
+
+
 def test_short_text_does_not_reach_date_forms():
     # A text column whose longest value is shorter than any spaced datetime
     # `date_forms` reads differently holds none, so a baseline without the

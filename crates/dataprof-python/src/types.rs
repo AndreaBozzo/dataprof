@@ -1605,6 +1605,7 @@ impl PyProfileReport {
                     DateForms::SpacedIsoDatetimes => "spaced_iso_datetimes",
                     DateForms::MinuteDatetimes => "minute_datetimes",
                     DateForms::SingleDigitDates => "single_digit_dates",
+                    DateForms::MonthNameDates => "month_name_dates",
                 },
             )?;
         }

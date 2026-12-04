@@ -1022,6 +1022,10 @@ const MINUTE_DATETIME_MIN_LENGTH: usize = 12;
 /// change reaches a column only through its type.
 const SINGLE_DIGIT_DATE_MIN_LENGTH: usize = 8;
 
+/// A one-digit day, a three-letter month name and a four-digit year
+/// need two separators: `1 Jan 2024` has 10 characters (#815).
+const MONTH_NAME_DATE_MIN_LENGTH: usize = 10;
+
 /// Which columns two recorded `date_forms` may read differently, an
 /// unrecorded one included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1035,7 +1039,7 @@ pub(crate) struct DateFormsChange {
 
 /// The values one recorded `date_forms` reads differently from the one
 /// before it, an unrecorded definition first.
-const DATE_FORMS_STEPS: [DateFormsChange; 3] = [
+const DATE_FORMS_STEPS: [DateFormsChange; 4] = [
     // Unrecorded to `spaced_iso_datetimes` (#1340).
     DateFormsChange {
         min_text_length: SPACED_DATETIME_MIN_LENGTH,
@@ -1051,6 +1055,12 @@ const DATE_FORMS_STEPS: [DateFormsChange; 3] = [
         min_text_length: SINGLE_DIGIT_DATE_MIN_LENGTH,
         typed_columns: false,
     },
+    // To `month_name_dates`. Format checks count month-name dates even
+    // in numeric and boolean columns that also carry text.
+    DateFormsChange {
+        min_text_length: MONTH_NAME_DATE_MIN_LENGTH,
+        typed_columns: true,
+    },
 ];
 
 fn date_forms_rank(forms: Option<DateForms>) -> usize {
@@ -1059,6 +1069,7 @@ fn date_forms_rank(forms: Option<DateForms>) -> usize {
         Some(DateForms::SpacedIsoDatetimes) => 1,
         Some(DateForms::MinuteDatetimes) => 2,
         Some(DateForms::SingleDigitDates) => 3,
+        Some(DateForms::MonthNameDates) => 4,
     }
 }
 
@@ -2445,6 +2456,11 @@ mod tests {
         assert_eq!(change(spaced, single), (8, true));
         assert_eq!(change(None, single), (8, true));
         assert_eq!(change(None, minute), (12, true));
+        let named = Some(DateForms::MonthNameDates);
+        assert_eq!(change(single, named), (10, true));
+        assert_eq!(change(minute, named), (8, true));
+        assert_eq!(change(spaced, named), (8, true));
+        assert_eq!(change(None, named), (8, true));
     }
 
     fn complete() -> Sides<Evidence> {

@@ -700,6 +700,37 @@ fn a_0_14_baseline_reaches_date_forms_where_a_minute_datetime_may_be_read() {
 }
 
 #[test]
+fn month_name_date_forms_reach_text_from_ten_characters_and_mixed_typed_columns() {
+    let floats = "1.5\n".repeat(11);
+    let cases = [
+        ("v\nok\n123456789\n".to_string(), false),
+        ("v\nok\n123456789x\n".to_string(), true),
+        (format!("v\n{floats}1 Jan 2024\n2024-01-02\n"), true),
+        (format!("v\n{floats}"), false),
+    ];
+    let mut wrong = Vec::new();
+    for (contents, held) in cases {
+        let report = profile(&contents);
+        let mut summary: Value = serde_json::from_str(&report.summary_json().unwrap()).unwrap();
+        summary["metric_semantics"]["date_forms"] = Value::from("single_digit_dates");
+        let baseline = ReportSide::from_summary_json(&summary.to_string()).unwrap();
+        let result = QualityPolicy::new()
+            .max_dimension_score_drop(QualityDimension::Consistency, 0.0)
+            .evaluate_against(&report, &baseline)
+            .unwrap();
+        let actual = reason(check(
+            &result,
+            CheckCode::MaxDimensionScoreDrop,
+            Some("consistency"),
+        ));
+        if actual.is_some() != held {
+            wrong.push(format!("{contents:?}: {actual:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
 fn short_text_does_not_reach_date_forms() {
     // A text column whose longest value is shorter than any spaced datetime
     // `date_forms` reads differently holds none, so a baseline without the

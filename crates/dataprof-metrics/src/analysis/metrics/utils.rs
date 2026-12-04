@@ -30,6 +30,16 @@ pub(crate) static DATE_VALIDATION_REGEXES: LazyLock<Vec<Regex>> = LazyLock::new(
     ]
 });
 
+pub(crate) const DATE_FORMAT_NAMES: [&str; 5] = [
+    "YYYY-MM-DD",
+    "DD/MM/YYYY",
+    "DD-MM-YYYY",
+    "YYYY/MM/DD",
+    "month_name_date",
+];
+pub(crate) const MONTH_NAME_FORMAT: usize = DATE_FORMAT_NAMES.len() - 1;
+
+// The fixed numeric formats. The month-name family uses the shared recognizer.
 pub(crate) static DATE_FORMAT_REGEXES: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
     vec![
         (

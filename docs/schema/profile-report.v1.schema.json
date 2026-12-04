@@ -1016,6 +1016,11 @@
           "const": "single_digit_dates",
           "description": "As `minute_datetimes`, and the day and month of every date without a\ntime may have one digit (`1/2/2024`, `2024-1-5`, `5.1.2024`), as may\nthe day, month and hour of a dashed, dotted or slash datetime\n(`1/5/2024 8:30`). The ISO datetime keeps two digits (#815).",
           "type": "string"
+        },
+        {
+          "const": "month_name_dates",
+          "description": "Also reads month-name dates in English, Italian, German and French.",
+          "type": "string"
         }
       ]
     },

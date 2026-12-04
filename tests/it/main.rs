@@ -97,6 +97,7 @@ mod metric_packs_settings;
 mod minute_datetimes;
 mod mixed_date_formats;
 mod mixed_slash_order_consistency;
+mod month_name_dates;
 #[cfg(feature = "parquet")]
 mod nested_columns;
 mod nested_duplicate_rows;

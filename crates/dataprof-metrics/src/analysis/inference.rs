@@ -10,7 +10,8 @@ use crate::analysis::metrics::accuracy::{
 use crate::analysis::metrics::consistency::has_encoding_issue;
 use crate::analysis::metrics::precision::decimal_scale;
 use crate::analysis::metrics::utils::extract_year;
-use crate::stats::datetime::{SlashReading, may_parse_as_date, slash_reading};
+use crate::analysis::metrics::utils::{DATE_FORMAT_NAMES, MONTH_NAME_FORMAT};
+use crate::stats::datetime::{SlashReading, is_month_name_date, may_parse_as_date, slash_reading};
 use crate::types::DataType;
 
 // Date grammar shared by type inference and the date patterns in `patterns.rs`,
@@ -330,15 +331,14 @@ impl SlashOrderCounts {
 /// Per-column quality counters fed beside type inference over every scanned
 /// non-null value (#788 steps 2–3).
 ///
-/// Tracks the four `DATE_FORMAT_REGEXES` date formats, slash-date order
+/// Tracks the four fixed numeric formats and month-name dates, slash-date order
 /// evidence, decimal separator usage, encoding issues, the decimal scale
 /// histogram for precision, the six accuracy rule-bound regions, and raw
 /// temporal-hint matches.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct ValueQualityCounters {
-    /// Counts per `DATE_FORMAT_REGEXES` entry (`DATE_REGEXES[0..4]`):
-    /// `YYYY-MM-DD`, `DD/MM/YYYY`, `DD-MM-YYYY`, `YYYY/MM/DD`.
-    date_formats: [usize; 4],
+    /// Counts in `DATE_FORMAT_NAMES` order.
+    date_formats: [usize; DATE_FORMAT_NAMES.len()],
     /// Mergeable forced/ambiguous slash-date order counts (#1451).
     slash_order: SlashOrderCounts,
     /// Values containing both `.` and `,`.
@@ -535,13 +535,13 @@ impl LexicalTally {
             LexicalClass::Date => {
                 self.inferred_dates += usize::from(inferred_date);
                 if let Some(index) = date_format {
-                    self.quality.date_formats[usize::from(index)] += 1;
+                    self.quality.date_formats[index] += 1;
                     if index == 1 {
                         self.quality.slash_order.record_fixed(trimmed);
                     }
                     // ASCII `YYYY-MM-DD`, `DD/MM/YYYY`, `DD-MM-YYYY`, `YYYY/MM/DD`
                     // contain only digits, `-`, and `/`.
-                    if !trimmed.is_ascii() {
+                    if index != MONTH_NAME_FORMAT && !trimmed.is_ascii() {
                         self.quality.record_separators_and_encoding(trimmed);
                     }
                 } else {
@@ -629,9 +629,8 @@ impl LexicalTally {
         self.quality.format_violations()
     }
 
-    /// Counts per `DATE_FORMAT_REGEXES` entry (`YYYY-MM-DD`, `DD/MM/YYYY`,
-    /// `DD-MM-YYYY`, `YYYY/MM/DD`) over every recorded value.
-    pub(crate) fn date_format_counts(&self) -> [usize; 4] {
+    /// Counts in `DATE_FORMAT_NAMES` order over every recorded value.
+    pub(crate) fn date_format_counts(&self) -> [usize; DATE_FORMAT_NAMES.len()] {
         self.quality.date_formats
     }
 
@@ -751,7 +750,8 @@ impl LexicalTally {
 /// "is this a date" on the same set, so a file cannot be a date column through
 /// one engine and a text column through the other.
 pub fn is_inferred_date_token(value: &str) -> bool {
-    may_be_date_token(value) && DATE_REGEXES.iter().any(|regex| regex.is_match(value))
+    (may_be_numeric_date_token(value) && DATE_REGEXES.iter().any(|regex| regex.is_match(value)))
+        || is_month_name_date(value)
 }
 
 /// A cheap necessary condition for every date form, so the regular
@@ -760,7 +760,7 @@ pub fn is_inferred_date_token(value: &str) -> bool {
 /// with `\d`, which is Unicode-aware here and lies inside
 /// [`char::is_numeric`], and the shortest form, `1/2/2024`, has eight
 /// characters, so at least eight bytes.
-fn may_be_date_token(value: &str) -> bool {
+fn may_be_numeric_date_token(value: &str) -> bool {
     value.len() >= 8 && value.chars().next().is_some_and(char::is_numeric)
 }
 
@@ -768,10 +768,8 @@ fn may_be_date_token(value: &str) -> bool {
 /// recognizes.
 ///
 /// The union of the forms [`is_inferred_date_token`] scores when typing a column
-/// and the forms `is_valid_date_format` accepts when validating one. Neither set
-/// contains the other — inference alone misses `1/2/2024`, validation alone
-/// misses dotted dates and both datetime forms — and a value that only one of
-/// them recognizes is still a date rather than free text.
+/// and the numeric forms `is_valid_date_format` accepts when validating one.
+/// A value recognized by either path has a date shape.
 ///
 /// Classifying against only one set silently reunites dates with junk: a column
 /// of 70% ISO datetimes and 30% junk falls short of the inference threshold, and
@@ -780,9 +778,9 @@ fn may_be_date_token(value: &str) -> bool {
 /// sets into one is tracked separately; until then this union is what "looks like
 /// a date" means for classification.
 pub(crate) fn is_date_token(value: &str) -> bool {
-    may_be_date_token(value)
-        && (is_inferred_date_token(value)
-            || crate::analysis::metrics::utils::is_valid_date_format(value))
+    is_inferred_date_token(value)
+        || (may_be_numeric_date_token(value)
+            && crate::analysis::metrics::utils::is_valid_date_format(value))
 }
 
 /// Whether trimmed, non-null `values` are codes written in digits rather than
@@ -928,9 +926,8 @@ struct Classified {
     numeric_token: NumericToken,
     /// A date value in a form [`is_inferred_date_token`] accepts.
     inferred_date: bool,
-    /// Index into `DATE_REGEXES[0..4]` (identical to `DATE_FORMAT_REGEXES`)
-    /// when matched.
-    date_format: Option<u8>,
+    /// Index into `DATE_FORMAT_NAMES` when matched.
+    date_format: Option<usize>,
 }
 
 fn classify(value: &str) -> Classified {
@@ -959,15 +956,20 @@ fn classify(value: &str) -> Classified {
         };
     }
     // `is_date_token`, with the inferred forms tried first and remembered.
-    let inferred_date_index = if may_be_date_token(value) {
+    let inferred_date_index = if may_be_numeric_date_token(value) {
         DATE_REGEXES.iter().position(|regex| regex.is_match(value))
     } else {
         None
     };
-    let inferred_date = inferred_date_index.is_some();
-    let date_format = inferred_date_index.and_then(|idx| (idx < 4).then_some(idx as u8));
+    let named_date = inferred_date_index.is_none() && is_month_name_date(value);
+    let inferred_date = inferred_date_index.is_some() || named_date;
+    let date_format = if named_date {
+        Some(MONTH_NAME_FORMAT)
+    } else {
+        inferred_date_index.filter(|&idx| idx < MONTH_NAME_FORMAT)
+    };
     let class = if inferred_date
-        || (may_be_date_token(value)
+        || (may_be_numeric_date_token(value)
             && crate::analysis::metrics::utils::is_valid_date_format(value))
     {
         LexicalClass::Date
@@ -1717,6 +1719,22 @@ mod tests {
         (r"^\d{4}/\d{1,2}/\d{1,2}$", "2024/1/5"),
         (r"^\d{1,2}\.\d{1,2}\.\d{4}$", "5.1.2024"),
     ];
+
+    #[test]
+    fn month_name_shapes_reach_inference_and_lexical_classification() {
+        let dates = ["1 Jan 2024", "31 Feb 2024", "1. MÄRZ 2024", "Jan 1, 2024"];
+        assert!(dates.iter().all(|value| is_inferred_date_token(value)));
+        assert_eq!(LexicalTally::from_values(&dates).type_homogeneity().date, 4);
+    }
+
+    #[test]
+    fn month_names_have_their_own_format_tally() {
+        let values = ["2024-01-15", "2024-01-16", "17 janvier 2024"];
+        assert_eq!(
+            LexicalTally::from_values(&values).date_format_counts(),
+            [2, 0, 0, 0, 1]
+        );
+    }
 
     #[test]
     fn is_date_token_accepts_every_form_either_regex_set_recognizes() {

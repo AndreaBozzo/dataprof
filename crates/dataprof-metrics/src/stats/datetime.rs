@@ -7,9 +7,11 @@
 //! - ISO with slashes: `2023/01/15` (YYYY/MM/DD)
 //! - ISO datetime: `2023-01-15T10:30:00`, or with a space for the `T`
 //!   (`2023-01-15 10:30:00`), each with an optional fraction and offset
+//! - Month names: `15 Jan 2023`, `January 15, 2023`, `15-Jan-2023`,
+//!   `15 gennaio 2023`, `15. Januar 2023` and `15 janvier 2023`
 //!
 //! ## Times of day
-//! Every date form may carry a time after a space (the ISO form also after a
+//! Numeric date forms may carry a time after a space (the ISO form also after a
 //! `T`): hours and minutes, with or without seconds (`15.01.2023 10:30`,
 //! `2023-01-15 10:30`, #815). Only the ISO forms take a fraction of a second
 //! or an offset. Spreadsheet and form exports write minutes without seconds.
@@ -55,6 +57,8 @@ use crate::quality::TimelinessClockMode;
 use crate::types::{ColumnStats, DATE_GAP_YEAR_LIMIT, DateGap, DateTimeStats, SlashDateOrder};
 use chrono::{Datelike, Days, NaiveDate, NaiveDateTime, Timelike, Utc, Weekday};
 use std::collections::{BTreeMap, HashMap};
+
+mod month_names;
 
 /// The reference date and stale cutoff against which timeliness judges dates
 /// during a single-pass scan (#788 step 4).
@@ -776,18 +780,22 @@ impl DateTally {
     }
 }
 
-/// Whether a trimmed value can parse as any form [`parse_flexible_full`]
-/// reads, so the formats are tried only on values that might.
-///
-/// Every form starts with its date, and every date reads as a number, a
-/// separator (`-`, `/` or `.`), a field of one or two digits (`%m` or `%d`),
-/// the same separator again, and a number. A year may carry a sign, first or
-/// last (`12/31/+2024`). Chrono skips
-/// whitespace before a numeric field (`2025- 1-01` is a date), so this does
-/// too. The accumulator is offered every value of every column, so this
-/// shape check keeps the formats away from integers, decimals, free text and
-/// codes such as UUIDs, which used to cost most of the time on a wide file.
+/// A prefilter for [`parse_flexible_full`] over trimmed values. The accumulator
+/// sees every value, including integers, decimals, free text and codes.
 pub(crate) fn may_parse_as_date(trimmed: &str) -> bool {
+    month_names::may_match(trimmed) || may_parse_as_numeric_date(trimmed)
+}
+
+/// Lexical month-name date shape, before calendar validation.
+pub(crate) fn is_month_name_date(value: &str) -> bool {
+    month_names::recognize(value).is_some()
+}
+
+/// A numeric date starts with a number (optionally signed), a separator
+/// (`-`, `/` or `.`), one or two digits, the same separator and a number.
+/// The last field may be a signed year (`12/31/+2024`). Chrono skips
+/// whitespace before numeric fields, as in `2025- 1-01`.
+fn may_parse_as_numeric_date(trimmed: &str) -> bool {
     let bytes = trimmed.as_bytes();
     let count = |from: usize, accept: fn(&u8) -> bool| {
         bytes[from.min(bytes.len())..]
@@ -831,6 +839,14 @@ pub(crate) fn may_parse_as_date(trimmed: &str) -> bool {
 /// only one order is read in that order either way.
 fn parse_flexible_full(s: &str, month_first: bool) -> Option<ParsedDateTime> {
     let trimmed = s.trim();
+
+    if let Some(named) = month_names::recognize(trimmed) {
+        return named.calendar_date().map(|date| ParsedDateTime {
+            date,
+            datetime: None,
+            utc: false,
+        });
+    }
 
     // The column's order first, then the other one: a value that parses in
     // only one order is read in that order, which is what `resolve_slash_order`
@@ -1686,10 +1702,8 @@ mod tests {
         ];
 
         // Every expected (value, month_first, new_date, reason) disagreement.
-        // In every case the old reader returned `None` due to its fixed-offset
-        // `looks_like_raw_datetime_candidate` pre-filter, whereas the unified
-        // date statistics reader (`DateTimeAccumulator` / `parse_flexible_full`)
-        // parses the date.
+        // The old reader returned `None` due to its fixed-offset pre-filter
+        // or numeric-only grammar. The unified date reader parses these forms.
         let d = |y, m, day| NaiveDate::from_ymd_opt(y, m, day).unwrap();
         let decided: &[(&str, bool, NaiveDate, &str)] = &[
             // Category A: surrounding whitespace — new reader (date statistics) wins,
@@ -1815,6 +1829,15 @@ mod tests {
             ("05/  1/2025", true, d(2025, 5, 1), "internal whitespace"),
             ("05/01/ 2025", false, d(2025, 1, 5), "internal whitespace"),
             ("05/01/ 2025", true, d(2025, 5, 1), "internal whitespace"),
+            // Month-name dates have the same reading under either slash order.
+            ("Jan 1, 2024", false, d(2024, 1, 1), "month name"),
+            ("Jan 1, 2024", true, d(2024, 1, 1), "month name"),
+            ("01 JAN 2024", false, d(2024, 1, 1), "month name"),
+            ("01 JAN 2024", true, d(2024, 1, 1), "month name"),
+            ("1 January 2024", false, d(2024, 1, 1), "month name"),
+            ("1 January 2024", true, d(2024, 1, 1), "month name"),
+            ("1-Jan-2024", false, d(2024, 1, 1), "month name"),
+            ("1-Jan-2024", true, d(2024, 1, 1), "month name"),
         ];
 
         type DiffMap<'a> = HashMap<(&'a str, bool), (Option<NaiveDate>, Option<NaiveDate>)>;

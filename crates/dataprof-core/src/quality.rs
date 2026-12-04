@@ -253,6 +253,8 @@ pub enum DateForms {
     /// the day, month and hour of a dashed, dotted or slash datetime
     /// (`1/5/2024 8:30`). The ISO datetime keeps two digits (#815).
     SingleDigitDates,
+    /// Also reads month-name dates in English, Italian, German and French.
+    MonthNameDates,
 }
 
 /// Which values are counted by column type inference and quality checks,

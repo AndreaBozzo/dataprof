@@ -4,17 +4,18 @@
 //! Key metrics: data type consistency, format violations, encoding issues.
 
 use super::timeliness::slash_order;
-use super::utils::{DATE_FORMAT_REGEXES, extract_date, is_likely_date_column};
+use super::utils::{
+    DATE_FORMAT_NAMES, DATE_FORMAT_REGEXES, MONTH_NAME_FORMAT, extract_date, is_likely_date_column,
+};
 use crate::analysis::inference::{
     LexicalTally, SlashOrderCounts, classify_lexical_forms, holds_digit_codes, is_date_token,
     is_integer_token, is_null_like_token, lexical_class, parse_strict_boolean_token,
 };
 use crate::core::errors::DataProfilerError;
 use crate::quality::{ContributionCoverage, ContributionRuleValue, QualityContribution};
+use crate::stats::datetime::is_month_name_date;
 use crate::types::{ColumnProfile, DataType, LexicalClass};
 use std::collections::{BTreeMap, HashMap};
-
-const DATE_FORMAT_NAMES: [&str; 4] = ["YYYY-MM-DD", "DD/MM/YYYY", "DD-MM-YYYY", "YYYY/MM/DD"];
 
 fn lexical_class_name(class: LexicalClass) -> &'static str {
     match class {
@@ -66,7 +67,7 @@ fn has_date_shape(value: &str) -> bool {
 fn push_date_format_contribution(
     contributions: &mut Vec<QualityContribution>,
     column: &str,
-    date_formats: [usize; 4],
+    date_formats: [usize; DATE_FORMAT_NAMES.len()],
     slash: SlashOrderCounts,
     sampled_window: Option<(usize, usize)>,
 ) {
@@ -694,8 +695,10 @@ impl ConsistencyCalculator {
         (checked, invalid)
     }
 
-    fn date_format_and_slash_counts(values: &[String]) -> ([usize; 4], SlashOrderCounts) {
-        let mut counts = [0usize; 4];
+    fn date_format_and_slash_counts(
+        values: &[String],
+    ) -> ([usize; DATE_FORMAT_NAMES.len()], SlashOrderCounts) {
+        let mut counts = [0usize; DATE_FORMAT_NAMES.len()];
         let mut slash = SlashOrderCounts::default();
         for value in values {
             let trimmed = value.trim();
@@ -716,7 +719,11 @@ impl ConsistencyCalculator {
                 }
             }
             if !matched_format {
-                slash.record_other(trimmed);
+                if is_month_name_date(trimmed) {
+                    counts[MONTH_NAME_FORMAT] += 1;
+                } else {
+                    slash.record_other(trimmed);
+                }
             }
         }
         (counts, slash)
@@ -739,7 +746,7 @@ impl ConsistencyCalculator {
         let mut single_comma = 0usize;
 
         for value in values {
-            if value.is_empty() {
+            if value.is_empty() || is_month_name_date(value.trim()) {
                 continue;
             }
             if value.contains('.') && value.contains(',') {
