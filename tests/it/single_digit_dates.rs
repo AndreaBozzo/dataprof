@@ -317,5 +317,16 @@ fn fingerprints_under_another_date_grammar_are_not_compared() {
             wrong.push(format!("{forms}: fingerprint_changed {changed:?}"));
         }
     }
+    // Two documents that record no grammar: each is unknown, so not the same.
+    let mut unrecorded = summary.clone();
+    unrecorded["metric_semantics"]
+        .as_object_mut()
+        .unwrap()
+        .remove("date_forms");
+    let side = dataprof::ReportSide::from_summary_json(&unrecorded.to_string()).unwrap();
+    let changed = dataprof::ReportDelta::between_sides(&side, &side).columns[0].fingerprint_changed;
+    if changed.is_some() {
+        wrong.push(format!("both unrecorded: fingerprint_changed {changed:?}"));
+    }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

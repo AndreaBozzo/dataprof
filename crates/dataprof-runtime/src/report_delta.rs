@@ -454,7 +454,8 @@ pub struct ColumnChange {
     pub native_type_b: Option<NativeType>,
     /// Whether the canonical column values differ, ignoring row order.
     /// `None` unless both sides record fingerprints under the same definition
-    /// and the same `date_forms`, which decides how a text value encodes.
+    /// and record the same `date_forms`, which decides how a text value
+    /// encodes.
     /// Detects accidental change. A producer can evade it with crafted rows.
     pub fingerprint_changed: Option<bool>,
     /// Per-statistic changes for this column, keyed by [`ColumnStatistic`] in
@@ -738,9 +739,11 @@ impl ReportDelta {
         let fingerprint_definition_b = fingerprint_definition(b.metric_semantics.as_ref());
         // The canonical encoding reads a value by its lexical class, so a
         // value the two date grammars class differently encodes differently
-        // under the same algorithm (#815).
+        // under the same algorithm (#815). An unrecorded grammar is unknown,
+        // so two of them are not the same grammar.
         let fingerprints_comparable = fingerprint_definition_a.is_some()
             && fingerprint_definition_a == fingerprint_definition_b
+            && a.date_forms().is_some()
             && a.date_forms() == b.date_forms();
         let columns = a
             .columns

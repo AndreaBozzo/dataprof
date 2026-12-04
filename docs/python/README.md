@@ -2206,7 +2206,7 @@ delta["reports"]["same_build"]          # True, False, or None when it cannot te
 - **Value fingerprints.** `fingerprint_changed` is `True` when the fingerprints
   differ, `False` when they match and `None` when either is absent or the reports
   lack an identical `metric_semantics.column_fingerprint` definition or an
-  identical `date_forms`, which decides whether a text value encodes as a date. This
+  identical recorded `date_forms`, which decides whether a text value encodes as a date. This
   field detects accidental changes to canonical values and their multiplicities,
   including nulls. Reordering rows or changing only a decimal's written scale
   leaves it `False`. A producer can craft rows to evade this check.
