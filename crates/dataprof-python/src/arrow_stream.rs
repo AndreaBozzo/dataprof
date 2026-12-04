@@ -25,7 +25,9 @@ use arrow::array::{RecordBatch, StructArray};
 use arrow::buffer::NullBuffer;
 use arrow::datatypes::{DataType, Schema, SchemaRef};
 use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema};
-use dataprof::{DataSource, EngineType, ExecutionMetadata, MetricPack, TruncationReason};
+use dataprof::{
+    DataSource, EngineType, ExecutionMetadata, MetricPack, NativeType, TruncationReason,
+};
 use dataprof_core::{FileFormat, StreamSourceSystem};
 use dataprof_parquet::record_batch_analyzer::RecordBatchAnalyzer;
 use dataprof_runtime::ReportAssembler;
@@ -99,6 +101,10 @@ impl Drop for ArrowArrayStream {
 struct ImportedStream {
     stream: ArrowArrayStream,
     schema: SchemaRef,
+    /// Struct data type with `nullable = true` on fields that may hold nulls,
+    /// so arrow-rs validation accepts batches whose `not null` columns carry
+    /// nulls while `schema` keeps the producer's declared types (#1483).
+    relaxed_data_type: DataType,
 }
 
 impl ImportedStream {
@@ -143,9 +149,14 @@ impl ImportedStream {
                 "Arrow stream must expose a record-batch schema: {error}"
             ))
         })?;
+        let schema = Arc::new(schema);
+        let relaxed_data_type = dataprof_parquet::relax_data_type_nullability(&DataType::Struct(
+            schema.fields().clone(),
+        ));
         Ok(Self {
             stream,
-            schema: Arc::new(schema),
+            schema,
+            relaxed_data_type,
         })
     }
 
@@ -170,15 +181,11 @@ impl ImportedStream {
         // SAFETY: the producer supplied a C Data Interface array described by
         // the stream schema. Ownership moves into ArrayData, which releases it
         // even if conversion/validation fails. Validate before typed access.
-        let data = unsafe {
-            arrow::ffi::from_ffi_and_data_type(
-                array,
-                DataType::Struct(self.schema.fields().clone()),
-            )
-        }
-        .map_err(|error| {
-            PyValueError::new_err(format!("Arrow stream batch import failed: {error}"))
-        })?;
+        let data =
+            unsafe { arrow::ffi::from_ffi_and_data_type(array, self.relaxed_data_type.clone()) }
+                .map_err(|error| {
+                    PyValueError::new_err(format!("Arrow stream batch import failed: {error}"))
+                })?;
         // Check structural bounds before slicing unchecked imported children.
         data.validate().map_err(|error| {
             PyValueError::new_err(format!(
@@ -321,10 +328,27 @@ pub(crate) fn profile_stream(
                 .collect::<Vec<_>>(),
         )
         .map_err(|error| analysis_error_to_py(&error))?;
+    let relaxed_schema = Schema::new_with_metadata(
+        schema
+            .fields()
+            .iter()
+            .map(|field| Arc::new(dataprof_parquet::relax_field_nullability(field)))
+            .collect::<Vec<_>>(),
+        schema.metadata().clone(),
+    );
     let mut analyzer = RecordBatchAnalyzer::new().with_analysis_options(&options);
     analyzer
-        .initialize_schema(&schema)
+        .initialize_schema(&relaxed_schema)
         .map_err(analyzer_error_to_py)?;
+    for field in schema.fields() {
+        analyzer.set_native_type(
+            field.name(),
+            Some(NativeType::new(
+                NativeType::ARROW,
+                dataprof_parquet::arrow_type_name(field),
+            )),
+        );
+    }
     let mut rows = 0usize;
     let mut capped = false;
     loop {

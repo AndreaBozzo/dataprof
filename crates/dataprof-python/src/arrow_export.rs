@@ -445,13 +445,13 @@ pub fn profile_dataframe(
     // Process using existing RecordBatchAnalyzer
     let mut analyzer = RecordBatchAnalyzer::new().with_analysis_options(&options);
     let mut row_offset = 0;
-    for batch in &batches {
+    for (index, batch) in batches.iter().enumerate() {
         let end = row_offset + batch.num_rows();
         let batch_markers = column_markers
             .iter()
             .map(|markers| markers.as_ref().map(|markers| &markers[row_offset..end]))
             .collect::<Vec<_>>();
-        analyze_imported_batch(&mut analyzer, batch, &batch_markers)?;
+        analyze_imported_batch(&mut analyzer, batch, &batch_markers, index == 0)?;
         row_offset = end;
     }
     // Matched by the names the frame had before the column selection; a
@@ -612,8 +612,8 @@ pub fn profile_arrow(
 
     // Process using existing RecordBatchAnalyzer
     let mut analyzer = RecordBatchAnalyzer::new().with_analysis_options(&options);
-    for batch in &batches {
-        analyze_imported_batch(&mut analyzer, batch, &[])?;
+    for (index, batch) in batches.iter().enumerate() {
+        analyze_imported_batch(&mut analyzer, batch, &[], index == 0)?;
     }
 
     let locale = options.locale();
@@ -989,13 +989,20 @@ fn limit_batches(
 /// selected (#1474). Its methods mirror `RecordBatch`'s.
 struct ImportedBatch {
     batch: RecordBatch,
+    /// The schema the producer declared, before nullability was relaxed so
+    /// arrow-rs can validate and hold columns declared `not null` that carry
+    /// nulls (#1483). Used to initialize `RecordBatchAnalyzer` so `native_type`
+    /// keeps the producer's declared type.
+    declared_schema: SchemaRef,
     row_nulls: Option<NullBuffer>,
 }
 
 impl ImportedBatch {
     fn new(batch: RecordBatch) -> Self {
+        let declared_schema = batch.schema();
         Self {
             batch,
+            declared_schema,
             row_nulls: None,
         }
     }
@@ -1012,9 +1019,14 @@ impl ImportedBatch {
         self.batch.schema()
     }
 
+    fn declared_schema(&self) -> &SchemaRef {
+        &self.declared_schema
+    }
+
     fn slice(&self, offset: usize, length: usize) -> Self {
         Self {
             batch: self.batch.slice(offset, length),
+            declared_schema: Arc::clone(&self.declared_schema),
             row_nulls: self
                 .row_nulls
                 .as_ref()
@@ -1025,6 +1037,7 @@ impl ImportedBatch {
     fn project(&self, indices: &[usize]) -> Result<Self, arrow::error::ArrowError> {
         Ok(Self {
             batch: self.batch.project(indices)?,
+            declared_schema: Arc::new(self.declared_schema.project(indices)?),
             row_nulls: self.row_nulls.clone(),
         })
     }
@@ -1352,32 +1365,41 @@ fn import_via_pycapsule(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Impo
     //  2. `from_raw()` takes ownership by nullifying the release callback at
     //     the original pointer location. The returned struct now owns the
     //     callback and will invoke it on Drop.
-    //  3. `from_ffi()` consumes `ffi_array` by value. On success, ownership
-    //     moves into the returned ArrayData. On failure (Err), arrow-rs
-    //     drops the consumed struct internally, calling the release callback.
+    //  3. `from_ffi_and_data_type()` consumes `ffi_array` by value. On success,
+    //     ownership moves into the returned ArrayData. On failure (Err), or on
+    //     an early return before calling it, Rust drops `ffi_array`, invoking
+    //     the release callback.
     //  4. `ffi_schema` is borrowed by reference and dropped at block exit.
     //  5. No allocating or panicking calls exist between the two `from_raw`
     //     calls, so both are always consumed together.
-    let array_data = unsafe {
+    let (declared_fields, array_data) = unsafe {
         // from_raw: takes ownership by nullifying release at the source pointer.
         // No panicking code between these two calls.
         let ffi_array = FFI_ArrowArray::from_raw(ffi_array_ptr);
         let ffi_schema = FFI_ArrowSchema::from_raw(ffi_schema_ptr);
 
-        arrow::ffi::from_ffi(ffi_array, &ffi_schema)
-            .map_err(|e| PyRuntimeError::new_err(format!("FFI import failed: {}", e)))?
+        let declared_type = ArrowDataType::try_from(&ffi_schema)
+            .map_err(|e| PyRuntimeError::new_err(format!("FFI import failed: {}", e)))?;
+        // A record batch is a struct array. StructArray::from panics on anything
+        // else, so reject it here: any object implementing __arrow_c_array__ can
+        // reach this point, and a bare Int64Array must produce an error rather than
+        // an "entered unreachable code" panic across the FFI boundary.
+        let ArrowDataType::Struct(declared_fields) = declared_type else {
+            return Err(PyTypeError::new_err(format!(
+                "Arrow PyCapsule import expects a struct-typed array (a record batch), got {}",
+                declared_type
+            )));
+        };
+        // Relax `nullable = false` on the imported data type so arrow-rs does
+        // not refuse a column declared `not null` that holds nulls (#1483).
+        // `declared_fields` keeps the producer's original schema for reporting.
+        let relaxed_type = dataprof_parquet::relax_data_type_nullability(&ArrowDataType::Struct(
+            declared_fields.clone(),
+        ));
+        let array_data = arrow::ffi::from_ffi_and_data_type(ffi_array, relaxed_type)
+            .map_err(|e| PyRuntimeError::new_err(format!("FFI import failed: {}", e)))?;
+        (declared_fields, array_data)
     };
-
-    // A record batch is a struct array. StructArray::from panics on anything
-    // else, so reject it here: any object implementing __arrow_c_array__ can
-    // reach this point, and a bare Int64Array must produce an error rather than
-    // an "entered unreachable code" panic across the FFI boundary.
-    if !matches!(array_data.data_type(), ArrowDataType::Struct(_)) {
-        return Err(PyTypeError::new_err(format!(
-            "Arrow PyCapsule import expects a struct-typed array (a record batch), got {}",
-            array_data.data_type()
-        )));
-    }
 
     // Split the struct into its children and its null mask, preserving the row
     // count of a struct with no fields (#723). The mask is applied once the row
@@ -1385,7 +1407,12 @@ fn import_via_pycapsule(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Impo
     let struct_array = arrow::array::StructArray::from(array_data);
     let (batch, row_nulls) = dataprof_parquet::struct_array_into_parts(&struct_array)
         .map_err(|e| PyRuntimeError::new_err(format!("RecordBatch creation failed: {e}")))?;
-    Ok(ImportedBatch { batch, row_nulls })
+    let declared_schema = Arc::new(Schema::new(declared_fields));
+    Ok(ImportedBatch {
+        batch,
+        declared_schema,
+        row_nulls,
+    })
 }
 
 /// Validate an FFI-imported batch, then fold it into the analyzer.
@@ -1421,15 +1448,30 @@ fn analyze_imported_batch(
     analyzer: &mut RecordBatchAnalyzer,
     batch: &ImportedBatch,
     container_markers: &[Option<&[bool]>],
+    initialize_schema: bool,
 ) -> PyResult<()> {
     for column in batch.batch.columns() {
         validate_imported_array(&column.to_data())?;
     }
     // Masked after validation: decoding a run-end encoded column to mask it
     // reads its run ends.
-    let batch = batch.masked()?;
+    let masked = batch.masked()?;
+    if initialize_schema {
+        analyzer
+            .initialize_schema(masked.schema().as_ref())
+            .map_err(crate::errors::analyzer_error_to_py)?;
+        for field in batch.declared_schema().fields() {
+            analyzer.set_native_type(
+                field.name(),
+                Some(NativeType::new(
+                    NativeType::ARROW,
+                    dataprof_parquet::arrow_type_name(field),
+                )),
+            );
+        }
+    }
     analyzer
-        .process_batch_with_container_markers(&batch, container_markers)
+        .process_batch_with_container_markers(&masked, container_markers)
         .map_err(crate::errors::analyzer_error_to_py)
 }
 
