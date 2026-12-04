@@ -195,10 +195,9 @@ fn mixed_date_formats_are_counted_under_any_name() {
     ] {
         for (label, report) in reports(&[name], &[&MIXED_DATES]) {
             let (_, violations) = consistency(&report, &label);
-            // 2 minority slash dates (`mixed_date_formats`) + 1 unparseable
-            // `"unknown"` (`invalid_dates`, scored under consistency on inferred
-            // date columns).
-            if violations != 3 {
+            // Two minority slash dates are format violations. The non-date
+            // value ("unknown") fails the type check.
+            if violations != 2 {
                 wrong.push(format!("[{label}] {name}: format_violations {violations}"));
             }
         }

@@ -3,9 +3,8 @@
 //! Measures the coherence and contradiction-free nature of data.
 //! Key metrics: data type consistency, format violations, encoding issues.
 
-use super::timeliness::slash_order;
 use super::utils::{
-    DATE_FORMAT_NAMES, DATE_FORMAT_REGEXES, MONTH_NAME_FORMAT, extract_date, is_likely_date_column,
+    DATE_FORMAT_NAMES, DATE_FORMAT_REGEXES, MONTH_NAME_FORMAT, is_likely_date_column,
 };
 use crate::analysis::inference::{
     LexicalTally, SlashOrderCounts, classify_lexical_forms, holds_digit_codes, is_date_token,
@@ -229,6 +228,50 @@ fn push_invalid_dates_contribution(
     });
 }
 
+/// In a date column every value is checked for its shape. Only date-shaped
+/// values reach calendar validation, and only valid dates reach format
+/// consistency. Punctuation and encoding artifacts in rejected cells are
+/// covered by their date failure.
+fn push_date_column_contributions(
+    contributions: &mut Vec<QualityContribution>,
+    column: &str,
+    tally: &LexicalTally,
+    sampled_window: Option<(usize, usize)>,
+) {
+    let checked = tally.values_checked();
+    if checked == 0 {
+        return;
+    }
+    let date_shapes = tally.type_homogeneity().date;
+    contributions.push(QualityContribution {
+        column: Some(column.to_string()),
+        component: "type_mismatch".to_string(),
+        checked,
+        failing: checked - date_shapes,
+        scored: true,
+        rule: BTreeMap::from([(
+            "expected_type".to_string(),
+            ContributionRuleValue::Text("date".to_string()),
+        )]),
+        coverage: match sampled_window {
+            Some((sample_size, population)) => ContributionCoverage::Sampled {
+                sample_size,
+                population,
+            },
+            None => ContributionCoverage::Complete,
+        },
+    });
+    let (formats, slash) = tally.valid_date_formats();
+    push_date_format_contribution(contributions, column, formats, slash, sampled_window);
+    push_invalid_dates_contribution(
+        contributions,
+        column,
+        date_shapes,
+        tally.invalid_date_shapes(),
+        sampled_window,
+    );
+}
+
 fn push_encoding_contribution(
     contributions: &mut Vec<QualityContribution>,
     column: &str,
@@ -323,6 +366,10 @@ impl ConsistencyCalculator {
             if count == 0 {
                 continue;
             }
+            if profile.data_type == DataType::Date {
+                push_date_column_contributions(&mut contributions, &profile.name, tally, None);
+                continue;
+            }
             let (consistent, type_rule) = match profile.data_type {
                 DataType::Integer => (
                     tally.integer_count(),
@@ -338,13 +385,7 @@ impl ConsistencyCalculator {
                         ContributionRuleValue::Text("float".to_string()),
                     )]),
                 ),
-                DataType::Date => (
-                    tally.type_homogeneity().date,
-                    BTreeMap::from([(
-                        "expected_type".to_string(),
-                        ContributionRuleValue::Text("date".to_string()),
-                    )]),
-                ),
+                DataType::Date => unreachable!("date columns are scored above"),
                 DataType::Boolean => (
                     tally.type_homogeneity().boolean,
                     BTreeMap::from([(
@@ -434,17 +475,6 @@ impl ConsistencyCalculator {
                     None,
                 );
             }
-
-            if profile.data_type == DataType::Date {
-                let invalid = count.saturating_sub(tally.temporal_match_count());
-                push_invalid_dates_contribution(
-                    &mut contributions,
-                    &profile.name,
-                    count,
-                    invalid,
-                    None,
-                );
-            }
         }
 
         Self::summarize(contributions)
@@ -478,6 +508,20 @@ impl ConsistencyCalculator {
             let Some(column_data) = data.get(&profile.name) else {
                 continue;
             };
+            let sampled_window = sampled.then(|| {
+                let (_, col_sampled, population) = super::sample_coverage(data, profile);
+                (col_sampled, population)
+            });
+            if profile.data_type == DataType::Date {
+                let tally = LexicalTally::from_values(column_data);
+                push_date_column_contributions(
+                    &mut contributions,
+                    &profile.name,
+                    &tally,
+                    sampled_window,
+                );
+                continue;
+            }
             let dominant_class = if profile.data_type == DataType::String
                 && (!is_likely_date_column(&profile.name)
                     || holds_digit_codes(
@@ -505,7 +549,7 @@ impl ConsistencyCalculator {
                 let is_consistent = match profile.data_type {
                     DataType::Integer => is_integer_token(trimmed),
                     DataType::Float => trimmed.parse::<f64>().is_ok(),
-                    DataType::Date => is_date_token(trimmed),
+                    DataType::Date => unreachable!("date columns are scored above"),
                     DataType::Boolean => parse_strict_boolean_token(trimmed).is_some(),
                     DataType::String | DataType::Identifier => match dominant_class {
                         Some(class) => lexical_class(trimmed) == class,
@@ -531,10 +575,7 @@ impl ConsistencyCalculator {
                         "expected_type".to_string(),
                         ContributionRuleValue::Text("float".to_string()),
                     )]),
-                    DataType::Date => BTreeMap::from([(
-                        "expected_type".to_string(),
-                        ContributionRuleValue::Text("date".to_string()),
-                    )]),
+                    DataType::Date => unreachable!("date columns are scored above"),
                     DataType::Boolean => BTreeMap::from([(
                         "expected_type".to_string(),
                         ContributionRuleValue::Text("boolean".to_string()),
@@ -562,10 +603,6 @@ impl ConsistencyCalculator {
                     )]),
                     DataType::Nested => unreachable!("nested columns are skipped above"),
                 };
-                let sampled_window = sampled.then(|| {
-                    let (_, col_sampled, population) = super::sample_coverage(data, profile);
-                    (col_sampled, population)
-                });
                 contributions.push(QualityContribution {
                     column: Some(profile.name.clone()),
                     component: "type_mismatch".to_string(),
@@ -582,11 +619,6 @@ impl ConsistencyCalculator {
                     },
                 });
             }
-
-            let sampled_window = sampled.then(|| {
-                let (_, col_sampled, population) = super::sample_coverage(data, profile);
-                (col_sampled, population)
-            });
 
             let (date_counts, slash_counts) = Self::date_format_and_slash_counts(column_data);
             push_date_format_contribution(
@@ -615,18 +647,6 @@ impl ConsistencyCalculator {
                     &profile.name,
                     count.max(enc_issues),
                     enc_issues,
-                    sampled_window,
-                );
-            }
-
-            if profile.data_type == DataType::Date {
-                let (checked, invalid) =
-                    Self::invalid_date_counts(&profile.name, column_data, column_profiles);
-                push_invalid_dates_contribution(
-                    &mut contributions,
-                    &profile.name,
-                    checked,
-                    invalid,
                     sampled_window,
                 );
             }
@@ -673,26 +693,6 @@ impl ConsistencyCalculator {
         }
 
         Ok(Self::summarize(contributions))
-    }
-
-    fn invalid_date_counts(
-        column_name: &str,
-        values: &[String],
-        column_profiles: &[ColumnProfile],
-    ) -> (usize, usize) {
-        let order = slash_order(column_name, values, column_profiles);
-        let mut checked = 0usize;
-        let mut invalid = 0usize;
-        for value in values {
-            if is_null_like_token(value.trim()) {
-                continue;
-            }
-            checked += 1;
-            if extract_date(value, order).is_none() {
-                invalid += 1;
-            }
-        }
-        (checked, invalid)
     }
 
     fn date_format_and_slash_counts(
@@ -1171,6 +1171,49 @@ mod tests {
         assert!(has_date_shape("٢٠٢٤-٠٣-١٥"));
         assert!(!has_date_shape("2024-03-150"));
         assert!(!has_date_shape("20240315"));
+    }
+
+    #[test]
+    fn date_column_failure_components_are_disjoint_in_both_paths() {
+        let name = "date_col".to_string();
+        let profile = ColumnProfile {
+            data_type: DataType::Date,
+            total_count: 7,
+            ..string_profile(&name)
+        };
+        let values = [
+            "2024-01-15",
+            "2024-01-16",
+            "2024-01-17",
+            "2024-01-18",
+            "31/01/2024",
+            "99/99/2024",
+            "bad.,\u{fffd}",
+        ]
+        .map(String::from)
+        .to_vec();
+        let tally = HashMap::from([(name.clone(), LexicalTally::from_values(&values))]);
+        let data = HashMap::from([(name, values)]);
+        let profiles = [profile];
+        let both_paths = [
+            ConsistencyCalculator::calculate_from_tallies(&tally, &profiles),
+            ConsistencyCalculator::calculate_with_coverage(&data, &profiles, true).unwrap(),
+        ];
+        for metrics in both_paths {
+            let counts: Vec<_> = metrics
+                .contributions
+                .iter()
+                .map(|entry| (entry.component.as_str(), entry.checked, entry.failing))
+                .collect();
+            assert_eq!(
+                counts,
+                [
+                    ("type_mismatch", 7, 1),
+                    ("mixed_date_formats", 5, 1),
+                    ("invalid_dates", 6, 1),
+                ]
+            );
+        }
     }
 
     #[test]

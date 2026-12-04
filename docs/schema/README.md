@@ -1902,6 +1902,29 @@ value. The step reaches date columns, text columns from 10 characters
 with missing type or length evidence. The length threshold is the shortest
 across the steps between the two recorded grammars.
 
+## Consistency counts a value in a date column once
+
+From the release that records `"month_name_dates"`, every value in a date
+column fails at most one consistency component (#815). Through
+`"single_digit_dates"`, a value that is no date failed both `type_mismatch` and
+`invalid_dates`, and a date-shaped value that does not parse in a minority shape
+failed both `mixed_date_formats` and `invalid_dates`.
+
+Values outside the date grammar fail `type_mismatch`. Date-shaped values
+that fail calendar or clock parsing fail `invalid_dates`. Valid dates in a
+minority format fail `mixed_date_formats`, including valid slash dates that
+contradict the majority slash order. `invalid_dates.checked` counts only
+date-shaped values. Date columns use these checks for failures involving
+punctuation and encoding too. `format_violations` still combines the
+format and parsing failures with decimal separator failures from other
+column types.
+
+The change can raise consistency scores and move overall scores on unchanged
+data, in date columns only. It records no definition of its own: it ships with
+`"month_name_dates"`, and a quality gate already leaves consistency and overall
+score rules over a populated date column `definition_not_comparable`, naming
+`date_forms`, against a baseline that records an earlier `date_forms`.
+
 # Gate result JSON Schema
 
 [`gate-result.v1.schema.json`](gate-result.v1.schema.json) is the

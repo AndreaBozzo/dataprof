@@ -176,13 +176,13 @@ def test_every_route_counts_timeliness_over_every_value(tmp_path: Path) -> None:
         if got != expected_metrics:
             wrong.append(f"[{name}] metrics={got} != {expected_metrics}")
         cons_entries = (report.quality.contributions("consistency") or []) if report.quality else []
-        invalid_event = [
+        event_type_mismatch = [
             (c.checked, c.failing)
             for c in cons_entries
-            if c.column == "event_date" and c.component == "invalid_dates"
+            if c.column == "event_date" and c.component == "type_mismatch"
         ]
-        if invalid_event != [(40_000, 20)]:
-            wrong.append(f"[{name}] consistency event_date invalid_dates={invalid_event}")
+        if event_type_mismatch != [(40_000, 20)]:
+            wrong.append(f"[{name}] consistency event_date type_mismatch={event_type_mismatch}")
         if view != reference:
             wrong.append(f"[{name}] serialized timeliness differs: {view} != {reference}")
         q = report.to_dict()["quality"]

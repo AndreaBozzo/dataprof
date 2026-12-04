@@ -30,8 +30,7 @@ except ImportError:
 PEOPLE = ["Anna Rossi", "Luca Bianchi", "Marco Verdi", "Giulia Neri", "Paolo Russo", "Sara Gallo"]
 
 #: Three ISO dates, two slash dates, one junk value: two minority-format values
-#: plus one unparseable value in an inferred date column (moved from timeliness
-#: to consistency format_violations).
+#: and one type mismatch in an inferred date column.
 MIXED_DATES = ["2024-01-15", "2024-02-20", "2024-03-05", "15/04/2024", "20/05/2024", "unknown"]
 
 NOT_DATE_NAMES = [
@@ -145,6 +144,6 @@ def test_mixed_date_formats_are_counted_under_any_name(tmp_path: Path):
     for label, route in _routes(tmp_path).items():
         for name in ANY_LANGUAGE_DATE_NAMES:
             violations = _consistency(route(name, MIXED_DATES))["format_violations"]
-            if violations != 3:
+            if violations != 2:
                 wrong.append(f"[{label}] {name}: format_violations {violations}")
     assert not wrong, "\n".join(wrong)

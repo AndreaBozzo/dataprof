@@ -14,21 +14,26 @@ fn every_accepted_date_form_keeps_its_count_on_every_route() {
     assert_eq!(stats.date_match_count(), forms["valid"].len());
     let mut wrong = Vec::new();
     for valid in &forms["valid"] {
-        for invalid in &forms["invalid"] {
-            let mut values = vec![valid.clone(); 20];
-            values.push(invalid.clone());
-            for (route, report) in profiling_routes::reports(&values) {
-                let actual = report
-                    .quality
-                    .as_ref()
-                    .and_then(|q| q.metrics.consistency.as_ref())
-                    .and_then(|m| m.contributions.as_deref())
-                    .and_then(|entries| entries.iter().find(|e| e.component == "invalid_dates"))
-                    .map(|e| e.failing);
-                if actual != Some(1) {
-                    wrong.push(format!(
-                        "[{route}] {valid:?}/{invalid:?}: consistency invalid_dates={actual:?}"
-                    ));
+        for component in ["invalid_dates", "type_mismatch"] {
+            for invalid in &forms[component] {
+                let mut values = vec![valid.clone(); 20];
+                values.push(invalid.clone());
+                for (route, report) in profiling_routes::reports(&values) {
+                    let failing: Vec<_> = report
+                        .quality
+                        .as_ref()
+                        .and_then(|q| q.metrics.consistency.as_ref())
+                        .and_then(|m| m.contributions.as_deref())
+                        .unwrap_or_default()
+                        .iter()
+                        .filter(|entry| entry.failing > 0)
+                        .map(|entry| (entry.component.as_str(), entry.failing))
+                        .collect();
+                    if failing != [(component, 1)] {
+                        wrong.push(format!(
+                            "[{route}] {valid:?}/{invalid:?}: failures={failing:?}, expected {component}"
+                        ));
+                    }
                 }
             }
         }

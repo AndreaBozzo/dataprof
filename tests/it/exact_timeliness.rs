@@ -360,7 +360,7 @@ fn every_route_counts_timeliness_and_hinted_slash_order_over_every_value() {
 
     // Expected counts across all 6 temporal columns:
     // - event_date: 40_000 checked, 39_980 valid (50 whitespace + 30 single-digit included),
-    //   20 invalid, 100 future, 100 stale
+    //   20 non-dates, 100 future, 100 stale
     // - start_date: 39_999 checked, 39_999 valid, 0 invalid, 0 future, 0 stale
     // - end_date: 39_999 checked, 39_999 valid, 0 invalid, 0 future, 0 stale
     // - mixed_hinted: 40_000 checked, 100 valid (99 future month-first + 1 settling),
@@ -369,7 +369,7 @@ fn every_route_counts_timeliness_and_hinted_slash_order_over_every_value() {
     // - valid_until: 40_000 checked, 100 valid, 39_900 invalid, 0 future, 0 stale
     // Totals:
     // - date_values_checked: 239_998
-    // - timeliness.invalid_date_values: 39_900 * 3 = 119_700 (inferred `event_date`'s 20 move to consistency)
+    // - timeliness.invalid_date_values: 39_900 * 3 = 119_700 (inferred `event_date`'s 20 fail consistency's type check)
     // - future_dates_count: 100 + 99 = 199
     // - temporal_pairs_checked: (40_000 - 2) + 100 = 40_098
     // - temporal_violations: 49 + 9 = 58
@@ -389,20 +389,20 @@ fn every_route_counts_timeliness_and_hinted_slash_order_over_every_value() {
         if got != expected {
             wrong.push(format!("[{label}] timeliness={got:?} != {expected:?}"));
         }
-        let cons_invalid = quality
+        let type_mismatch = quality
             .metrics
             .consistency
             .as_ref()
             .and_then(|c| c.contributions.as_deref())
             .and_then(|entries| {
                 entries.iter().find(|e| {
-                    e.column.as_deref() == Some("event_date") && e.component == "invalid_dates"
+                    e.column.as_deref() == Some("event_date") && e.component == "type_mismatch"
                 })
             })
             .map(|e| (e.checked, e.failing));
-        if cons_invalid != Some((40_000, 20)) {
+        if type_mismatch != Some((40_000, 20)) {
             wrong.push(format!(
-                "[{label}] consistency event_date invalid_dates={cons_invalid:?} != Some((40000, 20))"
+                "[{label}] consistency event_date type_mismatch={type_mismatch:?} != Some((40000, 20))"
             ));
         }
         let exact = quality.exact_dimensions().unwrap_or_default();
@@ -476,20 +476,20 @@ fn inferred_timeliness_matches_across_every_route_including_database() {
         if got != expected {
             wrong.push(format!("[{label}] timeliness={got:?} != {expected:?}"));
         }
-        let cons_invalid = quality
+        let type_mismatch = quality
             .metrics
             .consistency
             .as_ref()
             .and_then(|c| c.contributions.as_deref())
             .and_then(|entries| {
                 entries.iter().find(|e| {
-                    e.column.as_deref() == Some("event_date") && e.component == "invalid_dates"
+                    e.column.as_deref() == Some("event_date") && e.component == "type_mismatch"
                 })
             })
             .map(|e| (e.checked, e.failing));
-        if cons_invalid != Some((40_000, 20)) {
+        if type_mismatch != Some((40_000, 20)) {
             wrong.push(format!(
-                "[{label}] consistency event_date invalid_dates={cons_invalid:?} != Some((40000, 20))"
+                "[{label}] consistency event_date type_mismatch={type_mismatch:?} != Some((40000, 20))"
             ));
         }
         let exact = quality.exact_dimensions().unwrap_or_default();
