@@ -3,8 +3,9 @@
 //! Drive the callbacks directly: arrow-rs's `ArrowArrayStreamReader` panics on a
 //! producer that omits `get_schema` or `get_next`, folds the producer's message
 //! into one error string instead of a cause, and drops the struct-level null
-//! mask rather than rejecting it. All three are valid inputs that must stay
-//! catchable on the Python side, with the producer cause intact.
+//! mask rather than propagating it to child columns. All three are valid inputs
+//! that must stay catchable or faithful on the Python side, with the producer
+//! cause intact.
 //!
 //! The capsule holds a C Data Interface `ArrowArrayStream`, so that is what is
 //! declared below; its layout is fixed by the spec, not by arrow-rs. arrow 60.0
@@ -20,10 +21,10 @@
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::sync::Arc;
 
-use arrow::array::{Array, RecordBatch, StructArray};
+use arrow::array::{RecordBatch, StructArray};
+use arrow::buffer::NullBuffer;
 use arrow::datatypes::{DataType, Schema, SchemaRef};
 use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema};
-use arrow::record_batch::RecordBatchOptions;
 use dataprof::{DataSource, EngineType, ExecutionMetadata, MetricPack, TruncationReason};
 use dataprof_core::{FileFormat, StreamSourceSystem};
 use dataprof_parquet::record_batch_analyzer::RecordBatchAnalyzer;
@@ -148,7 +149,14 @@ impl ImportedStream {
         })
     }
 
-    fn next(&mut self, py: Python<'_>, remaining: Option<usize>) -> PyResult<Option<RecordBatch>> {
+    /// The next batch, unmasked, with the struct's null mask when it has null
+    /// rows. The caller projects the batch, then applies the mask, so a column
+    /// the selection drops is never masked (#1474).
+    fn next(
+        &mut self,
+        py: Python<'_>,
+        remaining: Option<usize>,
+    ) -> PyResult<Option<(RecordBatch, Option<NullBuffer>)>> {
         let mut array = FFI_ArrowArray::empty();
         let get_next = self.stream.get_next.expect("validated stream callback");
         // SAFETY: the stream owns its callbacks and array is a valid output slot.
@@ -188,18 +196,9 @@ impl ImportedStream {
             ))
         })?;
         let array = StructArray::from(data);
-        if array.null_count() != 0 {
-            return Err(PyValueError::new_err(
-                "Arrow stream record batches cannot have null rows",
-            ));
-        }
-        RecordBatch::try_new_with_options(
-            self.schema.clone(),
-            array.columns().to_vec(),
-            &RecordBatchOptions::new().with_row_count(Some(array.len())),
-        )
-        .map(Some)
-        .map_err(|error| PyValueError::new_err(error.to_string()))
+        dataprof_parquet::struct_array_into_parts(&array)
+            .map(Some)
+            .map_err(|error| PyValueError::new_err(error.to_string()))
     }
 }
 
@@ -333,12 +332,17 @@ pub(crate) fn profile_stream(
             capped = true;
             break;
         }
-        let Some(mut batch) = stream.next(py, max_rows.map(|limit| limit - rows))? else {
+        let Some((mut batch, row_nulls)) = stream.next(py, max_rows.map(|limit| limit - rows))?
+        else {
             break;
         };
         if let Some(indices) = &indices {
             batch = batch
                 .project(indices)
+                .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        }
+        if let Some(row_nulls) = &row_nulls {
+            batch = dataprof_parquet::apply_row_nulls(&batch, row_nulls)
                 .map_err(|error| PyValueError::new_err(error.to_string()))?;
         }
         rows += batch.num_rows();

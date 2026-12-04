@@ -22,7 +22,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow::array::{Array, BooleanArray, Float64Array, RecordBatch, StringArray, UInt64Array};
-use arrow::datatypes::{DataType as ArrowDataType, Field, Schema};
+use arrow::buffer::NullBuffer;
+use arrow::datatypes::{DataType as ArrowDataType, Field, Schema, SchemaRef};
 use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema, to_ffi};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -948,13 +949,16 @@ fn estimate_memory_bytes(
 /// rather than by comparing a final row count against the limit: stopping at
 /// exactly `limit` rows with batches still unread is truncation, and a row count
 /// alone cannot see that.
-fn limit_batches(batches: Vec<RecordBatch>, max_rows: Option<usize>) -> (Vec<RecordBatch>, bool) {
+fn limit_batches(
+    batches: Vec<ImportedBatch>,
+    max_rows: Option<usize>,
+) -> (Vec<ImportedBatch>, bool) {
     let limit = match max_rows {
         Some(limit) => limit,
         None => return (batches, false),
     };
 
-    let mut kept: Vec<RecordBatch> = Vec::with_capacity(batches.len());
+    let mut kept: Vec<ImportedBatch> = Vec::with_capacity(batches.len());
     let mut taken = 0usize;
     for batch in batches {
         if taken >= limit {
@@ -976,8 +980,70 @@ fn limit_batches(batches: Vec<RecordBatch>, max_rows: Option<usize>) -> (Vec<Rec
     (kept, false)
 }
 
+/// An imported batch, with the null mask of the struct array it came from when
+/// that struct has null rows.
+///
+/// The mask is applied by `analyze_imported_batch`, after the row limit and the
+/// column selection, so only the rows and columns that are read are masked and
+/// validated, and a column that cannot take a mask fails only when it is
+/// selected (#1474). Its methods mirror `RecordBatch`'s.
+struct ImportedBatch {
+    batch: RecordBatch,
+    row_nulls: Option<NullBuffer>,
+}
+
+impl ImportedBatch {
+    fn new(batch: RecordBatch) -> Self {
+        Self {
+            batch,
+            row_nulls: None,
+        }
+    }
+
+    fn num_rows(&self) -> usize {
+        self.batch.num_rows()
+    }
+
+    fn num_columns(&self) -> usize {
+        self.batch.num_columns()
+    }
+
+    fn schema(&self) -> SchemaRef {
+        self.batch.schema()
+    }
+
+    fn slice(&self, offset: usize, length: usize) -> Self {
+        Self {
+            batch: self.batch.slice(offset, length),
+            row_nulls: self
+                .row_nulls
+                .as_ref()
+                .map(|nulls| nulls.slice(offset, length)),
+        }
+    }
+
+    fn project(&self, indices: &[usize]) -> Result<Self, arrow::error::ArrowError> {
+        Ok(Self {
+            batch: self.batch.project(indices)?,
+            row_nulls: self.row_nulls.clone(),
+        })
+    }
+
+    /// The batch with the struct's null rows made null in every column.
+    fn masked(&self) -> PyResult<RecordBatch> {
+        match &self.row_nulls {
+            Some(row_nulls) => {
+                dataprof_parquet::apply_row_nulls(&self.batch, row_nulls).map_err(|e| {
+                    PyValueError::new_err(format!("Arrow struct array cannot be profiled: {e}"))
+                })
+            }
+            None => Ok(self.batch.clone()),
+        }
+    }
+}
+
 struct ImportedDataFrame {
-    batches: Vec<RecordBatch>,
+    batches: Vec<ImportedBatch>,
     /// Original column positions and full-frame row flags, before limits or
     /// projection. Only pandas columns that needed text fallback have entries.
     container_markers: HashMap<usize, Vec<bool>>,
@@ -1081,7 +1147,10 @@ fn convert_pandas_to_batches(py: Python<'_>, df: &Bound<'_, PyAny>) -> PyResult<
 ///
 /// `pl.concat(..., rechunk=False)` and `vstack` both leave a frame multi-chunk,
 /// so the sequence here routinely has more than one entry.
-fn convert_polars_to_batches(py: Python<'_>, df: &Bound<'_, PyAny>) -> PyResult<Vec<RecordBatch>> {
+fn convert_polars_to_batches(
+    py: Python<'_>,
+    df: &Bound<'_, PyAny>,
+) -> PyResult<Vec<ImportedBatch>> {
     // polars DataFrame has to_arrow() method
     if df.hasattr("to_arrow")? {
         let arrow_data = df.call_method0("to_arrow")?;
@@ -1112,7 +1181,7 @@ fn convert_polars_to_batches(py: Python<'_>, df: &Bound<'_, PyAny>) -> PyResult<
 fn import_batches_from_pyarrow(
     py: Python<'_>,
     obj: &Bound<'_, PyAny>,
-) -> PyResult<Vec<RecordBatch>> {
+) -> PyResult<Vec<ImportedBatch>> {
     let type_name = obj.get_type().name()?.to_string();
 
     // Match the Table API rather than the type name alone. A PyCapsule producer
@@ -1141,7 +1210,9 @@ fn import_batches_from_pyarrow(
                     "Arrow source is empty: it holds no record batches and exposes no schema, so its columns cannot be reported",
                 )
             })?;
-            return Ok(vec![RecordBatch::new_empty(Arc::new(schema))]);
+            return Ok(vec![ImportedBatch::new(RecordBatch::new_empty(Arc::new(
+                schema,
+            )))]);
         }
 
         // Every batch, not just the first. A chunked Table profiled as
@@ -1238,7 +1309,7 @@ fn import_schema_from_pycapsule(obj: &Bound<'_, PyAny>) -> PyResult<Option<Schem
 /// This function properly consumes the PyCapsules by using FFI_ArrowArray::from_raw()
 /// which nullifies the release callback in the capsule, preventing double-free when
 /// the capsule is later destroyed by Python.
-fn import_via_pycapsule(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<RecordBatch> {
+fn import_via_pycapsule(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<ImportedBatch> {
     // Check for __arrow_c_array__ method
     if !obj.hasattr("__arrow_c_array__")? {
         return Err(PyTypeError::new_err(
@@ -1308,24 +1379,13 @@ fn import_via_pycapsule(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Reco
         )));
     }
 
-    // Convert StructArray to RecordBatch
+    // Split the struct into its children and its null mask, preserving the row
+    // count of a struct with no fields (#723). The mask is applied once the row
+    // limit and column selection are known (#1474).
     let struct_array = arrow::array::StructArray::from(array_data);
-    let schema = Arc::new(Schema::new(
-        struct_array
-            .fields()
-            .iter()
-            .map(|f| f.as_ref().clone())
-            .collect::<Vec<_>>(),
-    ));
-
-    // A zero-column batch cannot infer its row count from a child array.
-    // Preserve the count carried by the imported struct, including zero (#723).
-    RecordBatch::try_new_with_options(
-        schema,
-        struct_array.columns().to_vec(),
-        &arrow::record_batch::RecordBatchOptions::new().with_row_count(Some(struct_array.len())),
-    )
-    .map_err(|e| PyRuntimeError::new_err(format!("RecordBatch creation failed: {}", e)))
+    let (batch, row_nulls) = dataprof_parquet::struct_array_into_parts(&struct_array)
+        .map_err(|e| PyRuntimeError::new_err(format!("RecordBatch creation failed: {e}")))?;
+    Ok(ImportedBatch { batch, row_nulls })
 }
 
 /// Validate an FFI-imported batch, then fold it into the analyzer.
@@ -1359,14 +1419,17 @@ fn import_via_pycapsule(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Reco
 /// reported, because those rows are never read.
 fn analyze_imported_batch(
     analyzer: &mut RecordBatchAnalyzer,
-    batch: &RecordBatch,
+    batch: &ImportedBatch,
     container_markers: &[Option<&[bool]>],
 ) -> PyResult<()> {
-    for column in batch.columns() {
+    for column in batch.batch.columns() {
         validate_imported_array(&column.to_data())?;
     }
+    // Masked after validation: decoding a run-end encoded column to mask it
+    // reads its run ends.
+    let batch = batch.masked()?;
     analyzer
-        .process_batch_with_container_markers(batch, container_markers)
+        .process_batch_with_container_markers(&batch, container_markers)
         .map_err(crate::errors::analyzer_error_to_py)
 }
 
