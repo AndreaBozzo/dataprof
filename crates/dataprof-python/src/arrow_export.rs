@@ -1298,12 +1298,8 @@ fn import_via_pycapsule(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Reco
     // Convert StructArray to RecordBatch, applying any parent-level null mask
     // to child columns and preserving the row count for zero-column structs (#723, #1474).
     let struct_array = arrow::array::StructArray::from(array_data);
-    dataprof_parquet::struct_array_to_record_batch(&struct_array).map_err(|e| {
-        PyValueError::new_err(format!(
-            "Arrow data received over the C Data Interface violates the Arrow \
-             columnar spec and cannot be profiled: {e}"
-        ))
-    })
+    dataprof_parquet::struct_array_to_record_batch(&struct_array)
+        .map_err(|e| PyValueError::new_err(format!("Arrow struct array cannot be profiled: {e}")))
 }
 
 /// Validate an FFI-imported batch, then fold it into the analyzer.
