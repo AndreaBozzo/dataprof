@@ -11,8 +11,8 @@ pub use cardinality::{
     CardinalityEstimator, EXACT_CARDINALITY_THRESHOLD, HyperLogLog, spill_largest_exact_sets,
 };
 pub use datetime::{
-    DateTimeAccumulator, DualDate, TimelinessWindow, calculate_datetime_stats, parse_date_value,
-    parse_dual_date,
+    DateReading, DateTimeAccumulator, DualDate, TimelinessWindow, calculate_datetime_stats,
+    parse_date_value, parse_dual_date,
 };
 pub use numeric::calculate_numeric_stats;
 pub use text::{calculate_text_stats, calculate_text_stats_from_refs};

@@ -138,6 +138,7 @@ fn profile_batches(reader: impl RecordBatchReader) -> Result<ProfileReport, Data
         row_count: rows,
         column_count: columns,
         memory_bytes: None,
+        columns_declared: Some(true),
     };
     let execution = ExecutionMetadata::new(rows, columns, start.elapsed().as_millis())
         .with_engine("columnar");

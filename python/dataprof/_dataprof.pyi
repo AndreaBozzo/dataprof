@@ -384,6 +384,8 @@ class ProfileReport:
     @property
     def source_format(self) -> str | None: ...
     @property
+    def columns_declared(self) -> bool | None: ...
+    @property
     def modified_at(self) -> str | None: ...
     @property
     def source_library(self) -> str | None: ...
@@ -536,6 +538,7 @@ def profile_columns(
     source_format: str | None = None,
     source_bytes: int | None = None,
     csv_source: tuple[str, tuple[int, str | None, str | None] | None] | None = None,
+    columns_declared: bool = True,
 ) -> ProfileReport: ...
 def profile_parquet_bytes(
     data: bytes,

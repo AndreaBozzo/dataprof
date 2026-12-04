@@ -985,6 +985,12 @@ impl RecordBatchAnalyzer {
             {
                 continue;
             }
+            // A Date64 is a calendar date, though it is formatted with a
+            // midnight time that pairs would compare (#1471).
+            let logical = match logical {
+                ArrowDataType::Date64 => ArrowDataType::Date32,
+                other => other,
+            };
             let array = batch.column(index);
             let decoded = if array.data_type() != &logical {
                 arrow::compute::cast(array, &logical)?

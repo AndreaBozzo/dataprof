@@ -290,6 +290,12 @@ pub enum DataSource {
         /// Memory usage in bytes (if available)
         #[serde(skip_serializing_if = "Option::is_none")]
         memory_bytes: Option<u64>,
+        /// Whether the source listed its columns before its rows, as a frame,
+        /// a table or a mapping of columns does. `false` for a list of
+        /// records, whose columns are the keys of the records read. Absent in
+        /// reports written before 0.15.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        columns_declared: Option<bool>,
     },
     /// In-memory byte buffer profiled without a path behind it. The buffer may
     /// be text (CSV/JSON/JSONL) or binary (Parquet); `format` says which.
@@ -446,6 +452,17 @@ impl DataSource {
             | Self::Bytes { csv_metadata, .. }
             | Self::Stream { csv_metadata, .. } => csv_metadata.as_ref(),
             Self::Query { .. } | Self::DataFrame { .. } => None,
+        }
+    }
+
+    /// Whether a dataframe source listed its columns before its rows. `None`
+    /// for another kind of source, and for a report that did not record it.
+    pub fn columns_declared(&self) -> Option<bool> {
+        match self {
+            Self::DataFrame {
+                columns_declared, ..
+            } => *columns_declared,
+            _ => None,
         }
     }
 

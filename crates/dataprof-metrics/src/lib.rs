@@ -33,10 +33,10 @@ pub use quality::{
     ValueChecksSkipReason, columns_without_value_checks,
 };
 pub use stats::{
-    CardinalityEstimator, DateTimeAccumulator, DualDate, EXACT_CARDINALITY_THRESHOLD, ExactDecimal,
-    HyperLogLog, NumericAccumulator, ParsedNumber, TimelinessWindow, calculate_datetime_stats,
-    calculate_numeric_stats, calculate_text_stats, parse_date_value, parse_dual_date,
-    spill_largest_exact_sets,
+    CardinalityEstimator, DateReading, DateTimeAccumulator, DualDate, EXACT_CARDINALITY_THRESHOLD,
+    ExactDecimal, HyperLogLog, NumericAccumulator, ParsedNumber, TimelinessWindow,
+    calculate_datetime_stats, calculate_numeric_stats, calculate_text_stats, parse_date_value,
+    parse_dual_date, spill_largest_exact_sets,
 };
 
 /// Compiles the README examples as doctests, without showing the README twice.

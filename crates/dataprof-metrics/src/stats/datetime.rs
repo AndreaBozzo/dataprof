@@ -38,6 +38,8 @@
 //! A value with no offset carries no timezone to normalize, so it is read as it
 //! was written. Mixing the two in one column mixes local wall clocks with UTC
 //! instants; that is a property of the data, not something this module can fix.
+//! A start/end pair of one of each is compared by calendar day
+//! ([`DateReading::is_after`]).
 
 use crate::analysis::inference::is_null_like_token;
 use crate::core::config::IsoQualityConfig;
@@ -89,11 +91,67 @@ impl TimelinessWindow {
 
 /// Both calendar readings of a single value while its column's slash order is
 /// still open. For any value other than an ambiguous slash date (`01/02/2024`),
-/// both fields hold the same `NaiveDate`.
+/// both fields hold the same reading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DualDate {
-    pub day_first: NaiveDate,
-    pub month_first: NaiveDate,
+    pub day_first: DateReading,
+    pub month_first: DateReading,
+}
+
+impl DualDate {
+    fn same(reading: DateReading) -> Self {
+        Self {
+            day_first: reading,
+            month_first: reading,
+        }
+    }
+
+    /// Both readings of an ambiguous value, or the one that parsed.
+    fn of(
+        day_first: Option<&ParsedDateTime>,
+        month_first: Option<&ParsedDateTime>,
+    ) -> Option<Self> {
+        match (day_first, month_first) {
+            (Some(day_first), Some(month_first)) => Some(Self {
+                day_first: day_first.reading(),
+                month_first: month_first.reading(),
+            }),
+            (Some(parsed), None) | (None, Some(parsed)) => Some(Self::same(parsed.reading())),
+            (None, None) => None,
+        }
+    }
+}
+
+/// One date value as start/end pairs compare it: its calendar date and, when
+/// the value has one, its time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DateReading {
+    date: NaiveDate,
+    time: Option<ReadingTime>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadingTime {
+    /// A value with an offset, in UTC.
+    Utc(NaiveDateTime),
+    /// A value without an offset, as written.
+    Local(NaiveDateTime),
+}
+
+impl DateReading {
+    /// Whether this value is after `other` (#1471).
+    ///
+    /// Two times are compared in full when both have an offset or neither has
+    /// one. Every other pair is compared by calendar day: a date covers its
+    /// whole day, and a time without an offset cannot be placed against one
+    /// with an offset more finely than that.
+    pub fn is_after(&self, other: &Self) -> bool {
+        match (self.time, other.time) {
+            (Some(ReadingTime::Utc(a)), Some(ReadingTime::Utc(b)))
+            | (Some(ReadingTime::Local(a)), Some(ReadingTime::Local(b))) => a > b,
+            _ => self.date > other.date,
+        }
+    }
 }
 
 /// Per-column timeliness counts derived from [`DateTimeAccumulator`] once the
@@ -112,6 +170,23 @@ pub(crate) struct ColumnDateSummary {
 struct ParsedDateTime {
     date: NaiveDate,
     datetime: Option<NaiveDateTime>,
+    /// Whether the value had an offset, so `datetime` is in UTC.
+    utc: bool,
+}
+
+impl ParsedDateTime {
+    fn reading(&self) -> DateReading {
+        DateReading {
+            date: self.date,
+            time: self.datetime.map(|time| {
+                if self.utc {
+                    ReadingTime::Utc(time)
+                } else {
+                    ReadingTime::Local(time)
+                }
+            }),
+        }
+    }
 }
 
 /// Slash date forms, day-first. Swapping `%d` and `%m` gives the month-first
@@ -359,30 +434,12 @@ impl DateTimeAccumulator {
                 if let Some(ref parsed) = mdy {
                     self.ambiguous_month_first.add(parsed, window);
                 }
-                match (dmy, mdy) {
-                    (Some(d), Some(m)) => Some(DualDate {
-                        day_first: d.date,
-                        month_first: m.date,
-                    }),
-                    (Some(d), None) => Some(DualDate {
-                        day_first: d.date,
-                        month_first: d.date,
-                    }),
-                    (None, Some(m)) => Some(DualDate {
-                        day_first: m.date,
-                        month_first: m.date,
-                    }),
-                    (None, None) => None,
-                }
+                DualDate::of(dmy.as_ref(), mdy.as_ref())
             }
             _ => {
                 if let Some(parsed) = parse_flexible_full(trimmed, false) {
-                    let date = parsed.date;
                     self.settled.add(&parsed, window);
-                    Some(DualDate {
-                        day_first: date,
-                        month_first: date,
-                    })
+                    Some(DualDate::same(parsed.reading()))
                 } else {
                     None
                 }
@@ -739,6 +796,7 @@ fn parse_flexible_full(s: &str, month_first: bool) -> Option<ParsedDateTime> {
             return Some(ParsedDateTime {
                 date: utc.date(),
                 datetime: Some(utc),
+                utc: true,
             });
         }
 
@@ -757,6 +815,7 @@ fn parse_flexible_full(s: &str, month_first: bool) -> Option<ParsedDateTime> {
                 return Some(ParsedDateTime {
                     date: dt.date(),
                     datetime: Some(dt),
+                    utc: false,
                 });
             }
         }
@@ -778,6 +837,7 @@ fn parse_flexible_full(s: &str, month_first: bool) -> Option<ParsedDateTime> {
             return Some(ParsedDateTime {
                 date,
                 datetime: None,
+                utc: false,
             });
         }
     }
@@ -802,7 +862,7 @@ pub fn parse_date_value(s: &str, order: Option<SlashDateOrder>) -> Option<NaiveD
     parse_flexible_full(trimmed, reads_month_first(order)).map(|parsed| parsed.date)
 }
 
-/// Parse both `(day_first, month_first)` calendar readings of one cell using
+/// Parse both `(day_first, month_first)` readings of one cell using
 /// the same reading as [`DateTimeAccumulator`] (#788 step 4).
 pub fn parse_dual_date(s: &str) -> Option<DualDate> {
     let trimmed = s.trim();
@@ -811,25 +871,22 @@ pub fn parse_dual_date(s: &str) -> Option<DualDate> {
     }
     match slash_reading(trimmed) {
         SlashReading::Ambiguous => {
-            let dmy = parse_flexible_full(trimmed, false).map(|p| p.date);
-            let mdy = parse_flexible_full(trimmed, true).map(|p| p.date);
-            match (dmy, mdy) {
-                (Some(day_first), Some(month_first)) => Some(DualDate {
-                    day_first,
-                    month_first,
-                }),
-                (Some(d), None) | (None, Some(d)) => Some(DualDate {
-                    day_first: d,
-                    month_first: d,
-                }),
-                (None, None) => None,
-            }
+            let dmy = parse_flexible_full(trimmed, false);
+            let mdy = parse_flexible_full(trimmed, true);
+            DualDate::of(dmy.as_ref(), mdy.as_ref())
         }
-        _ => parse_flexible_full(trimmed, false).map(|parsed| DualDate {
-            day_first: parsed.date,
-            month_first: parsed.date,
-        }),
+        _ => parse_flexible_full(trimmed, false).map(|parsed| DualDate::same(parsed.reading())),
     }
+}
+
+/// The reading of one cell that start/end pairs compare, under its column's
+/// slash order.
+pub(crate) fn parse_date_reading(s: &str, order: Option<SlashDateOrder>) -> Option<DateReading> {
+    let trimmed = s.trim();
+    if !may_parse_as_date(trimmed) {
+        return None;
+    }
+    parse_flexible_full(trimmed, reads_month_first(order)).map(|parsed| parsed.reading())
 }
 
 /// Parse a quality-metric date value and return its calendar date using the
@@ -1727,7 +1784,13 @@ mod tests {
                 // Verify DateTimeAccumulator itself produces the exact same date.
                 let mut acc = DateTimeAccumulator::new();
                 let dual = acc.update_returning_date(value);
-                let acc_date = dual.map(|dd| if mf { dd.month_first } else { dd.day_first });
+                let acc_date = dual.map(|dd| {
+                    if mf {
+                        dd.month_first.date
+                    } else {
+                        dd.day_first.date
+                    }
+                });
                 assert_eq!(
                     new, acc_date,
                     "parse_date_value disagreed with DateTimeAccumulator on {value:?} (mf={mf})"

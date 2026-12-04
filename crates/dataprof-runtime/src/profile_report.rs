@@ -7,7 +7,8 @@ use dataprof_core::{
     JsonNumberReading, KeyColumnSource, KeyUniquenessUnits, Locale, MetricPack, NullTokenSet,
     OutlierSpread, OutlierUnits, PatternMatchCount, PrecisionScoring, QualityScoreWeights,
     RangeRuleCount, SampledScoreEstimator, SemanticHintBinding, ShapeMomentEstimator,
-    SlashDateConsistency, StatisticRounding, TextLengthUnit, TimelinessStaleness, ValueFacts,
+    SlashDateConsistency, StatisticRounding, TemporalPairOrder, TextLengthUnit,
+    TimelinessStaleness, ValueFacts,
 };
 use dataprof_metrics::{
     AccuracyMetrics, CompletenessMetrics, ConsistencyMetrics, MetricConfidence, PrecisionMetrics,
@@ -343,6 +344,15 @@ pub struct MetricSemantics {
     )]
     #[schemars(with = "SlashDateConsistency")]
     pub slash_date_consistency: Option<SlashDateConsistency>,
+    /// What timeliness compares in a start/end pair. Absent in older reports,
+    /// which compared calendar days.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    #[schemars(with = "TemporalPairOrder")]
+    pub temporal_pair_order: Option<TemporalPairOrder>,
 }
 
 /// Decode a field that may be absent (serde's `default` covers that) but,
@@ -381,6 +391,7 @@ impl MetricSemantics {
             completeness_scoring: Some(CompletenessScoring::CellShare),
             column_fingerprint: Some(ColumnFingerprintAlgorithm::Xxh3_128SumV1),
             slash_date_consistency: Some(SlashDateConsistency::MajorityOrder),
+            temporal_pair_order: Some(TemporalPairOrder::Timestamp),
         }
     }
 
@@ -412,6 +423,7 @@ impl MetricSemantics {
             completeness_scoring,
             column_fingerprint,
             slash_date_consistency,
+            temporal_pair_order,
         } = self;
         text_length_unit.is_some()
             && null_tokens.is_some()
@@ -435,6 +447,7 @@ impl MetricSemantics {
             && completeness_scoring.is_some()
             && column_fingerprint.is_some()
             && slash_date_consistency.is_some()
+            && temporal_pair_order.is_some()
     }
 }
 
@@ -1013,6 +1026,11 @@ struct PythonProfileReportDocument {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "FileFormat")]
     source_format: Option<FileFormat>,
+    /// Whether a dataframe source listed its columns before its rows (#1469).
+    /// Absent for another kind of source and in summaries written before 0.15.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "bool")]
+    columns_declared: Option<bool>,
     execution: PythonExecutionDocument,
     columns: Vec<PythonColumnDocument>,
     quality: Option<PythonQualityDocument>,
@@ -1479,6 +1497,7 @@ impl PythonProfileReportDocument {
                 DataSource::Bytes { .. } => PythonSourceType::Bytes,
             },
             source_format: report.data_source.format().cloned(),
+            columns_declared: report.data_source.columns_declared(),
             execution: serde_json::from_value(execution)?,
             columns,
             quality,
@@ -2081,6 +2100,7 @@ mod tests {
             "completeness_scoring": "cell_share",
             "column_fingerprint": "xxh3_128_sum_v1",
             "slash_date_consistency": "majority_order",
+            "temporal_pair_order": "timestamp",
         });
         assert_eq!(document["metric_semantics"], recorded);
         assert_eq!(summary_value(&report)["metric_semantics"], recorded);

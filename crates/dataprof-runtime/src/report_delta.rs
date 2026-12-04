@@ -78,9 +78,9 @@ use std::collections::{BTreeMap, HashSet};
 
 use dataprof_core::serde_helpers::{rounded_2, rounded_statistic};
 use dataprof_core::{
-    ColumnStats, DataSource, DataType, FileFormat, MetricPack, NativeType, QualityDimension,
-    QualityScoreWeights, Quartiles, SemanticHintBinding, SemanticHintKind, SlashDateOrder,
-    TypeHomogeneity, ValueFacts,
+    ColumnStats, DataFrameLibrary, DataSource, DataType, FileFormat, MetricPack, NativeType,
+    QualityDimension, QualityScoreWeights, Quartiles, SemanticHintBinding, SemanticHintKind,
+    SlashDateOrder, TypeHomogeneity, ValueFacts,
 };
 use dataprof_metrics::{
     AccuracyMetrics, CompletenessMetrics, ConsistencyMetrics, ExactDecimal, PrecisionMetrics,
@@ -1873,10 +1873,13 @@ impl ReportSide {
             column_selection: summary.analysis_settings.map(|settings| settings.columns),
             // The rule the canonical reader applies, over the kind and the
             // format the summary recorded. A summary written before 0.14 has
-            // no format, so only the kinds that always declare their columns
-            // count there (#1028).
+            // no format, so only a query, which always declares its columns,
+            // counts there (#1028).
             schema_declared: match summary.source_type {
-                Some(SummarySourceType::Dataframe | SummarySourceType::Query) => true,
+                Some(SummarySourceType::Query) => true,
+                // A summary from before 0.15 does not say, and a list of
+                // records was a dataframe there too (#1469).
+                Some(SummarySourceType::Dataframe) => summary.columns_declared == Some(true),
                 Some(SummarySourceType::File | SummarySourceType::Bytes) => summary
                     .source_format
                     .as_ref()
@@ -1955,6 +1958,9 @@ struct Summary {
     /// this build does not know reads as `Unknown`, which declares nothing.
     #[serde(default)]
     source_format: Option<FileFormat>,
+    /// Absent before 0.15, and for a source that is not a dataframe.
+    #[serde(default)]
+    columns_declared: Option<bool>,
     execution: SummaryExecution,
     columns: Vec<SummaryColumn>,
     quality: Option<SummaryQuality>,
@@ -2011,8 +2017,8 @@ enum SummarySourceType {
 }
 
 /// Whether a source declares its columns up front: a CSV header, a Parquet
-/// footer or an Arrow stream schema lists every column before the first row. A
-/// JSON or JSONL source has the keys of the records read, and a format this
+/// footer, a frame or an Arrow stream schema lists every column before the first
+/// row. A JSON or JSONL source, like a list of records, has the keys of the records read, and a format this
 /// build does not know, or a stream that records none, declares nothing it can
 /// rely on.
 fn declares_schema(source: &DataSource) -> bool {
@@ -2024,7 +2030,16 @@ fn declares_schema(source: &DataSource) -> bool {
             format: Some(format),
             ..
         } => stream_format_declares_schema(format),
-        DataSource::DataFrame { .. } | DataSource::Query { .. } => true,
+        // A report from before 0.15 does not say. The library of a list of
+        // records was recorded as "python", as a mapping of columns was.
+        DataSource::DataFrame {
+            columns_declared,
+            source_library,
+            ..
+        } => columns_declared.unwrap_or_else(
+            || !matches!(source_library, DataFrameLibrary::Custom(name) if name == "python"),
+        ),
+        DataSource::Query { .. } => true,
         DataSource::Stream { format: None, .. } => false,
     }
 }
@@ -2383,5 +2398,48 @@ mod tests {
             StatisticChange::from_extreme(Some(0.0), Some(15.0), None, None, complete());
         assert_eq!(from_zero.delta, Some(StatisticValue::Float(15.0)));
         assert_eq!(from_zero.rel_pct, None);
+    }
+
+    fn frame(library: DataFrameLibrary, columns_declared: Option<bool>) -> DataSource {
+        DataSource::DataFrame {
+            name: "df".into(),
+            source_library: library,
+            row_count: 1,
+            column_count: 1,
+            memory_bytes: None,
+            columns_declared,
+        }
+    }
+
+    #[test]
+    fn a_frame_declares_its_columns_as_it_recorded() {
+        let python = || DataFrameLibrary::Custom("python".into());
+        assert!(declares_schema(&frame(python(), Some(true))));
+        assert!(!declares_schema(&frame(python(), Some(false))));
+        assert!(!declares_schema(&frame(
+            DataFrameLibrary::Pandas,
+            Some(false)
+        )));
+        // Reports from before 0.15: only "python" may be a list of records.
+        assert!(declares_schema(&frame(DataFrameLibrary::Pandas, None)));
+        assert!(!declares_schema(&frame(python(), None)));
+    }
+
+    #[test]
+    fn a_frame_summary_declares_its_columns_only_when_it_says_so() {
+        for (recorded, declared) in [(Some(true), true), (Some(false), false), (None, false)] {
+            let mut summary = serde_json::json!({
+                "source": "df",
+                "source_type": "dataframe",
+                "execution": {},
+                "columns": [],
+                "quality": null,
+            });
+            if let Some(recorded) = recorded {
+                summary["columns_declared"] = recorded.into();
+            }
+            let side = ReportSide::from_summary_json(&summary.to_string()).unwrap();
+            assert_eq!(side.schema_declared, declared, "{recorded:?}");
+        }
     }
 }

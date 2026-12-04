@@ -322,6 +322,7 @@ fn all_null_and_empty_numeric_stats_read_as_none_never_zero() {
             row_count: 3,
             column_count: 1,
             memory_bytes: None,
+            columns_declared: Some(true),
         },
         vec![ColumnProfile {
             name: "x".into(),

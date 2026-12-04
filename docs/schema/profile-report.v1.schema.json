@@ -775,6 +775,13 @@
               "minimum": 0,
               "type": "integer"
             },
+            "columns_declared": {
+              "description": "Whether the source listed its columns before its rows, as a frame,\na table or a mapping of columns does. `false` for a list of\nrecords, whose columns are the keys of the records read. Absent in\nreports written before 0.15.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
             "memory_bytes": {
               "description": "Memory usage in bytes (if available)",
               "format": "uint64",
@@ -1621,6 +1628,10 @@
         "statistic_rounding": {
           "$ref": "#/$defs/StatisticRounding",
           "description": "How every column's `mean`, `std_dev`, `variance`, `skewness` and\n`kurtosis` are rounded when serialized.\n\nAbsent means not recorded: through 0.13 they kept 4 decimal places at\nany magnitude, where accumulation order could change the last digits."
+        },
+        "temporal_pair_order": {
+          "$ref": "#/$defs/TemporalPairOrder",
+          "description": "What timeliness compares in a start/end pair. Absent in older reports,\nwhich compared calendar days."
         },
         "text_length_unit": {
           "$ref": "#/$defs/TextLengthUnit",
@@ -2579,6 +2590,10 @@
             "$ref": "#/$defs/PythonColumnDocument"
           },
           "type": "array"
+        },
+        "columns_declared": {
+          "description": "Whether a dataframe source listed its columns before its rows (#1469).\nAbsent for another kind of source and in summaries written before 0.15.",
+          "type": "boolean"
         },
         "composite_keys": {
           "items": {
@@ -3682,6 +3697,16 @@
         "end"
       ],
       "type": "object"
+    },
+    "TemporalPairOrder": {
+      "description": "What timeliness compares in a start/end pair, as recorded in a report's\nmetric semantics.\n\nThrough 0.14 pairs were compared by calendar day, so an end before its start\non the same day was not counted. Reports from earlier releases omit this\ndefinition.",
+      "oneOf": [
+        {
+          "const": "timestamp",
+          "description": "The full timestamps when both values have a time, and both or neither\nhave an offset. The calendar days otherwise (#1471).",
+          "type": "string"
+        }
+      ]
     },
     "TextLengthUnit": {
       "description": "The unit a report's text lengths were measured in, as recorded in its\nmetric semantics.\n\nOnly the current unit has a value. Releases that counted UTF-8 bytes\nrecorded no unit at all, and a report from one reads back with the unit\nunknown rather than as a byte count it never declared.",

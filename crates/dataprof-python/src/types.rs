@@ -10,7 +10,8 @@ use dataprof::{
     QualityAnalysisStatus, QualityAssessment, QualityContribution, QualityDimension,
     QualityMetrics, QualityPolicy, QualityScores, RangeRuleCount, SampledScoreEstimator,
     ScoreInterval, SemanticHintKind, ShapeMomentEstimator, SlashDateConsistency, SourceIdentity,
-    StatisticRounding, TextLengthUnit, TimelinessStaleness, TruncationReason, ValueFacts,
+    StatisticRounding, TemporalPairOrder, TextLengthUnit, TimelinessStaleness, TruncationReason,
+    ValueFacts,
 };
 
 /// Python wrapper for Pattern metrics
@@ -1120,6 +1121,13 @@ impl PyProfileReport {
         }
     }
 
+    /// Whether a dataframe source listed its columns before its rows. None for
+    /// another kind of source, and for a report that did not record it.
+    #[getter]
+    fn columns_declared(&self) -> Option<bool> {
+        self.inner.data_source.columns_declared()
+    }
+
     /// Memory usage in bytes for DataFrame sources
     #[getter]
     fn memory_bytes(&self) -> Option<u64> {
@@ -1646,6 +1654,14 @@ impl PyProfileReport {
                 "slash_date_consistency",
                 match slash_consistency {
                     SlashDateConsistency::MajorityOrder => "majority_order",
+                },
+            )?;
+        }
+        if let Some(pair_order) = semantics.temporal_pair_order {
+            dict.set_item(
+                "temporal_pair_order",
+                match pair_order {
+                    TemporalPairOrder::Timestamp => "timestamp",
                 },
             )?;
         }

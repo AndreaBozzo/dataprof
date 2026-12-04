@@ -509,6 +509,7 @@ _METRIC_SEMANTICS = {
     "completeness_scoring": ("cell_share",),
     "column_fingerprint": ("xxh3_128_sum_v1",),
     "slash_date_consistency": ("majority_order",),
+    "temporal_pair_order": ("timestamp",),
 }
 
 
@@ -717,6 +718,14 @@ def _read_source_format(document: dict[str, Any]) -> str | None:
     return value
 
 
+def _read_columns_declared(document: dict[str, Any]) -> bool | None:
+    """Read `columns_declared` as the Rust reader reads `Option<bool>`."""
+    value = document.get("columns_declared")
+    if value is not None and not isinstance(value, bool):
+        raise ValueError(f"from_dict(): 'columns_declared' must be a bool, got {value!r}.")
+    return value
+
+
 def _read_csv_metadata(document: dict[str, Any]) -> dict[str, Any] | None:
     """Read `csv_metadata` as the Rust reader reads `CsvSourceMetadata`.
 
@@ -852,6 +861,7 @@ def _report_from_dict(document: dict[str, Any]) -> _ReportView:
     values["source"] = document.get("source")
     values["source_type"] = document.get("source_type")
     values["source_format"] = _read_source_format(document)
+    values["columns_declared"] = _read_columns_declared(document)
     # Flat summaries carry no `data_source`, so file mtime is not recorded;
     # additive unknown keys cannot spoof it.
     values["modified_at"] = None

@@ -104,6 +104,7 @@ fn record_batch_report(values: &[String]) -> ProfileReport {
             row_count: values.len(),
             column_count: 1,
             memory_bytes: None,
+            columns_declared: Some(true),
         },
         execution,
     )

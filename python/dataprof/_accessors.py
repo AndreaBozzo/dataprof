@@ -329,6 +329,7 @@ class _ReportView(_View):
     source = _Field[str]()
     source_type = _Field[str]()
     source_format = _Field[str | None]()
+    columns_declared = _Field[bool | None]()
     modified_at = _Field[str | None]()
     engine = _Field[str | None]()
     rows_processed = _Field[int]()
