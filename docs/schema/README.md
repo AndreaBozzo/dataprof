@@ -1320,10 +1320,10 @@ A field that declares an Arrow extension type is named as the extension,
 also as the child of a list, struct or map. pyarrow appends the parameters of a
 parameterized extension (`arrow.fixed_shape_tensor[value_type=int32, ...]`);
 the report keeps the name only. A Parquet column carries the Arrow type its reader produced from the file's
-schema, which keeps the Arrow schema the writer stored with the file. A pandas
-column records its dtype rather than the Arrow type the profiler read, because
-an `object` column declares no type for its values: pyarrow infers one from
-them. An index that pandas stores as columns takes the dtype of its level.
+schema, which keeps the Arrow schema the writer stored with the file. A pandas column records its dtype rather than the Arrow type the profiler read,
+because an `object` column declares no type for its values: pyarrow infers one
+from them. Only `df.columns` are profiled; the index is excluded (call
+`reset_index()` to profile index levels as columns).
 
 The field is absent when the source declares no type: CSV, JSON and JSONL in
 every engine, Python dicts and lists of records, and SQLite, whose driver reads

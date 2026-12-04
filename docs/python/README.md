@@ -180,7 +180,7 @@ emitted, and `auto` reports the engine it selected.
 | Type | Description |
 |---|---|
 | `str` or `Path` | File path (CSV, JSON, JSONL, Parquet) |
-| pandas `DataFrame` | In-memory DataFrame |
+| pandas `DataFrame` | In-memory DataFrame (`df.columns` only; index excluded) |
 | polars `DataFrame` | In-memory Polars DataFrame |
 | PyArrow `Table` or `RecordBatch` | Zero-copy via PyCapsule interface |
 | Arrow `RecordBatchReader` / `__arrow_c_stream__` producer | One-shot, incremental batch profiling; includes DuckDB relations and `polars.LazyFrame.collect_batches()` (flat selections; nested columns require `.collect()`) |
@@ -193,6 +193,11 @@ need no third-party package. That includes `format="parquet"`: byte buffers go
 through the same compiled Arrow reader as Parquet files, so the two report the
 same types, column order, and statistics, and `capabilities().local_parquet`
 predicts both.
+
+For a pandas `DataFrame`, dataprof profiles `df.columns` only and never includes
+the index (whether `RangeIndex`, unnamed `Index`, named `Index`, or
+`MultiIndex`) as columns. Call `df.reset_index()` before profiling if index
+levels hold data you want profiled.
 
 A cell is missing when it is `None`, NaN, or a null-like token -- the same rule
 the CSV, JSON, Parquet and Arrow paths use. The tokens are empty or whitespace,

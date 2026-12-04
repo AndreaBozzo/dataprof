@@ -47,7 +47,7 @@ from ._paths import _normalize_existing_file
 from ._report import ProfileReport, _check_source_version
 
 
-def _is_pandas_dataframe(source: object) -> bool:
+def _is_pandas_dataframe(source: object, *, module_is_pandas: bool = False) -> bool:
     """Return True if ``source`` is a pandas DataFrame (including subclasses).
 
     Looks up ``pandas`` in ``sys.modules`` without importing it, falling back
@@ -59,7 +59,7 @@ def _is_pandas_dataframe(source: object) -> bool:
         df_type = getattr(pandas, "DataFrame", None)
         if isinstance(df_type, type):
             return isinstance(source, df_type)
-    return type(source).__name__ == "DataFrame"
+    return module_is_pandas and type(source).__name__ == "DataFrame"
 
 
 def infer_schema(path: str | _os.PathLike[str]) -> SchemaResult:
@@ -339,7 +339,10 @@ def profile(
 
     Accepts file paths (str/Path), pandas DataFrames, polars DataFrames,
     Arrow C Array / C Stream producers, dict/list-of-dicts, and bytes-like
-    file contents when ``format=`` is provided. Synchronous bytes use the
+    file contents when ``format=`` is provided. For pandas DataFrames, only
+    ``df.columns`` are profiled; the index (unnamed, named, or ``MultiIndex``)
+    is never included as a column. Call ``df.reset_index()`` first to profile
+    index levels as data. Synchronous bytes use the
     in-memory columnar path and reject streaming-only controls such as
     ``chunk_size``, ``memory_limit_mb``, ``stop_condition``, and progress
     callbacks; use ``dataprof.asyncio.profile_bytes()`` for those.
@@ -759,8 +762,9 @@ def profile(
         and not hasattr(source, "to_arrow")
     )
 
-    if source_module.startswith("pandas") and (
-        _is_pandas_dataframe(source) or not is_arrow_c_stream_only
+    is_pandas_module = source_module.startswith("pandas")
+    if _is_pandas_dataframe(source, module_is_pandas=is_pandas_module) or (
+        is_pandas_module and not is_arrow_c_stream_only
     ):
         _warn_if_config_ignored()
         return _profile_python_dataframe(source, "dataframe")
