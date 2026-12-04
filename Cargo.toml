@@ -106,7 +106,9 @@ exclude = [
     "examples/test_datasets/*",
     ".venv/*",
     ".mypy_cache/*",
-    "python/*",
+    "python/dataprof/*",
+    "python/tests/*",
+    "python/examples/*.py",
     ".github/*",
     "site/*",
 ]
@@ -163,6 +165,9 @@ predicates = { workspace = true }
 name = "benchmarks"
 harness = false
 
+[[example]]
+name = "database_checkpoint"
+required-features = ["sqlite"]
 
 
 # `maturin develop` builds the extension the Python suite runs on with this
