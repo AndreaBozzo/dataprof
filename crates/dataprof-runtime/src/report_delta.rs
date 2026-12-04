@@ -78,9 +78,9 @@ use std::collections::{BTreeMap, HashSet};
 
 use dataprof_core::serde_helpers::{rounded_2, rounded_statistic};
 use dataprof_core::{
-    ColumnStats, DataFrameLibrary, DataSource, DataType, FileFormat, MetricPack, NativeType,
-    QualityDimension, QualityScoreWeights, Quartiles, SemanticHintBinding, SemanticHintKind,
-    SlashDateOrder, TypeHomogeneity, ValueFacts,
+    ColumnStats, DataFrameLibrary, DataSource, DataType, DateForms, FileFormat, MetricPack,
+    NativeType, QualityDimension, QualityScoreWeights, Quartiles, SemanticHintBinding,
+    SemanticHintKind, SlashDateOrder, TypeHomogeneity, ValueFacts,
 };
 use dataprof_metrics::{
     AccuracyMetrics, CompletenessMetrics, ConsistencyMetrics, ExactDecimal, PrecisionMetrics,
@@ -1001,6 +1001,38 @@ pub(crate) struct ColumnSide {
 /// offset (`Z`, `+00:00`).
 const SPACED_DATETIME_MIN_LENGTH: usize = 20;
 
+/// The fewest characters a value has whose reading `minute_datetimes`
+/// changes in a text column: `1/1/2026 1:1` (12), a slash datetime without
+/// seconds that the date reader takes as day/month order evidence, which the
+/// mixed slash order count of consistency reads in any column (#1451). The
+/// forms inference types as dates are longer: `2026-06-01 12:00` (16) (#815).
+const MINUTE_DATETIME_MIN_LENGTH: usize = 12;
+
+/// Which columns two recorded `date_forms` may read differently, an
+/// unrecorded one included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DateFormsChange {
+    /// The fewest characters of a text value read differently.
+    min_text_length: usize,
+    /// Whether a value read differently may sit in a numeric or boolean
+    /// column too: the slash order evidence is counted whatever the type.
+    typed_columns: bool,
+}
+
+pub(crate) fn date_forms_change(a: Option<DateForms>, b: Option<DateForms>) -> DateFormsChange {
+    if a == Some(DateForms::MinuteDatetimes) || b == Some(DateForms::MinuteDatetimes) {
+        DateFormsChange {
+            min_text_length: MINUTE_DATETIME_MIN_LENGTH,
+            typed_columns: true,
+        }
+    } else {
+        DateFormsChange {
+            min_text_length: SPACED_DATETIME_MIN_LENGTH,
+            typed_columns: false,
+        }
+    }
+}
+
 impl ColumnSide {
     /// The cause, when a field the report records decides it. Other causes
     /// are not recorded, so they are not guessed from the declared type.
@@ -1029,14 +1061,14 @@ impl ColumnSide {
         self.counts.map(|(total, nulls)| nulls < total)
     }
 
-    /// Whether the column may hold a spaced ISO datetime with a fraction or
-    /// an offset, which `date_forms` reads as a date and earlier releases as
-    /// text (#1340). Such a value moves a score only in a column the checks
-    /// read as text or as dates. A text column whose longest value is
-    /// shorter than any such datetime holds none; its lengths cover every
-    /// value read, and so every value a score reads. A date column records
-    /// no lengths. An unrecorded type or length may.
-    fn may_hold_spaced_datetime(&self) -> bool {
+    /// Whether the column may hold a value that two `date_forms` read
+    /// differently (#1340, #815). A text column whose longest value is
+    /// shorter than any such value holds none; its lengths cover every value
+    /// read, and so every value a score reads. A date column records no
+    /// lengths. A numeric or boolean column holds one only when the change
+    /// reaches typed columns and its forms record a text or date value. An
+    /// unrecorded type, length or form may.
+    fn may_hold_changed_datetime(&self, change: DateFormsChange) -> bool {
         if self.populated() == Some(false) {
             return false;
         }
@@ -1044,10 +1076,14 @@ impl ColumnSide {
             None | Some(DataType::Date) => true,
             Some(DataType::String | DataType::Identifier) => self
                 .max_text_length
-                .is_none_or(|length| length >= SPACED_DATETIME_MIN_LENGTH),
-            Some(DataType::Integer | DataType::Float | DataType::Boolean | DataType::Nested) => {
-                false
+                .is_none_or(|length| length >= change.min_text_length),
+            Some(DataType::Integer | DataType::Float | DataType::Boolean) => {
+                change.typed_columns
+                    && self
+                        .forms
+                        .is_none_or(|forms| forms.text > 0 || forms.date > 0)
             }
+            Some(DataType::Nested) => false,
         }
     }
 
@@ -1505,13 +1541,20 @@ impl ReportSide {
         self.json_numbers
     }
 
-    /// Whether a column the side scored may hold a spaced ISO datetime with
-    /// a fraction or an offset, so that `date_forms` may move its consistency
-    /// and timeliness scores (#1340). Timeliness parses a column named by
-    /// `temporal_columns` or `temporal_pairs` whatever its type, so a
-    /// populated one may, a numeric one included; a side that recorded no
-    /// hints may have named any column.
-    pub(crate) fn may_hold_spaced_datetimes(&self) -> bool {
+    /// The `date_forms` definition the side recorded.
+    pub(crate) fn date_forms(&self) -> Option<DateForms> {
+        self.metric_semantics
+            .as_ref()
+            .and_then(|semantics| semantics.date_forms)
+    }
+
+    /// Whether a column the side scored may hold a value that the two
+    /// `date_forms` read differently ([`date_forms_change`]), so that the
+    /// definition may move its consistency and timeliness scores (#1340,
+    /// #815). Timeliness parses a column named by `temporal_columns` or
+    /// `temporal_pairs` whatever its type, so a populated one may, a numeric
+    /// one included; a side that recorded no hints may have named any column.
+    pub(crate) fn may_hold_changed_datetimes(&self, change: DateFormsChange) -> bool {
         let temporal = self.semantic_hints.as_ref().map(|hints| {
             hints
                 .temporal_columns
@@ -1520,7 +1563,7 @@ impl ReportSide {
                 .collect::<HashSet<_>>()
         });
         self.columns.iter().any(|column| {
-            column.may_hold_spaced_datetime()
+            column.may_hold_changed_datetime(change)
                 || (column.populated() != Some(false)
                     && temporal
                         .as_ref()

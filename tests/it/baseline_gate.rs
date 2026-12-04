@@ -654,6 +654,51 @@ fn partial_evidence_on_either_side_is_unevaluated_under_full_source_only() {
 }
 
 #[test]
+fn a_0_14_baseline_reaches_date_forms_where_a_minute_datetime_may_be_read() {
+    // `minute_datetimes` reads a slash date with hours and minutes as order
+    // evidence, 12 characters at the shortest (`1/1/2026 1:1`), which
+    // `spaced_iso_datetimes` read as text. The mixed slash order count reads
+    // it in any column (#1451), so a 0.14 baseline holds consistency open from
+    // 12 characters, and on a numeric column whose values include text (#815).
+    let floats = "1.5\n".repeat(11);
+    let cases = [
+        (
+            format!("id,status\n1,ok\n2,fail\n3,{}\n", "x".repeat(11)),
+            false,
+        ),
+        (
+            format!("id,status\n1,ok\n2,fail\n3,{}\n", "x".repeat(12)),
+            true,
+        ),
+        (
+            "t\n13/2/2026 10:30\n2/13/2026 10:30\nabc\ndef\n".to_string(),
+            true,
+        ),
+        (
+            format!("v\n{floats}13/2/2026 10:30\n2/13/2026 10:30\n"),
+            true,
+        ),
+        (format!("v\n{}", "1.5\n".repeat(13)), false),
+    ];
+    for (contents, held) in cases {
+        let report = profile(&contents);
+        let mut summary: Value = serde_json::from_str(&report.summary_json().unwrap()).unwrap();
+        summary["metric_semantics"]["date_forms"] = Value::from("spaced_iso_datetimes");
+        let baseline = ReportSide::from_summary_json(&summary.to_string()).unwrap();
+        let result = QualityPolicy::new()
+            .max_dimension_score_drop(QualityDimension::Consistency, 0.0)
+            .evaluate_against(&report, &baseline)
+            .unwrap();
+        let reason = reason(check(
+            &result,
+            CheckCode::MaxDimensionScoreDrop,
+            Some("consistency"),
+        ));
+        assert_eq!(reason.is_some(), held, "{contents}: {reason:?}");
+    }
+}
+
+#[test]
 fn short_text_does_not_reach_date_forms() {
     // A text column whose longest value is shorter than any spaced datetime
     // `date_forms` reads differently holds none, so a baseline without the
@@ -685,13 +730,15 @@ fn short_text_does_not_reach_date_forms() {
 }
 
 #[test]
-fn a_temporal_hint_on_a_numeric_column_reaches_date_forms() {
+fn a_numeric_column_holding_a_datetime_reaches_date_forms_with_or_without_a_hint() {
     // Timeliness parses a column named by `temporal_columns` whatever its
     // type: a float column holding one spaced datetime with a fraction moves
-    // it (#1340 review). Without the hint the same numeric run is not reached.
+    // it (#1340 review). Under `minute_datetimes` the column is reached without
+    // the hint too, since a value in it that is not a number may be slash
+    // order evidence (#815).
     let rows: String = (1..=9).map(|i| format!("{i}.5\n")).collect();
     let file = csv(&format!("reading\n{rows}2026-06-01 12:00:00.5\n"));
-    for (hinted, held) in [(false, false), (true, true)] {
+    for (hinted, held) in [(false, true), (true, true)] {
         let mut profiler = Profiler::new();
         if hinted {
             profiler = profiler.temporal_columns(vec!["reading".to_string()]);

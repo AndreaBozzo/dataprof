@@ -137,13 +137,13 @@ fn offsets_are_normalized_to_utc_before_the_statistics() {
 /// every parse is worse than leaving it as text.
 #[test]
 fn a_timestamp_shaped_value_no_parser_accepts_stays_text() {
-    // `+0200` is ISO 8601 basic, which chrono's RFC 3339 parser rejects.
-    // `+24:00` and `-00:60` are well-shaped but out of range, which it also
-    // rejects — so the grammar has to bound the offset, not merely match two
-    // digits on each side of the colon.
+    // `+24:00` and `-00:60` are well-shaped but out of range, which the date
+    // reader rejects, so the grammar has to bound the offset, not merely match
+    // two digits on each side of the colon. The ISO 8601 basic form
+    // (`+0200`) is read since #815 (`tests/it/minute_datetimes.rs`).
     for value in [
-        "2024-01-15T10:30:00+0200",
         "2024-01-15T10:30:00+24:00",
+        "2024-01-15T10:30:00+2400",
         "2024-01-15T10:30:00+99:99",
         "2024-01-15T10:30:00-00:60",
     ] {

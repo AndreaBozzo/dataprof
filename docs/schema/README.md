@@ -1812,6 +1812,31 @@ without `temporal_pair_order` leaves `timeliness` and overall score drop rules
 `definition_not_comparable`. The field is additive and not `required`; an
 explicit `null` is malformed.
 
+## v1 additive value: `metric_semantics.date_forms` `"minute_datetimes"`
+
+`date_forms` gains a value, written by reports from this release on:
+
+| value | meaning |
+| --- | --- |
+| `"minute_datetimes"` | every date form also reads as a date with a time of day after a space, with or without seconds (`15.01.2024 10:30`, `15-01-2024 10:30:00`, `2024/01/15 10:30`, `15/01/2024 10:30`), and the ISO forms also without seconds and with an hour-only or basic UTC offset (`2024-01-15T10:30`, `2024-01-15 10:30:00+00`, `2024-01-15T10:30:00+0200`) |
+
+Spreadsheet and form exports write minutes without seconds, and PostgreSQL
+writes a `timestamptz` with an hour-only offset; through 0.14 these columns were
+text (#815). A value with an offset is normalized to UTC like any other. Only the
+ISO forms take a fraction of a second or an offset; hours and minutes have two
+digits each. The `DateTime (ISO)` pattern, and so the validity score, is
+unchanged.
+
+A quality gate comparing against a 0.14 baseline (`"spaced_iso_datetimes"`)
+leaves the consistency, timeliness and overall score rules
+`definition_not_comparable` when either side may hold such a value, as for an
+unrecorded `date_forms`, with two differences. A text column may hold one from
+12 characters, not 20: a slash date with a time, `1/1/2026 1:1` at the
+shortest, is day and month order evidence, which the mixed slash order count of
+consistency reads in any column (#1451). For the same reason an integer, float
+or boolean column may hold one when any of its values is text or a date.
+Readers accept both values.
+
 # Gate result JSON Schema
 
 [`gate-result.v1.schema.json`](gate-result.v1.schema.json) is the

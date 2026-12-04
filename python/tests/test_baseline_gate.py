@@ -346,6 +346,32 @@ def test_a_definition_no_run_can_reach_does_not_hold_a_score_open(definition: st
     assert _find(result, "max_dimension_score_drop", "accuracy").status == "passed"
 
 
+def test_a_0_14_baseline_reaches_date_forms_where_a_minute_datetime_may_be_read():
+    # `minute_datetimes` reads a slash date with hours and minutes as order
+    # evidence, 12 characters at the shortest (`1/1/2026 1:1`), which
+    # `spaced_iso_datetimes` read as text. The mixed slash order count reads it
+    # in any column (#1451), so a 0.14 baseline holds consistency open from 12
+    # characters, and on a numeric column whose values include text (#815).
+    slash = ["13/2/2026 10:30", "2/13/2026 10:30"]
+    cases = (
+        (["ok", "fail", "x" * 11], False),
+        (["ok", "fail", "x" * 12], True),
+        ([*slash, "abc", "def"], True),
+        (["1.5"] * 11 + slash, True),
+        (["1.5"] * 13, False),
+    )
+    for values, held in cases:
+        report = dp.profile({"v": values})
+        summary = report.to_dict()
+        summary["metric_semantics"]["date_forms"] = "spaced_iso_datetimes"
+        result = report.check(
+            baseline=dp.ProfileReport.from_dict(summary),
+            max_dimension_score_drops={"consistency": 0},
+        )
+        reason = _find(result, "max_dimension_score_drop", "consistency").reason
+        assert (reason is not None) == held, (values, reason)
+
+
 def test_short_text_does_not_reach_date_forms():
     # A text column whose longest value is shorter than any spaced datetime
     # `date_forms` reads differently holds none, so a baseline without the
@@ -362,14 +388,18 @@ def test_short_text_does_not_reach_date_forms():
         assert (reason is not None) == held, (codes, reason)
 
 
-def test_a_temporal_hint_on_a_numeric_column_reaches_date_forms(tmp_path: Path):
+def test_a_numeric_column_holding_a_datetime_reaches_date_forms_with_or_without_a_hint(
+    tmp_path: Path,
+):
     # Timeliness parses a column named by `temporal_columns` whatever its type:
     # a float column holding one spaced datetime with a fraction moves it
-    # (#1340 review). Without the hint the same numeric run is not reached.
+    # (#1340 review). Under `minute_datetimes` the column is reached without
+    # the hint too, since a value in it that is not a number may be slash order
+    # evidence (#815).
     path = tmp_path / "readings.csv"
     readings = "".join(f"{i}.5\n" for i in range(1, 10))
     path.write_text(f"reading\n{readings}2026-06-01 12:00:00.5\n")
-    for temporal, held in ((None, False), (["reading"], True)):
+    for temporal, held in ((None, True), (["reading"], True)):
         report = dp.profile(str(path), temporal_columns=temporal)
         summary = report.to_dict()
         del summary["metric_semantics"]["date_forms"]
