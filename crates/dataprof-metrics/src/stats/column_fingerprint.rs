@@ -1,8 +1,8 @@
-use chrono::{Datelike, NaiveDate, NaiveDateTime};
+use chrono::{Datelike, NaiveDate};
 use dataprof_core::{LexicalClass, SlashDateOrder};
 use twox_hash::XxHash3_128;
 
-use super::super::datetime::resolve_slash_order;
+use super::super::datetime::{parse_local_date_or_datetime, resolve_slash_order};
 use super::{
     CellFingerprint, CellText, DATE, DECIMAL, FLOAT, NAIVE, NULL_TAG, TEXT, WIDE_DECIMAL,
     WideDecimal, date_bytes, encode_classified_text, encode_float, encode_text, timestamp,
@@ -111,7 +111,8 @@ impl ColumnFingerprint {
                         .expect("ambiguous slash date also parses month-first");
                     date_bytes(date.year(), date.month(), date.day(), &mut self.encoded);
                 } else {
-                    let time = NaiveDateTime::parse_from_str(value, "%m/%d/%Y %H:%M:%S")
+                    let time = parse_local_date_or_datetime(value, true)
+                        .and_then(|(_, time)| time)
                         .expect("ambiguous slash datetime also parses month-first")
                         .and_utc();
                     timestamp(

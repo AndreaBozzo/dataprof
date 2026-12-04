@@ -346,6 +346,22 @@ def test_a_definition_no_run_can_reach_does_not_hold_a_score_open(definition: st
     assert _find(result, "max_dimension_score_drop", "accuracy").status == "passed"
 
 
+def test_a_0_14_baseline_reaches_date_forms_from_sixteen_characters():
+    # `minute_datetimes` reads a date with hours and minutes, 16 characters at
+    # the shortest (`2026-06-01 12:00`), which `spaced_iso_datetimes` read as
+    # text, so a 0.14 baseline holds consistency open from that length (#815).
+    for length, held in ((15, False), (16, True)):
+        report = dp.profile({"id": [1, 2, 3], "status": ["ok", "fail", "x" * length]})
+        summary = report.to_dict()
+        summary["metric_semantics"]["date_forms"] = "spaced_iso_datetimes"
+        result = report.check(
+            baseline=dp.ProfileReport.from_dict(summary),
+            max_dimension_score_drops={"consistency": 0},
+        )
+        reason = _find(result, "max_dimension_score_drop", "consistency").reason
+        assert (reason is not None) == held, (length, reason)
+
+
 def test_short_text_does_not_reach_date_forms():
     # A text column whose longest value is shorter than any spaced datetime
     # `date_forms` reads differently holds none, so a baseline without the

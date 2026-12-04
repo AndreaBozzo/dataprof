@@ -1603,6 +1603,7 @@ impl PyProfileReport {
                 "date_forms",
                 match forms {
                     DateForms::SpacedIsoDatetimes => "spaced_iso_datetimes",
+                    DateForms::MinuteDatetimes => "minute_datetimes",
                 },
             )?;
         }

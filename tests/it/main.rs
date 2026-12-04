@@ -90,6 +90,7 @@ mod locale_numbers;
 mod locale_tags;
 mod memory_row_limits;
 mod metric_packs_settings;
+mod minute_datetimes;
 mod mixed_date_formats;
 mod mixed_slash_order_consistency;
 #[cfg(feature = "parquet")]

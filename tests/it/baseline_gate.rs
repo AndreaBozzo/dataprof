@@ -654,6 +654,38 @@ fn partial_evidence_on_either_side_is_unevaluated_under_full_source_only() {
 }
 
 #[test]
+fn a_0_14_baseline_reaches_date_forms_from_sixteen_characters() {
+    // `minute_datetimes` reads a date with hours and minutes, 16 characters at
+    // the shortest (`2026-06-01 12:00`), which `spaced_iso_datetimes` read as
+    // text, so a 0.14 baseline holds consistency open from that length, not
+    // from the 20 an unrecorded one needs (#815).
+    for (length, held) in [(15, false), (16, true)] {
+        let contents = format!(
+            "id,status
+1,ok
+2,fail
+3,{}
+",
+            "x".repeat(length)
+        );
+        let report = profile(&contents);
+        let mut summary: Value = serde_json::from_str(&report.summary_json().unwrap()).unwrap();
+        summary["metric_semantics"]["date_forms"] = Value::from("spaced_iso_datetimes");
+        let baseline = ReportSide::from_summary_json(&summary.to_string()).unwrap();
+        let result = QualityPolicy::new()
+            .max_dimension_score_drop(QualityDimension::Consistency, 0.0)
+            .evaluate_against(&report, &baseline)
+            .unwrap();
+        let reason = reason(check(
+            &result,
+            CheckCode::MaxDimensionScoreDrop,
+            Some("consistency"),
+        ));
+        assert_eq!(reason.is_some(), held, "length {length}: {reason:?}");
+    }
+}
+
+#[test]
 fn short_text_does_not_reach_date_forms() {
     // A text column whose longest value is shorter than any spaced datetime
     // `date_forms` reads differently holds none, so a baseline without the

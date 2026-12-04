@@ -8,6 +8,12 @@
 //! - ISO datetime: `2023-01-15T10:30:00`, or with a space for the `T`
 //!   (`2023-01-15 10:30:00`), each with an optional fraction and offset
 //!
+//! ## Times of day
+//! Every date form may carry a time after a space (the ISO form also after a
+//! `T`): hours and minutes, with or without seconds (`15.01.2023 10:30`,
+//! `2023-01-15 10:30`, #815). Only the ISO forms take a fraction of a second
+//! or an offset. Spreadsheet and form exports write minutes without seconds.
+//!
 //! ## Day/month order
 //! Dashed and dotted dates are read day-first (`15-01-2023`, `15.01.2023`).
 //! Slash dates exist in both orders, so the order is decided **once per
@@ -26,7 +32,9 @@
 //! statistic or quality predicate. `2024-01-15T23:00:00-05:00` therefore counts
 //! as 2024-01-16 at hour 04, not as 2024-01-15 at hour 23, and so does
 //! `2024-01-15 23:00:00-05:00`, the form Python's `str()` gives an aware
-//! datetime (#1335). An hour-only offset (`+00`) is not RFC 3339 and stays text.
+//! datetime (#1335). An hour-only offset (`+00`, as PostgreSQL writes a
+//! `timestamptz`) and the basic form (`+0000`) are offsets too, though not
+//! RFC 3339 (#815).
 //!
 //! The alternative — keeping each value's own wall clock — makes two values that
 //! name the same instant compare as different and two values that name different
@@ -190,17 +198,66 @@ impl ParsedDateTime {
 }
 
 /// Slash date forms, day-first. Swapping `%d` and `%m` gives the month-first
-/// form of each.
-const SLASH_DATETIME_DAY_FIRST: &str = "%d/%m/%Y %H:%M:%S";
-const SLASH_DATETIME_MONTH_FIRST: &str = "%m/%d/%Y %H:%M:%S";
+/// form of each. A time has seconds or stops at the minutes (#815).
+const SLASH_DATETIMES_DAY_FIRST: [&str; 2] = ["%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M"];
+const SLASH_DATETIMES_MONTH_FIRST: [&str; 2] = ["%m/%d/%Y %H:%M:%S", "%m/%d/%Y %H:%M"];
 const SLASH_DATE_DAY_FIRST: &str = "%d/%m/%Y";
 const SLASH_DATE_MONTH_FIRST: &str = "%m/%d/%Y";
 
-/// Whether `value` parses as a slash date or datetime in `format_date` /
-/// `format_datetime`.
-fn parses_slash(value: &str, format_date: &str, format_datetime: &str) -> bool {
+/// The naive datetime forms whose reading does not depend on a slash order:
+/// the ISO forms, with a fraction of a second when they have seconds, and the
+/// dashed, dotted and year-first slash dates with a time (#815). `%.f` also
+/// reads a value without a fraction.
+const NAIVE_DATETIMES: [&str; 10] = [
+    "%Y-%m-%dT%H:%M:%S%.f",
+    "%Y-%m-%d %H:%M:%S%.f",
+    "%Y-%m-%dT%H:%M",
+    "%Y-%m-%d %H:%M",
+    "%d-%m-%Y %H:%M:%S",
+    "%d-%m-%Y %H:%M",
+    "%d.%m.%Y %H:%M:%S",
+    "%d.%m.%Y %H:%M",
+    "%Y/%m/%d %H:%M:%S",
+    "%Y/%m/%d %H:%M",
+];
+
+/// The ISO forms with an offset that RFC 3339 does not cover: minutes
+/// without seconds, an hour-only offset (`+00`) and the basic form (`+0000`).
+/// `%#z` reads exactly `Z`, `±HH`, `±HHMM` and `±HH:MM`, each in range.
+const ZONED_DATETIMES: [&str; 4] = [
+    "%Y-%m-%dT%H:%M:%S%.f%#z",
+    "%Y-%m-%d %H:%M:%S%.f%#z",
+    "%Y-%m-%dT%H:%M%#z",
+    "%Y-%m-%d %H:%M%#z",
+];
+
+/// Whether `value` parses as a slash date in `format_date` or as a slash
+/// datetime in one of `formats_datetime`.
+fn parses_slash(value: &str, format_date: &str, formats_datetime: [&str; 2]) -> bool {
     NaiveDate::parse_from_str(value, format_date).is_ok()
-        || NaiveDateTime::parse_from_str(value, format_datetime).is_ok()
+        || formats_datetime
+            .iter()
+            .any(|format| NaiveDateTime::parse_from_str(value, format).is_ok())
+}
+
+/// The instant a value with an offset names, `None` for a value without one.
+///
+/// RFC 3339 first (`2023-01-15T10:30:00+02:00`, and with a space for the
+/// `T`), then the ISO forms it leaves out: minutes without seconds, an
+/// hour-only offset and the basic form (#815). Every reader that turns an
+/// offset-bearing value into an instant goes through here, so the date
+/// statistics and the column fingerprint read the same instants.
+pub(crate) fn parse_zoned(trimmed: &str) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+    if let Ok(zoned) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+        return Some(zoned);
+    }
+    // Every zoned form ends with `Z`, `z` or two digits of an offset.
+    if !trimmed.contains(['+', 'Z', 'z']) && trimmed.matches('-').count() < 3 {
+        return None;
+    }
+    ZONED_DATETIMES
+        .iter()
+        .find_map(|format| chrono::DateTime::parse_from_str(trimmed, format).ok())
 }
 
 /// Decide how a column's slash dates are read, from the column's own values.
@@ -237,8 +294,8 @@ pub(crate) fn slash_reading(trimmed: &str) -> SlashReading {
     if !trimmed.contains('/') {
         return SlashReading::None;
     }
-    let day_first = parses_slash(trimmed, SLASH_DATE_DAY_FIRST, SLASH_DATETIME_DAY_FIRST);
-    let month_first = parses_slash(trimmed, SLASH_DATE_MONTH_FIRST, SLASH_DATETIME_MONTH_FIRST);
+    let day_first = parses_slash(trimmed, SLASH_DATE_DAY_FIRST, SLASH_DATETIMES_DAY_FIRST);
+    let month_first = parses_slash(trimmed, SLASH_DATE_MONTH_FIRST, SLASH_DATETIMES_MONTH_FIRST);
     match (day_first, month_first) {
         (true, true) => SlashReading::Ambiguous,
         (true, false) => SlashReading::DayOnly,
@@ -778,24 +835,25 @@ fn parse_flexible_full(s: &str, month_first: bool) -> Option<ParsedDateTime> {
     // counted it as.
     let (slash_datetimes, slash_dates) = if month_first {
         (
-            [SLASH_DATETIME_MONTH_FIRST, SLASH_DATETIME_DAY_FIRST],
+            [SLASH_DATETIMES_MONTH_FIRST, SLASH_DATETIMES_DAY_FIRST],
             [SLASH_DATE_MONTH_FIRST, SLASH_DATE_DAY_FIRST],
         )
     } else {
         (
-            [SLASH_DATETIME_DAY_FIRST, SLASH_DATETIME_MONTH_FIRST],
+            [SLASH_DATETIMES_DAY_FIRST, SLASH_DATETIMES_MONTH_FIRST],
             [SLASH_DATE_DAY_FIRST, SLASH_DATE_MONTH_FIRST],
         )
     };
 
-    // Every datetime format needs at least 11 bytes (`1-1-1T1:1:1`), so a
-    // plain date such as `2024-01-15` goes straight to the date formats.
+    // Every datetime format needs at least 9 bytes (`1-1-1 1:1`), and every
+    // date with a time more than 10, so a plain date such as `2024-01-15`
+    // goes straight to the date formats.
     if trimmed.len() > 10 {
         // An offset-bearing value is an instant, normalized to UTC before
         // anything else sees it — see the "UTC Offsets" section in the module
         // docs. `Z` values are unaffected (their offset is already zero); the
         // rule only moves values written at a non-zero offset.
-        if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+        if let Some(dt) = parse_zoned(trimmed) {
             let utc = dt.naive_utc();
             return Some(ParsedDateTime {
                 date: utc.date(),
@@ -804,16 +862,11 @@ fn parse_flexible_full(s: &str, month_first: bool) -> Option<ParsedDateTime> {
             });
         }
 
-        let datetime_formats = [
-            "%Y-%m-%dT%H:%M:%S",
-            "%Y-%m-%d %H:%M:%S",
-            slash_datetimes[0],
-            slash_datetimes[1],
-            "%Y-%m-%dT%H:%M:%S%.f",
-            // A naive spaced value with a fraction, as Python writes a
-            // datetime with microseconds; inference types it a date (#1335).
-            "%Y-%m-%d %H:%M:%S%.f",
-        ];
+        // The column's slash order first, then the other one, as for dates.
+        let datetime_formats = NAIVE_DATETIMES
+            .iter()
+            .copied()
+            .chain(slash_datetimes.into_iter().flatten());
         for format in datetime_formats {
             if let Ok(dt) = NaiveDateTime::parse_from_str(trimmed, format) {
                 return Some(ParsedDateTime {
@@ -1027,6 +1080,18 @@ mod tests {
             "2024-01-15 10:30:00.125Z",
             "01/15/2024 10:30:00",
             "+2024-01-15",
+            // Minutes without seconds, other dates with a time, short offsets
+            // (#815).
+            "2024-01-15T10:30",
+            "2024-01-15 10:30",
+            "15/01/2024 10:30",
+            "01/15/2024 10:30",
+            "15-01-2024 10:30",
+            "15.01.2024 10:30:00",
+            "2024/01/15 10:30",
+            "2024-01-15 10:30:00+00",
+            "2024-01-15T10:30:00.5+0200",
+            "2024-01-15T10:30-05",
         ] {
             assert!(parse_flexible_full(value, false).is_some(), "{value}");
             assert!(may_parse_as_date(value), "{value}");

@@ -78,9 +78,9 @@ use std::collections::{BTreeMap, HashSet};
 
 use dataprof_core::serde_helpers::{rounded_2, rounded_statistic};
 use dataprof_core::{
-    ColumnStats, DataFrameLibrary, DataSource, DataType, FileFormat, MetricPack, NativeType,
-    QualityDimension, QualityScoreWeights, Quartiles, SemanticHintBinding, SemanticHintKind,
-    SlashDateOrder, TypeHomogeneity, ValueFacts,
+    ColumnStats, DataFrameLibrary, DataSource, DataType, DateForms, FileFormat, MetricPack,
+    NativeType, QualityDimension, QualityScoreWeights, Quartiles, SemanticHintBinding,
+    SemanticHintKind, SlashDateOrder, TypeHomogeneity, ValueFacts,
 };
 use dataprof_metrics::{
     AccuracyMetrics, CompletenessMetrics, ConsistencyMetrics, ExactDecimal, PrecisionMetrics,
@@ -1001,6 +1001,21 @@ pub(crate) struct ColumnSide {
 /// offset (`Z`, `+00:00`).
 const SPACED_DATETIME_MIN_LENGTH: usize = 20;
 
+/// The fewest characters a datetime has that `minute_datetimes` reads as a
+/// date and the earlier definitions as text: a date with hours and minutes,
+/// `2026-06-01 12:00` or `01.06.2026 12:00` (16) (#815).
+const MINUTE_DATETIME_MIN_LENGTH: usize = 16;
+
+/// The fewest characters a value has that one of two recorded `date_forms`
+/// reads as a date and the other as text, an unrecorded one included.
+pub(crate) fn date_forms_change_min_length(a: Option<DateForms>, b: Option<DateForms>) -> usize {
+    if a == Some(DateForms::MinuteDatetimes) || b == Some(DateForms::MinuteDatetimes) {
+        MINUTE_DATETIME_MIN_LENGTH
+    } else {
+        SPACED_DATETIME_MIN_LENGTH
+    }
+}
+
 impl ColumnSide {
     /// The cause, when a field the report records decides it. Other causes
     /// are not recorded, so they are not guessed from the declared type.
@@ -1029,14 +1044,14 @@ impl ColumnSide {
         self.counts.map(|(total, nulls)| nulls < total)
     }
 
-    /// Whether the column may hold a spaced ISO datetime with a fraction or
-    /// an offset, which `date_forms` reads as a date and earlier releases as
-    /// text (#1340). Such a value moves a score only in a column the checks
+    /// Whether the column may hold a datetime of `min_length` characters or
+    /// more that one `date_forms` reads as a date and the other as text
+    /// (#1340, #815). Such a value moves a score only in a column the checks
     /// read as text or as dates. A text column whose longest value is
     /// shorter than any such datetime holds none; its lengths cover every
     /// value read, and so every value a score reads. A date column records
     /// no lengths. An unrecorded type or length may.
-    fn may_hold_spaced_datetime(&self) -> bool {
+    fn may_hold_changed_datetime(&self, min_length: usize) -> bool {
         if self.populated() == Some(false) {
             return false;
         }
@@ -1044,7 +1059,7 @@ impl ColumnSide {
             None | Some(DataType::Date) => true,
             Some(DataType::String | DataType::Identifier) => self
                 .max_text_length
-                .is_none_or(|length| length >= SPACED_DATETIME_MIN_LENGTH),
+                .is_none_or(|length| length >= min_length),
             Some(DataType::Integer | DataType::Float | DataType::Boolean | DataType::Nested) => {
                 false
             }
@@ -1505,13 +1520,21 @@ impl ReportSide {
         self.json_numbers
     }
 
-    /// Whether a column the side scored may hold a spaced ISO datetime with
-    /// a fraction or an offset, so that `date_forms` may move its consistency
-    /// and timeliness scores (#1340). Timeliness parses a column named by
-    /// `temporal_columns` or `temporal_pairs` whatever its type, so a
-    /// populated one may, a numeric one included; a side that recorded no
-    /// hints may have named any column.
-    pub(crate) fn may_hold_spaced_datetimes(&self) -> bool {
+    /// The `date_forms` definition the side recorded.
+    pub(crate) fn date_forms(&self) -> Option<DateForms> {
+        self.metric_semantics
+            .as_ref()
+            .and_then(|semantics| semantics.date_forms)
+    }
+
+    /// Whether a column the side scored may hold a datetime of `min_length`
+    /// characters or more that the two `date_forms` read differently
+    /// ([`date_forms_change_min_length`]), so that the definition may move
+    /// its consistency and timeliness scores (#1340, #815). Timeliness parses
+    /// a column named by `temporal_columns` or `temporal_pairs` whatever its
+    /// type, so a populated one may, a numeric one included; a side that
+    /// recorded no hints may have named any column.
+    pub(crate) fn may_hold_changed_datetimes(&self, min_length: usize) -> bool {
         let temporal = self.semantic_hints.as_ref().map(|hints| {
             hints
                 .temporal_columns
@@ -1520,7 +1543,7 @@ impl ReportSide {
                 .collect::<HashSet<_>>()
         });
         self.columns.iter().any(|column| {
-            column.may_hold_spaced_datetime()
+            column.may_hold_changed_datetime(min_length)
                 || (column.populated() != Some(false)
                     && temporal
                         .as_ref()

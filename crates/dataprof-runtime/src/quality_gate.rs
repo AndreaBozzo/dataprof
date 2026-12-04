@@ -263,7 +263,8 @@ use crate::profile_report::{
 };
 use crate::report_delta::{
     ColumnChange, ColumnSide, ConfigurationComparison, RecordedHints, ReportDelta, ReportPair,
-    ReportSide, SchemaChange, ScoreChange, Sides, fingerprint_definition,
+    ReportSide, SchemaChange, ScoreChange, Sides, date_forms_change_min_length,
+    fingerprint_definition,
 };
 
 /// Version of the serialized [`GateResult`] document.
@@ -5299,7 +5300,7 @@ impl Definition {
         match self {
             Self::SampledScoreEstimator => facts.part_of_source,
             Self::JsonNumberReading => facts.json_numbers,
-            Self::DateForms => facts.spaced_datetimes,
+            Self::DateForms => facts.changed_datetimes,
             Self::ValueFacts => {
                 facts.retyped_columns
                     || facts.sampled_consistency_precision
@@ -5362,10 +5363,9 @@ struct RunFacts {
     part_of_source: bool,
     /// The source may hold a JSON number, which `json_number_reading` reads.
     json_numbers: bool,
-    /// A scored column may hold a spaced ISO datetime with a fraction or an
-    /// offset, which `date_forms` reads as a date and earlier releases as
-    /// text.
-    spaced_datetimes: bool,
+    /// A scored column may hold a datetime that one side's `date_forms`
+    /// reads as a date and the other's as text.
+    changed_datetimes: bool,
     /// A column may have been typed otherwise than `value_facts` types it:
     /// from a sample of its values, or as digit codes for one zero-padded
     /// value.
@@ -5389,8 +5389,12 @@ impl RunFacts {
             part_of_source: !(sides.a.sample_evidence(dimension).is_complete()
                 && sides.b.sample_evidence(dimension).is_complete()),
             json_numbers: sides.a.may_read_json_numbers() || sides.b.may_read_json_numbers(),
-            spaced_datetimes: sides.a.may_hold_spaced_datetimes()
-                || sides.b.may_hold_spaced_datetimes(),
+            changed_datetimes: {
+                let min_length =
+                    date_forms_change_min_length(sides.a.date_forms(), sides.b.date_forms());
+                sides.a.may_hold_changed_datetimes(min_length)
+                    || sides.b.may_hold_changed_datetimes(min_length)
+            },
             retyped_columns: sides.a.may_type_columns_otherwise()
                 || sides.b.may_type_columns_otherwise(),
             sampled_consistency_precision: sides.a.may_sample_consistency_or_precision(dimension)

@@ -18,7 +18,10 @@ use chrono::NaiveDate;
 use dataprof_core::{LexicalClass, is_null_like_token};
 use twox_hash::XxHash3_128;
 
-use super::{ExactDecimal, datetime::parse_local_date_or_datetime};
+use super::{
+    ExactDecimal,
+    datetime::{parse_local_date_or_datetime, parse_zoned},
+};
 use crate::analysis::inference::{is_digit_code_token, lexical_class, parse_strict_boolean_token};
 
 #[path = "column_fingerprint.rs"]
@@ -79,7 +82,7 @@ fn encode_classified_text_in_order(
             output.extend_from_slice(&[BOOLEAN, u8::from(boolean)]);
         }
         LexicalClass::Date => {
-            if let Ok(zoned) = chrono::DateTime::parse_from_rfc3339(value) {
+            if let Some(zoned) = parse_zoned(value) {
                 timestamp(
                     zoned.timestamp(),
                     zoned.timestamp_subsec_nanos(),
@@ -739,6 +742,28 @@ mod tests {
             }
         }
         assert_eq!(XxHash3_128::oneshot(&[NULL_TAG]), NULL_HASH);
+    }
+
+    /// An offset outside RFC 3339 names an instant as well, so its text
+    /// encodes as the RFC 3339 spelling of that instant does, the way a
+    /// timezone-aware Arrow timestamp of it encodes (#815).
+    #[test]
+    fn short_offsets_encode_as_the_same_instant() {
+        let encode = |value: &str| {
+            let mut encoded = Vec::new();
+            encode_text(Some(value), &mut encoded);
+            encoded
+        };
+        let reference = encode("2026-06-01T10:00:00Z");
+        assert_eq!(reference[0], ZONED);
+        for value in [
+            "2026-06-01 12:00:00+02",
+            "2026-06-01 12:00:00+0200",
+            "2026-06-01T12:00+02:00",
+            "2026-06-01 10:00Z",
+        ] {
+            assert_eq!(encode(value), reference, "{value}");
+        }
     }
 
     #[test]

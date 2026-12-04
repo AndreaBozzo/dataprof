@@ -14,7 +14,8 @@ use crate::stats::datetime::{SlashReading, may_parse_as_date, slash_reading};
 use crate::types::DataType;
 
 // Date grammar shared by type inference and the date patterns in `patterns.rs`,
-// so a value is a date to both or to neither.
+// so a value is a date to both or to neither. The datetimes are the exception:
+// inference reads more of them than the `DateTime (ISO)` pattern does.
 pub(crate) const DATE_ISO_PATTERN: &str = r"^\d{4}-\d{2}-\d{2}$";
 pub(crate) const DATE_SLASH_PATTERN: &str = r"^\d{2}/\d{2}/\d{4}$";
 pub(crate) const DATE_DASH_PATTERN: &str = r"^\d{2}-\d{2}-\d{4}$";
@@ -22,10 +23,23 @@ pub(crate) const DATE_YEAR_SLASH_PATTERN: &str = r"^\d{4}/\d{2}/\d{2}$";
 pub(crate) const DATE_DOT_PATTERN: &str = r"^\d{2}\.\d{2}\.\d{4}$";
 pub(crate) const ISO_DATETIME_PATTERN: &str =
     r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)?$";
-/// [`ISO_DATETIME_PATTERN`] with a space for the `T`. Type inference only:
-/// the `DateTime (ISO)` pattern has never matched the spaced form.
-const SPACED_ISO_DATETIME_PATTERN: &str =
-    r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)?$";
+/// The ISO datetime type inference reads, with a `T` or a space: seconds
+/// optional (`2026-11-05 18:28`), a fraction only after seconds, and an
+/// offset of `Z`, `±HH`, `±HHMM` or `±HH:MM` (#815). The offsets are exactly
+/// the ones the date reader accepts (`%#z`), range-bound for the reason given
+/// on [`DATE_REGEXES`]. Type inference only: the `DateTime (ISO)` pattern
+/// keeps [`ISO_DATETIME_PATTERN`], and validity with it.
+const INFERRED_ISO_DATETIME_PATTERN: &str = concat!(
+    r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?",
+    r"(?:[Zz]|[+-](?:[01]\d|2[0-3])(?::?[0-5]\d)?)?$",
+);
+/// The time a dashed, dotted or slash date may carry after a space: hours and
+/// minutes, seconds optional, no fraction and no offset (#815).
+macro_rules! with_time {
+    ($date:literal) => {
+        concat!("^", $date, r" \d{2}:\d{2}(?::\d{2})?$")
+    };
+}
 
 // Pre-compile regex patterns for better performance
 // These patterns are compiled once at startup instead of on every column analysis
@@ -45,26 +59,28 @@ static DATE_REGEXES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
             .expect("BUG: Invalid hardcoded regex pattern for YYYY/MM/DD date"),
         Regex::new(DATE_DOT_PATTERN)
             .expect("BUG: Invalid hardcoded regex pattern for DD.MM.YYYY date"),
-        // RFC 3339: the `T` form with an optional fractional part and an
-        // optional `Z`/`±HH:MM` offset. The offset alternatives are exactly the
-        // ones `chrono::DateTime::parse_from_rfc3339` accepts, so a value this
-        // pattern calls a date is a value the parser can turn into an instant.
+        // The ISO datetime, with a `T` or a space: RFC 3339 and the forms
+        // around it that exports write, minutes without seconds and an
+        // hour-only or basic offset (#815). Python's `str()` of a datetime,
+        // pandas timestamps and SQL exports write the spaced form, with an
+        // offset when the value is timezone-aware (#1335); PostgreSQL writes
+        // a `timestamptz` with an hour-only one.
         //
-        // The offset is range-bound, not `\d{2}:\d{2}`: chrono rejects `+24:00`
+        // The offset is range-bound, not `\d{2}:?\d{2}`: chrono rejects `+24`
         // and `+00:60` as out of range, so a looser pattern would type the
         // column `Date` and then count every value as `invalid_date_values` —
-        // the exact mismatch this pattern exists to avoid. The ISO 8601 basic
-        // form (`+0200`) is absent for the same reason.
-        Regex::new(ISO_DATETIME_PATTERN)
+        // the exact mismatch this pattern exists to avoid.
+        Regex::new(INFERRED_ISO_DATETIME_PATTERN)
             .expect("BUG: Invalid hardcoded regex pattern for ISO datetime"),
-        // The same form with a space for the `T`, which RFC 3339 permits and
-        // `parse_from_rfc3339` accepts: Python's `str()` of a datetime, pandas
-        // timestamps and SQL exports write it, with an offset when the value
-        // is timezone-aware (#1335). Without one the parser reads it naive.
-        Regex::new(SPACED_ISO_DATETIME_PATTERN)
-            .expect("BUG: Invalid hardcoded regex pattern for spaced ISO datetime"),
-        Regex::new(r"^\d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2}$")
+        // The other date forms with a time of day (#815).
+        Regex::new(with_time!(r"\d{2}/\d{2}/\d{4}"))
             .expect("BUG: Invalid hardcoded regex pattern for DD/MM/YYYY datetime"),
+        Regex::new(with_time!(r"\d{2}-\d{2}-\d{4}"))
+            .expect("BUG: Invalid hardcoded regex pattern for DD-MM-YYYY datetime"),
+        Regex::new(with_time!(r"\d{2}\.\d{2}\.\d{4}"))
+            .expect("BUG: Invalid hardcoded regex pattern for DD.MM.YYYY datetime"),
+        Regex::new(with_time!(r"\d{4}/\d{2}/\d{2}"))
+            .expect("BUG: Invalid hardcoded regex pattern for YYYY/MM/DD datetime"),
     ]
 });
 
@@ -1533,7 +1549,7 @@ mod tests {
     fn test_date_regex_patterns_are_valid() {
         // Validate that all hardcoded regex patterns compile successfully
         // This test will fail at initialization if any pattern is invalid
-        assert_eq!(DATE_REGEXES.len(), 8);
+        assert_eq!(DATE_REGEXES.len(), 10);
     }
 
     #[test]
@@ -1566,6 +1582,22 @@ mod tests {
             "2024-01-15T10:30:00.500-05:00",
             "2024-01-15 10:30:00",
             "15/01/2024 10:30:00",
+            // Minutes without seconds, other dates with a time, and the
+            // offsets RFC 3339 leaves out (#815).
+            "2024-01-15T10:30",
+            "2024-01-15 10:30",
+            "2024-01-15T10:30Z",
+            "2024-01-15 10:30-05",
+            "15/01/2024 10:30",
+            "15-01-2024 10:30",
+            "15-01-2024 10:30:00",
+            "15.01.2024 10:30",
+            "15.01.2024 10:30:00",
+            "2024/01/15 10:30",
+            "2024/01/15 10:30:00",
+            "2024-01-15 10:30:00+00",
+            "2024-01-15T10:30:00+0200",
+            "2024-01-15T10:30:00.5+0200",
             // Forms both lists always shared.
             "2024-01-15",
             "15.01.2024",
@@ -1580,15 +1612,25 @@ mod tests {
             // The old list's ISO datetime pattern was unanchored, so it typed
             // these as dates and then failed to parse a single one of them.
             "2024-01-15T10:",
-            "2024-01-15T10:30",
             "2024-01-15T10:30:00 (UTC)",
-            // The ISO 8601 basic offset, which chrono's RFC 3339 parser rejects.
-            "2024-01-15T10:30:00+0200",
-            // Offsets chrono rejects as out of range. A grammar that took these
-            // would type the column `Date` and then fail to parse a value of it.
+            // Offsets chrono rejects as out of range or malformed. A grammar
+            // that took these would type the column `Date` and then fail to
+            // parse a value of it.
             "2024-01-15T10:30:00+24:00",
+            "2024-01-15T10:30:00+24",
             "2024-01-15T10:30:00+99:99",
             "2024-01-15T10:30:00-00:60",
+            "2024-01-15T10:30:00+0060",
+            "2024-01-15T10:30:00+1",
+            "2024-01-15T10:30:00+000",
+            // A fraction needs seconds; only the ISO forms take one or an offset.
+            "2024-01-15T10:30.5",
+            "15/01/2024 10:30:00.5",
+            "15.01.2024 10:30Z",
+            "15-01-2024 10:30+01:00",
+            // A time needs two-digit hours and minutes, after a space.
+            "15.01.2024 10",
+            "15.01.2024T10:30",
             "not a date",
         ] {
             assert!(
@@ -1607,23 +1649,31 @@ mod tests {
     /// makes any change to either set fail here until this table is updated.
     ///
     /// The four patterns the two sets share appear once, so this is the union.
-    const DATE_FORM_EXAMPLES: [(&str, &str); 11] = [
+    const DATE_FORM_EXAMPLES: [(&str, &str); 13] = [
         (r"^\d{4}-\d{2}-\d{2}$", "2024-01-15"),
         (r"^\d{2}/\d{2}/\d{4}$", "15/01/2024"),
         (r"^\d{2}-\d{2}-\d{4}$", "15-01-2024"),
         (r"^\d{4}/\d{2}/\d{2}$", "2024/01/15"),
         (r"^\d{2}\.\d{2}\.\d{4}$", "15.01.2024"),
         (
-            r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)?$",
-            "2024-01-15T10:30:00",
-        ),
-        (
-            r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)?$",
+            r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-](?:[01]\d|2[0-3])(?::?[0-5]\d)?)?$",
             "2024-01-15 10:30:00.5+02:00",
         ),
         (
-            r"^\d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2}$",
-            "15/01/2024 10:30:00",
+            r"^\d{2}/\d{2}/\d{4} \d{2}:\d{2}(?::\d{2})?$",
+            "15/01/2024 10:30",
+        ),
+        (
+            r"^\d{2}-\d{2}-\d{4} \d{2}:\d{2}(?::\d{2})?$",
+            "15-01-2024 10:30",
+        ),
+        (
+            r"^\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}(?::\d{2})?$",
+            "15.01.2024 10:30:00",
+        ),
+        (
+            r"^\d{4}/\d{2}/\d{2} \d{2}:\d{2}(?::\d{2})?$",
+            "2024/01/15 10:30",
         ),
         (r"^\d{1,2}/\d{1,2}/\d{4}$", "1/2/2024"),
         (r"^\d{4}-\d{1,2}-\d{1,2}$", "2024-1-5"),
@@ -1876,7 +1926,8 @@ mod tests {
         let slash = whole.slash_order_counts();
         assert_eq!(slash.day_only_fixed, 1);
         assert_eq!(slash.month_only_fixed, 1);
-        assert_eq!(slash.day_only_other, 3);
+        // `13/02/2026 10:30` is a slash datetime too since #815.
+        assert_eq!(slash.day_only_other, 4);
         assert_eq!(slash.month_only_other, 2);
         assert_eq!(slash.ambiguous_other, 1);
         assert_eq!(slash.majority_order(), Some("day_first"));
