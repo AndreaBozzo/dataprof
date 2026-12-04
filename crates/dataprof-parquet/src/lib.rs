@@ -36,6 +36,9 @@ mod async_http;
 #[cfg(feature = "arrow")]
 pub mod record_batch_analyzer;
 
+#[cfg(feature = "arrow")]
+mod struct_batch;
+
 #[cfg(feature = "parquet")]
 mod parser;
 
@@ -53,6 +56,9 @@ pub use record_batch_analyzer::{
     RecordBatchAnalyzer, arrow_type_name, data_type_from_arrow_type, logical_arrow_type,
     sampling_can_decide_type,
 };
+
+#[cfg(feature = "arrow")]
+pub use struct_batch::struct_array_to_record_batch;
 
 #[cfg(feature = "parquet")]
 pub use parser::{

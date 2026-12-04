@@ -1295,24 +1295,15 @@ fn import_via_pycapsule(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Reco
         )));
     }
 
-    // Convert StructArray to RecordBatch
+    // Convert StructArray to RecordBatch, applying any parent-level null mask
+    // to child columns and preserving the row count for zero-column structs (#723, #1474).
     let struct_array = arrow::array::StructArray::from(array_data);
-    let schema = Arc::new(Schema::new(
-        struct_array
-            .fields()
-            .iter()
-            .map(|f| f.as_ref().clone())
-            .collect::<Vec<_>>(),
-    ));
-
-    // A zero-column batch cannot infer its row count from a child array.
-    // Preserve the count carried by the imported struct, including zero (#723).
-    RecordBatch::try_new_with_options(
-        schema,
-        struct_array.columns().to_vec(),
-        &arrow::record_batch::RecordBatchOptions::new().with_row_count(Some(struct_array.len())),
-    )
-    .map_err(|e| PyRuntimeError::new_err(format!("RecordBatch creation failed: {}", e)))
+    dataprof_parquet::struct_array_to_record_batch(&struct_array).map_err(|e| {
+        PyValueError::new_err(format!(
+            "Arrow data received over the C Data Interface violates the Arrow \
+             columnar spec and cannot be profiled: {e}"
+        ))
+    })
 }
 
 /// Validate an FFI-imported batch, then fold it into the analyzer.
