@@ -44,6 +44,7 @@ cargo test -p dataprof-core
 cargo test -p dataprof-python
 cargo test --test it profile_report_schema::
 uv run --no-sync pytest python/tests/test_python_api.py -q
+uv run --no-sync pytest python/tests -n auto -q   # the whole Python suite, in parallel
 
 # Gates that CI enforces — run before committing
 cargo fmt --all

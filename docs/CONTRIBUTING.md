@@ -663,6 +663,9 @@ uv run --no-sync pytest python/tests/test_python_api.py -q
 # Run a focused Python test
 uv run --no-sync pytest python/tests/test_llm_context.py::TestToLlmContext -v -ra
 
+# Run the whole Python suite in parallel, one worker per core
+uv run --no-sync pytest python/tests -n auto -q
+
 # Generate documentation
 cargo doc --open
 

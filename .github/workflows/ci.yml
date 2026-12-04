@@ -346,8 +346,9 @@ jobs:
           uv sync --no-install-project
           uv run --no-sync maturin develop
 
+      # One worker per core (#1445).
       - name: Run Python tests
-        run: uv run --no-sync pytest python/tests/ -v -ra
+        run: uv run --no-sync pytest python/tests/ -n auto -v -ra
 
   python-wheel-smoke:
     # The pytest job runs against an editable build inside the dev environment,
