@@ -472,20 +472,38 @@ fn a_database_query_records_no_pairs() {
         }
         pool.close().await;
     });
-    // Database profiling takes no semantic hints yet, so a query records
-    // that it declared none: an empty list, never an absent one.
+    let db_config = DatabaseConfig {
+        connection_string: db_path,
+        load_credentials_from_env: false,
+        ..Default::default()
+    };
     let report = runtime
         .block_on(
             Profiler::new()
-                .database(DatabaseConfig {
-                    connection_string: db_path.clone(),
-                    load_credentials_from_env: false,
-                    ..Default::default()
-                })
+                .database(db_config.clone())
                 .analyze_query("SELECT * FROM t"),
         )
         .unwrap();
     for (form, recorded) in recorded_forms(&report) {
         assert_eq!(recorded, json!([]), "{form}");
+    }
+
+    let hinted = runtime
+        .block_on(
+            Profiler::new()
+                .database(db_config)
+                .temporal_pairs(vec![
+                    ("beta".into(), "gamma".into()),
+                    ("alpha".into(), "beta".into()),
+                ])
+                .analyze_query("SELECT * FROM t"),
+        )
+        .unwrap();
+    let expected = json!([
+        {"start": "alpha", "end": "beta"},
+        {"start": "beta", "end": "gamma"},
+    ]);
+    for (form, recorded) in recorded_forms(&hinted) {
+        assert_eq!(recorded, expected, "{form}");
     }
 }

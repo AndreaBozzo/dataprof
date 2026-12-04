@@ -49,8 +49,10 @@ try:
         """Profile the rows returned by ``query``.
 
         ``config`` takes a :class:`ProfilerConfig` carrying ``metrics``,
-        ``quality_dimensions``, and ``locale``; they apply here exactly as they
-        do on every file path. Quality is assessed by default, as it is on
+        ``quality_dimensions``, ``locale``, ``columns``, ``reference_date``,
+        and semantic hints (``positive_columns``, ``identifier_columns``,
+        ``temporal_columns``, ``temporal_pairs``); they apply here as they do
+        on every file path. Quality is assessed by default, as it is on
         every file path; ``calculate_quality=False`` remains the coarse way to
         drop the quality pack. ``source_version`` is recorded verbatim as
         ``report.source_identity["version"]``; see :func:`dataprof.profile`.

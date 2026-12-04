@@ -243,10 +243,9 @@ fn a_database_query_measures_against_the_fixed_date() {
                 .unwrap();
         }
         pool.close().await;
-        // Database profiling refuses semantic hints, so the date column is
-        // found by its inferred type.
         Profiler::new()
             .reference_date(fixed())
+            .temporal_columns(vec!["updated_at".to_string()])
             .database(DatabaseConfig {
                 connection_string: db_path.clone(),
                 load_credentials_from_env: false,
@@ -265,10 +264,7 @@ fn a_database_query_measures_against_the_fixed_date() {
             5.0
         ))
     );
-    // Database profiling refuses `temporal_columns`, so staleness does not run
-    // on inferred date columns (`stale_data_ratio == 0.0`), while `future_dates_count`
-    // proves the query measured dates against `fixed()`.
-    assert_eq!(metrics.stale_data_ratio, 0.0);
+    assert_eq!(metrics.stale_data_ratio, STALE_RATIO);
     assert_eq!(metrics.future_dates_count, FUTURE_DATES);
 }
 

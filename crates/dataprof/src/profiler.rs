@@ -1177,9 +1177,8 @@ impl Profiler {
     /// ```
     pub async fn analyze_query(&self, query: &str) -> Result<ProfileReport, DataProfilerError> {
         self.validate_source_version()?;
-        // Semantic hints are rejected inside `analyze_database_with_options`,
-        // before it connects — the database boundary is what lacks the
-        // capability.
+        // Semantic hints are applied and validated inside
+        // `analyze_database_with_options`, matching the file routes.
         let report = dataprof_db::analyze_database_with_options(
             self.database_config()?,
             query,

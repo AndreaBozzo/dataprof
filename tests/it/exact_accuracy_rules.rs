@@ -257,7 +257,7 @@ fn all_route_reports(cols: &FixtureColumns) -> Vec<(String, ProfileReport)> {
     }
 
     #[cfg(feature = "sqlite")]
-    if hints.is_empty() {
+    {
         use sqlx::Connection;
 
         let rt = tokio::runtime::Runtime::new().unwrap();
@@ -491,9 +491,8 @@ fn truncated_csv_reports_exact_rules_for_read_rows_and_non_exact_hint_bindings()
 
 #[test]
 fn name_based_accuracy_rules_match_across_every_route_including_database() {
-    // No semantic hints so the database route (which rejects semantic hints)
-    // joins the same 40,000-row parity matrix alongside CSV, JSON, Parquet
-    // and async streams.
+    // Name-based range rules without semantic hints across the same 40,000-row
+    // parity matrix alongside CSV, JSON, Parquet, async streams and SQLite.
     let full = fixture_columns();
     let cols = FixtureColumns {
         names: vec![
