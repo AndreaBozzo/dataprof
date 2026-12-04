@@ -845,10 +845,9 @@ fn parse_flexible_full(s: &str, month_first: bool) -> Option<ParsedDateTime> {
         )
     };
 
-    // Every datetime format needs at least 9 bytes (`1-1-1 1:1`), and every
-    // date with a time more than 10, so a plain date such as `2024-01-15`
-    // goes straight to the date formats.
-    if trimmed.len() > 10 {
+    // Every datetime format needs at least 9 bytes (`1-1-1 1:1`), so a
+    // shorter value goes straight to the date formats.
+    if trimmed.len() > 8 {
         // An offset-bearing value is an instant, normalized to UTC before
         // anything else sees it — see the "UTC Offsets" section in the module
         // docs. `Z` values are unaffected (their offset is already zero); the
@@ -1092,6 +1091,8 @@ mod tests {
             "2024-01-15 10:30:00+00",
             "2024-01-15T10:30:00.5+0200",
             "2024-01-15T10:30-05",
+            // The shortest datetime chrono reads, through a hint.
+            "1-1-1 1:1",
         ] {
             assert!(parse_flexible_full(value, false).is_some(), "{value}");
             assert!(may_parse_as_date(value), "{value}");
