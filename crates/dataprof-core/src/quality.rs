@@ -230,19 +230,24 @@ pub enum OutlierSpread {
 /// semantics. Type inference, the consistency check and the timeliness
 /// counts read them.
 ///
-/// Only the current definition has a value. Through 0.13, and on 0.14
-/// release candidates before #1340, the ISO datetime with a space for the `T`
-/// was a date only in its plain whole-second form: with a fraction or an
-/// offset (`2026-06-01 12:00:00+00:00`, what Python's `str()` writes for an
-/// aware datetime) it was text. Those reports recorded no definition.
+/// Through 0.13, and on 0.14 release candidates before #1340, the ISO
+/// datetime with a space for the `T` was a date only in its plain
+/// whole-second form: with a fraction or an offset
+/// (`2026-06-01 12:00:00+00:00`, what Python's `str()` writes for an aware
+/// datetime) it was text. Those reports recorded no definition.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum DateForms {
     /// The spaced ISO datetime reads as a date with a fraction and an offset,
-    /// as the `T` form does (#1335).
+    /// as the `T` form does (#1335). Written by 0.14.
     SpacedIsoDatetimes,
+    /// Every date form also reads as a date with a time of day after a space,
+    /// with or without seconds (`15.01.2024 10:30`, `2024/01/15 10:30:00`),
+    /// and the ISO forms also without seconds and with an hour-only or basic
+    /// offset (`2024-01-15T10:30`, `2024-01-15 10:30:00+00`) (#815).
+    MinuteDatetimes,
 }
 
 /// Which values are counted by column type inference and quality checks,
