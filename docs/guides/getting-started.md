@@ -381,7 +381,7 @@ consistency rather than a domain requirement.
 |---|---|---|
 | CSV, JSON, JSONL files | `dp.profile(path)` | Base wheel; no optional Rust feature |
 | Parquet file or bytes | `dp.profile(path)` or `dp.profile(data, format="parquet")` | Base wheel; Rust `parquet` is enabled by default |
-| pandas DataFrame | `dp.profile(frame)` | Install `dataprof[pandas]` or pandas; the conversion also needs pyarrow |
+| pandas DataFrame | `dp.profile(frame)` | Install `dataprof[pandas]` or pandas; the conversion also needs pyarrow. Profiles `df.columns` only; call `reset_index()` to include index levels |
 | polars DataFrame | `dp.profile(frame)` | Install polars and pyarrow for its `to_arrow()` conversion; no pandas required |
 | Arrow table, batch, C array or C stream producer | `dp.profile(source)` | Install the producer, such as pyarrow; Rust `arrow` is enabled by default through `parquet` |
 | Dicts, lists of records, bytes, BytesIO | `dp.profile(source)` | Base wheel; bytes and BytesIO require `format=` |

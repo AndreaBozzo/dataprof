@@ -260,20 +260,23 @@ def test_a_pandas_frame_records_its_dtypes() -> None:
             "at": pd.to_datetime(["2026-01-01", "2026-01-02"]).tz_localize("UTC"),
         }
     )
+    indexed = frame.set_index(["id", "level"])
     wrong = []
     for label, source in {
         "frame": frame,
-        # A multi-level index is stored as trailing columns; each takes its level's dtype.
-        "indexed": frame.set_index(["id", "level"]),
+        # Only df.columns are profiled; index levels are excluded unless reset_index() is called.
+        "indexed": indexed,
+        "reset_index": indexed.reset_index(),
     }.items():
         recorded = _native_types(dp.profile(source))
+        expected_columns = list(source.columns)
+        if list(recorded) != expected_columns:
+            wrong.append(f"{label}: profiled {list(recorded)} != {expected_columns}")
         for column, declared in recorded.items():
-            dtype = frame[column].dtype if column in frame.columns else None
+            dtype = source[column].dtype if column in source.columns else None
             expected = {"system": "pandas", "name": str(dtype)}
             if declared != expected:
                 wrong.append(f"{label}, {column}: {declared} != {expected}")
-        if len(recorded) != len(frame.columns):
-            wrong.append(f"{label}: profiled {sorted(recorded)}")
     assert not wrong, "\n".join(wrong)
 
 

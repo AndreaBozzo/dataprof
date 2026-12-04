@@ -667,18 +667,27 @@ pub fn profile_arrow(
 // Helper Functions
 // ============================================================================
 
-/// Return true when `obj` is a `pandas.DataFrame` (including subclasses),
-/// without importing pandas.
-fn is_pandas_dataframe(obj: &Bound<'_, PyAny>) -> PyResult<bool> {
+/// Check whether `obj` is an instance of `pandas.DataFrame` without importing
+/// pandas. Returns `None` when `pandas` is not loaded in `sys.modules`.
+fn pandas_dataframe_isinstance(obj: &Bound<'_, PyAny>) -> PyResult<Option<bool>> {
     let py = obj.py();
     let modules = py.import("sys")?.getattr("modules")?;
     if let Ok(pandas) = modules.get_item("pandas")
         && let Ok(df_type) = pandas.getattr("DataFrame")
         && df_type.is_instance_of::<PyType>()
     {
-        return obj.is_instance(&df_type);
+        return Ok(Some(obj.is_instance(&df_type)?));
     }
-    Ok(obj.get_type().name()? == "DataFrame")
+    Ok(None)
+}
+
+/// Return true when `obj` is a `pandas.DataFrame` (including subclasses),
+/// without importing pandas.
+fn is_pandas_dataframe(obj: &Bound<'_, PyAny>) -> PyResult<bool> {
+    match pandas_dataframe_isinstance(obj)? {
+        Some(is_df) => Ok(is_df),
+        None => Ok(obj.get_type().name()? == "DataFrame"),
+    }
 }
 
 /// Preserve the established DataFrame/Table/C Array adapters. A producer with
@@ -875,6 +884,8 @@ fn detect_dataframe_library(py: Python<'_>, df: &Py<PyAny>) -> PyResult<DataFram
         Ok(DataFrameLibrary::Polars)
     } else if module.starts_with("pyarrow") {
         Ok(DataFrameLibrary::PyArrow)
+    } else if pandas_dataframe_isinstance(bound)? == Some(true) {
+        Ok(DataFrameLibrary::Pandas)
     } else {
         Ok(DataFrameLibrary::Custom(format!(
             "{}:{}",

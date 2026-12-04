@@ -52,6 +52,10 @@ for name in report:
     print(f"{col.name}: {col.data_type}, {col.null_percentage:.1f}% null")
 ```
 
+Only `df.columns` are profiled; the index (including named indexes and
+`MultiIndex`) is excluded. Call `df.reset_index()` first to profile index levels
+as data.
+
 ### Profile ad-hoc notebook data
 
 ```python

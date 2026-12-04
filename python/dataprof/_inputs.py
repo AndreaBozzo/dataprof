@@ -210,7 +210,12 @@ def _cell_to_str(value: object) -> str | None:
 def _pandas_to_pyarrow_table(df: _Any, pyarrow: _Any, *, container_markers: bool = False) -> _Any:
     """Convert a pandas DataFrame to a pyarrow Table, handling mixed object columns.
 
-    Fast path: delegates directly to ``pyarrow.Table.from_pandas(df)``.
+    Profiles ``df.columns`` only (``preserve_index=False``): the DataFrame index
+    (unnamed, named, or MultiIndex) is never included as columns. Callers that
+    want index levels profiled as data call ``df.reset_index()`` first.
+
+    Fast path: delegates directly to
+    ``pyarrow.Table.from_pandas(df, preserve_index=False)``.
     Fallback path: for object and categorical columns whose values Arrow cannot
     cast into a single type (e.g. numeric with placeholder text or mixed
     booleans/dates), converts their cells via ``_cell_to_str`` into string arrays
@@ -221,7 +226,7 @@ def _pandas_to_pyarrow_table(df: _Any, pyarrow: _Any, *, container_markers: bool
     source rows; native analysis applies its row cap and column projection.
     """
     try:
-        table = pyarrow.Table.from_pandas(df)
+        table = pyarrow.Table.from_pandas(df, preserve_index=False)
         return (table, {}) if container_markers else table
     except (pyarrow.ArrowInvalid, pyarrow.ArrowTypeError):
         # If columns have duplicate labels, pyarrow Table.from_pandas fails with
@@ -266,7 +271,7 @@ def _pandas_to_pyarrow_table(df: _Any, pyarrow: _Any, *, container_markers: bool
                 ) from exc
 
         try:
-            table = pyarrow.Table.from_pandas(df_fixed)
+            table = pyarrow.Table.from_pandas(df_fixed, preserve_index=False)
             return (table, markers) if container_markers else table
         except Exception as exc:
             for name in failing_cols.values():
@@ -283,19 +288,14 @@ def _pandas_to_pyarrow_table(df: _Any, pyarrow: _Any, *, container_markers: bool
 def _pandas_native_types(df: _Any, table: _Any) -> list[str | None]:
     """Each column's pandas dtype, in the order of ``table``'s columns (#906).
 
-    ``table`` is ``df`` converted by ``_pandas_to_pyarrow_table``, which keeps
-    the frame's columns in order and appends any index it stores as columns
-    after them; those take the dtype of the index level they hold. A layout
-    this cannot match column for column records no dtype rather than a wrong
-    one.
+    ``table`` is ``df`` converted by ``_pandas_to_pyarrow_table`` with
+    ``preserve_index=False``, so its columns match ``df.columns`` in order and
+    never include the index. A layout this cannot match column for column
+    records no dtype rather than a wrong one.
     """
     dtypes: list[str | None] = [str(dtype) for dtype in df.dtypes]
-    extra = table.num_columns - len(dtypes)
-    if extra == 0:
+    if table.num_columns == len(dtypes):
         return dtypes
-    index = df.index
-    if extra == index.nlevels:
-        return dtypes + [str(index.get_level_values(level).dtype) for level in range(extra)]
     return [None] * table.num_columns
 
 
