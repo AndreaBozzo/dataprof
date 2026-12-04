@@ -52,6 +52,7 @@ cargo clippy --all --all-targets -- -D warnings
 uv run --no-sync ruff format python/ .github/scripts/ .claude/skills/dataprof/scripts/
 uv run --no-sync ruff check python/ .github/scripts/ .claude/skills/dataprof/scripts/
 uv run --no-sync ty check python/
+python .github/scripts/check_decode_audit.py   # every .ok() on a parse path needs a decode-audit comment
 ```
 
 Plain `uv sync` also builds the extension once in release mode, and plain
