@@ -373,3 +373,22 @@ def test_fallback_container_markers_align_without_index() -> None:
     assert list(report) == ["native", "payload"]
     assert report["payload"].null_count == 0
     assert report.check(max_duplicate_rows=0).verdict == "fail"
+
+
+def test_a_frame_without_columns_keeps_its_rows() -> None:
+    cases = {
+        "unnamed_index": pd.DataFrame(index=pd.Index([10, 20, 30])),
+        "range_index": pd.DataFrame(index=pd.RangeIndex(3)),
+        "columns_dropped": pd.DataFrame({"a": [1, 2, 3]}).drop(columns="a"),
+        "multi_index": pd.DataFrame(index=pd.MultiIndex.from_arrays([[1, 2, 3], ["x", "y", "z"]])),
+    }
+    wrong: list[str] = []
+    for route_name, run in _routes().items():
+        for case_name, df in cases.items():
+            report = run(df)
+            if (report.rows, report.columns) != (3, 0):
+                wrong.append(
+                    f"({route_name}, {case_name}): rows/columns "
+                    f"{(report.rows, report.columns)} != (3, 0)"
+                )
+    assert not wrong, "\n".join(wrong)
