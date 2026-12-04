@@ -248,9 +248,10 @@ pub enum DateForms {
     /// and the ISO forms also without seconds and with an hour-only or basic
     /// offset (`2024-01-15T10:30`, `2024-01-15 10:30:00+00`) (#815).
     MinuteDatetimes,
-    /// As `minute_datetimes`, and the day and month of every date form may
-    /// have one digit (`1/2/2024`, `2024-1-5`, `5.1.2024`), as may the hour of
-    /// a dashed, dotted or slash datetime (`1/5/2024 8:30`) (#815).
+    /// As `minute_datetimes`, and the day and month of every date without a
+    /// time may have one digit (`1/2/2024`, `2024-1-5`, `5.1.2024`), as may
+    /// the day, month and hour of a dashed, dotted or slash datetime
+    /// (`1/5/2024 8:30`). The ISO datetime keeps two digits (#815).
     SingleDigitDates,
 }
 

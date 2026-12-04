@@ -1639,6 +1639,11 @@ order, decimals outside the exact representation, nested values and database
 binary placeholders also leave the field absent. Older reports can omit
 both fields.
 
+A value read as a date encodes as its date, so two reports compare their
+fingerprints only when they also record the same `metric_semantics.date_forms`.
+A value one grammar reads as a date and the other as text would otherwise show
+an unchanged column as changed.
+
 Use the fingerprint to detect accidental changes to the values in a column.
 The additive hash is unsuitable for verifying adversarial input.
 
@@ -1844,13 +1849,13 @@ of `"minute_datetimes"`:
 
 | value | meaning |
 | --- | --- |
-| `"single_digit_dates"` | as `"minute_datetimes"`, and the day and month of every date form may have one digit (`1/2/2024`, `2024-1-5`, `1-2-2024`, `5.1.2024`, `2024/1/5`), as may the hour of a slash, dashed, dotted or year-first datetime (`1/5/2024 8:30`) |
+| `"single_digit_dates"` | as `"minute_datetimes"`, and the day and month of every date without a time may have one digit (`1/2/2024`, `2024-1-5`, `1-2-2024`, `5.1.2024`, `2024/1/5`), as may the day, month and hour of a slash, dashed, dotted or year-first datetime (`1/5/2024 8:30`) |
 
 US and spreadsheet exports write `1/2/2024` and `1/5/2024 8:30`. The date
 reader and validation always read them, but type inference wanted two digits, so
 a column of them was all date values and still typed as text (#815). The ISO
-datetime keeps a two-digit hour, and minutes and seconds keep two digits on
-every form.
+datetime keeps two digits in its day, month and hour (`2024-1-5 10:30` stays
+text), and minutes and seconds keep two digits on every form.
 
 A quality gate comparing against a baseline that records an earlier value, or
 none, leaves the consistency, timeliness and overall score rules

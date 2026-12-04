@@ -2276,8 +2276,14 @@ impl QualityPolicy {
             .collect();
         let definition_a = fingerprint_definition(delta.metric_semantics.a.as_ref());
         let definition_b = fingerprint_definition(delta.metric_semantics.b.as_ref());
-        let definition_gap = || NotEvaluated::DefinitionNotComparable {
-            definition: "column_fingerprint".to_string(),
+        // The canonical encoding reads a value by its lexical class, so the
+        // date grammar is part of the fingerprint's definition (#815).
+        let definition_gap = if definition_a.zip(definition_b).is_some_and(|(a, b)| a != b) {
+            Some("column_fingerprint")
+        } else if definition_a.is_some() && sides.a.date_forms() != sides.b.date_forms() {
+            Some("date_forms")
+        } else {
+            None
         };
         self.forbid_value_changes
             .iter()
@@ -2308,8 +2314,10 @@ impl QualityPolicy {
                     (_, None) => NotEvaluated::ColumnNotProfiled,
                     (None, Some(_)) => NotEvaluated::NotInBaseline,
                     (Some(a), Some(b)) => {
-                        if definition_a.zip(definition_b).is_some_and(|(a, b)| a != b) {
-                            definition_gap()
+                        if let Some(definition) = definition_gap {
+                            NotEvaluated::DefinitionNotComparable {
+                                definition: definition.to_string(),
+                            }
                         } else if a.fingerprint.is_none() || b.fingerprint.is_none() {
                             NotEvaluated::FingerprintUnavailable {
                                 baseline_cause: a
@@ -2332,7 +2340,11 @@ impl QualityPolicy {
                             }
                             return check;
                         } else {
-                            definition_gap()
+                            NotEvaluated::DefinitionNotComparable {
+                                definition: definition_gap
+                                    .unwrap_or("column_fingerprint")
+                                    .to_string(),
+                            }
                         }
                     }
                 };

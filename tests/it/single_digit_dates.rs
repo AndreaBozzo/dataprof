@@ -279,3 +279,43 @@ fn forms_past_the_grammar_are_not_dates() {
         }
     }
 }
+
+/// The canonical encoding reads a value by its lexical class, and the dotted
+/// `5.1.2024` was text before `single_digit_dates` and a date after. A
+/// fingerprint recorded under another `date_forms` is therefore not compared:
+/// `forbid_value_changes` names the definition, and `compare()` leaves the
+/// change unknown, where it would have failed the unchanged column.
+#[test]
+fn fingerprints_under_another_date_grammar_are_not_compared() {
+    let csv = fixture(".csv", "d\n5.1.2024\n6.1.2024\n");
+    let report = Profiler::new().analyze_file(csv.path()).unwrap();
+    let summary: Value = serde_json::from_str(&report.summary_json().unwrap()).unwrap();
+    let policy = QualityPolicy::new().forbid_value_changes(["d"]);
+    let mut wrong = Vec::new();
+    for (forms, status, definition) in [
+        ("single_digit_dates", "passed", Value::Null),
+        (
+            "minute_datetimes",
+            "not_evaluated",
+            Value::from("date_forms"),
+        ),
+    ] {
+        let mut summary = summary.clone();
+        summary["metric_semantics"]["date_forms"] = Value::from(forms);
+        let baseline = dataprof::ReportSide::from_summary_json(&summary.to_string()).unwrap();
+        let result = policy.evaluate_against(&report, &baseline).unwrap();
+        let check = serde_json::to_value(&result.checks[0]).unwrap();
+        if check["status"] != status || check["definition"] != definition {
+            wrong.push(format!("{forms}: {check}"));
+        }
+        let delta = dataprof::ReportDelta::between_sides(
+            &baseline,
+            &dataprof::ReportSide::from_report(&report),
+        );
+        let changed = delta.columns[0].fingerprint_changed;
+        if changed != (forms == "single_digit_dates").then_some(false) {
+            wrong.push(format!("{forms}: fingerprint_changed {changed:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
