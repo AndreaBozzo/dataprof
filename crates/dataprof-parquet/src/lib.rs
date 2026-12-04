@@ -58,7 +58,7 @@ pub use record_batch_analyzer::{
 };
 
 #[cfg(feature = "arrow")]
-pub use struct_batch::struct_array_to_record_batch;
+pub use struct_batch::{apply_row_nulls, struct_array_into_parts, struct_array_to_record_batch};
 
 #[cfg(feature = "parquet")]
 pub use parser::{

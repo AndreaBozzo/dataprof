@@ -22,6 +22,7 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::sync::Arc;
 
 use arrow::array::{RecordBatch, StructArray};
+use arrow::buffer::NullBuffer;
 use arrow::datatypes::{DataType, Schema, SchemaRef};
 use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema};
 use dataprof::{DataSource, EngineType, ExecutionMetadata, MetricPack, TruncationReason};
@@ -148,7 +149,14 @@ impl ImportedStream {
         })
     }
 
-    fn next(&mut self, py: Python<'_>, remaining: Option<usize>) -> PyResult<Option<RecordBatch>> {
+    /// The next batch, unmasked, with the struct's null mask when it has null
+    /// rows. The caller projects the batch, then applies the mask, so a column
+    /// the selection drops is never masked (#1474).
+    fn next(
+        &mut self,
+        py: Python<'_>,
+        remaining: Option<usize>,
+    ) -> PyResult<Option<(RecordBatch, Option<NullBuffer>)>> {
         let mut array = FFI_ArrowArray::empty();
         let get_next = self.stream.get_next.expect("validated stream callback");
         // SAFETY: the stream owns its callbacks and array is a valid output slot.
@@ -188,7 +196,7 @@ impl ImportedStream {
             ))
         })?;
         let array = StructArray::from(data);
-        dataprof_parquet::struct_array_to_record_batch(&array)
+        dataprof_parquet::struct_array_into_parts(&array)
             .map(Some)
             .map_err(|error| PyValueError::new_err(error.to_string()))
     }
@@ -324,12 +332,17 @@ pub(crate) fn profile_stream(
             capped = true;
             break;
         }
-        let Some(mut batch) = stream.next(py, max_rows.map(|limit| limit - rows))? else {
+        let Some((mut batch, row_nulls)) = stream.next(py, max_rows.map(|limit| limit - rows))?
+        else {
             break;
         };
         if let Some(indices) = &indices {
             batch = batch
                 .project(indices)
+                .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        }
+        if let Some(row_nulls) = &row_nulls {
+            batch = dataprof_parquet::apply_row_nulls(&batch, row_nulls)
                 .map_err(|error| PyValueError::new_err(error.to_string()))?;
         }
         rows += batch.num_rows();

@@ -9,13 +9,16 @@ use arrow::array::{
     Array, ArrayRef, DictionaryArray, Int8Array, Int32Array, Int64Array, LargeStringArray,
     NullArray, PrimitiveRunBuilder, RecordBatch, StringArray, StructArray, UnionArray,
 };
+use arrow::array::{ArrayData, make_array};
 use arrow::buffer::{NullBuffer, ScalarBuffer};
 use arrow::datatypes::{
     DataType as ArrowDataType, Field, Fields, Int8Type, Int32Type, Int64Type, Schema, UnionFields,
     UnionMode,
 };
 use dataprof::{ColumnProfile, ColumnStats, DataType};
-use dataprof_parquet::{RecordBatchAnalyzer, struct_array_to_record_batch};
+use dataprof_parquet::{
+    RecordBatchAnalyzer, apply_row_nulls, struct_array_into_parts, struct_array_to_record_batch,
+};
 
 fn profile_batch(batch: &RecordBatch) -> Vec<ColumnProfile> {
     let mut analyzer = RecordBatchAnalyzer::new();
@@ -368,5 +371,81 @@ fn union_child_under_null_parent_returns_error_instead_of_leaking_values() {
     assert!(
         err.to_string().contains("Union"),
         "expected error mentioning Union, got: {err}"
+    );
+}
+
+fn union_and_amount_struct() -> StructArray {
+    let union_fields: UnionFields = [(0i8, Arc::new(Field::new("a", ArrowDataType::Int32, true)))]
+        .into_iter()
+        .collect();
+    let union_array = UnionArray::try_new(
+        union_fields.clone(),
+        ScalarBuffer::from(vec![0i8, 0i8, 0i8]),
+        None,
+        vec![Arc::new(Int32Array::from(vec![10, 20, 30])) as ArrayRef],
+    )
+    .unwrap();
+    let fields = Fields::from(vec![
+        Field::new("amount", ArrowDataType::Int64, true),
+        Field::new(
+            "u",
+            ArrowDataType::Union(union_fields, UnionMode::Sparse),
+            true,
+        ),
+    ]);
+    StructArray::new(
+        fields,
+        vec![
+            Arc::new(Int64Array::from(vec![1, 2, 3])) as ArrayRef,
+            Arc::new(union_array) as ArrayRef,
+        ],
+        Some(NullBuffer::from(vec![true, false, true])),
+    )
+}
+
+#[test]
+fn a_union_column_the_selection_or_row_limit_drops_is_never_masked() {
+    let (batch, row_nulls) = struct_array_into_parts(&union_and_amount_struct()).unwrap();
+    let row_nulls = row_nulls.expect("the struct has a null row");
+
+    let projected = batch.project(&[0]).unwrap();
+    let masked = apply_row_nulls(&projected, &row_nulls).unwrap();
+    assert_eq!(masked.column(0).null_count(), 1);
+
+    let first_row = batch.slice(0, 1);
+    let masked = apply_row_nulls(&first_row, &row_nulls.slice(0, 1)).unwrap();
+    assert_eq!(masked.num_rows(), 1);
+
+    assert!(apply_row_nulls(&batch, &row_nulls).is_err());
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn a_malformed_run_end_encoded_child_is_an_error_not_a_panic() {
+    let ree_type = ArrowDataType::RunEndEncoded(
+        Arc::new(Field::new("run_ends", ArrowDataType::Int32, false)),
+        Arc::new(Field::new("values", ArrowDataType::Int64, true)),
+    );
+    // Three logical rows, but the last run ends at 1.
+    // SAFETY: deliberately invalid, as unchecked FFI data can be; the helper
+    // must reject it before decoding.
+    let data = unsafe {
+        ArrayData::builder(ree_type.clone())
+            .len(3)
+            .add_child_data(Int32Array::from(vec![1]).to_data())
+            .add_child_data(Int64Array::from(vec![10]).to_data())
+            .build_unchecked()
+    };
+    let struct_array = StructArray::new(
+        Fields::from(vec![Field::new("r", ree_type, true)]),
+        vec![make_array(data)],
+        Some(NullBuffer::from(vec![true, false, true])),
+    );
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        struct_array_to_record_batch(&struct_array)
+    }));
+    assert!(
+        matches!(result, Ok(Err(_))),
+        "expected an error, got a panic or a batch"
     );
 }

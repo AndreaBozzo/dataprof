@@ -323,3 +323,48 @@ def test_nested_struct_child_inherits_parent_null_mask():
     # Arrow C Stream still rejects nested columns by design.
     with pytest.raises(TypeError, match="nested"):
         dp.profile(pa.chunked_array([outer]))
+
+
+def _struct_with_union_child() -> pa.StructArray:
+    union = pa.UnionArray.from_sparse(pa.array([0, 0, 0], pa.int8()), [pa.array([10, 20, 30])])
+    return pa.StructArray.from_arrays(
+        [pa.array([1, 2, 3]), union],
+        names=["amount", "u"],
+        mask=pa.array([False, True, False]),
+    )
+
+
+def test_a_column_the_selection_or_row_limit_drops_is_never_masked():
+    # The mask is applied after the row limit and the column selection, so a
+    # union column, which cannot take it, fails only when it is read (#1474).
+    st = _struct_with_union_child()
+    routes = {
+        "pa.array": st,
+        "custom_array_capsule": ArrayCapsuleProducer(st),
+        "pa.chunked_array": pa.chunked_array([st]),
+        "custom_stream_capsule": StreamCapsuleProducer(pa.chunked_array([st])),
+    }
+    wrong: list[str] = []
+    for route, source in routes.items():
+        try:
+            report = dp.profile(source, columns=["amount"])
+            if (report.rows, report["amount"].null_count) != (3, 1):
+                wrong.append(
+                    f"{route} columns=['amount']: {(report.rows, report['amount'].null_count)}"
+                )
+        except Exception as exc:
+            wrong.append(f"{route} columns=['amount']: {type(exc).__name__}: {exc}")
+        try:
+            report = dp.profile(source, columns=[])
+            if (report.rows, report.columns) != (3, 0):
+                wrong.append(f"{route} columns=[]: {(report.rows, report.columns)}")
+        except Exception as exc:
+            wrong.append(f"{route} columns=[]: {type(exc).__name__}: {exc}")
+    for route in ("pa.array", "custom_array_capsule"):
+        try:
+            dp.profile(routes[route], max_rows=1)
+        except Exception as exc:
+            wrong.append(f"{route} max_rows=1: {type(exc).__name__}: {exc}")
+        with pytest.raises(ValueError, match="cannot be profiled"):
+            dp.profile(routes[route])
+    assert not wrong, "\n".join(wrong)
