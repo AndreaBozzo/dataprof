@@ -23,7 +23,7 @@ CURRENT = {
     "sampled_score_estimator": "population_weighted",
     "date_statistics": "every_value",
     "outlier_spread": "nonzero_iqr",
-    "date_forms": "minute_datetimes",
+    "date_forms": "single_digit_dates",
     "value_facts": "scan_tallies",
     "timeliness_staleness": "declared_only",
     "precision_scoring": "diagnostic_literal_scale",

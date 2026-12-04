@@ -139,6 +139,7 @@ mod score_weights_recorded;
 mod semantic_hint_duplicates;
 mod semantic_hints;
 mod shrunk_score_bounds;
+mod single_digit_dates;
 mod slash_date_order;
 mod small_spread_variance;
 mod source_identity;

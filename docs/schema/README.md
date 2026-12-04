@@ -1639,6 +1639,11 @@ order, decimals outside the exact representation, nested values and database
 binary placeholders also leave the field absent. Older reports can omit
 both fields.
 
+A value read as a date encodes as its date, so two reports compare their
+fingerprints only when they also record the same `metric_semantics.date_forms`.
+A value one grammar reads as a date and the other as text would otherwise show
+an unchanged column as changed.
+
 Use the fingerprint to detect accidental changes to the values in a column.
 The additive hash is unsuitable for verifying adversarial input.
 
@@ -1836,6 +1841,29 @@ shortest, is day and month order evidence, which the mixed slash order count of
 consistency reads in any column (#1451). For the same reason an integer, float
 or boolean column may hold one when any of its values is text or a date.
 Readers accept both values.
+
+## v1 additive value: `metric_semantics.date_forms` `"single_digit_dates"`
+
+`date_forms` gains a value, written by reports from this release on, in place
+of `"minute_datetimes"`:
+
+| value | meaning |
+| --- | --- |
+| `"single_digit_dates"` | as `"minute_datetimes"`, and the day and month of every date without a time may have one digit (`1/2/2024`, `2024-1-5`, `1-2-2024`, `5.1.2024`, `2024/1/5`), as may the day, month and hour of a slash, dashed, dotted or year-first datetime (`1/5/2024 8:30`) |
+
+US and spreadsheet exports write `1/2/2024` and `1/5/2024 8:30`. The date
+reader and validation always read them, but type inference wanted two digits, so
+a column of them was all date values and still typed as text (#815). The ISO
+datetime keeps two digits in its day, month and hour (`2024-1-5 10:30` stays
+text), and minutes and seconds keep two digits on every form.
+
+A quality gate comparing against a baseline that records an earlier value, or
+none, leaves the consistency, timeliness and overall score rules
+`definition_not_comparable` when either side may hold a value the two read
+differently. Against `"minute_datetimes"`, that is a date column or a text
+column from 8 characters (`1/2/2024`). Against an earlier value, each change
+since that value counts too, so a 0.14 baseline is reached from 8 characters
+and by a numeric column holding a text value. Readers accept every value.
 
 # Gate result JSON Schema
 

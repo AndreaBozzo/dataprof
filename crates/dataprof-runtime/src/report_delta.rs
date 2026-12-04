@@ -453,7 +453,9 @@ pub struct ColumnChange {
     /// The type `b`'s source declared, under the same rules.
     pub native_type_b: Option<NativeType>,
     /// Whether the canonical column values differ, ignoring row order.
-    /// `None` unless both sides record fingerprints under the same definition.
+    /// `None` unless both sides record fingerprints under the same definition
+    /// and record the same `date_forms`, which decides how a text value
+    /// encodes.
     /// Detects accidental change. A producer can evade it with crafted rows.
     pub fingerprint_changed: Option<bool>,
     /// Per-statistic changes for this column, keyed by [`ColumnStatistic`] in
@@ -735,8 +737,14 @@ impl ReportDelta {
             .collect();
         let fingerprint_definition_a = fingerprint_definition(a.metric_semantics.as_ref());
         let fingerprint_definition_b = fingerprint_definition(b.metric_semantics.as_ref());
+        // The canonical encoding reads a value by its lexical class, so a
+        // value the two date grammars class differently encodes differently
+        // under the same algorithm (#815). An unrecorded grammar is unknown,
+        // so two of them are not the same grammar.
         let fingerprints_comparable = fingerprint_definition_a.is_some()
-            && fingerprint_definition_a == fingerprint_definition_b;
+            && fingerprint_definition_a == fingerprint_definition_b
+            && a.date_forms().is_some()
+            && a.date_forms() == b.date_forms();
         let columns = a
             .columns
             .iter()
@@ -1008,6 +1016,12 @@ const SPACED_DATETIME_MIN_LENGTH: usize = 20;
 /// forms inference types as dates are longer: `2026-06-01 12:00` (16) (#815).
 const MINUTE_DATETIME_MIN_LENGTH: usize = 12;
 
+/// The fewest characters a value has that `single_digit_dates` types as a
+/// date and `minute_datetimes` did not: `1/2/2024` (8) (#815). The date
+/// reader and the slash order evidence read these values under both, so the
+/// change reaches a column only through its type.
+const SINGLE_DIGIT_DATE_MIN_LENGTH: usize = 8;
+
 /// Which columns two recorded `date_forms` may read differently, an
 /// unrecorded one included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1019,18 +1033,57 @@ pub(crate) struct DateFormsChange {
     typed_columns: bool,
 }
 
-pub(crate) fn date_forms_change(a: Option<DateForms>, b: Option<DateForms>) -> DateFormsChange {
-    if a == Some(DateForms::MinuteDatetimes) || b == Some(DateForms::MinuteDatetimes) {
-        DateFormsChange {
-            min_text_length: MINUTE_DATETIME_MIN_LENGTH,
-            typed_columns: true,
-        }
-    } else {
-        DateFormsChange {
-            min_text_length: SPACED_DATETIME_MIN_LENGTH,
-            typed_columns: false,
-        }
+/// The values one recorded `date_forms` reads differently from the one
+/// before it, an unrecorded definition first.
+const DATE_FORMS_STEPS: [DateFormsChange; 3] = [
+    // Unrecorded to `spaced_iso_datetimes` (#1340).
+    DateFormsChange {
+        min_text_length: SPACED_DATETIME_MIN_LENGTH,
+        typed_columns: false,
+    },
+    // To `minute_datetimes`.
+    DateFormsChange {
+        min_text_length: MINUTE_DATETIME_MIN_LENGTH,
+        typed_columns: true,
+    },
+    // To `single_digit_dates`.
+    DateFormsChange {
+        min_text_length: SINGLE_DIGIT_DATE_MIN_LENGTH,
+        typed_columns: false,
+    },
+];
+
+fn date_forms_rank(forms: Option<DateForms>) -> usize {
+    match forms {
+        None => 0,
+        Some(DateForms::SpacedIsoDatetimes) => 1,
+        Some(DateForms::MinuteDatetimes) => 2,
+        Some(DateForms::SingleDigitDates) => 3,
     }
+}
+
+/// What two recorded `date_forms` read differently: every step between them,
+/// so a 0.14 baseline against a later report crosses each step since.
+pub(crate) fn date_forms_change(a: Option<DateForms>, b: Option<DateForms>) -> DateFormsChange {
+    let (a, b) = (date_forms_rank(a), date_forms_rank(b));
+    let (low, high) = (a.min(b), a.max(b));
+    // Equal definitions read nothing differently; the gate compares them only
+    // when they differ, and the first step stands in for that case.
+    let steps = if low == high {
+        &DATE_FORMS_STEPS[..1]
+    } else {
+        &DATE_FORMS_STEPS[low..high]
+    };
+    steps.iter().fold(
+        DateFormsChange {
+            min_text_length: usize::MAX,
+            typed_columns: false,
+        },
+        |change, step| DateFormsChange {
+            min_text_length: change.min_text_length.min(step.min_text_length),
+            typed_columns: change.typed_columns || step.typed_columns,
+        },
+    )
 }
 
 impl ColumnSide {
@@ -2373,6 +2426,26 @@ impl SummaryQuality {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn date_forms_change_covers_every_step_between_two_definitions() {
+        // A baseline crosses each definition written since its own, in either
+        // order of the two sides (#815).
+        let change = |a, b| {
+            let forward = date_forms_change(a, b);
+            assert_eq!(forward, date_forms_change(b, a), "{a:?} {b:?}");
+            (forward.min_text_length, forward.typed_columns)
+        };
+        let spaced = Some(DateForms::SpacedIsoDatetimes);
+        let minute = Some(DateForms::MinuteDatetimes);
+        let single = Some(DateForms::SingleDigitDates);
+        assert_eq!(change(None, spaced), (20, false));
+        assert_eq!(change(spaced, minute), (12, true));
+        assert_eq!(change(minute, single), (8, false));
+        assert_eq!(change(spaced, single), (8, true));
+        assert_eq!(change(None, single), (8, true));
+        assert_eq!(change(None, minute), (12, true));
+    }
 
     fn complete() -> Sides<Evidence> {
         Sides {
