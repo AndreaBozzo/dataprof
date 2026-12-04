@@ -229,8 +229,9 @@ def _pandas_to_pyarrow_table(df: _Any, pyarrow: _Any, *, container_markers: bool
         table = pyarrow.Table.from_pandas(df, preserve_index=False)
         if table.num_columns == 0 and len(df) > 0:
             # A frame with no columns converts to a table with no rows; keep
-            # the frame's row count through a zero-field struct array.
-            rows = pyarrow.array([{}] * len(df), type=pyarrow.struct([]))
+            # the frame's row count through a zero-field struct array, built
+            # from its length alone so no per-row object is allocated.
+            rows = pyarrow.Array.from_buffers(pyarrow.struct([]), len(df), [None], children=[])
             table = pyarrow.Table.from_batches([pyarrow.RecordBatch.from_struct_array(rows)])
         return (table, {}) if container_markers else table
     except (pyarrow.ArrowInvalid, pyarrow.ArrowTypeError):
