@@ -293,7 +293,12 @@ fn fingerprints_under_another_date_grammar_are_not_compared() {
     let policy = QualityPolicy::new().forbid_value_changes(["d"]);
     let mut wrong = Vec::new();
     for (forms, status, definition) in [
-        ("single_digit_dates", "passed", Value::Null),
+        ("month_name_dates", "passed", Value::Null),
+        (
+            "single_digit_dates",
+            "not_evaluated",
+            Value::from("date_forms"),
+        ),
         (
             "minute_datetimes",
             "not_evaluated",
@@ -313,7 +318,7 @@ fn fingerprints_under_another_date_grammar_are_not_compared() {
             &dataprof::ReportSide::from_report(&report),
         );
         let changed = delta.columns[0].fingerprint_changed;
-        if changed != (forms == "single_digit_dates").then_some(false) {
+        if changed != (forms == "month_name_dates").then_some(false) {
             wrong.push(format!("{forms}: fingerprint_changed {changed:?}"));
         }
     }

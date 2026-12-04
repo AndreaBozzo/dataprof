@@ -1865,6 +1865,43 @@ column from 8 characters (`1/2/2024`). Against an earlier value, each change
 since that value counts too, so a 0.14 baseline is reached from 8 characters
 and by a numeric column holding a text value. Readers accept every value.
 
+## v1 additive value: `metric_semantics.date_forms` `"month_name_dates"`
+
+New reports record `"month_name_dates"` in place of `"single_digit_dates"`.
+Readers accept both values.
+
+| value | meaning |
+| --- | --- |
+| `"month_name_dates"` | as `"single_digit_dates"`, plus month-name dates in English, Italian, German and French. The day has one or two digits and the year has four |
+
+Month names are case-insensitive and recognized under every pattern locale.
+English accepts day-first (`15 Jan 2024`), month-first with an optional comma
+(`Jan 15, 2024`), and the hyphenated form (`15-Jan-2024`). It accepts full
+names, three-letter abbreviations and `Sept`. Italian, German and French
+accept full names day first. German permits a period after the day.
+
+The additional day-first abbreviations below accept an optional period
+after the name.
+
+| language | abbreviations |
+| --- | --- |
+| Italian | gen, feb, mar, apr, mag, giu, lug, ago, set, ott, nov, dic |
+| German | jan, feb, mär, apr, jun, jul, aug, sep, sept, okt, nov, dez |
+| French | janv, févr, avr, juil, sept, oct, nov, déc |
+
+Impossible calendar dates such as `31 Feb 2024` have a date shape and
+fail calendar parsing. The consistency format check treats all month-name
+dates as one format (`month_name_date`), distinct from the tracked numeric
+formats. A month without a day, a weekday prefix, a following time, or a
+two-digit year falls outside the month-name grammar.
+
+Against `"single_digit_dates"`, the quality gate can compare consistency,
+timeliness and overall score drops where neither report can hold an affected
+value. The step reaches date columns, text columns from 10 characters
+(`1 Jan 2024`), numeric and boolean columns with text or date forms, and columns
+with missing type or length evidence. The length threshold is the shortest
+across the steps between the two recorded grammars.
+
 # Gate result JSON Schema
 
 [`gate-result.v1.schema.json`](gate-result.v1.schema.json) is the
