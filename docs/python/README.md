@@ -795,8 +795,9 @@ Timeliness scoring checks confidently inferred date columns for future dates and
 start/end ordering by default. `temporal_columns` declares columns to check for
 staleness (`stale_dates`, older than `max_data_age_years`) and adds columns
 whose dates inference cannot identify confidently, such as mixed-format date
-strings. Unparseable dates on inferred `date` columns are scored under
-consistency as `invalid_dates`. `temporal_pairs=[("valid_from", "valid_until")]`
+strings. On inferred `date` columns, consistency scores non-date values as
+`type_mismatch`, unparseable date shapes as `invalid_dates`, and valid dates
+in a minority format as `mixed_date_formats`. `temporal_pairs=[("valid_from", "valid_until")]`
 declares start/end pairs that timeliness compares row by row, for names no role
 word pairs; the remaining temporal columns are still paired by name. From 0.15 a
 pair is compared by its full timestamps when both values have a time: as UTC

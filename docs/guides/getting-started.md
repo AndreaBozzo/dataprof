@@ -223,7 +223,7 @@ Measures whether values conform to their expected types and formats.
   beside `2024-01-15`, whatever the column is called), forced slash dates
   contradicting the majority day/month order of a `mixed` slash-date column
   (`02/13/2026` beside `13/02/2026`, with ties broken in favor of day-first and
-  ambiguous dates never counted), unparseable dates on inferred `date` columns,
+  ambiguous dates never counted), unparseable date shapes on inferred `date` columns,
   values in a minority decimal separator (`1,5` beside `3.5`), or
   holding both separators (`1.234,56`, counted even when every value does).
   Counted over every non-null value read (`values_checked`) on every input
@@ -329,8 +329,9 @@ date columns participate automatically for future dates and start/end ordering.
 Pass `temporal_columns=["created_at", "updated_at"]` in Python or call
 `.temporal_columns(...)` on the Rust profiler to declare columns whose dates
 should also be checked for staleness (`stale_dates`), or whose dates cannot be
-inferred confidently, such as mixed-format strings. Unparseable dates on
-inferred `date` columns are scored under consistency (`invalid_dates`). Pass
+inferred confidently, such as mixed-format strings. On inferred `date` columns,
+consistency scores date-shaped values that fail parsing under `invalid_dates`
+and values outside the date grammar under `type_mismatch`. Pass
 `temporal_pairs=[("valid_from", "valid_until")]` in Python or call
 `.temporal_pairs(...)` on the Rust profiler to compare start/end pairs that no
 role word below pairs by name. Dates are judged against today's UTC date unless

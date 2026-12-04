@@ -772,7 +772,7 @@ fn no_double_counting_with_other_formats_and_invalid_dates() {
     let c4 = q4.metrics.consistency.as_ref().unwrap();
     let m4 = find_contribution(c4.contributions.as_deref().unwrap(), "mixed_date_formats").unwrap();
     let inv4 = find_contribution(c4.contributions.as_deref().unwrap(), "invalid_dates").unwrap();
-    if (m4.checked, m4.failing) != (10, 1)
+    if (m4.checked, m4.failing) != (9, 1)
         || (inv4.checked, inv4.failing) != (10, 1)
         || c4.format_violations != 2
         || q4.scores().dimension_scores["consistency"] != Some(80.0)

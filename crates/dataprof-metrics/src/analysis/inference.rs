@@ -257,17 +257,25 @@ impl SlashOrderCounts {
         }
     }
 
-    pub(crate) fn record_other(&mut self, trimmed: &str) {
-        if trimmed.as_bytes().contains(&b'/')
+    pub(crate) fn record_other(&mut self, trimmed: &str) -> SlashReading {
+        let reading = if trimmed.as_bytes().contains(&b'/')
             && may_parse_as_date(trimmed)
             && has_four_digit_slash_year(trimmed)
         {
-            match slash_reading(trimmed) {
-                SlashReading::DayOnly => self.day_only_other += 1,
-                SlashReading::MonthOnly => self.month_only_other += 1,
-                SlashReading::Ambiguous => self.ambiguous_other += 1,
-                SlashReading::None => {}
-            }
+            slash_reading(trimmed)
+        } else {
+            SlashReading::None
+        };
+        self.record_other_reading(reading);
+        reading
+    }
+
+    fn record_other_reading(&mut self, reading: SlashReading) {
+        match reading {
+            SlashReading::DayOnly => self.day_only_other += 1,
+            SlashReading::MonthOnly => self.month_only_other += 1,
+            SlashReading::Ambiguous => self.ambiguous_other += 1,
+            SlashReading::None => {}
         }
     }
 
@@ -339,8 +347,15 @@ impl SlashOrderCounts {
 struct ValueQualityCounters {
     /// Counts in `DATE_FORMAT_NAMES` order.
     date_formats: [usize; DATE_FORMAT_NAMES.len()],
+    /// Date-shaped values that did not parse, including the untracked formats.
+    invalid_date_shapes: usize,
+    /// The subset of `date_formats` that did not parse.
+    invalid_date_formats: [usize; DATE_FORMAT_NAMES.len()],
     /// Mergeable forced/ambiguous slash-date order counts (#1451).
     slash_order: SlashOrderCounts,
+    /// Other slash readings that also matched the lexical date grammar.
+    /// The fixed slash evidence is already lexical and calendar-valid.
+    valid_other_slash_order: SlashOrderCounts,
     /// Values containing both `.` and `,`.
     both_separators: usize,
     /// Values containing exactly one `.` and no `,`.
@@ -390,7 +405,17 @@ impl ValueQualityCounters {
         for (dst, src) in self.date_formats.iter_mut().zip(other.date_formats.iter()) {
             *dst += *src;
         }
+        self.invalid_date_shapes += other.invalid_date_shapes;
+        for (dst, src) in self
+            .invalid_date_formats
+            .iter_mut()
+            .zip(other.invalid_date_formats)
+        {
+            *dst += src;
+        }
         self.slash_order.merge(&other.slash_order);
+        self.valid_other_slash_order
+            .merge(&other.valid_other_slash_order);
         self.both_separators += other.both_separators;
         self.single_dot += other.single_dot;
         self.single_comma += other.single_comma;
@@ -534,8 +559,12 @@ impl LexicalTally {
             // them has a separator, so it never parses as a number first.
             LexicalClass::Date => {
                 self.inferred_dates += usize::from(inferred_date);
+                let parsed = extract_year(value).is_some();
+                self.quality.temporal_hint_matches += usize::from(parsed);
+                self.quality.invalid_date_shapes += usize::from(!parsed);
                 if let Some(index) = date_format {
                     self.quality.date_formats[index] += 1;
+                    self.quality.invalid_date_formats[index] += usize::from(!parsed);
                     if index == 1 {
                         self.quality.slash_order.record_fixed(trimmed);
                     }
@@ -545,11 +574,13 @@ impl LexicalTally {
                         self.quality.record_separators_and_encoding(trimmed);
                     }
                 } else {
-                    self.quality.slash_order.record_other(trimmed);
+                    let reading = self.quality.slash_order.record_other(trimmed);
+                    if parsed {
+                        self.quality
+                            .valid_other_slash_order
+                            .record_other_reading(reading);
+                    }
                     self.quality.record_separators_and_encoding(trimmed);
-                }
-                if extract_year(value).is_some() {
-                    self.quality.temporal_hint_matches += 1;
                 }
             }
             // Strict booleans (`true`/`false`) are ASCII letters with no
@@ -638,6 +669,26 @@ impl LexicalTally {
     /// value (#1451).
     pub(crate) fn slash_order_counts(&self) -> SlashOrderCounts {
         self.quality.slash_order
+    }
+
+    /// Date-shaped values that failed calendar or clock parsing.
+    pub(crate) fn invalid_date_shapes(&self) -> usize {
+        self.quality.invalid_date_shapes
+    }
+
+    /// Format and slash order evidence from valid, date-shaped values.
+    pub(crate) fn valid_date_formats(
+        &self,
+    ) -> ([usize; DATE_FORMAT_NAMES.len()], SlashOrderCounts) {
+        let formats = std::array::from_fn(|i| {
+            self.quality.date_formats[i] - self.quality.invalid_date_formats[i]
+        });
+        let slash = SlashOrderCounts {
+            day_only_fixed: self.quality.slash_order.day_only_fixed,
+            month_only_fixed: self.quality.slash_order.month_only_fixed,
+            ..self.quality.valid_other_slash_order
+        };
+        (formats, slash)
     }
 
     /// `(both_separators, single_dot, single_comma)` counts over every recorded value.

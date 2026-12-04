@@ -389,7 +389,7 @@ def test_invalid_dates_stay_separate_and_gate_and_legacy_baseline(tmp_path: Path
     c = mixed_plus_invalid.to_dict()["quality"]["consistency"]
     mdf = _find_entry(c["contributions"], "mixed_date_formats")
     inv = _find_entry(c["contributions"], "invalid_dates")
-    assert mdf is not None and (mdf["checked"], mdf["failing"]) == (10, 1)
+    assert mdf is not None and (mdf["checked"], mdf["failing"]) == (9, 1)
     assert inv is not None and (inv["checked"], inv["failing"]) == (10, 1)
     assert c["format_violations"] == 2
     assert mixed_plus_invalid.to_dict()["quality"]["dimension_scores"]["consistency"] == 80.0
