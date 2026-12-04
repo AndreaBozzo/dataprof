@@ -58,6 +58,8 @@ mod decimal_spread;
 mod decimal_widths;
 #[cfg(feature = "parquet")]
 mod declared_decimals;
+#[cfg(feature = "arrow")]
+mod declared_not_null;
 mod digit_codes;
 mod directory_source;
 mod distinct_drop_gate;
