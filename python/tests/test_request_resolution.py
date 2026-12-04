@@ -201,3 +201,32 @@ def test_every_bytes_and_memory_route_honours_every_analysis_option(
         lambda: dp.profile(_records(), **OPTIONS),
     )
     assert not wrong, "\n".join(wrong)
+
+
+def test_analyze_database_honours_every_analysis_option(tmp_path: Path) -> None:
+    if not dp.capabilities().database or "sqlite" not in dp.capabilities().database_connectors:
+        pytest.skip("sqlite database feature not compiled")
+    import sqlite3
+    from contextlib import closing
+
+    db_path = tmp_path / "resolution.db"
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        conn.execute("CREATE TABLE t (id INTEGER, cap TEXT, created TEXT, n0 INTEGER)")
+        conn.executemany(
+            "INSERT INTO t VALUES (?, ?, ?, ?)",
+            [(r["id"], r["cap"], r["created"], r["n0"]) for r in _records()],
+        )
+
+    wrong: list[str] = []
+    _check(
+        wrong,
+        "analyze_database_async sqlite",
+        lambda: asyncio.run(
+            dp.analyze_database_async(
+                str(db_path),
+                "SELECT * FROM t",
+                config=dp.ProfilerConfig(**OPTIONS),
+            )
+        ),
+    )
+    assert not wrong, "\n".join(wrong)

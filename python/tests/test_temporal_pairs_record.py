@@ -155,10 +155,17 @@ def test_a_database_query_records_no_pairs(tmp_path: Path) -> None:
         connection.executemany(
             "INSERT INTO t VALUES (?, ?, ?)", [tuple(row.values()) for row in ROWS]
         )
-    # Database profiling takes no semantic hints yet, so a query records that
-    # it declared none: an empty list, never an absent one.
     report = asyncio.run(dp.analyze_database_async(str(path), "SELECT * FROM t"))
     assert _pairs(report) == []
+
+    hinted = asyncio.run(
+        dp.analyze_database_async(
+            str(path),
+            "SELECT * FROM t",
+            config=dp.ProfilerConfig(temporal_pairs=[("beta", "gamma"), ("alpha", "beta")]),
+        )
+    )
+    assert _pairs(hinted) == [AB, BG]
 
 
 def _legacy(report: dp.ProfileReport) -> dict[str, Any]:

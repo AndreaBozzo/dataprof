@@ -347,3 +347,55 @@ fn every_async_route_honours_every_analysis_option() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn analyze_query_honours_every_analysis_option() {
+    use dataprof::DatabaseConfig;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("resolution.db");
+    std::fs::File::create(&db_path).unwrap();
+    let db_path = db_path.display().to_string();
+
+    runtime.block_on(async {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(&format!("sqlite://{db_path}"))
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE t (id INTEGER, cap TEXT, created TEXT, n0 INTEGER)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for (row, (cap, created)) in CAPS.iter().zip(CREATED).enumerate() {
+            sqlx::query("INSERT INTO t VALUES (?, ?, ?, ?)")
+                .bind((row + 1) as i64)
+                .bind(*cap)
+                .bind(created)
+                .bind((row * 7 + 3) as i64)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        pool.close().await;
+    });
+
+    let mut wrong = Vec::new();
+    let result = runtime.block_on(
+        configured()
+            .database(DatabaseConfig {
+                connection_string: db_path,
+                load_credentials_from_env: false,
+                ..Default::default()
+            })
+            .analyze_query("SELECT * FROM t"),
+    );
+    check(&mut wrong, "analyze_query sqlite", result);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

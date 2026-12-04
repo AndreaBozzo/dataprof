@@ -208,24 +208,20 @@ pub async fn analyze_database(
 /// Analyze a database table or query, honouring the caller's full analysis
 /// selection.
 ///
-/// This is the entry point that carries metric packs and locale as well as
-/// quality dimensions, so a query profile reports exactly the analysis the
-/// caller asked for — the same selection every file path applies.
+/// This is the entry point that carries metric packs, locale, reference date,
+/// column projection, and semantic hints as well as quality dimensions, so a
+/// query profile reports the analysis the caller asked for, matching every file
+/// path.
 pub async fn analyze_database_with_options(
     config: DatabaseConfig,
     query: &str,
     options: &AnalysisOptions,
 ) -> Result<ProfileReport, DataProfilerError> {
-    // Rejected here rather than in the caller: this is the boundary that lacks
-    // the capability, and a hint that reached the connectors would be silently
-    // ignored. Checked before connecting so nothing is scanned first.
-    if !options.semantic_hints().is_empty() {
-        return Err(DataProfilerError::UnsupportedDataSource {
-            message: "positive_columns, identifier_columns, temporal_columns, and temporal_pairs \
-                      are not supported for database profiling yet"
-                .to_string(),
-        });
-    }
+    // Value-driven hints require quality; check before connecting so nothing
+    // is scanned when the caller disabled the quality pack.
+    options
+        .semantic_hints()
+        .validate_quality_usage(options.include_quality())?;
     if config.batch_size == 0 {
         return Err(DataProfilerError::invalid_config(
             "database batch_size must be greater than zero",
@@ -258,7 +254,7 @@ pub async fn analyze_database_with_options(
         options.validate_unique_keys(&[])?;
         let exec = ExecutionMetadata::new(0, 0, start.elapsed().as_millis())
             .with_engine(query_engine.to_string());
-        return Ok(ReportAssembler::new(
+        let report = ReportAssembler::new(
             DataSource::Query {
                 engine: query_engine.clone(),
                 statement: query.to_string(),
@@ -269,7 +265,9 @@ pub async fn analyze_database_with_options(
         )
         .with_quality_data(columns.into_map())
         .with_analysis_options(options)
-        .build());
+        .build();
+        validate_semantic_hints(options, &report)?;
+        return Ok(report);
     }
 
     // decode-audit: no-data — the empty-columns case returned early above, so
@@ -410,7 +408,7 @@ pub async fn analyze_database_with_options(
         window: timeliness_window,
     };
 
-    Ok(ReportAssembler::new(
+    let report = ReportAssembler::new(
         DataSource::Query {
             engine: query_engine,
             statement: query.to_string(),
@@ -429,7 +427,34 @@ pub async fn analyze_database_with_options(
     .with_row_duplicates(uniqueness.summary())
     .with_composite_keys(key_tracker.summaries()?)
     .with_analysis_options(options)
-    .build())
+    .build();
+    validate_semantic_hints(options, &report)?;
+    Ok(report)
+}
+
+/// Reject semantic hints that could not bind to the profiled query result.
+///
+/// Matches `Profiler::validate_semantic_hints` on file routes: value-driven
+/// hints require the Quality pack, every hinted name must exist in the
+/// profiled columns, and no hint proven inert over the full result may pass
+/// silently.
+fn validate_semantic_hints(
+    options: &AnalysisOptions,
+    report: &ProfileReport,
+) -> Result<(), DataProfilerError> {
+    let hints = options.semantic_hints();
+    if hints.is_empty() {
+        return Ok(());
+    }
+    hints.validate_quality_usage(options.include_quality())?;
+    let names: Vec<&str> = report
+        .column_profiles
+        .iter()
+        .map(|c| c.name.as_str())
+        .collect();
+    hints.validate_names(&names)?;
+    hints.validate_bindings(&report.semantic_hint_bindings)?;
+    Ok(())
 }
 
 /// Detect query engine from connection string

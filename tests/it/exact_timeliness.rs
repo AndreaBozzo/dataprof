@@ -292,7 +292,7 @@ fn all_route_reports(cols: &FixtureColumns) -> Vec<(String, ProfileReport)> {
     }
 
     #[cfg(feature = "sqlite")]
-    if hints.is_empty() {
+    {
         use sqlx::Connection;
 
         let rt = tokio::runtime::Runtime::new().unwrap();

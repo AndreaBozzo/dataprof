@@ -28,7 +28,9 @@ use dataprof::{
 /// * `calculate_quality` - Legacy coarse toggle. Left unset, quality is computed,
 ///   which is what every file path does; `False` drops the quality pack
 /// * `config` - Optional profiler config carrying `metrics`, `quality_dimensions`,
-///   and `locale`, honoured the same way every file path honours them
+///   `locale`, `columns`, `reference_date`, and semantic hints (`positive_columns`,
+///   `identifier_columns`, `temporal_columns`, `temporal_pairs`), honoured the
+///   same way every file path honours them
 ///
 /// # Returns
 /// A dictionary containing column profiles and optional quality report

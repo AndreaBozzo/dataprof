@@ -33,6 +33,8 @@ struct ColumnAnalysis {
     decimal_values: bool,
     /// A binary32 database value rendered at its native shortest precision.
     float32_values: bool,
+    /// Coerce the column to [`DataType::Identifier`] per `identifier_columns`.
+    identifier: bool,
 }
 
 /// The statistics a column carries: none when it holds no non-null value.
@@ -64,6 +66,7 @@ pub fn analyze_column(name: &str, data: &[String]) -> ColumnProfile {
             unique_count_exact_limit: None,
             decimal_values: false,
             float32_values: false,
+            identifier: false,
         },
     )
 }
@@ -81,6 +84,7 @@ pub fn analyze_column_fast(name: &str, data: &[String]) -> ColumnProfile {
             unique_count_exact_limit: None,
             decimal_values: false,
             float32_values: false,
+            identifier: false,
         },
     )
 }
@@ -129,6 +133,7 @@ pub fn analyze_declared_column(
                     (NativeType::POSTGRESQL, "FLOAT4") | (NativeType::MYSQL, "FLOAT")
                 )
             }),
+            identifier: options.semantic_hints().is_identifier_column(name),
         },
     );
     profile.native_type = native_type;
@@ -172,7 +177,11 @@ fn analyze_column_with_options(
     // One tally types the column and gives its lexical forms, over `data`,
     // which on this path is the whole column.
     let lexical = LexicalTally::from_values(data);
-    let data_type = lexical.data_type();
+    let data_type = if analysis.identifier {
+        DataType::Identifier
+    } else {
+        lexical.data_type()
+    };
 
     // Calculate stats. Numeric columns also yield how many values parsed as
     // finite numbers, so the invalid count comes from the same single pass —

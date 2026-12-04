@@ -46,6 +46,8 @@ mod csv_flexible_delimiter;
 mod csv_without_records;
 #[cfg(feature = "sqlite")]
 mod database_option_parity;
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
+mod database_semantic_hints;
 mod date_age_gate;
 mod date_column_names;
 mod date_gap_gate;

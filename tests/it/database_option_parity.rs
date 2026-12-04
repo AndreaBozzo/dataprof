@@ -302,35 +302,41 @@ async fn no_quality_entry_point_keeps_statistics_and_patterns() {
 const UNOPENABLE_DB: &str = "/nonexistent/path/to.db";
 
 #[tokio::test]
-async fn semantic_hints_are_rejected_before_connecting() {
-    // The connectors cannot apply hints, so asking for them is an error rather
-    // than a silent no-op — and the rejection must come before anything is
-    // opened.
+async fn value_driven_hints_without_quality_are_rejected_before_connecting() {
+    // Positive and temporal hints require the Quality metric pack, matching
+    // file routes, and must be refused before opening a connection.
     let profiler = Profiler::new()
         .database(DatabaseConfig {
             connection_string: UNOPENABLE_DB.to_string(),
             load_credentials_from_env: false,
             ..Default::default()
         })
+        .metric_packs(vec![MetricPack::Schema])
         .positive_columns(vec!["amount".to_string()]);
 
     let error = profiler
         .analyze_query(QUERY)
         .await
-        .expect_err("semantic hints are unsupported for database profiling");
+        .expect_err("value-driven hints require the Quality metric pack");
     assert!(
-        error.to_string().contains("positive_columns"),
-        "expected the hint rejection, got: {error}"
+        matches!(
+            error,
+            dataprof::DataProfilerError::InvalidSemanticHint { .. }
+        ),
+        "expected InvalidSemanticHint, got: {error}"
+    );
+    assert!(
+        error.to_string().contains("Quality metric pack"),
+        "expected the quality-pack rejection, got: {error}"
     );
 }
 
 #[tokio::test]
-async fn the_database_entry_point_rejects_hints_itself() {
-    // The check lives at the boundary that lacks the capability, not only in
-    // `Profiler`. `analyze_database_with_options` is public, so a caller
-    // reaching it directly must get the same error rather than a profile with
-    // the hints silently dropped.
+async fn the_database_entry_point_rejects_value_driven_hints_without_quality() {
+    // The check lives in `analyze_database_with_options`, so direct callers
+    // get the same error without connecting.
     let options = dataprof::AnalysisOptions::default()
+        .with_metric_packs(Some(vec![MetricPack::Schema]))
         .with_semantic_hints(SemanticHints::new(vec!["amount".to_string()], vec![]));
     let config = DatabaseConfig {
         connection_string: UNOPENABLE_DB.to_string(),
@@ -340,9 +346,16 @@ async fn the_database_entry_point_rejects_hints_itself() {
 
     let error = dataprof::analyze_database_with_options(config, QUERY, &options)
         .await
-        .expect_err("semantic hints are unsupported for database profiling");
+        .expect_err("value-driven hints require the Quality metric pack");
     assert!(
-        error.to_string().contains("positive_columns"),
-        "expected the hint rejection, got: {error}"
+        matches!(
+            error,
+            dataprof::DataProfilerError::InvalidSemanticHint { .. }
+        ),
+        "expected InvalidSemanticHint, got: {error}"
+    );
+    assert!(
+        error.to_string().contains("Quality metric pack"),
+        "expected the quality-pack rejection, got: {error}"
     );
 }
