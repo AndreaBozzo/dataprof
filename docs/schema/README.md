@@ -1467,6 +1467,13 @@ limit, `distinct_keys`, `repeated_rows` and `distinct_repeated_keys` are lower
 bounds and `is_exact` is `false`. A repeat can be a 128-bit hash collision,
 with probability about `n^2 / 2^129` over `n` distinct keys.
 
+An ambiguous slash date (`01/02/2024`) is read in its column's
+`slash_date_order` over the rows read, and day first when that is
+`assumed_day_first` or `mixed` (#1470). When two columns of a group hold such
+dates and settle on opposite orders, the entry has
+`"slash_order_conflict": true`, its counts read the dates day first, and a gate
+leaves the group not evaluated. The field is omitted otherwise.
+
 ## v1 additive change: `metric_semantics.date_forms`
 
 `metric_semantics` gains one definition:

@@ -840,6 +840,10 @@ def _read_composite_keys(document: dict[str, Any]) -> list[dict[str, Any]] | Non
             "distinct_repeated_keys",
         ):
             record[field] = _read_required_key_field(item, field, "a count", _is_count)
+        if "slash_order_conflict" in item and _read_required_key_field(
+            item, "slash_order_conflict", "a boolean", _is_bool
+        ):
+            record["slash_order_conflict"] = True
         result.append(record)
     return result
 

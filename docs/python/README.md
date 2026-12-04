@@ -1455,7 +1455,12 @@ a typed Parquet or Arrow column. A column's own `unique_count` compares the
 cells as written, so a one-column group such as `unique_keys=[["amount"]]` can
 count fewer distinct keys than `report["amount"].unique_count` when the column
 spells one value in two ways. A zero-padded code such as `007` stays distinct
-from `7`, and an ambiguous slash date reads day first. `compare()` shows
+from `7`. An ambiguous slash date such as `01/02/2024` reads in the order the
+column's other values settle, day first when they settle none or both. When two
+columns of a group settle on opposite orders and both hold ambiguous dates, the
+entry has `slash_order_conflict: True` and a gate on it is `slash_order_conflict`,
+not evaluated. A group with ambiguous dates can keep up to twice as many
+hashes. `compare()` shows
 changed groups under `configuration`. Use `check(unique_columns=[group])` to
 gate a group stored in the block.
 

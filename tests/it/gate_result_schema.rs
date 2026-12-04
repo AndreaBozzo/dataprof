@@ -267,6 +267,7 @@ fn the_schema_keeps_every_published_name() {
                 "evidence_incomplete",
                 "not_in_baseline",
                 "approximate_count",
+                "slash_order_conflict",
                 "schema_changed",
                 "dimensions_changed",
                 "definition_not_comparable",

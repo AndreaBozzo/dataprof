@@ -505,6 +505,10 @@
             "type": "array"
           },
           "type": "array"
+        },
+        "slash_order_conflict": {
+          "description": "Whether two columns of the group hold ambiguous slash dates and settle\non opposite orders (#1470). The counts then read every ambiguous date\nday first and decide nothing. Omitted when false.",
+          "type": "boolean"
         }
       },
       "required": [
