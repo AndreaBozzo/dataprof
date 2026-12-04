@@ -328,5 +328,19 @@ fn fingerprints_under_another_date_grammar_are_not_compared() {
     if changed.is_some() {
         wrong.push(format!("both unrecorded: fingerprint_changed {changed:?}"));
     }
+    // The gate on a stored report as the current side names the grammar too.
+    let mut stored: Value = serde_json::to_value(&report).unwrap();
+    stored["metric_semantics"]
+        .as_object_mut()
+        .unwrap()
+        .remove("date_forms");
+    let stored: ProfileReport = serde_json::from_value(stored).unwrap();
+    let result = policy
+        .evaluate_against(&stored, &dataprof::ReportSide::from_report(&stored))
+        .unwrap();
+    let check = serde_json::to_value(&result.checks[0]).unwrap();
+    if check["status"] != "not_evaluated" || check["definition"] != "date_forms" {
+        wrong.push(format!("both unrecorded, gate: {check}"));
+    }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

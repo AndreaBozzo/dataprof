@@ -2277,10 +2277,14 @@ impl QualityPolicy {
         let definition_a = fingerprint_definition(delta.metric_semantics.a.as_ref());
         let definition_b = fingerprint_definition(delta.metric_semantics.b.as_ref());
         // The canonical encoding reads a value by its lexical class, so the
-        // date grammar is part of the fingerprint's definition (#815).
+        // date grammar is part of the fingerprint's definition (#815). An
+        // unrecorded grammar is unknown, as in `ReportDelta`, also when a
+        // stored report is the current side.
         let definition_gap = if definition_a.zip(definition_b).is_some_and(|(a, b)| a != b) {
             Some("column_fingerprint")
-        } else if definition_a.is_some() && sides.a.date_forms() != sides.b.date_forms() {
+        } else if definition_a.is_some()
+            && (sides.a.date_forms().is_none() || sides.a.date_forms() != sides.b.date_forms())
+        {
             Some("date_forms")
         } else {
             None
