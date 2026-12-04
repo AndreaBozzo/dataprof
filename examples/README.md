@@ -1,27 +1,21 @@
 # Examples
 
-Five scenarios. The first three are written twice, once in Rust and once in
-Python, so you can read whichever matches the codebase you are working in. Both
-versions profile the same data and agree on every number they both report.
-Either language can compare two reports: `report.compare()` in Python,
-`ReportDelta::between` in Rust. The Python messy CSV example also prints
-`quality_summary()`. The fourth, a checkpoint against the last accepted run, and
-the fifth, a key column that collapses, are in Python only.
-
-Every example generates its own dataset in a temporary directory, so they run
-from a clean checkout with nothing to download and nothing left behind. The one
-committed file is the report an older release wrote, which the fourth example
-reads as a baseline.
+Every scenario generates its dataset in a temporary directory. Where both
+languages are listed, the examples profile the same data and agree on the
+numbers they print in common. The baseline checkpoint also reads a report
+written by an older release. The dlt examples use separate script environments.
 
 ## The scenarios
 
 ### 1. Messy CSV inspection
 
+Rust and Python.
+
 An `orders.csv` file arrives. Is `order_id` really unique? Is `customer_email`
 populated? Why are the finance team's totals wrong? One pass answers all three:
 null-heavy columns, a duplicated key, a negative amount in a positive-only column,
 a cell that does not match its column's type, and PII that gets *flagged* but
-never printed.
+never printed. The Python example also prints `quality_summary()`.
 
 ```bash
 cargo run --example messy_csv_inspection
@@ -29,6 +23,8 @@ uv run --no-sync python python/examples/messy_csv_inspection.py
 ```
 
 ### 2. ETL quality gate
+
+Rust and Python.
 
 A daily drop lands in a staging bucket. Stop the bad file before it reaches the
 warehouse, and put the reason in the log. The policy is declared as data — a
@@ -132,6 +128,8 @@ summary:
 
 ### 3. Before/after cleaning comparison
 
+Rust and Python. Python uses `report.compare()` and Rust uses `ReportDelta::between`.
+
 You wrote a cleaning script. Did it help? Profile the raw file, persist that
 report as JSON, profile the cleaned file, and diff the two. The saved baseline is
 the point: weeks later you can still answer "what did this data look like when we
@@ -146,6 +144,8 @@ uv run --no-sync python python/examples/before_after_cleaning.py
 ```
 
 ### 4. Baseline checkpoint
+
+Rust and Python.
 
 The same daily drop, now judged against the last report the pipeline accepted
 as well as against absolute thresholds. Absolute limits catch a broken file;
@@ -171,13 +171,14 @@ Seven drops cover the cases a pipeline meets:
    read null markers.
 
 ```bash
+cargo run --example baseline_checkpoint
 uv run --no-sync python python/examples/baseline_checkpoint.py
 ```
 
 #### The same checkpoint as a CI job
 
 In a pipeline with persistent state, set `promote` to the baseline path, and a
-pass replaces it as the Python example's rename does. For a baseline kept in a
+pass replaces it as the examples' rename does. For a baseline kept in a
 repository, the job below
 publishes `accepted.json` only on a pass. To refresh the baseline, download
 that file and commit it as `quality/baseline.json` in a pull request.
@@ -266,6 +267,8 @@ batch published only when accepted, see
 
 ### 5. Key column collapse
 
+Rust and Python.
+
 An orders extract is joined to a customer table before it lands. One day the
 join breaks and every order gets the same default customer. Nothing is null,
 nothing is duplicated and the quality score stays at 100, so the usual limits
@@ -281,7 +284,50 @@ the rule to show every other check passing. Each report carries a
 compared. The rule needs dataprof 0.14 or later.
 
 ```bash
+cargo run --example key_collapse_gate
 uv run --no-sync python python/examples/key_collapse_gate.py
+```
+
+### 6. Freshness guardrail
+
+Rust and Python. A daily export keeps succeeding after new rows stop arriving.
+Declare `received_at` as a temporal column to check the arrival timestamps
+written as `dd/mm/yyyy hh:mm`. Each drop uses a fixed `reference_date`. The
+stalled drop fails `max_date_age` at one day old. Its history still passes
+`max_date_gap` because there are no missing days between recorded arrivals.
+
+```bash
+cargo run --example freshness_guardrail
+uv run --no-sync python python/examples/freshness_guardrail.py
+```
+
+### 7. Database query checkpoint
+
+Rust with the `sqlite` feature. Profile one batch selected from a SQLite table,
+then profile the same query's CSV export with the same temporal and identifier
+hints. Both report a fresh batch and reject it for a repeated order number.
+The published Python wheel has no database connectors.
+
+```bash
+cargo run --example database_checkpoint --features sqlite
+```
+
+### 8. dlt post-load checkpoint
+
+Python. Profile the table loaded into DuckDB and check its row count against
+the accepted report.
+
+```bash
+uv run examples/dlt_quality_checkpoint.py
+```
+
+### 9. dlt pre-load checkpoint
+
+Python. Check an Arrow batch against the last accepted report before loading
+it into DuckDB.
+
+```bash
+uv run examples/dlt_preload_checkpoint.py
 ```
 
 ## Running them
@@ -303,13 +349,14 @@ The cookbook covers these checks, added in 0.14:
 
 ### Setup
 
-The Rust examples need nothing beyond the default feature set:
+The Rust examples use the default features except for the database checkpoint.
 
 ```bash
 cargo run --example messy_csv_inspection
 ```
 
-The Python examples need the extension module built into your environment:
+The Python examples in `python/examples/` use the extension built into your
+environment.
 
 ```bash
 uv sync --no-install-project
@@ -317,14 +364,12 @@ uv run --no-sync maturin develop
 uv run --no-sync python python/examples/messy_csv_inspection.py
 ```
 
-They use only the base wheel API, with no pandas dependency. The key-collapse
-example needs 0.14 or later.
+These scripts use the base wheel API. The dlt scripts declare their own
+dependencies for `uv run`.
 
 ## A note on the numbers
 
-These examples print real profiler output, not illustrative constants. If you
-change a metric's semantics, the examples change with it. CI runs all eight on
-every push for exactly that reason.
+These examples print values from the profiler. CI runs each scenario.
 
 Two results surprise people:
 

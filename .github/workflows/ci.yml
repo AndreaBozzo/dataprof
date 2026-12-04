@@ -491,6 +491,9 @@ jobs:
           cargo run --example messy_csv_inspection
           cargo run --example etl_quality_gate
           cargo run --example before_after_cleaning
+          cargo run --example baseline_checkpoint
+          cargo run --example key_collapse_gate
+          cargo run --example freshness_guardrail
 
       # Sync without the project, then build it once; see python-tests.
       - name: Build Python bindings
@@ -505,6 +508,7 @@ jobs:
           uv run --no-sync python python/examples/before_after_cleaning.py
           uv run --no-sync python python/examples/baseline_checkpoint.py
           uv run --no-sync python python/examples/key_collapse_gate.py
+          uv run --no-sync python python/examples/freshness_guardrail.py
 
       - name: Run dlt checkpoints in isolated script environments
         # maturin develop puts the checkout's extension beside its Python sources.
@@ -656,6 +660,9 @@ jobs:
       # can prevent a cold job from reaching the post-job cache save.
       - name: Run Rust database tests (all DBs)
         run: cargo test --test database_integration --features "all-db"
+
+      - name: Run the database checkpoint example
+        run: cargo run --example database_checkpoint --features "all-db"
 
       # The facade command above does not select member-crate tests. Run the
       # whole database package, including unit, decoding and column-order tests.
