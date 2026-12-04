@@ -263,8 +263,7 @@ use crate::profile_report::{
 };
 use crate::report_delta::{
     ColumnChange, ColumnSide, ConfigurationComparison, RecordedHints, ReportDelta, ReportPair,
-    ReportSide, SchemaChange, ScoreChange, Sides, date_forms_change_min_length,
-    fingerprint_definition,
+    ReportSide, SchemaChange, ScoreChange, Sides, date_forms_change, fingerprint_definition,
 };
 
 /// Version of the serialized [`GateResult`] document.
@@ -5390,10 +5389,9 @@ impl RunFacts {
                 && sides.b.sample_evidence(dimension).is_complete()),
             json_numbers: sides.a.may_read_json_numbers() || sides.b.may_read_json_numbers(),
             changed_datetimes: {
-                let min_length =
-                    date_forms_change_min_length(sides.a.date_forms(), sides.b.date_forms());
-                sides.a.may_hold_changed_datetimes(min_length)
-                    || sides.b.may_hold_changed_datetimes(min_length)
+                let change = date_forms_change(sides.a.date_forms(), sides.b.date_forms());
+                sides.a.may_hold_changed_datetimes(change)
+                    || sides.b.may_hold_changed_datetimes(change)
             },
             retyped_columns: sides.a.may_type_columns_otherwise()
                 || sides.b.may_type_columns_otherwise(),

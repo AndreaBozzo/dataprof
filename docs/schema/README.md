@@ -1830,8 +1830,12 @@ unchanged.
 A quality gate comparing against a 0.14 baseline (`"spaced_iso_datetimes"`)
 leaves the consistency, timeliness and overall score rules
 `definition_not_comparable` when either side may hold such a value, as for an
-unrecorded `date_forms`, with one difference: a text column may hold one from
-16 characters (`2026-06-01 12:00`), not 20. Readers accept both values.
+unrecorded `date_forms`, with two differences. A text column may hold one from
+12 characters, not 20: a slash date with a time, `1/1/2026 1:1` at the
+shortest, is day and month order evidence, which the mixed slash order count of
+consistency reads in any column (#1451). For the same reason an integer, float
+or boolean column may hold one when any of its values is text or a date.
+Readers accept both values.
 
 # Gate result JSON Schema
 

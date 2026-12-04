@@ -847,9 +847,9 @@ fn parse_flexible_full(s: &str, month_first: bool) -> Option<ParsedDateTime> {
         )
     };
 
-    // Every datetime format needs at least 9 bytes (`1-1-1 1:1`), so a
-    // shorter value goes straight to the date formats.
-    if trimmed.len() > 8 {
+    // Every datetime format has a `:` and at least 9 bytes (`1-1-1 1:1`), so
+    // a plain date such as `2024-01-15` goes straight to the date formats.
+    if trimmed.len() > 8 && trimmed.contains(':') {
         // An offset-bearing value is an instant, normalized to UTC before
         // anything else sees it — see the "UTC Offsets" section in the module
         // docs. `Z` values are unaffected (their offset is already zero); the

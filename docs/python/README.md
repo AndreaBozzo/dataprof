@@ -1551,8 +1551,9 @@ unevaluated, with one of these reasons:
   hold a JSON number (JSON, JSONL, a database, or a format not recorded),
   `sampled_score_estimator` when either score was computed over a sample of
   the values the scan read, and `date_forms` when either side has a
-  date column, a text column with a value of 20 characters or more (16 when
-  either side records `minute_datetimes`), a column named by
+  date column, a text column with a value of 20 characters or more (12 when
+  either side records `minute_datetimes`, which also reaches a numeric column
+  holding a text value), a column named by
   `temporal_columns` or `temporal_pairs`, or a column whose type or lengths
   were not recorded. A scan that stopped early
   reaches none of them by itself;
