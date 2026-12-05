@@ -1147,7 +1147,7 @@ if not result.passed:
 | `max_date_gap` | `dict[str, int]` | Days the largest gap between a column's consecutive distinct dates may span, so a daily file that lost a period from its middle fails: `{"published_at": 1}` allows no missing day. Names its columns; there is no `"*"` form (0.14+) |
 | `min_value` | `dict[str, float]` | Inclusive lower bound for a numeric column's reported minimum: `{"amount": 0}`. Names its columns; there is no `"*"` form (0.15+) |
 | `max_value` | `dict[str, float]` | Inclusive upper bound for a numeric column's reported maximum: `{"amount": 1e6}`. Names its columns; there is no `"*"` form (0.15+) |
-| `column_types` | `dict[str, str]` | Declared inferred type per column (`"string"`, `"identifier"`, `"integer"`, `"float"`, `"date"`, `"boolean"`, `"nested"`): `{"id": "integer"}`. Needs no baseline and has no `"*"` form (0.15+) |
+| `column_types` | `dict[str, str]` | Expected type per column (`"string"`, `"identifier"`, `"integer"`, `"float"`, `"date"`, `"boolean"`, `"nested"`): `{"id": "integer"}`. Needs no baseline and has no `"*"` form (0.15+) |
 | `require_metrics` | `list[str]` | Metrics that must have been analyzed: `"quality"`, or a dimension name |
 | `scope` | `str` | `"full_source"` (default) or `"observed"` |
 | `baseline` | `ProfileReport` | A saved report to measure change from |
@@ -1277,17 +1277,18 @@ minimum and maximum: a `-999,99` written with a decimal comma passes
 `min_value={"x": 0}`, so add `forbid_findings=["locale_numbers"]` when a
 feed may write one. The rule needs no quality assessment.
 
-`column_types` checks each named column's inferred type against a declared type
+`column_types` checks each named column's reported type against a declared type
 contract, needing no baseline. Valid type names are `"string"`, `"identifier"`,
 `"integer"`, `"float"`, `"date"`, `"boolean"`, and `"nested"`; an unknown name
 raises `ValueError`. Exact match applies with one exception: a declared
-`"string"` also passes on an inferred `"identifier"` (the type every
+`"string"` also passes for `"identifier"` (the type every
 non-nested column named in `identifier_columns` gets, whatever its values, so
 declare `"identifier"` or `"string"` for such a column), whereas a declared `"identifier"` requires
 `"identifier"` exactly. An absent column is `column_not_profiled`, and an
 all-null or zero-row column is `not_assessed` because it establishes no type.
-The check's message names the type read and the column's `native_type` when
-recorded (for example, `"inferred as float from arrow decimal128(12, 2)"`).
+For a type set by a recorded identifier hint, the message names
+`identifier_columns`. For an inferred type it names the column's `native_type`
+when recorded (for example, `"inferred as float from arrow decimal128(12, 2)"`).
 Under `"full_source"`, a column whose source declared a fixed non-text type
 (such as Arrow `int64`, `decimal128`, or `timestamp`, or pandas `int64`,
 `Int64`, or `datetime64`) decides on any scan, because unread rows cannot
@@ -1914,6 +1915,25 @@ checked in that report and in each `QualityGateResult.source_identity`, as
 files into whole-file SHA-256 hashing under `source_identity.content_sha256`
 (CSV, JSON, and JSONL files already compute it in-pass by default).
 
+Use `--reference-date YYYY-MM-DD` to measure timeliness and `--max-date-age`
+against a fixed calendar date. The default is the run's UTC date.
+Each semantic hint flag can be repeated to supply the same hints as
+`profile_file()`.
+
+| Flag | Profiling option | Effect |
+|---|---|---|
+| `--identifier-column COLUMN` | `identifier_columns` | Treat a column as an identifier. |
+| `--temporal-column COLUMN` | `temporal_columns` | Include the column's dates in staleness checks. |
+| `--positive-column COLUMN` | `positive_columns` | Expect the column's numeric values to be non-negative. |
+| `--temporal-pair START,END` | `temporal_pairs` | Compare the columns as a start/end pair. |
+
+Use CSV double quotes around a pair member that contains a comma, and pass the
+pair as one shell argument, for example `--temporal-pair '"start,date",end'` in
+Bash. Double any literal double quotes within a quoted name.
+
+The reference date and hints apply to every source profiled by the command.
+These profiling options are flags only. An invalid date or hint exits `3`.
+
 The policy file is a UTF-8 JSON object containing the `check()` keywords above
 and the `promote` checkpoint option. A leading byte-order mark (BOM) is accepted.
 Thresholds are JSON numbers; a quoted one such as `"90"` is a policy error
@@ -1944,13 +1964,13 @@ forms. Together these flags replace the policy file's `unique_columns` entry.
 `--unique-column` accepts a literal comma in a name. For groups whose column
 names contain commas, use nested arrays in the policy file.
 Use `--unique-keys-exact-limit LIMIT` to raise the per-group tracking limit.
-`--max-date-age COLUMN=DAYS` (0.14+) is repeatable too, and measures against
-today's date, since the command line takes no reference date.
+`--max-date-age COLUMN=DAYS` (0.14+) is repeatable too, and measures against the
+report's reference date.
 `--max-date-gap COLUMN=DAYS` (0.14+) is repeatable as well.
 `--min-value COLUMN=VALUE` and `--max-value COLUMN=VALUE` are repeatable and
 set inclusive numeric bounds per column (`min_value` and `max_value` in a
 policy file).
-`--column-type COLUMN=TYPE` is repeatable and requires a column's inferred type
+`--column-type COLUMN=TYPE` is repeatable and requires a column's reported type
 to match `TYPE` (`column_types` in a policy file).
 `--min-rows`, `--min-quality`, `--max-duplicate-rows`, and `--scope` cover the
 other policy keywords. Empty policies, unknown keywords, and duplicate JSON keys (including
@@ -2106,6 +2126,9 @@ baseline is a `.json` report that `--report`, `--promote` or `save()` wrote, or 
 which leaves what it did not record unrecorded. A baseline that cannot be read,
 is not a report, or cannot be compared exits `3` with an error of kind `baseline`
 naming the path.
+The baseline keeps its recorded reference date and hints. For timeliness score
+comparisons on a fixed clock, use the same `--reference-date` when profiling the
+baseline and the current source.
 When the two reports did not measure the same thing the same way (a changed
 metric definition or setting, a schema change behind a score, or incomplete
 evidence under `full_source`), the rule is unevaluated and the run exits `2`, with
