@@ -114,9 +114,9 @@ fn a_password_with_an_unencoded_delimiter_reaches_no_error() {
         .unwrap();
     let user = "sentineluser";
     let mut wrong = Vec::new();
-    for password in ["1234/", "123456/", "/", "p]a/", "12?", "12#"] {
+    for shape in ["1234/", "123456/", "/", "p]a/", "12?", "12#"] {
         for suffix in ["", "/data.xyz", "/data.csv", "/data.parquet?token=x"] {
-            let url = format!("http://{user}:{password}{SECRET}@localhost:9{suffix}");
+            let url = format!("http://{user}:{shape}{SECRET}@localhost:9{suffix}");
             match rt.block_on(Profiler::new().profile_url(&url)) {
                 Ok(_) => wrong.push(format!("{url}: profiled, expected an error")),
                 Err(error) => {

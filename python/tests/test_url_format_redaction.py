@@ -74,9 +74,9 @@ def test_a_password_with_an_unencoded_delimiter_reaches_no_error() -> None:
     # (``user:1234``), so neither may reach the error on any route.
     user = "sentineluser"
     wrong = []
-    for password in ("1234/", "123456/", "/", "p]a/", "12?", "12#"):
+    for shape in ("1234/", "123456/", "/", "p]a/", "12?", "12#"):
         for suffix in ("", "/data.xyz", "/data.csv", "/data.parquet?token=x"):
-            url = f"http://{user}:{password}{SECRET}@localhost:9{suffix}"
+            url = f"http://{user}:{shape}{SECRET}@localhost:9{suffix}"
             text = _error(url)
             if not text:
                 wrong.append(f"{url}: profiled, expected an error")
