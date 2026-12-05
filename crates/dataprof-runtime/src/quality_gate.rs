@@ -1025,7 +1025,8 @@ pub struct BaselineReading {
     /// serialized precision: in points, or, for a rule on a relative change
     /// such as `max_distinct_drop` and the row count rules, in percent of the
     /// baseline's value, or, for `max_null_count_increase`, in nulls.
-    /// `None` when either side has no value.
+    /// `None` when either side has no value or the struct parent-null change
+    /// makes the values incomparable.
     pub change: Option<MetricValue>,
     /// Where the baseline's whole-source score lies, when its score came
     /// from a retained sample and the baseline bounds it, and a full-source
@@ -2325,7 +2326,9 @@ impl QualityPolicy {
                     (_, None) => NotEvaluated::ColumnNotProfiled,
                     (None, Some(_)) => NotEvaluated::NotInBaseline,
                     (Some(a), Some(b)) => {
-                        if let Some(definition) = definition_gap {
+                        if delta.incomparable_struct_null_columns.contains(name) {
+                            struct_parent_nulls_gap()
+                        } else if let Some(definition) = definition_gap {
                             NotEvaluated::DefinitionNotComparable {
                                 definition: definition.to_string(),
                             }
@@ -3895,6 +3898,8 @@ impl QualityPolicy {
             Some(gap)
         } else if change.a.is_none() && change.b.is_none() {
             Some(NotEvaluated::NotAssessed)
+        } else if delta.struct_parent_nulls_affect_score() {
+            Some(struct_parent_nulls_gap())
         } else if (change.b.is_none() || change.a.is_none())
             && let Some(gap) = def_gap().or_else(set_gap)
         {
@@ -4134,6 +4139,8 @@ impl QualityPolicy {
             Some(NotEvaluated::NotAssessed)
         } else if null_pct_a.is_none() {
             Some(NotEvaluated::NotInBaseline)
+        } else if delta.incomparable_struct_null_columns.contains(column) {
+            Some(struct_parent_nulls_gap())
         } else {
             definition_gap(
                 delta.metric_semantics.a.as_ref(),
@@ -4217,7 +4224,11 @@ impl QualityPolicy {
         let null_count =
             |side: Option<&&ColumnSide>| side.and_then(|side| side.counts).map(|(_, nulls)| nulls);
         let (count_a, count_b) = (null_count(a), null_count(b));
-        let change = count_a.zip(count_b).map(|(a, b)| count_change(a, b));
+        let nulls_comparable = !delta.incomparable_struct_null_columns.contains(column);
+        let change = count_a
+            .zip(count_b)
+            .filter(|_| nulls_comparable)
+            .map(|(a, b)| count_change(a, b));
         let evidence = Sides {
             a: delta.reports.a.evidence,
             b: delta.reports.b.evidence,
@@ -4253,6 +4264,8 @@ impl QualityPolicy {
             Some(NotEvaluated::NotAssessed)
         } else if count_a.is_none() {
             Some(NotEvaluated::NotInBaseline)
+        } else if !nulls_comparable {
+            Some(struct_parent_nulls_gap())
         } else {
             definition_gap(
                 delta.metric_semantics.a.as_ref(),
@@ -4469,8 +4482,10 @@ impl QualityPolicy {
             reading.and_then(|reading| reading.non_null.filter(|&n| n > 0).and(reading.count))
         };
         let (count_a, count_b) = (counted(a), counted(b));
+        let nulls_comparable = !delta.incomparable_struct_null_columns.contains(column);
         let count_change = count_a
             .zip(count_b)
+            .filter(|_| nulls_comparable)
             .map(|(a, b)| relative_change(a as f64, b as f64));
         let evidence = Sides {
             a: delta.reports.a.evidence,
@@ -4504,6 +4519,8 @@ impl QualityPolicy {
             Some(NotEvaluated::ColumnNotProfiled)
         } else if a.is_none() {
             Some(NotEvaluated::NotInBaseline)
+        } else if !nulls_comparable {
+            Some(struct_parent_nulls_gap())
         } else if count_b.is_none() {
             Some(NotEvaluated::NotAssessed)
         } else if count_a.is_none() {
@@ -4523,7 +4540,8 @@ impl QualityPolicy {
         if let Some(reason) = reason {
             let mut check = not_evaluated_change(check, reason, subject);
             // A nested column holds values but has no distinct count.
-            if count_b.is_none()
+            if nulls_comparable
+                && count_b.is_none()
                 && b.is_some_and(|b| b.count.is_none() && b.non_null.is_some_and(|n| n > 0))
             {
                 check.message = "the report counted no distinct values for this column".into();
@@ -4945,7 +4963,10 @@ fn schema_diagnostics(
                 *baseline_columns.get(column)?,
                 *current_columns.get(column)?,
             );
-            if a.populated()? && b.all_null()? {
+            if !delta.incomparable_struct_null_columns.contains(column)
+                && a.populated()?
+                && b.all_null()?
+            {
                 return Some(diagnostic(
                     DiagnosticCode::ColumnAllNull,
                     column,
@@ -5217,6 +5238,12 @@ fn baseline_reading(
         evidence,
         change: change.map(MetricValue::Percentage),
         bounds: None,
+    }
+}
+
+fn struct_parent_nulls_gap() -> NotEvaluated {
+    NotEvaluated::DefinitionNotComparable {
+        definition: "struct_parent_nulls".to_string(),
     }
 }
 

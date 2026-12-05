@@ -1,0 +1,150 @@
+{
+  "analysis_settings": {
+    "columns": {
+      "selection": "all"
+    },
+    "metric_packs": [
+      "schema",
+      "statistics",
+      "patterns",
+      "quality"
+    ],
+    "pattern_locale": "none",
+    "temporal_pairs": []
+  },
+  "column_profiles": [
+    {
+      "data_type": "Integer",
+      "invalid_count": 0,
+      "locale_number_count": 0,
+      "name": "v",
+      "native_type": {
+        "name": "int64",
+        "system": "arrow"
+      },
+      "null_count": 0,
+      "patterns": [],
+      "stats": {
+        "Numeric": {
+          "coefficient_of_variation": 141.42,
+          "exact": {
+            "max": "10",
+            "median": "5",
+            "min": "0"
+          },
+          "is_approximate": false,
+          "max": 10.0,
+          "mean": 5.0,
+          "median": 5.0,
+          "min": 0.0,
+          "std_dev": 7.0711,
+          "variance": 50.0
+        }
+      },
+      "total_count": 2,
+      "type_homogeneity": {
+        "boolean": 0,
+        "date": 0,
+        "numeric": 2,
+        "text": 0
+      },
+      "unique_count": 2,
+      "unique_count_is_approximate": false
+    }
+  ],
+  "data_source": {
+    "column_count": 1,
+    "memory_bytes": 16,
+    "name": "arrow_data",
+    "row_count": 2,
+    "source_library": "pyarrow",
+    "type": "dataframe"
+  },
+  "execution": {
+    "columns_detected": 1,
+    "engine": "columnar",
+    "error_count": 0,
+    "ragged_row_count": 0,
+    "recovery_events": [],
+    "rows_processed": 2,
+    "sampling_applied": false,
+    "scan_time_ms": 27,
+    "source_exhausted": true,
+    "throughput_rows_sec": 74.07407407407408
+  },
+  "generator": {
+    "commit": "f54988c02536a71312ad567c6e84e7e5c5e51efd",
+    "dirty": false,
+    "version": "0.14.1"
+  },
+  "id": "a37a8fa2-157f-4df0-955a-89cf411cfacb",
+  "metric_semantics": {
+    "accuracy_comparison": "exact_values",
+    "date_forms": "spaced_iso_datetimes",
+    "date_statistics": "every_value",
+    "json_number_reading": "literal_digits",
+    "key_column_source": "declared",
+    "key_uniqueness_units": "non_null_values",
+    "null_tokens": "common_markers",
+    "outlier_spread": "nonzero_iqr",
+    "outlier_units": "tested_values",
+    "pattern_match_count": "validated",
+    "range_rule_count": "violating_values",
+    "sampled_score_estimator": "population_weighted",
+    "shape_moments": "adjusted_sample",
+    "statistic_rounding": "four_decimals_twelve_significant",
+    "text_length_unit": "unicode_scalar"
+  },
+  "quality": {
+    "columns_without_value_checks": [],
+    "confidence": "Exact",
+    "metrics": {
+      "completeness": {
+        "complete_records_ratio": 100.0,
+        "missing_values_ratio": 0.0,
+        "null_columns": [],
+        "total_cells": 2
+      },
+      "consistency": {
+        "data_type_consistency": 100.0,
+        "encoding_issues": 0,
+        "format_violations": 0,
+        "values_checked": 2
+      },
+      "low_sample_warning": true,
+      "score_weights": {
+        "accuracy": 0.15,
+        "completeness": 0.25,
+        "consistency": 0.2,
+        "precision": 0.05,
+        "timeliness": 0.1,
+        "uniqueness": 0.15,
+        "validity": 0.1
+      },
+      "uniqueness": {
+        "duplicate_rows": 0,
+        "duplicate_rows_exact_limit": 1000000,
+        "high_cardinality_warning": true,
+        "key_uniqueness": 100.0,
+        "rows_checked": 2
+      }
+    },
+    "scores": {
+      "dimension_scores": {
+        "accuracy": null,
+        "completeness": 100.0,
+        "consistency": 100.0,
+        "precision": null,
+        "timeliness": null,
+        "uniqueness": 100.0,
+        "validity": null
+      },
+      "overall_score": 100.0
+    }
+  },
+  "quality_status": {
+    "state": "computed"
+  },
+  "schema_version": 1,
+  "timestamp": "2026-12-05T13:10:20.915417200+00:00"
+}

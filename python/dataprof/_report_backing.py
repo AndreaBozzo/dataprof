@@ -489,6 +489,7 @@ def _read_score_weights(document: dict[str, Any]) -> dict[str, float]:
 _METRIC_SEMANTICS = {
     "text_length_unit": ("unicode_scalar",),
     "null_tokens": ("common_markers",),
+    "struct_parent_nulls": ("propagated",),
     "pattern_match_count": ("validated",),
     "shape_moments": ("adjusted_sample",),
     "statistic_rounding": ("four_decimals_twelve_significant",),
@@ -913,6 +914,18 @@ def _report_from_dict(document: dict[str, Any]) -> _ReportView:
         )
     )
     values["metric_semantics"] = _read_metric_semantics(document)
+    values["struct_parent_null_columns"] = sorted(
+        set(
+            _read_field(
+                document,
+                "struct_parent_null_columns",
+                "struct_parent_null_columns",
+                "a list of strings",
+                lambda value: value is not None and _is_optional_list_of_strings(value),
+                [],
+            )
+        )
+    )
     values["analysis_settings"] = _read_analysis_settings(document)
     values["composite_keys"] = _read_composite_keys(document)
     values["generator"] = _read_generator(document)

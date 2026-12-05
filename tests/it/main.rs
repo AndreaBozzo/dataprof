@@ -156,6 +156,8 @@ mod streaming_allocations;
 mod strict_csv_chunk_boundary;
 mod strict_csv_row_cap;
 #[cfg(feature = "arrow")]
+mod struct_null_baseline;
+#[cfg(feature = "arrow")]
 mod struct_null_rows;
 mod summary_exact_dimensions;
 mod summary_sampled_dimensions;
