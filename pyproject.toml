@@ -7,7 +7,7 @@ build-backend = "maturin"
 
 [project]
 name = "dataprof"
-description = "Local data profiling and quality assessment library"
+description = "Quality gates for data pipelines: profile each batch and check it against rules and the last version you accepted"
 authors = [{name = "Andrea Bozzo", email = "andreabozzo92@gmail.com"}]
 # Kept in agreement with .github/python-interpreters.json by the release gate.
 requires-python = ">=3.11,<3.16"

@@ -2,9 +2,10 @@
 
 `dataprof` is a local, deterministic data profiling and quality assessment
 library for Rust. It reports column types, missing values, distributions, and
-quality metrics. The project ships Rust libraries and Python wheels, with no
-standalone CLI binary. Data transformation, cleaning, and movement stay with
-the caller.
+quality metrics, and `QualityPolicy` checks a report against rules and a saved
+baseline, reporting a check its evidence cannot decide as undecided. The project
+ships Rust libraries and Python wheels, with no standalone CLI binary. Data
+transformation, cleaning, and movement stay with the caller.
 
 Add it with `cargo add dataprof` on Rust 1.96 or later. CSV, JSON, and JSONL
 work with default features disabled. Defaults add Parquet and the Arrow-backed
