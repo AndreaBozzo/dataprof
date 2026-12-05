@@ -1655,6 +1655,10 @@
           "$ref": "#/$defs/StatisticRounding",
           "description": "How every column's `mean`, `std_dev`, `variance`, `skewness` and\n`kurtosis` are rounded when serialized.\n\nAbsent means not recorded: through 0.13 they kept 4 decimal places at\nany magnitude, where accumulation order could change the last digits."
         },
+        "struct_parent_nulls": {
+          "$ref": "#/$defs/StructParentNulls",
+          "description": "Whether a top-level Arrow struct's null rows become null in its children."
+        },
         "temporal_pair_order": {
           "$ref": "#/$defs/TemporalPairOrder",
           "description": "What timeliness compares in a start/end pair. Absent in older reports,\nwhich compared calendar days."
@@ -2128,6 +2132,14 @@
         "source_identity": {
           "$ref": "#/$defs/SourceIdentity",
           "description": "Which data the report describes; see [`SourceIdentity`].\n\n`None` when nothing was recorded: HTTP routes record [`HttpSourceIdentity`]\nautomatically, and callers that know the version they profiled supply\n`version`. Loading and saving keep it. Additive field."
+        },
+        "struct_parent_null_columns": {
+          "description": "Columns that gained logical nulls from an Arrow struct's parent mask\nin the rows read. Omitted when none gained nulls or the writer did not\nrecord this evidence. See `metric_semantics.struct_parent_nulls`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
         },
         "timestamp": {
           "description": "Timestamp when the report was generated (ISO 8601 / RFC 3339)",
@@ -2675,6 +2687,13 @@
         },
         "source_type": {
           "$ref": "#/$defs/PythonSourceType"
+        },
+        "struct_parent_null_columns": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
         }
       },
       "required": [
@@ -3705,6 +3724,16 @@
         }
       ],
       "description": "Supported stream source systems"
+    },
+    "StructParentNulls": {
+      "description": "How Arrow struct row nulls affect the profiled child columns.",
+      "oneOf": [
+        {
+          "const": "propagated",
+          "description": "A null struct row makes each child null.",
+          "type": "string"
+        }
+      ]
     },
     "TemporalPair": {
       "description": "A start/end column pair declared through `temporal_pairs`.\n\nRead only from its object form, `{\"start\": ..., \"end\": ...}`: a derived\nreader would also take a two-element list, which the schema and the\nPython reader reject.",

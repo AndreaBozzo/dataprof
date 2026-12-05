@@ -11,6 +11,7 @@ FIXTURES = Path(__file__).parents[2] / "tests/fixtures"
 CURRENT = {
     "text_length_unit": "unicode_scalar",
     "null_tokens": "common_markers",
+    "struct_parent_nulls": "propagated",
     "pattern_match_count": "validated",
     "shape_moments": "adjusted_sample",
     "statistic_rounding": "four_decimals_twelve_significant",
