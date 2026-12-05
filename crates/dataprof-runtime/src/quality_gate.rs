@@ -3874,7 +3874,7 @@ impl QualityPolicy {
             Some(gap)
         } else if change.a.is_none() && change.b.is_none() {
             Some(NotEvaluated::NotAssessed)
-        } else if delta.struct_parent_nulls_affect_score(dimension) {
+        } else if delta.struct_parent_nulls_affect_score() {
             Some(struct_parent_nulls_gap())
         } else if (change.b.is_none() || change.a.is_none())
             && let Some(gap) = def_gap().or_else(set_gap)

@@ -89,6 +89,7 @@ fn check_drift(
         policy = policy
             .max_quality_score_drop(0.0)
             .max_dimension_score_drop(QualityDimension::Completeness, 0.0)
+            .max_dimension_score_drop(QualityDimension::Uniqueness, 0.0)
             .max_distinct_drop("v", 0.0)
             .forbid_value_changes(["v"]);
     }
@@ -105,7 +106,7 @@ fn check_drift(
         wrong,
         &format!("{label}/check count"),
         &json!(checks.len()),
-        json!(2 * common.len() + if scores_and_fingerprints { 4 } else { 0 }),
+        json!(2 * common.len() + if scores_and_fingerprints { 5 } else { 0 }),
     );
     if affected {
         equal(
@@ -178,6 +179,12 @@ fn check_drift(
             wrong,
             &format!("{label}/completeness delta"),
             &delta["dimensions"]["completeness"]["abs"],
+            expected.clone(),
+        );
+        equal(
+            wrong,
+            &format!("{label}/uniqueness delta"),
+            &delta["dimensions"]["uniqueness"]["abs"],
             expected,
         );
         equal(

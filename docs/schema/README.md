@@ -1981,13 +1981,16 @@ An older Arrow-capable report without this definition is comparable on the
 shared columns outside this list. On affected columns, the null count and
 percentage increase rules, `max_distinct_drop` and `forbid_value_changes` return
 `definition_not_comparable` with `definition: "struct_parent_nulls"`. The
-same reason applies to completeness score drop and to overall score drop
-when the overall score includes completeness. The baseline diagnostic
+same reason applies to every score drop rule, overall and per dimension,
+while any shared column is affected: a value the old import read under a
+null parent row moves duplicate rows, key uniqueness and every ratio over
+non-null values, not only completeness. The baseline diagnostic
 `column_all_null` is omitted on an affected column. Reports that both record
 the definition can compare these measurements under the usual evidence
 requirements.
 
 `compare()` preserves each side's recorded values. It leaves the relevant
-null count, null percentage, distinct count, fingerprint, completeness and
-overall changes unavailable when the definition differs. The field is absent
+null count, null percentage, distinct count and fingerprint changes of the
+affected columns, and every score change, unavailable when the definition
+differs. The field is absent
 from earlier reports and remains absent when they are loaded and saved.

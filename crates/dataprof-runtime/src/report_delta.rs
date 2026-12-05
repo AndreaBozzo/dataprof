@@ -707,9 +707,12 @@ impl ReportDelta {
                 })
             })
             .collect();
-        let score_change = |a, b, evidence, reads_completeness| {
+        // A value the old import read under a null parent row is a null now:
+        // it leaves the duplicate rows, the key, and every ratio over
+        // non-null values, not only completeness. So no score compares.
+        let score_change = |a, b, evidence| {
             let mut score = ScoreChange::new(a, b, evidence);
-            if reads_completeness && !incomparable_struct_null_columns.is_empty() {
+            if !incomparable_struct_null_columns.is_empty() {
                 score.abs = None;
                 score.rel_pct = None;
             }
@@ -727,7 +730,6 @@ impl ReportDelta {
                         left.score,
                         right.score,
                         pair(left.evidence, right.evidence),
-                        left.dimension == QualityDimension::Completeness,
                     ),
                 }
             })
@@ -736,7 +738,6 @@ impl ReportDelta {
             a.quality_score,
             b.quality_score,
             pair(a.overall_evidence, b.overall_evidence),
-            completeness_scored(&dimensions),
         );
 
         let a_names: HashSet<&str> = a
@@ -890,23 +891,12 @@ impl ReportDelta {
         }
     }
 
-    pub(crate) fn struct_parent_nulls_affect_score(
-        &self,
-        dimension: Option<QualityDimension>,
-    ) -> bool {
+    /// Whether the struct parent-null change leaves the scores incomparable:
+    /// every score, overall or per dimension, once any shared column counts
+    /// its nulls under a different definition on the two sides.
+    pub(crate) fn struct_parent_nulls_affect_score(&self) -> bool {
         !self.incomparable_struct_null_columns.is_empty()
-            && match dimension {
-                None => completeness_scored(&self.dimensions),
-                Some(dimension) => dimension == QualityDimension::Completeness,
-            }
     }
-}
-
-fn completeness_scored(dimensions: &[DimensionChange]) -> bool {
-    dimensions.iter().any(|change| {
-        change.dimension == QualityDimension::Completeness
-            && (change.score.a.is_some() || change.score.b.is_some())
-    })
 }
 
 fn serialize_dimensions<S: Serializer>(
