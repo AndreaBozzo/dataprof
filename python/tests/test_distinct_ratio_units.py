@@ -147,16 +147,17 @@ def _profile_routes(tmp_path: Path) -> dict[str, Route]:
         "rows": lambda table, limits: dp.profile(_rows(table), **kwargs(limits)),
     }
     optional = {
-        "parquet": ("pyarrow", parquet_route),
+        "parquet": (("pyarrow",), parquet_route),
         "arrow": (
-            "pyarrow",
+            ("pyarrow",),
             lambda table, limits: dp.profile(_arrow_table(table), **kwargs(limits)),
         ),
-        "pandas": ("pandas", pandas_route),
-        "polars": ("polars", polars_route),
+        # The pandas adapter reads through pyarrow.
+        "pandas": (("pandas", "pyarrow"), pandas_route),
+        "polars": (("polars",), polars_route),
     }
-    for label, (module, route) in optional.items():
-        if importlib.util.find_spec(module) is not None:
+    for label, (modules, route) in optional.items():
+        if all(importlib.util.find_spec(module) is not None for module in modules):
             routes[label] = route
     return routes
 
