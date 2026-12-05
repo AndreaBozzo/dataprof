@@ -456,8 +456,10 @@ impl MetricsCalculator {
             };
             Some(TimelinessMetrics {
                 future_dates_count: t.future_dates_count,
+                future_dates_survive_slash_order: t.future_dates_survive_slash_order,
                 stale_data_ratio: t.stale_data_ratio,
                 temporal_violations: t.temporal_violations,
+                temporal_violations_survive_slash_order: t.temporal_violations_survive_slash_order,
                 invalid_date_values: t.invalid_date_values,
                 date_values_checked: t.date_values_checked,
                 temporal_pairs_checked: t.temporal_pairs_checked,
@@ -575,8 +577,10 @@ impl MetricsCalculator {
             timeliness: if is_req(QualityDimension::Timeliness) {
                 Some(TimelinessMetrics {
                     future_dates_count: 0,
+                    future_dates_survive_slash_order: None,
                     stale_data_ratio: 0.0,
                     temporal_violations: 0,
+                    temporal_violations_survive_slash_order: None,
                     invalid_date_values: 0,
                     date_values_checked: 0,
                     temporal_pairs_checked: 0,
@@ -883,8 +887,10 @@ impl MetricsCalculator {
                 } else {
                     timeliness::TimelinessMetrics {
                         future_dates_count: 0,
+                        future_dates_survive_slash_order: None,
                         stale_data_ratio: 0.0,
                         temporal_violations: 0,
+                        temporal_violations_survive_slash_order: None,
                         invalid_date_values: 0,
                         date_values_checked: 0,
                         temporal_pairs_checked: 0,
@@ -899,8 +905,10 @@ impl MetricsCalculator {
             };
             let metrics = TimelinessMetrics {
                 future_dates_count: t.future_dates_count,
+                future_dates_survive_slash_order: t.future_dates_survive_slash_order,
                 stale_data_ratio: t.stale_data_ratio,
                 temporal_violations: t.temporal_violations,
+                temporal_violations_survive_slash_order: t.temporal_violations_survive_slash_order,
                 invalid_date_values: t.invalid_date_values,
                 date_values_checked: t.date_values_checked,
                 temporal_pairs_checked: t.temporal_pairs_checked,

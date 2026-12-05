@@ -1695,8 +1695,10 @@ mod tests {
             }),
             timeliness: Some(TimelinessMetrics {
                 future_dates_count: future_dates,
+                future_dates_survive_slash_order: None,
                 stale_data_ratio: 0.0,
                 temporal_violations: 0,
+                temporal_violations_survive_slash_order: None,
                 invalid_date_values: 0,
                 date_values_checked: 10_000,
                 temporal_pairs_checked: 10_000,

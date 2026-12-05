@@ -475,6 +475,13 @@
           "description": "Whether all the counted rows fit the distinct limit.\nCounts depend on 128-bit hash equality.",
           "type": "boolean"
         },
+        "repeat_survives_slash_order": {
+          "description": "Whether the counts witness a repeat under every possible extension of\nthe observed slash-date orders. Absent without a repeat or on older\nreports. Multiple ambiguous columns with a changeable order are\ntreated conservatively because only the two uniform readings are counted.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "repeated_rows": {
           "description": "Extra occurrences after the first occurrence of a key.\nA lower bound once the limit is exceeded.",
           "format": "uint",
@@ -3861,6 +3868,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "future_dates_survive_slash_order": {
+          "description": "Whether a future date is witnessed under every possible extension of\nthe observed slash-date orders. Absent without a finding or on older reports.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "invalid_date_values": {
           "default": 0,
           "description": "Non-null values in inferred or explicitly configured temporal columns\nthat failed calendar-date parsing.",
@@ -3883,6 +3897,13 @@
           "format": "uint",
           "minimum": 0,
           "type": "integer"
+        },
+        "temporal_violations_survive_slash_order": {
+          "description": "Whether a compared pair witnesses a violation under every possible\nextension of its slash-date orders. Absent without a finding or on older reports.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "required": [

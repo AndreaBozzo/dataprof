@@ -174,6 +174,7 @@ pub(crate) struct ColumnDateSummary {
     pub valid_dates: usize,
     pub invalid_dates: usize,
     pub future_dates: usize,
+    pub future_dates_under_each_order: usize,
     pub stale_dates: usize,
     pub slash_order: Option<SlashDateOrder>,
 }
@@ -461,12 +462,25 @@ impl DateTimeAccumulator {
         };
         let valid_dates = self.settled.valid_dates + ambiguous.valid_dates;
         let future_dates = self.settled.future_dates + ambiguous.future_dates;
+        let future_dates_under_each_order = if slash_order
+            .and_then(SlashDateOrder::alternate_reading)
+            .is_some()
+        {
+            self.settled.future_dates
+                + self
+                    .ambiguous_day_first
+                    .future_dates
+                    .min(self.ambiguous_month_first.future_dates)
+        } else {
+            future_dates
+        };
         let stale_dates = self.settled.stale_dates + ambiguous.stale_dates;
         Some(ColumnDateSummary {
             checked: self.checked,
             valid_dates,
             invalid_dates: self.checked.saturating_sub(valid_dates),
             future_dates,
+            future_dates_under_each_order,
             stale_dates,
             slash_order,
         })
@@ -954,16 +968,6 @@ pub fn parse_dual_date(s: &str) -> Option<DualDate> {
         }
         _ => parse_flexible_full(trimmed, false).map(|parsed| DualDate::same(parsed.reading())),
     }
-}
-
-/// The reading of one cell that start/end pairs compare, under its column's
-/// slash order.
-pub(crate) fn parse_date_reading(s: &str, order: Option<SlashDateOrder>) -> Option<DateReading> {
-    let trimmed = s.trim();
-    if !may_parse_as_date(trimmed) {
-        return None;
-    }
-    parse_flexible_full(trimmed, reads_month_first(order)).map(|parsed| parsed.reading())
 }
 
 /// Parse a quality-metric date value and return its calendar date using the
