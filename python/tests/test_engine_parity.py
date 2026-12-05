@@ -641,6 +641,7 @@ def test_every_input_path_records_the_same_metric_semantics(engine, tmp_path):
         "statistic_rounding": "four_decimals_twelve_significant",
         "range_rule_count": "violating_values",
         "key_uniqueness_units": "non_null_values",
+        "distinct_ratio_units": "non_null_values",
         "outlier_units": "tested_values",
         "key_column_source": "declared",
         "accuracy_comparison": "exact_values",

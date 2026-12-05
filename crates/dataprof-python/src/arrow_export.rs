@@ -760,11 +760,10 @@ fn profiles_to_record_batch(profiles: &[ColumnProfile]) -> anyhow::Result<Record
         .collect();
     let unique_ratios: Float64Array = profiles
         .iter()
-        .map(|p| match p.unique_count {
-            // A ratio in [0, 1], matching `ColumnProfile.uniqueness_ratio` and
-            // the documented definition — not a 0–100 percentage.
-            Some(u) if p.total_count > 0 => Some(u as f64 / p.total_count as f64),
-            _ => None,
+        .map(|p| {
+            // Distinct-value ratio over non-null values in [0, 1], matching
+            // `ColumnProfile.uniqueness_ratio` and the documented definition.
+            p.uniqueness_ratio()
         })
         .collect();
 

@@ -100,6 +100,22 @@ pub enum KeyUniquenessUnits {
     NonNullValues,
 }
 
+/// What `uniqueness_ratio` and `high_cardinality_warning` divide a column's
+/// distinct count by, as recorded in a report's metric semantics.
+///
+/// Only the current definition has a value. Through 0.14 both divided by every
+/// row, nulls included, so a nullable column whose values were all distinct
+/// read below 1.0 and stopped raising the high-cardinality warning; those
+/// releases recorded no definition.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DistinctRatioUnits {
+    /// The column's non-null values.
+    NonNullValues,
+}
+
 /// What `outlier_ratio` is measured over, as recorded in a report's metric
 /// semantics.
 ///

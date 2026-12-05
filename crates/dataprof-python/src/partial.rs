@@ -126,6 +126,8 @@ impl PyStructureColumnSummary {
         self.inner.unique_count
     }
 
+    /// Distinct-value ratio over non-null values (`unique_count / (total_count - null_count)`),
+    /// or `None` when distinct values were not counted or the column has no non-null values.
     #[getter]
     fn uniqueness_ratio(&self) -> Option<f64> {
         self.inner.uniqueness_ratio

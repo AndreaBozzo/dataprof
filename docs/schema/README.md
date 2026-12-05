@@ -1994,3 +1994,31 @@ null count, null percentage, distinct count and fingerprint changes of the
 affected columns, and every score change, unavailable when the definition
 differs. The field is absent
 from earlier reports and remains absent when they are loaded and saved.
+
+## v1 additive change: `metric_semantics.distinct_ratio_units`
+
+`metric_semantics` gains one definition:
+
+| field | values | meaning |
+| --- | --- | --- |
+| `distinct_ratio_units` | `"non_null_values"` | what `uniqueness_ratio` and `high_cardinality_warning` divide a column's distinct values by |
+
+Both `uniqueness_ratio` (in the flat Python summary, `ColumnProfile`,
+`analyze_structure`, and Arrow exports) and `high_cardinality_warning` (in
+`quality.metrics.uniqueness` / `quality.uniqueness`) now divide `unique_count`
+by `total_count - null_count` (#1050), matching `key_uniqueness`. A nullable
+column whose non-null values are all distinct now reports `uniqueness_ratio`
+`1.0` and raises `high_cardinality_warning` (unless it is an identifier column).
+A column with no non-null values reports `uniqueness_ratio` as `null` (`None`),
+never `0.0`, and does not raise `high_cardinality_warning`. When `unique_count`
+is an HLL estimate (`unique_count_is_approximate: true`), both continue to
+compute from that estimate directly.
+
+Neither `uniqueness_ratio` nor `high_cardinality_warning` feeds any quality
+score, finding, or quality gate rule, so score and gate comparisons against
+older baselines are unaffected. A report that records no `distinct_ratio_units`
+reads back with it unknown, and `compare()` reports
+`metric_semantics.comparable: null` (`None`) against a current report. The field
+is additive and not `required`, so stored v1 reports remain valid; an explicit
+`null` or unknown value for `distinct_ratio_units` is malformed, as for
+`text_length_unit`.

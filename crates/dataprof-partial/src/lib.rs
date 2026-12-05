@@ -1308,9 +1308,7 @@ fn structure_columns_from_profiles(
         .map(|profile| {
             let total_count = profile.total_count;
             let null_ratio = ratio(profile.null_count, total_count);
-            let uniqueness_ratio = profile
-                .unique_count
-                .and_then(|unique| ratio(unique, total_count));
+            let uniqueness_ratio = profile.uniqueness_ratio();
             // The flag qualifies a count, so it is absent with the count: a
             // nested column is counted but has no distinct count (#637).
             let distinct_count_approximate = profile.unique_count.and_then(|_| {

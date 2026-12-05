@@ -155,6 +155,9 @@ class ColumnProfile(_View):
     native_type = _Field[dict[str, str] | None]()
     fingerprint = _Field[str | None]()
     null_percentage = _Field[float | None]()
+    #: Distinct-value ratio over non-null values
+    #: (``unique_count / (total_count - null_count)``), or ``None`` when
+    #: distinct values were not counted or the column has no non-null values.
     uniqueness_ratio = _Field[float | None]()
     min = _Field[float | None](section="stats")
     max = _Field[float | None](section="stats")

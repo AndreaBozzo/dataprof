@@ -140,6 +140,25 @@ pub struct ColumnProfile {
     pub patterns: Option<Vec<Pattern>>,
 }
 
+impl ColumnProfile {
+    /// Distinct values as a fraction of the column's non-null values (`0.0..=1.0`).
+    ///
+    /// Returns `None` when distinct values were not counted (`unique_count` is
+    /// `None`) or when the column holds no non-null values (`total_count == 0`
+    /// or every value is null): absence means nothing was measured, never 0.0.
+    ///
+    /// Uses `unique_count` directly whether it is exact or an HLL estimate
+    /// (`unique_count_is_approximate == Some(true)`).
+    pub fn uniqueness_ratio(&self) -> Option<f64> {
+        let non_null = self.total_count.saturating_sub(self.null_count);
+        if non_null == 0 {
+            return None;
+        }
+        self.unique_count
+            .map(|unique| unique as f64 / non_null as f64)
+    }
+}
+
 /// A column type as the source declared it (#906).
 ///
 /// `system` names the type system the declaration belongs to, and `name`
@@ -1069,5 +1088,34 @@ mod tests {
         } else {
             panic!("Expected Text stats after roundtrip");
         }
+    }
+
+    #[test]
+    fn uniqueness_ratio_counts_over_non_null_values() {
+        let make = |total: usize, nulls: usize, unique: Option<usize>| ColumnProfile {
+            name: "note".to_string(),
+            data_type: DataType::String,
+            null_count: nulls,
+            total_count: total,
+            unique_count: unique,
+            unique_count_is_approximate: unique.map(|_| false),
+            fingerprint: None,
+            unique_count_lower_bound: None,
+            invalid_count: None,
+            type_homogeneity: None,
+            locale_number_count: None,
+            zero_padded_count: None,
+            pattern_values_checked: None,
+            native_type: None,
+            stats: ColumnStats::None,
+            patterns: None,
+        };
+
+        assert_eq!(make(200, 0, Some(200)).uniqueness_ratio(), Some(1.0));
+        assert_eq!(make(200, 100, Some(100)).uniqueness_ratio(), Some(1.0));
+        assert_eq!(make(200, 100, Some(50)).uniqueness_ratio(), Some(0.5));
+        assert_eq!(make(200, 200, Some(0)).uniqueness_ratio(), None);
+        assert_eq!(make(0, 0, Some(0)).uniqueness_ratio(), None);
+        assert_eq!(make(200, 100, None).uniqueness_ratio(), None);
     }
 }
