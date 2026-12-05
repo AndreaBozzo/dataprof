@@ -922,6 +922,8 @@ class ProfileReport:
         semantics = self.metric_semantics
         if semantics is not None:
             document["metric_semantics"] = semantics
+        if self._report.struct_parent_null_columns:
+            document["struct_parent_null_columns"] = self._report.struct_parent_null_columns
         settings = self.analysis_settings
         if settings is not None:
             document["analysis_settings"] = settings
@@ -1227,6 +1229,9 @@ class ProfileReport:
                 other rules ignore it. It may be loaded from a flat
                 ``to_dict()`` summary, which leaves what it did not record
                 unrecorded.
+                If Arrow struct parent nulls changed a column's null count,
+                the affected drift rules need the same parent-null definition
+                on both Arrow-capable reports.
             allow_missing_baseline: When True and baseline is None, record change
                 rules as not applicable and let the absolute rules decide the verdict.
             max_quality_score_drop: How many points the overall score may
@@ -1827,6 +1832,9 @@ class ProfileReport:
           JSON agree) and include ``exact`` (``{"a", "b"}`` canonical decimal
           strings) when at least one side recorded it, computing ``delta`` from
           the exact decimal difference when both sides have exact strings.
+          A change in the Arrow struct parent-null definition leaves the
+          affected null-count, null-percentage, distinct-count and fingerprint changes
+          unavailable, along with overall and completeness score changes.
           ``mean`` and ``std_dev`` round to 4 decimals with at most 12
           significant digits.
         - ``schema``: column names ``added`` / ``removed`` / ``common``.

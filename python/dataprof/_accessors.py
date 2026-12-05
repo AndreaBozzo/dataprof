@@ -350,6 +350,7 @@ class _ReportView(_View):
     recovery_events = _Field[list[dict[str, str]] | None]()
     semantic_hint_bindings = _Field[list[dict[str, Any]]]()
     metric_semantics = _Field[dict[str, str] | None]()
+    struct_parent_null_columns = _Field[list[str]]()
     analysis_settings = _Field[dict[str, Any] | None]()
     composite_keys = _Field[list[dict[str, Any]] | None]()
     generator = _Field[dict[str, Any] | None]()

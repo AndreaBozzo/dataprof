@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 use dataprof_core::{
@@ -126,6 +126,14 @@ pub struct MetricSemantics {
     )]
     #[schemars(with = "NullTokenSet")]
     pub null_tokens: Option<NullTokenSet>,
+    /// Whether a top-level Arrow struct's null rows become null in its children.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    #[schemars(with = "StructParentNulls")]
+    pub struct_parent_nulls: Option<StructParentNulls>,
     /// What every pattern's `match_count` and `match_percentage` count.
     ///
     /// Absent means not recorded: through 0.12 they counted every regular
@@ -371,6 +379,7 @@ impl MetricSemantics {
         Self {
             text_length_unit: Some(TextLengthUnit::UnicodeScalar),
             null_tokens: Some(NullTokenSet::CommonMarkers),
+            struct_parent_nulls: Some(StructParentNulls::Propagated),
             pattern_match_count: Some(PatternMatchCount::Validated),
             shape_moments: Some(ShapeMomentEstimator::AdjustedSample),
             statistic_rounding: Some(StatisticRounding::FourDecimalsTwelveSignificant),
@@ -403,6 +412,7 @@ impl MetricSemantics {
         let Self {
             text_length_unit,
             null_tokens,
+            struct_parent_nulls,
             pattern_match_count,
             shape_moments,
             statistic_rounding,
@@ -427,6 +437,7 @@ impl MetricSemantics {
         } = self;
         text_length_unit.is_some()
             && null_tokens.is_some()
+            && struct_parent_nulls.is_some()
             && pattern_match_count.is_some()
             && shape_moments.is_some()
             && statistic_rounding.is_some()
@@ -449,6 +460,16 @@ impl MetricSemantics {
             && slash_date_consistency.is_some()
             && temporal_pair_order.is_some()
     }
+}
+
+/// How Arrow struct row nulls affect the profiled child columns.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum StructParentNulls {
+    /// A null struct row makes each child null.
+    Propagated,
 }
 
 /// The locale a report's detected patterns were ranked with: `none`, or the
@@ -958,6 +979,11 @@ pub struct ProfileReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "MetricSemantics")]
     pub metric_semantics: Option<MetricSemantics>,
+    /// Columns that gained logical nulls from an Arrow struct's parent mask
+    /// in the rows read. Omitted when none gained nulls or the writer did not
+    /// record this evidence. See `metric_semantics.struct_parent_nulls`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub struct_parent_null_columns: BTreeSet<String>,
     /// The analysis settings it was profiled with; see [`AnalysisSettings`].
     ///
     /// Every report a profiling run assembles records them. `None` is a
@@ -1040,6 +1066,8 @@ struct PythonProfileReportDocument {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "MetricSemantics")]
     metric_semantics: Option<MetricSemantics>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    struct_parent_null_columns: BTreeSet<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "AnalysisSettings")]
     analysis_settings: Option<AnalysisSettings>,
@@ -1504,6 +1532,7 @@ impl PythonProfileReportDocument {
             quality_status: report.quality_status.clone(),
             semantic_hint_bindings: report.semantic_hint_bindings.clone(),
             metric_semantics: report.metric_semantics.clone(),
+            struct_parent_null_columns: report.struct_parent_null_columns.clone(),
             analysis_settings: report.analysis_settings.clone(),
             composite_keys: report.composite_keys.clone(),
             generator: report.generator.clone(),
@@ -1697,6 +1726,7 @@ impl ProfileReport {
             quality,
             semantic_hint_bindings: Vec::new(),
             metric_semantics: Some(MetricSemantics::current()),
+            struct_parent_null_columns: BTreeSet::new(),
             // Only the assembler knows the options a report was profiled
             // with; it records them through `with_analysis_settings`.
             analysis_settings: None,
@@ -1812,6 +1842,8 @@ struct ProfileReportFields {
     #[serde(default)]
     metric_semantics: Option<MetricSemantics>,
     #[serde(default)]
+    struct_parent_null_columns: BTreeSet<String>,
+    #[serde(default)]
     analysis_settings: Option<AnalysisSettings>,
     #[serde(default)]
     composite_keys: Option<Vec<crate::CompositeKeySummary>>,
@@ -1842,6 +1874,7 @@ impl From<ProfileReportFields> for ProfileReport {
             quality: fields.quality,
             semantic_hint_bindings: fields.semantic_hint_bindings,
             metric_semantics: fields.metric_semantics,
+            struct_parent_null_columns: fields.struct_parent_null_columns,
             analysis_settings: fields.analysis_settings,
             composite_keys: fields.composite_keys,
             generator: fields.generator,
@@ -2080,6 +2113,7 @@ mod tests {
         let recorded = json!({
             "text_length_unit": "unicode_scalar",
             "null_tokens": "common_markers",
+            "struct_parent_nulls": "propagated",
             "pattern_match_count": "validated",
             "shape_moments": "adjusted_sample",
             "statistic_rounding": "four_decimals_twelve_significant",

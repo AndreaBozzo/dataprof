@@ -1,7 +1,10 @@
 //! Shared utilities for analyzing Apache Arrow RecordBatches.
 
 use anyhow::Result;
+use arrow::array::cast::AsArray;
 use arrow::array::*;
+use arrow::buffer::NullBuffer;
+use arrow::error::ArrowError;
 use arrow::record_batch::RecordBatch;
 use arrow::util::display::ArrayFormatter;
 use dataprof_core::{
@@ -19,8 +22,8 @@ use dataprof_runtime::{
     ColumnProfileInput, ExactNumericAggregates, RowCompletenessTracker, RowSignature,
     RowUniquenessTracker, StreamReservoirSampler, TextLengths, build_column_profile,
 };
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 
 const NUMERIC_SAMPLE_CAP: usize = dataprof_runtime::COLUMN_SAMPLE_CAPACITY;
@@ -713,6 +716,7 @@ fn push_hex(out: &mut String, bytes: impl AsRef<[u8]>) {
 pub struct RecordBatchAnalyzer {
     column_analyzers: HashMap<String, ColumnAnalyzer>,
     column_order: Vec<String>,
+    struct_parent_null_columns: BTreeSet<String>,
     total_rows: usize,
     row_tracker: BatchRowTracker,
     key_tracker: dataprof_runtime::CompositeKeyTracker,
@@ -731,6 +735,50 @@ pub struct RecordBatchAnalyzer {
 /// per column.
 pub(crate) const DEFAULT_EXACT_SETS_BUDGET: usize = 512 * 1024 * 1024 * 80 / 100;
 
+/// A validity change alone does not move the profiler's null count if every
+/// newly masked value is already counted as null (a text marker or NaN).
+fn masks_counted_value(
+    child: &ArrayRef,
+    row_nulls: &NullBuffer,
+) -> std::result::Result<bool, ArrowError> {
+    use arrow::datatypes::{DataType, Float32Type, Float64Type};
+
+    let data_type = logical_arrow_type(child.data_type());
+    if !matches!(
+        data_type,
+        DataType::Utf8 | DataType::LargeUtf8 | DataType::Float32 | DataType::Float64
+    ) {
+        return Ok(true);
+    }
+
+    let child = arrow::compute::cast(child.as_ref(), &data_type)?;
+    let masked_values = || {
+        row_nulls
+            .iter()
+            .enumerate()
+            .filter_map(|(row, valid)| (!valid && child.is_valid(row)).then_some(row))
+    };
+    Ok(match data_type {
+        DataType::Utf8 => {
+            let values = child.as_string::<i32>();
+            masked_values().any(|row| !is_null_like_token(values.value(row)))
+        }
+        DataType::LargeUtf8 => {
+            let values = child.as_string::<i64>();
+            masked_values().any(|row| !is_null_like_token(values.value(row)))
+        }
+        DataType::Float32 => {
+            let values = child.as_primitive::<Float32Type>();
+            masked_values().any(|row| !values.value(row).is_nan())
+        }
+        DataType::Float64 => {
+            let values = child.as_primitive::<Float64Type>();
+            masked_values().any(|row| !values.value(row).is_nan())
+        }
+        _ => unreachable!("only types with additional null markers need decoding"),
+    })
+}
+
 impl RecordBatchAnalyzer {
     pub fn new() -> Self {
         let (timeliness_window, timeliness_clock_mode) =
@@ -738,6 +786,7 @@ impl RecordBatchAnalyzer {
         Self {
             column_analyzers: HashMap::new(),
             column_order: Vec::new(),
+            struct_parent_null_columns: BTreeSet::new(),
             total_rows: 0,
             row_tracker: BatchRowTracker::default(),
             key_tracker: dataprof_runtime::CompositeKeyTracker::default(),
@@ -834,6 +883,39 @@ impl RecordBatchAnalyzer {
 
     pub fn process_batch(&mut self, batch: &RecordBatch) -> Result<()> {
         self.process_batch_with_container_markers(batch, &[])
+    }
+
+    /// Apply a top-level struct's row mask and record which columns gain
+    /// counted nulls. Call on the validated rows and columns being profiled.
+    pub fn mask_struct_parent_nulls(
+        &mut self,
+        batch: &RecordBatch,
+        row_nulls: &NullBuffer,
+    ) -> std::result::Result<RecordBatch, ArrowError> {
+        let masked = crate::apply_row_nulls(batch, row_nulls)?;
+        if row_nulls.null_count() == 0 {
+            return Ok(masked);
+        }
+        let schema = batch.schema();
+        for ((field, child), masked_child) in schema
+            .fields()
+            .iter()
+            .zip(batch.columns())
+            .zip(masked.columns())
+        {
+            if !self.struct_parent_null_columns.contains(field.name())
+                && masked_child.logical_null_count() > child.logical_null_count()
+                && masks_counted_value(child, row_nulls)?
+            {
+                self.struct_parent_null_columns.insert(field.name().clone());
+            }
+        }
+        Ok(masked)
+    }
+
+    /// Columns that gained nulls while applying a top-level struct row mask.
+    pub fn into_struct_parent_null_columns(self) -> BTreeSet<String> {
+        self.struct_parent_null_columns
     }
 
     /// Process a batch whose text columns may hold serialized containers.

@@ -635,6 +635,7 @@ def test_every_input_path_records_the_same_metric_semantics(engine, tmp_path):
     expected = {
         "text_length_unit": "unicode_scalar",
         "null_tokens": "common_markers",
+        "struct_parent_nulls": "propagated",
         "pattern_match_count": "validated",
         "shape_moments": "adjusted_sample",
         "statistic_rounding": "four_decimals_twelve_significant",

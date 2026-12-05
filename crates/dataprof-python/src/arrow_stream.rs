@@ -366,7 +366,8 @@ pub(crate) fn profile_stream(
                 .map_err(|error| PyValueError::new_err(error.to_string()))?;
         }
         if let Some(row_nulls) = &row_nulls {
-            batch = dataprof_parquet::apply_row_nulls(&batch, row_nulls)
+            batch = analyzer
+                .mask_struct_parent_nulls(&batch, row_nulls)
                 .map_err(|error| PyValueError::new_err(error.to_string()))?;
         }
         rows += batch.num_rows();
@@ -421,7 +422,8 @@ pub(crate) fn profile_stream(
             .with_lexical_tallies(analyzer.lexical_tallies())
             .with_timeliness_tallies(analyzer.timeliness_tallies());
     }
-    let report = assembler.build();
+    let mut report = assembler.build();
+    report.struct_parent_null_columns = analyzer.into_struct_parent_null_columns();
     crate::errors::validate_report_hints(&report, hints, include_quality)?;
     Ok(PyProfileReport::new(report))
 }
