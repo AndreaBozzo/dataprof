@@ -293,9 +293,10 @@ default, or fewer under memory pressure. In 0.14, raise that limit with
 `dp.profile("orders.csv", duplicate_rows_exact_limit=2_000_000)` or
 `--duplicate-rows-exact-limit 2000000` in CI. An explicit limit keeps the exact
 set even past the memory budget, costing about 10 to 20 bytes per distinct
-row. Read `quality.uniqueness["duplicate_rows_approximate"]`; an estimate
-cannot settle `max_duplicate_rows`. This option does not raise the per-column
-distinct-count limit used by `unique_columns`.
+row. Read `quality.uniqueness["duplicate_rows_approximate"]`. An estimate
+leaves `max_duplicate_rows` unevaluated under either scope. Raise the row
+limit to at least the number of rows checked for an exact count over those
+rows. `unique_columns` uses its own per-column distinct-count limit.
 
 ### Accuracy
 

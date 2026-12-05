@@ -537,9 +537,9 @@ def test_an_estimated_duplicate_count_names_the_estimate_as_the_gap(report):
     rows = document["quality"]["metrics"]["uniqueness"]["rows_checked"]
     assert check.message == (
         "the duplicate-row count is an estimate, which can neither witness "
-        "duplicates above the allowance nor rule them out. It was counted under a "
-        "duplicate_rows_exact_limit of 1000000 distinct rows; "
-        f"a limit of {rows}, the rows checked, counts every row exactly"
+        "duplicates above the allowance nor rule them out. The configured limit was "
+        "1000000 distinct rows. Profile again with duplicate_rows_exact_limit set to at "
+        f"least {rows}, the rows checked (CLI: --duplicate-rows-exact-limit {rows})."
     )
 
 

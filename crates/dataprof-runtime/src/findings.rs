@@ -838,6 +838,11 @@ impl FindingPolicy {
                 NotEvaluatedReason::NoValues,
                 name,
             ),
+            Some(_) if column.unique_count_is_approximate == Some(true) => out.skip(
+                FindingCode::ConstantColumn,
+                NotEvaluatedReason::Estimated,
+                name,
+            ),
             // One value seen once is not a constant, just a single value.
             Some(1) if non_null > 1 => out.column(
                 FindingCode::ConstantColumn,
@@ -2146,6 +2151,30 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn estimated_distinct_counts_cannot_decide_a_constant_finding() {
+        for (distinct, approximate) in [(1, false), (2, false), (1, true), (2, true)] {
+            let mut profile = column("id", 5, 0);
+            profile.unique_count = Some(distinct);
+            profile.unique_count_is_approximate = Some(approximate);
+            let result = report(vec![profile], ExecutionMetadata::new(5, 1, 10)).findings();
+            let found = result
+                .findings
+                .iter()
+                .any(|finding| finding.code == FindingCode::ConstantColumn);
+            let skipped = result
+                .not_evaluated
+                .iter()
+                .find(|rule| rule.code == FindingCode::ConstantColumn);
+            assert_eq!(found, distinct == 1 && !approximate, "{result:?}");
+            assert_eq!(
+                skipped.map(|rule| &rule.reason),
+                approximate.then_some(&NotEvaluatedReason::Estimated),
+                "{result:?}"
+            );
+        }
     }
 
     #[test]
