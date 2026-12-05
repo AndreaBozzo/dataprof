@@ -1525,10 +1525,7 @@ impl Profiler {
         // Detect format from URL path, respecting format_override.
         // Extract the last path segment to avoid OS-specific Path parsing issues
         // (e.g., Windows treating "https:" as a drive prefix).
-        let without_query = url.split('?').next().unwrap_or(url);
-        let without_fragment = without_query.split('#').next().unwrap_or(without_query);
-        let last_segment = without_fragment.rsplit('/').next().unwrap_or("");
-        let format = self.resolve_format(Path::new(last_segment));
+        let format = self.resolve_format(Path::new(url_last_path_segment(url)));
 
         match format {
             FileFormat::Parquet => {
@@ -1585,9 +1582,13 @@ impl Profiler {
                 );
                 self.profile_stream(source).await
             }
-            FileFormat::Unknown(ref ext) => Err(DataProfilerError::UnsupportedDataSource {
+            // The URL, not the extension, names what failed: an extension read
+            // from a malformed URL can hold part of a password.
+            FileFormat::Unknown(_) => Err(DataProfilerError::UnsupportedDataSource {
                 message: format!(
-                    "Unknown format '.{ext}' in URL. Use .format() to specify the data format."
+                    "Cannot tell the data format of {} from its path. \
+                     Use .format() to specify the data format.",
+                    dataprof_core::redact_url(url)
                 ),
             }),
             // `Arrow` names an Arrow C stream, which a URL body never is.
@@ -1598,6 +1599,26 @@ impl Profiler {
                 ),
             }),
         }
+    }
+}
+
+/// The last segment of a URL's path: never the user name, password, host,
+/// query or fragment. A URL without a path gives the empty string.
+#[cfg(feature = "async-streaming")]
+fn url_last_path_segment(url: &str) -> &str {
+    let location = &url[..url.find(['?', '#']).unwrap_or(url.len())];
+    let after_scheme = location
+        .find("://")
+        .map_or(location, |index| &location[index + 3..]);
+    // URL parsers skip extra slashes before the authority and read a backslash
+    // as a slash, as `redact_url` does.
+    let after_scheme = after_scheme.trim_start_matches(['/', '\\']);
+    match after_scheme.find(['/', '\\']) {
+        Some(path_start) => after_scheme[path_start..]
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(""),
+        None => "",
     }
 }
 

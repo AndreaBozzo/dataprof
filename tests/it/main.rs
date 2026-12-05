@@ -179,6 +179,8 @@ mod unknown_component_coverage;
 mod unlisted_component_coverage;
 mod unsettled_slash_order;
 mod unterminated_quote;
+#[cfg(feature = "async-streaming")]
+mod url_format_redaction;
 mod us_phone_pattern;
 mod value_bounds;
 mod wide_integer_stats;
