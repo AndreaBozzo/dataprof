@@ -4,8 +4,8 @@ use twox_hash::XxHash3_128;
 
 use super::super::datetime::{parse_local_date_or_datetime, resolve_slash_order};
 use super::{
-    CellFingerprint, CellText, DATE, DECIMAL, FLOAT, NAIVE, NULL_TAG, TEXT, WIDE_DECIMAL,
-    WideDecimal, date_bytes, encode_classified_text, encode_float, encode_text, timestamp,
+    CellFingerprint, DATE, FLOAT, NAIVE, NULL_TAG, TEXT, WIDE_DECIMAL, WideDecimal, date_bytes,
+    encode_classified_text, encode_float, encode_text, normalize_padded_float_encoding, timestamp,
 };
 
 /// The canonical multiset of a column's scalar values. Nulls are added from
@@ -65,17 +65,14 @@ impl ColumnFingerprint {
             Some(class) => encode_classified_text(value, class, &mut self.encoded),
             None => encode_text(Some(value), &mut self.encoded),
         }
-        let tag = self.encoded[0];
         // A float writer may use %.17g instead of the shortest spelling
         // (#783, #1182). Reuse the binary float encoder for that same value.
         // A declared decimal always keeps its literal precision.
-        if !declared_decimal
-            && (tag == WIDE_DECIMAL || (tag == DECIMAL && self.encoded.len() >= 18))
-            && let Some(float) = padded_float(value.trim())
-        {
-            self.update_float(float);
+        if !declared_decimal && normalize_padded_float_encoding(value, &mut self.encoded) {
+            self.update_encoded();
             return;
         }
+        let tag = self.encoded[0];
         // A float encoding of a decimal literal can also occur when the
         // exponent cannot be represented even by the wide-decimal encoder.
         if tag == FLOAT {
@@ -195,26 +192,6 @@ impl ColumnFingerprint {
         // Refuse to publish a value if the route only supplied part of a column.
         (count == total_count as u64).then(|| format!("{sum:032x}"))
     }
-}
-
-/// Recover a float only if its digits are what the float writer produced.
-/// Subnormals can have extra digits at shorter precisions too. A literal
-/// that underflows to zero retains its own encoding.
-fn padded_float(value: &str) -> Option<f64> {
-    let literal = WideDecimal::read(value)?;
-    let digits = literal.digits().count();
-    if literal.scale <= 0 || !(1..=17).contains(&digits) {
-        return None;
-    }
-    let float = value.parse::<f64>().expect("encoded numeric literal");
-    if !float.is_finite() || float == 0.0 || (float.is_normal() && digits != 17) {
-        return None;
-    }
-    let mut written = CellText::new();
-    written.write(format_args!("{:.*e}", digits - 1, float));
-    WideDecimal::read(written.as_str())
-        .is_some_and(|rendered| literal.same_value(&rendered))
-        .then_some(float)
 }
 
 #[cfg(test)]

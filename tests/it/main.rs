@@ -37,6 +37,7 @@ mod common;
 mod compare_column_statistics;
 mod compare_column_types;
 mod complete_records_ratio;
+mod composite_key_float_spelling;
 mod composite_keys;
 mod cross_engine_consistency;
 mod csv_bom_chunks;
