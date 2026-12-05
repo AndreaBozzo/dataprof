@@ -21,6 +21,7 @@ EXPECTED = [
         "repeated_rows": 8,
         "distinct_repeated_keys": 7,
         "is_exact": True,
+        "repeat_survives_slash_order": True,
         "sample_repeated_keys": [["A", None], *[[f"C{i}", "1.5"] for i in range(4)]],
     },
     {
@@ -209,6 +210,7 @@ def test_composite_key_configuration_and_validation():
         "repeated_rows": 1,
         "distinct_repeated_keys": 1,
         "is_exact": False,
+        "repeat_survives_slash_order": True,
         "sample_repeated_keys": [["left", "one"]],
     }
     for other in (exact, dp.ProfileReport.from_dict(exact.to_dict())):

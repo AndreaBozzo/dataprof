@@ -43,6 +43,12 @@ pub struct CompositeKeySummary {
     /// day first and decide nothing. Omitted when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub slash_order_conflict: bool,
+    /// Whether the counts witness a repeat under every possible extension of
+    /// the observed slash-date orders. Absent without a repeat or on older
+    /// reports. Multiple ambiguous columns with a changeable order are
+    /// treated conservatively because only the two uniform readings are counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat_survives_slash_order: Option<bool>,
 }
 
 /// Reuses one buffer per requested column and one for the framed key.
@@ -313,15 +319,31 @@ impl Key {
                 .iter()
                 .map(|&index| &cells[index])
                 .filter(|cell| cell.ambiguous)
-                .map(|cell| reads_month_first(cell.slash.order()))
+                .filter_map(|cell| cell.slash.order())
         };
-        let any_month_first = orders().any(|month_first| month_first);
-        let conflict = any_month_first && orders().any(|month_first| !month_first);
+        let any_month_first = orders().any(|order| reads_month_first(Some(order)));
+        let conflict = any_month_first && orders().any(|order| !reads_month_first(Some(order)));
         let counts = match &self.month_first {
             Some(month_first) if any_month_first && !conflict => month_first,
             _ => &self.day_first,
         };
-        counts.summary(self, conflict)
+        let mut summary = counts.summary(self, conflict);
+        if summary.repeated_rows > 0 && !conflict {
+            let changeable = orders().any(|order| order.alternate_reading().is_some());
+            let alternate = if any_month_first {
+                Some(&self.day_first)
+            } else {
+                self.month_first.as_ref()
+            };
+            summary.repeat_survives_slash_order = Some(
+                !changeable
+                    || (orders().count() == 1
+                        && alternate.is_some_and(|counts| {
+                            counts.occurrences.values().any(|&count| count > 1)
+                        })),
+            );
+        }
+        summary
     }
 }
 
@@ -394,6 +416,7 @@ impl Counts {
                 .map(|frame| read_sample(frame))
                 .collect(),
             slash_order_conflict,
+            repeat_survives_slash_order: None,
         }
     }
 }

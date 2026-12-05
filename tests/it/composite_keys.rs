@@ -37,6 +37,7 @@ fn expected() -> Value {
             "columns": ["country", "amount"], "rows_counted": 15,
             "rows_skipped_all_null": 2, "distinct_keys": 7, "repeated_rows": 8,
             "distinct_repeated_keys": 7, "is_exact": true,
+            "repeat_survives_slash_order": true,
             "sample_repeated_keys": [["A", null], ["C0", "1.5"], ["C1", "1.5"], ["C2", "1.5"], ["C3", "1.5"]],
         },
         {

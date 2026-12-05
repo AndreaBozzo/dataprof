@@ -175,6 +175,7 @@ mod unique_columns_gate;
 mod uniqueness_bounds_past_a_million;
 mod unknown_component_coverage;
 mod unlisted_component_coverage;
+mod unsettled_slash_order;
 mod unterminated_quote;
 #[cfg(feature = "async-streaming")]
 mod url_format_redaction;
