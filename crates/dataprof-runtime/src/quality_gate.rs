@@ -171,9 +171,9 @@
 //!
 //! # Column types
 //!
-//! [`QualityPolicy::column_type`] checks a named column's inferred [`DataType`]
+//! [`QualityPolicy::column_type`] checks a named column's reported [`DataType`]
 //! against a declared contract (#1025), needing no baseline. A declared
-//! [`DataType::String`] also accepts an inferred [`DataType::Identifier`],
+//! [`DataType::String`] also accepts [`DataType::Identifier`],
 //! the type every non-nested column named in `identifier_columns` gets
 //! whatever its values (an `int64` column included); a declared
 //! [`DataType::Identifier`] requires [`DataType::Identifier`] exactly. An
@@ -245,7 +245,7 @@ use std::fmt;
 use dataprof_core::serde_helpers::{rounded_2, rounded_4};
 use dataprof_core::{
     ColumnProfile, ColumnStats, DataType, DateStatistics, ExecutionMetadata, MetricPack,
-    NativeType, QualityDimension, SlashDateOrder, ValueFacts,
+    NativeType, QualityDimension, SemanticHintKind, SlashDateOrder, ValueFacts,
 };
 use dataprof_metrics::{
     ContributionRuleValue, QualityAssessment, QualityContribution, ScoreBounds, ScoreInterval,
@@ -729,7 +729,7 @@ pub enum Expectation {
         value: MetricValue,
     },
     /// The observed column type must be `value`, or one that refines it:
-    /// a declared `string` accepts an inferred `identifier`.
+    /// a declared `string` accepts `identifier`.
     #[non_exhaustive]
     IsType {
         /// The declared type.
@@ -1574,10 +1574,10 @@ impl QualityPolicy {
         self
     }
 
-    /// Require the named column's inferred [`DataType`] to match `expected`
+    /// Require the named column's reported [`DataType`] to match `expected`
     /// (#1025), needing no baseline.
     ///
-    /// A declared [`DataType::String`] also accepts an inferred
+    /// A declared [`DataType::String`] also accepts
     /// [`DataType::Identifier`] (the type of every non-nested column named in
     /// `identifier_columns`, whatever its values);
     /// a declared [`DataType::Identifier`] requires [`DataType::Identifier`]
@@ -3629,7 +3629,7 @@ impl QualityPolicy {
     /// Uses the same populated condition (`null_count < total_count`) as
     /// `ColumnSide::established_type`, so an all-null or zero-row column
     /// establishes no type and is [`NotEvaluated::NotAssessed`]. A declared
-    /// [`DataType::String`] also accepts an inferred [`DataType::Identifier`];
+    /// [`DataType::String`] also accepts [`DataType::Identifier`];
     /// every other declared type requires an exact match.
     ///
     /// Under [`PolicyScope::FullSource`], a type declared by a fixed non-text
@@ -3722,14 +3722,22 @@ impl QualityPolicy {
             _ => CheckStatus::Failed,
         };
 
-        let reading = match profile.native_type.as_ref() {
-            Some(native) => format!(
-                "inferred as {} from {} {}",
-                profile.data_type.name(),
-                native.system,
-                native.name
-            ),
-            None => format!("inferred as {}", profile.data_type.name()),
+        let identifier_hint = profile.data_type == DataType::Identifier
+            && report.semantic_hint_bindings.iter().any(|binding| {
+                binding.kind == SemanticHintKind::Identifier && binding.column == column
+            });
+        let reading = if identifier_hint {
+            "typed identifier because identifier_columns names it".to_string()
+        } else {
+            match profile.native_type.as_ref() {
+                Some(native) => format!(
+                    "inferred as {} from {} {}",
+                    profile.data_type.name(),
+                    native.system,
+                    native.name
+                ),
+                None => format!("inferred as {}", profile.data_type.name()),
+            }
         };
         let expected_name = expected.name();
         check.message = match check.status {
@@ -3742,9 +3750,17 @@ impl QualityPolicy {
             CheckStatus::Passed => {
                 format!("this column is {reading}, matching {expected_name}")
             }
+            CheckStatus::Failed if identifier_hint => format!(
+                "this column is {reading}, expected {expected_name}. Declare identifier to match \
+                 the reported type, or drop the hint to infer the type from the source"
+            ),
             CheckStatus::Failed => {
                 format!("this column is {reading}, expected {expected_name}")
             }
+            CheckStatus::NotEvaluated(_) if identifier_hint => format!(
+                "this column is {reading}. The report has insufficient evidence to decide this \
+                 check for the full source"
+            ),
             CheckStatus::NotEvaluated(_)
                 if classification.gap() == Some(EvidenceGap::CoverageUnrecorded) =>
             {

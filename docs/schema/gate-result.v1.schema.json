@@ -617,7 +617,7 @@
           "type": "object"
         },
         {
-          "description": "The observed column type must be `value`, or one that refines it:\na declared `string` accepts an inferred `identifier`.",
+          "description": "The observed column type must be `value`, or one that refines it:\na declared `string` accepts `identifier`.",
           "properties": {
             "comparison": {
               "const": "is_type",

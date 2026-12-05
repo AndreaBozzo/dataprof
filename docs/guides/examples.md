@@ -484,8 +484,10 @@ Without `reference_date`, profiling uses the run's UTC day and records it in
 `quality.timeliness["clock"]`. For baseline score comparisons, use the same
 fixed date on both runs or `timeliness_clock="rolling"` for two rolling clocks.
 The CLI offers `--max-date-age published_at=3` and
-`--max-date-gap published_at=1`; it uses today's UTC date and has no reference
-date flag.
+`--max-date-gap published_at=1`. To measure timeliness at the batch date and
+include a column in staleness checks, pass `--reference-date 2026-06-10` and
+`--temporal-column reviewed_at`. Use `--temporal-pair valid_from,valid_until`
+for a declared start/end pair.
 
 ### Value bounds (catching sentinel values)
 
@@ -539,12 +541,14 @@ for check in result:
 
 Valid type names are `"string"`, `"identifier"`, `"integer"`, `"float"`,
 `"date"`, `"boolean"`, and `"nested"`. A declared `"string"` also accepts an
-inferred `"identifier"`, while `"identifier"` requires `"identifier"` exactly.
+`"identifier"`, while `"identifier"` requires `"identifier"` exactly.
 An all-null column is `not_assessed` because it establishes no type. On a
 partial scan under `full_source`, a declared non-text Arrow, Parquet, or pandas
 column still decides, whereas a text-inferred column is `evidence_incomplete`.
 On the command line, pass `--column-type id=integer --column-type amount=float`
 (or `column_types` in a policy file).
+Use `--identifier-column id --column-type id=identifier` to declare and check
+the identifier type.
 
 ### Whole-row duplicates and unique keys
 

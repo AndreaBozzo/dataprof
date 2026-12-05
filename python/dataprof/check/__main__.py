@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import errno
 import json
 import math
@@ -90,6 +91,13 @@ def _named_days(text: str) -> tuple[str, int]:
         return name, int(value)
     except ValueError as exc:
         raise argparse.ArgumentTypeError("expected COLUMN=DAYS") from exc
+
+
+def _temporal_pair_fields(text: str) -> list[str]:
+    try:
+        return next(csv.reader([text], strict=True))
+    except csv.Error as exc:
+        raise argparse.ArgumentTypeError("expected START,END with CSV quoting") from exc
 
 
 def _named_count(text: str) -> tuple[str, int]:
@@ -519,6 +527,41 @@ def _parser(argv: list[str] | None = None) -> _CheckArgumentParser:
         help="select a profiling metric pack; repeatable; default: all packs",
     )
     parser.add_argument(
+        "--reference-date",
+        metavar="YYYY-MM-DD",
+        help="calendar date for timeliness and --max-date-age (default: today's UTC date)",
+    )
+    parser.add_argument(
+        "--identifier-column",
+        dest="identifier_columns",
+        action="append",
+        metavar="COLUMN",
+        help="treat a column as an identifier (repeatable)",
+    )
+    parser.add_argument(
+        "--temporal-column",
+        dest="temporal_columns",
+        action="append",
+        metavar="COLUMN",
+        help="include a column's dates in staleness checks (repeatable)",
+    )
+    parser.add_argument(
+        "--positive-column",
+        dest="positive_columns",
+        action="append",
+        metavar="COLUMN",
+        help="expect a column's numeric values to be non-negative (repeatable)",
+    )
+    parser.add_argument(
+        "--temporal-pair",
+        dest="temporal_pairs",
+        action="append",
+        type=_temporal_pair_fields,
+        metavar="START,END",
+        help="compare dates in a start/end pair (repeatable). Use CSV quotes for names "
+        "with commas, e.g. '\"start,date\",end'",
+    )
+    parser.add_argument(
         "--baseline",
         type=Path,
         metavar="PATH",
@@ -933,6 +976,11 @@ def _profile_for_policy(
         format=args.format,
         max_rows=args.max_rows,
         metrics=args.metrics,
+        reference_date=args.reference_date,
+        identifier_columns=args.identifier_columns,
+        temporal_columns=args.temporal_columns,
+        positive_columns=args.positive_columns,
+        temporal_pairs=args.temporal_pairs,
         duplicate_rows_exact_limit=args.duplicate_rows_exact_limit,
         unique_count_exact_limits=dict(args.unique_count_exact_limit or ()),
         unique_keys=policy.unique_keys or None,
@@ -1184,6 +1232,15 @@ def main(argv: list[str] | None = None) -> int:
     """
     parser = _parser(argv)
     args = parser.parse_args(argv)
+    if args.reference_date is not None or args.temporal_pairs is not None:
+        # Use the API's date and pair validation before opening any source.
+        # Column names and value bindings are validated during profiling.
+        try:
+            dataprof.ProfilerConfig(
+                reference_date=args.reference_date, temporal_pairs=args.temporal_pairs
+            )
+        except ValueError as exc:
+            parser.error(str(exc))
     for source in args.sources:
         scheme = _url_scheme(source)
         if scheme is not None and not os.path.lexists(source):
