@@ -68,6 +68,19 @@ pub fn redact_credentials(input: &str) -> String {
         if let Some(at_rel) = tail[..authority_end].rfind('@') {
             out.push_str("***");
             rest = &tail[at_rel..]; // keep '@host...'
+        } else if let Some(at_rel) = names_a_port(&tail[..authority_end])
+            .then(|| {
+                // A password whose '/', '?' or '#' was not encoded ends at the
+                // last '@' of the token.
+                let token_end = tail.find([' ', '\t', '\n']).unwrap_or(tail.len());
+                tail[authority_end..token_end]
+                    .rfind('@')
+                    .map(|at| authority_end + at)
+            })
+            .flatten()
+        {
+            out.push_str("***");
+            rest = &tail[at_rel..];
         } else {
             rest = tail;
         }
@@ -94,8 +107,13 @@ pub fn redact_url(url: &str) -> String {
     let (authority, path) = tail.split_at(authority_end);
     let (mask, host) = match authority.rfind('@') {
         Some(at) => ("***", &authority[at..]),
-        // Not a host and port: a password whose `/` or `?` was not encoded.
-        None if !is_host_and_port(authority) => return format!("{scheme}***"),
+        // Not a host and port, or an '@' past the authority: a password whose
+        // `/`, `?` or `#` was not encoded.
+        None if !is_host_and_port(authority)
+            || (names_a_port(authority) && (path.contains('@') || rest.contains('@'))) =>
+        {
+            return format!("{scheme}***");
+        }
         None => ("", authority),
     };
     let suffix = match rest.chars().next() {
@@ -105,11 +123,27 @@ pub fn redact_url(url: &str) -> String {
     format!("{scheme}{mask}{host}{path}{suffix}")
 }
 
+/// Whether an authority without an '@' has a `:` outside an IPv6 literal: a
+/// port, or the start of a password whose '/', '?' or '#' was not encoded.
+/// `u:1234/pw@host` reads as host `u`, port `1234` and a path, so a later '@'
+/// makes the whole URL suspect. Without a `:` there is no password, and an '@'
+/// later on is a path or query, as in `cdn.example/npm/pkg@2/data.json`.
+fn names_a_port(authority: &str) -> bool {
+    after_address(authority).contains(':')
+}
+
 fn is_host_and_port(authority: &str) -> bool {
-    let after_address = authority.rfind(']').map_or(0, |index| index + 1);
-    match authority[after_address..].split_once(':') {
+    match after_address(authority).split_once(':') {
         Some((_, port)) => port.bytes().all(|byte| byte.is_ascii_digit()),
         None => true,
+    }
+}
+
+/// The authority after an IPv6 literal (`[::1]`), where a `:` names a port.
+fn after_address(authority: &str) -> &str {
+    match authority.strip_prefix('[') {
+        Some(literal) => literal.find(']').map_or("", |end| &literal[end + 1..]),
+        None => authority,
     }
 }
 
@@ -1047,6 +1081,28 @@ mod tests {
             ("https://u:p/w@example.com/a.csv", "https://***"),
             ("https://u:p?w@example.com/a.csv", "https://***"),
             ("https://[::1]:8080/a.csv", "https://[::1]:8080/a.csv"),
+            // A password holding an unencoded '/', '?' or '#' behind a
+            // user name and a `:`: the authority alone looks like a host.
+            ("http://user:1234/pw@localhost:9/data.xyz", "http://***"),
+            ("http://user:123456/pw@localhost:9", "http://***"),
+            ("http://user:/pw@localhost:9", "http://***"),
+            ("http://user:p]a/pw@localhost:9", "http://***"),
+            (
+                "http://user:p]a@localhost:9/a.csv",
+                "http://***@localhost:9/a.csv",
+            ),
+            ("http://user:12?pw@localhost:9/a.csv", "http://***"),
+            ("http://user:12#pw@localhost:9/a.csv", "http://***"),
+            ("http://[::1]:8080/@team/a.csv", "http://***"),
+            // No `:`, so no password: an '@' later on stays a path or query.
+            (
+                "https://cdn.example.net/npm/pkg@2/data.json",
+                "https://cdn.example.net/npm/pkg@2/data.json",
+            ),
+            (
+                "https://example.com/a.csv?to=a@b.example",
+                "https://example.com/a.csv?***",
+            ),
         ] {
             assert_eq!(redact_url(url), expected, "{url}");
         }
@@ -1058,6 +1114,31 @@ mod tests {
             redact_credentials("postgresql://admin:s3@cret@db.internal/sales"),
             "postgresql://***@db.internal/sales"
         );
+    }
+
+    #[test]
+    fn redact_credentials_scrubs_a_password_holding_an_unencoded_slash() {
+        for (message, expected) in [
+            (
+                "Failed to connect to postgres://user:pa/ss@db.internal/sales",
+                "Failed to connect to postgres://***@db.internal/sales",
+            ),
+            (
+                "mysql://root:12/x@localhost/db refused",
+                "mysql://***@localhost/db refused",
+            ),
+            (
+                "postgres://user:12?x@db.internal/sales",
+                "postgres://***@db.internal/sales",
+            ),
+            // No `:`, so no password.
+            (
+                "fetching https://cdn.example.net/npm/pkg@2/data.json failed",
+                "fetching https://cdn.example.net/npm/pkg@2/data.json failed",
+            ),
+        ] {
+            assert_eq!(redact_credentials(message), expected, "{message}");
+        }
     }
 
     #[test]
