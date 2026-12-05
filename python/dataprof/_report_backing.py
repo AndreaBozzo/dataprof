@@ -850,6 +850,10 @@ def _read_composite_keys(document: dict[str, Any]) -> list[dict[str, Any]] | Non
             item, "slash_order_conflict", "a boolean", _is_bool
         ):
             record["slash_order_conflict"] = True
+        if item.get("repeat_survives_slash_order") is not None:
+            record["repeat_survives_slash_order"] = _read_required_key_field(
+                item, "repeat_survives_slash_order", "a boolean", _is_bool
+            )
         result.append(record)
     return result
 

@@ -12,8 +12,8 @@ use crate::quality::{
     TimelinessClockMode,
 };
 use crate::stats::datetime::{
-    DateTimeAccumulator, DualDate, TimelinessWindow, parse_date_reading, parse_dual_date,
-    reads_month_first, resolve_slash_order,
+    DateTimeAccumulator, DualDate, TimelinessWindow, parse_dual_date, reads_month_first,
+    resolve_slash_order,
 };
 use crate::types::{ColumnProfile, ColumnStats, DataType, SlashDateOrder};
 use chrono::{NaiveDate, Utc};
@@ -83,6 +83,26 @@ impl PairOrderCounts {
     /// orders.
     pub fn violations_for(&self, start_month_first: bool, end_month_first: bool) -> usize {
         self.violations[usize::from(start_month_first)][usize::from(end_month_first)]
+    }
+
+    fn violations_under_each_order(
+        &self,
+        start: Option<SlashDateOrder>,
+        end: Option<SlashDateOrder>,
+    ) -> bool {
+        let possible = |month_first, order: Option<SlashDateOrder>| {
+            order.and_then(SlashDateOrder::alternate_reading).is_some()
+                || month_first == reads_month_first(order)
+        };
+        [false, true]
+            .into_iter()
+            .filter(|&mf| possible(mf, start))
+            .all(|start_mf| {
+                [false, true]
+                    .into_iter()
+                    .filter(|&mf| possible(mf, end))
+                    .all(|end_mf| self.violations_for(start_mf, end_mf) > 0)
+            })
     }
 }
 
@@ -511,8 +531,10 @@ fn without_date_words(rest: &[String]) -> &[String] {
 #[derive(Debug)]
 pub(crate) struct TimelinessMetrics {
     pub future_dates_count: usize,
+    pub future_dates_survive_slash_order: Option<bool>,
     pub stale_data_ratio: f64,
     pub temporal_violations: usize,
+    pub temporal_violations_survive_slash_order: Option<bool>,
     pub invalid_date_values: usize,
     pub date_values_checked: usize,
     pub temporal_pairs_checked: usize,
@@ -579,6 +601,7 @@ pub(crate) fn slash_order(
 struct TemporalOrdering {
     compared_pairs: Vec<(String, String)>,
     contributions: Vec<QualityContribution>,
+    witness_survives_slash_order: bool,
 }
 
 fn ordered_temporal_columns<'a>(
@@ -791,6 +814,8 @@ impl<'a> TimelinessCalculator<'a> {
     fn summarize(
         contributions: Vec<QualityContribution>,
         compared_pairs: Vec<(String, String)>,
+        future_witness: bool,
+        ordering_witness: bool,
     ) -> TimelinessMetrics {
         let (valid_dates, stale_dates) = contributions
             .iter()
@@ -823,8 +848,11 @@ impl<'a> TimelinessCalculator<'a> {
 
         TimelinessMetrics {
             future_dates_count,
+            future_dates_survive_slash_order: (future_dates_count > 0).then_some(future_witness),
             stale_data_ratio,
             temporal_violations,
+            temporal_violations_survive_slash_order: (temporal_violations > 0)
+                .then_some(ordering_witness),
             invalid_date_values,
             date_values_checked,
             temporal_pairs_checked,
@@ -857,6 +885,7 @@ impl<'a> TimelinessCalculator<'a> {
         }
 
         let mut contributions = Vec::new();
+        let mut future_witness = false;
         for column_name in ordered_temporal_columns(temporal_columns, column_profiles) {
             // A temporal column the engine did not tally would drop its dates
             // from every count: fall back to the sample instead.
@@ -872,6 +901,7 @@ impl<'a> TimelinessCalculator<'a> {
                 );
                 return Ok(None);
             };
+            future_witness |= summary.future_dates_under_each_order > 0;
             let include_stale = declared_temporal_columns
                 .iter()
                 .any(|declared| declared == column_name);
@@ -895,23 +925,19 @@ impl<'a> TimelinessCalculator<'a> {
         }
 
         let mut compared_pairs = Vec::new();
+        let mut ordering_witness = false;
         for (start_name, end_name) in Self::column_pairs_with(
             |name| tallies.columns.contains_key(name),
             temporal_columns,
             declared_pairs,
         ) {
-            let start_mf = reads_month_first(
+            let order = |name| {
                 tallies
                     .columns
-                    .get(start_name)
-                    .and_then(DateTimeAccumulator::slash_order),
-            );
-            let end_mf = reads_month_first(
-                tallies
-                    .columns
-                    .get(end_name)
-                    .and_then(DateTimeAccumulator::slash_order),
-            );
+                    .get(name)
+                    .and_then(DateTimeAccumulator::slash_order)
+            };
+            let (start_order, end_order) = (order(start_name), order(end_name));
             // A pair the tracker did not follow (past `LONE_PAIR_CARTESIAN_CAP`)
             // has no row counts: fall back to the sample rather than report
             // it compared over zero rows.
@@ -930,13 +956,19 @@ impl<'a> TimelinessCalculator<'a> {
                 start_name,
                 end_name,
                 counts.pairs_checked,
-                counts.violations_for(start_mf, end_mf),
+                counts.violations_for(reads_month_first(start_order), reads_month_first(end_order)),
                 None,
             );
+            ordering_witness |= counts.violations_under_each_order(start_order, end_order);
             compared_pairs.push((start_name.to_string(), end_name.to_string()));
         }
 
-        Ok(Some(Self::summarize(contributions, compared_pairs)))
+        Ok(Some(Self::summarize(
+            contributions,
+            compared_pairs,
+            future_witness,
+            ordering_witness,
+        )))
     }
 
     /// Calculate timeliness dimension metrics
@@ -968,7 +1000,7 @@ impl<'a> TimelinessCalculator<'a> {
         column_profiles: &[ColumnProfile],
         sampled: bool,
     ) -> Result<TimelinessMetrics, DataProfilerError> {
-        let mut contributions = self.calculate_date_contributions(
+        let (mut contributions, future_witness) = self.calculate_date_contributions(
             data,
             temporal_columns,
             declared_temporal_columns,
@@ -984,7 +1016,12 @@ impl<'a> TimelinessCalculator<'a> {
         )?;
         contributions.extend(ordering.contributions);
 
-        Ok(Self::summarize(contributions, ordering.compared_pairs))
+        Ok(Self::summarize(
+            contributions,
+            ordering.compared_pairs,
+            future_witness,
+            ordering.witness_survives_slash_order,
+        ))
     }
 
     /// Assess every non-null value in the selected temporal columns.
@@ -999,8 +1036,9 @@ impl<'a> TimelinessCalculator<'a> {
         declared_temporal_columns: &[String],
         column_profiles: &[ColumnProfile],
         sampled: bool,
-    ) -> Vec<QualityContribution> {
+    ) -> (Vec<QualityContribution>, bool) {
         let mut contributions = Vec::new();
+        let mut future_witness = false;
         let window = self.window();
         let threshold_date = window.stale_cutoff;
 
@@ -1009,12 +1047,14 @@ impl<'a> TimelinessCalculator<'a> {
                 continue;
             };
             let mut future_count = 0usize;
+            let mut alternate_future_count = 0usize;
             let mut stale_dates = 0usize;
             let mut valid_dates = 0usize;
             let mut checked = 0usize;
             let mut invalid_dates = 0usize;
             // Read the column's slash dates in the order its statistics record.
             let order = slash_order(column_name, column_data, column_profiles);
+            let alternate = order.and_then(SlashDateOrder::alternate_reading);
             for value in column_data {
                 if is_null_like_token(value.trim()) {
                     continue;
@@ -1029,6 +1069,12 @@ impl<'a> TimelinessCalculator<'a> {
                     if date > self.reference_date {
                         future_count += 1;
                     }
+                    if let Some(alternate) = alternate
+                        && extract_date(value, Some(alternate))
+                            .is_some_and(|date| date > self.reference_date)
+                    {
+                        alternate_future_count += 1;
+                    }
                     if date < threshold_date {
                         stale_dates += 1;
                     }
@@ -1036,6 +1082,8 @@ impl<'a> TimelinessCalculator<'a> {
                     invalid_dates += 1;
                 }
             }
+            future_witness |=
+                future_count > 0 && (alternate.is_none() || alternate_future_count > 0);
             let sampled_window = sampled.then(|| {
                 column_profiles
                     .iter()
@@ -1067,7 +1115,7 @@ impl<'a> TimelinessCalculator<'a> {
             );
         }
 
-        contributions
+        (contributions, future_witness)
     }
 
     /// The start/end column pairs to compare, like start_date/end_date or
@@ -1213,6 +1261,7 @@ impl<'a> TimelinessCalculator<'a> {
     ) -> Result<TemporalOrdering, DataProfilerError> {
         let mut contributions = Vec::new();
         let mut compared = Vec::new();
+        let mut witness_survives_slash_order = false;
         let profile = |name: &str| column_profiles.iter().find(|profile| profile.name == name);
 
         for (start_name, end_name) in Self::column_pairs(data, temporal_columns, declared_pairs) {
@@ -1238,8 +1287,7 @@ impl<'a> TimelinessCalculator<'a> {
             let start_order = slash_order(start_name, start_values, column_profiles);
             let end_order = slash_order(end_name, end_values, column_profiles);
 
-            let mut pair_checked = 0usize;
-            let mut pair_violations = 0usize;
+            let mut counts = PairOrderCounts::default();
             for (start_val, end_val) in start_values.iter().zip(end_values.iter()) {
                 if is_null_like_token(start_val.trim()) || is_null_like_token(end_val.trim()) {
                     continue;
@@ -1247,19 +1295,12 @@ impl<'a> TimelinessCalculator<'a> {
 
                 // Invalid calendar values are already reported by
                 // `invalid_date_values` and cannot form a meaningful pair.
-                let (Some(start_date), Some(end_date)) = (
-                    parse_date_reading(start_val, start_order),
-                    parse_date_reading(end_val, end_order),
-                ) else {
+                let (Some(start_date), Some(end_date)) =
+                    (parse_dual_date(start_val), parse_dual_date(end_val))
+                else {
                     continue;
                 };
-                pair_checked += 1;
-                // Compare parsed dates. The previous string comparison only held
-                // for ISO values: `DD/MM/YYYY` and `MM/DD/YYYY` sort by day and
-                // month first, which both hid real inversions and invented ones.
-                if start_date.is_after(&end_date) {
-                    pair_violations += 1;
-                }
+                counts.observe(start_date, end_date);
             }
             let pair_window = sampled.then(|| {
                 let pair_sampled = start_values.len();
@@ -1269,15 +1310,18 @@ impl<'a> TimelinessCalculator<'a> {
                 &mut contributions,
                 start_name,
                 end_name,
-                pair_checked,
-                pair_violations,
+                counts.pairs_checked,
+                counts.violations_for(reads_month_first(start_order), reads_month_first(end_order)),
                 pair_window,
             );
+            witness_survives_slash_order |=
+                counts.violations_under_each_order(start_order, end_order);
         }
 
         Ok(TemporalOrdering {
             compared_pairs: compared,
             contributions,
+            witness_survives_slash_order,
         })
     }
 }

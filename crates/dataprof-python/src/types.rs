@@ -823,6 +823,23 @@ impl PyDataQualityMetrics {
                 if let Some(clock) = &t.clock {
                     m.insert("clock".into(), timeliness_clock_dict(py, clock)?);
                 }
+                for (field, survives) in [
+                    (
+                        "future_dates_survive_slash_order",
+                        t.future_dates_survive_slash_order,
+                    ),
+                    (
+                        "temporal_violations_survive_slash_order",
+                        t.temporal_violations_survive_slash_order,
+                    ),
+                ] {
+                    if let Some(survives) = survives {
+                        m.insert(
+                            field.into(),
+                            survives.into_pyobject(py)?.to_owned().unbind().into_any(),
+                        );
+                    }
+                }
                 if let Some(contributions) = &t.contributions {
                     m.insert(
                         "contributions".into(),
@@ -1775,6 +1792,9 @@ impl PyProfileReport {
                         item.set_item("sample_repeated_keys", &key.sample_repeated_keys)?;
                         if key.slash_order_conflict {
                             item.set_item("slash_order_conflict", true)?;
+                        }
+                        if let Some(survives) = key.repeat_survives_slash_order {
+                            item.set_item("repeat_survives_slash_order", survives)?;
                         }
                         Ok(item)
                     })

@@ -367,9 +367,17 @@ pub struct AccuracyMetrics {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TimelinessMetrics {
     pub future_dates_count: usize,
+    /// Whether a future date is witnessed under every possible extension of
+    /// the observed slash-date orders. Absent without a finding or on older reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub future_dates_survive_slash_order: Option<bool>,
     #[serde(serialize_with = "crate::serde_helpers::round_2")]
     pub stale_data_ratio: f64,
     pub temporal_violations: usize,
+    /// Whether a compared pair witnesses a violation under every possible
+    /// extension of its slash-date orders. Absent without a finding or on older reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temporal_violations_survive_slash_order: Option<bool>,
     /// Non-null values in inferred or explicitly configured temporal columns
     /// that failed calendar-date parsing.
     #[serde(default)]
@@ -729,8 +737,10 @@ impl QualityMetrics {
             }),
             timeliness: Some(TimelinessMetrics {
                 future_dates_count: 0,
+                future_dates_survive_slash_order: None,
                 stale_data_ratio: 0.0,
                 temporal_violations: 0,
+                temporal_violations_survive_slash_order: None,
                 invalid_date_values: 0,
                 date_values_checked: 0,
                 temporal_pairs_checked: 0,
@@ -2428,8 +2438,10 @@ mod tests {
             }),
             timeliness: Some(TimelinessMetrics {
                 future_dates_count: 0,
+                future_dates_survive_slash_order: None,
                 stale_data_ratio: 0.0,
                 temporal_violations: 0,
+                temporal_violations_survive_slash_order: None,
                 invalid_date_values: 0,
                 date_values_checked: 100,
                 temporal_pairs_checked: 100,
