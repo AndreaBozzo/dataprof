@@ -696,6 +696,19 @@ pub enum SlashDateOrder {
     Mixed,
 }
 
+impl SlashDateOrder {
+    /// Whether more values could change the reading of an ambiguous date.
+    /// Month-first becomes mixed, which reads ambiguous values day-first,
+    /// if another value only parses day-first.
+    pub fn alternate_reading(self) -> Option<Self> {
+        match self {
+            Self::AssumedDayFirst => Some(Self::MonthFirst),
+            Self::MonthFirst => Some(Self::DayFirst),
+            _ => None,
+        }
+    }
+}
+
 impl DateTimeStats {
     pub fn empty() -> Self {
         Self {

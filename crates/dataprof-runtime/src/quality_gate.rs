@@ -130,8 +130,8 @@
 //! estimated distinct count settles neither direction
 //! ([`NotEvaluated::ApproximateCount`]).
 //! [`QualityPolicy::unique_keys`] evaluates ordered column groups from
-//! `composite_keys`. A witnessed repeat fails even with an incomplete scan
-//! or a bounded count. Passing requires an exact count, and under
+//! `composite_keys`. A repeat that survives every possible slash-date reading
+//! fails even with an incomplete scan or a bounded count. Passing requires an exact count, and under
 //! [`PolicyScope::FullSource`] a scan that covered the source.
 //!
 //! # Freshness
@@ -202,10 +202,11 @@
 //!
 //! - how the source was read (`partial_scan`, `delimiter_ambiguous`,
 //!   `header_not_split`): decided whatever the scan covered;
-//! - something rows witness (`duplicate_rows`, `key_duplicates`,
-//!   `future_dates`, `temporal_order_violations`, `ragged_rows`,
+//! - something rows witness (`duplicate_rows`, `key_duplicates`, `ragged_rows`,
 //!   `records_skipped`, `unterminated_quote`): a finding fails, and no finding
 //!   passes only a scan that covered the source, as with `max_duplicate_rows`;
+//! - a date witness (`future_dates`, `temporal_order_violations`): a finding
+//!   fails a partial scan if it holds under every possible slash-date reading;
 //! - a share of a column's values (`null_heavy`, `all_null`,
 //!   `constant_column`, `mixed_types`, `locale_numbers`, `sensitive_pattern`):
 //!   decided only on a scan that covered the source, as with the score rules.
@@ -2458,10 +2459,9 @@ impl QualityPolicy {
 
     /// Decide one forbidden findings code.
     ///
-    /// A finding present fails the check, except a finding about a share of
-    /// the values ([`FindingReach::Share`]) under [`PolicyScope::FullSource`]
-    /// on a scan that does not cover the source: a share over part of a
-    /// source bounds nothing about the rest. No finding passes only when the
+    /// A finding present fails the check if unread rows cannot retract it
+    /// under [`PolicyScope::FullSource`]. Shares and date findings that
+    /// depend on an unsettled slash-date order can change. No finding passes only when the
     /// rule looked at all of the report and, unless it is about how the
     /// source was read ([`FindingReach::Read`]), the scan covers the source
     /// or the scope is [`PolicyScope::Observed`].
@@ -2493,7 +2493,7 @@ impl QualityPolicy {
         let reach = FindingReach::of(code);
         let evidence = match reach {
             FindingReach::Read => Evidence::Complete,
-            FindingReach::Witness | FindingReach::Share => scan,
+            FindingReach::Witness | FindingReach::DateWitness | FindingReach::Share => scan,
         };
         let gap = match self.scope {
             PolicyScope::FullSource => evidence.gap(),
@@ -2512,6 +2512,16 @@ impl QualityPolicy {
                 "the finding holds for the rows read, and the rows that were not read may \
                  change it",
             ),
+            (false, Some(gap))
+                if reach == FindingReach::DateWitness
+                    && scan_left_rows_out(scan)
+                    && !date_finding_survives_slash_order(report, code) =>
+            {
+                (
+                    CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete { gap }),
+                    UNSETTLED_SLASH_ORDER,
+                )
+            }
             (false, _) => (
                 CheckStatus::Failed,
                 "the report holds a finding the policy forbids",
@@ -3248,8 +3258,20 @@ impl QualityPolicy {
                 .to_string();
         } else if witnessed.is_some() {
             check.observed = Some(MetricValue::Count(summary.repeated_rows));
-            check.status = CheckStatus::Failed;
-            check.message = "some key tuples occur more than once".to_string();
+            if let (PolicyScope::FullSource, Some(gap)) = (self.scope, scan.gap())
+                && scan_left_rows_out(scan)
+                && !summary.repeat_survives_slash_order.unwrap_or_else(|| {
+                    !report.column_profiles.iter().any(|profile| {
+                        columns.contains(&profile.name) && column_slash_order_can_change(profile)
+                    })
+                })
+            {
+                check.status = CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete { gap });
+                check.message = UNSETTLED_SLASH_ORDER.to_string();
+            } else {
+                check.status = CheckStatus::Failed;
+                check.message = "some key tuples occur more than once".to_string();
+            }
         } else if !summary.is_exact {
             check.status = CheckStatus::NotEvaluated(NotEvaluated::ApproximateCount);
             check.message = format!(
@@ -3352,7 +3374,9 @@ impl QualityPolicy {
                 .native_type
                 .as_ref()
                 .is_some_and(NativeType::declares_date);
-        let order_settled = slash_order_settled(slash_order);
+        let order_settled = slash_order
+            .and_then(SlashDateOrder::alternate_reading)
+            .is_none();
         check.status = match (self.scope, check.evidence.gap()) {
             (PolicyScope::FullSource, Some(gap)) if !(fresh && type_settled && order_settled) => {
                 CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete { gap })
@@ -5127,9 +5151,11 @@ enum FindingReach {
     /// over its first records. Decided whatever part of the source was read.
     Read,
     /// Something rows witness, which more rows cannot retract: duplicates, a
-    /// repeated key, a future date, a skipped or ragged record. A finding
+    /// repeated key, a skipped or ragged record. A finding
     /// fails a partial scan; its absence passes only a complete one.
     Witness,
+    /// A date finding, which more rows can retract by changing the slash-date order.
+    DateWitness,
     /// A share of a column's values, which more rows can move either way.
     /// Decided only on a complete scan.
     Share,
@@ -5141,12 +5167,11 @@ impl FindingReach {
             FindingCode::PartialScan
             | FindingCode::DelimiterAmbiguous
             | FindingCode::HeaderNotSplit => Self::Read,
+            FindingCode::FutureDates | FindingCode::TemporalOrderViolations => Self::DateWitness,
             FindingCode::DuplicateRows
-            | FindingCode::FutureDates
             | FindingCode::KeyDuplicates
             | FindingCode::RaggedRows
             | FindingCode::RecordsSkipped
-            | FindingCode::TemporalOrderViolations
             | FindingCode::UnterminatedQuote => Self::Witness,
             FindingCode::AllNull
             | FindingCode::ConstantColumn
@@ -6266,17 +6291,55 @@ fn newest_date(profile: &ColumnProfile) -> NewestDate {
     }
 }
 
-/// Whether more values could change how the slash dates already read are
-/// read. An order no value decided (`assumed_day_first`) becomes month-first
-/// once a value only parses month-first, and a month-first order becomes
-/// `mixed`, which reads the ambiguous values day-first, once a value only
-/// parses day-first. A day-first or mixed order keeps every value read where
-/// it is, and a column without slash dates has no order to change.
-fn slash_order_settled(order: Option<SlashDateOrder>) -> bool {
-    !matches!(
-        order,
-        Some(SlashDateOrder::AssumedDayFirst | SlashDateOrder::MonthFirst)
-    )
+const UNSETTLED_SLASH_ORDER: &str =
+    "the slash-date order is not settled by the rows read. Read every row to decide this check.";
+
+fn column_slash_order_can_change(profile: &ColumnProfile) -> bool {
+    matches!(&profile.stats, ColumnStats::DateTime(stats)
+        if stats.slash_date_order.and_then(SlashDateOrder::alternate_reading).is_some())
+}
+
+fn date_finding_survives_slash_order(report: &ProfileReport, code: FindingCode) -> bool {
+    let Some(timeliness) = report
+        .quality
+        .as_ref()
+        .and_then(|q| q.metrics.timeliness.as_ref())
+    else {
+        return false;
+    };
+    let (survives, component) = match code {
+        FindingCode::FutureDates => (timeliness.future_dates_survive_slash_order, "future_dates"),
+        FindingCode::TemporalOrderViolations => (
+            timeliness.temporal_violations_survive_slash_order,
+            "ordering",
+        ),
+        _ => unreachable!("only date witnesses depend on slash-date order"),
+    };
+    survives.unwrap_or_else(|| {
+        // Older reports give the selected reading only. A positive contribution
+        // can still establish a witness when its columns have a settled order.
+        let changeable = |name| {
+            report
+                .column_profiles
+                .iter()
+                .any(|profile| profile.name == name && column_slash_order_can_change(profile))
+        };
+        match &timeliness.contributions {
+            None => !report
+                .column_profiles
+                .iter()
+                .any(column_slash_order_can_change),
+            Some(contributions) => contributions.iter().any(|entry| {
+                entry.component == component
+                    && entry.failing > 0
+                    && !entry.column.as_deref().is_some_and(changeable)
+                    && !["start", "end"].iter().any(|role| {
+                        matches!(entry.rule.get(*role), Some(ContributionRuleValue::Text(name))
+                            if changeable(name.as_str()))
+                    })
+            }),
+        }
+    })
 }
 
 /// Whether the scan left rows of the source unread, so a type inferred from
