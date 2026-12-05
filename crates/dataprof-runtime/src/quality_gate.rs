@@ -26,6 +26,9 @@
 //!
 //! `Fail` wins over `Inconclusive`: a witnessed violation is a decision.
 //!
+//! [`PolicyScope::Observed`] limits requirements to the population measured.
+//! Under either scope, an estimated count leaves a count check unevaluated.
+//!
 //! # Baseline-relative rules
 //!
 //! When the caller explicitly expects a missing baseline,
@@ -459,9 +462,9 @@ pub enum PolicyScope {
     /// further scanning cannot retract.
     #[default]
     FullSource,
-    /// Whatever the metric actually measured — the scanned rows, the retained
-    /// quality sample, the profiled columns. Always evaluable, and says
-    /// nothing about the rows that were not read.
+    /// The population measured by the metric, such as the scanned rows, the
+    /// retained quality sample, or the profiled columns. An estimated count
+    /// leaves a count check unevaluated under either scope.
     Observed,
 }
 
@@ -1414,6 +1417,9 @@ impl QualityPolicy {
     }
 
     /// Require the report to count at most `max` duplicate rows.
+    /// An estimated count is [`NotEvaluated::ApproximateCount`] under either
+    /// scope. Profile again with `duplicate_rows_exact_limit` set to at least
+    /// the number of rows checked to obtain an exact count.
     pub fn max_duplicate_rows(mut self, max: usize) -> Self {
         self.max_duplicate_rows = Some(max);
         self
@@ -1434,8 +1440,8 @@ impl QualityPolicy {
     /// with [`max_duplicate_rows`](Self::max_duplicate_rows). A distinct count
     /// that is an estimate (past one million distinct values, or sooner under
     /// memory pressure) or not recorded as exact witnesses nothing, so the
-    /// check is [`NotEvaluated::ApproximateCount`] either way. A column with
-    /// no distinct count (a nested column) is [`NotEvaluated::NotAssessed`].
+    /// check is [`NotEvaluated::ApproximateCount`] under either scope. A column
+    /// with no distinct count (a nested column) is [`NotEvaluated::NotAssessed`].
     ///
     /// This is a requirement on the columns named, independent of the
     /// `identifier_columns` profiling option, which picks the key the
@@ -1684,9 +1690,9 @@ impl QualityPolicy {
     /// collapse, so the check fails only when the column's distinct share of
     /// non-null values fell by more than `percent` of the baseline's share as
     /// well. Decided on exact counts only: an estimate on either side leaves
-    /// it [`NotEvaluated::ApproximateCount`]. Takes precedence over
-    /// [`max_distinct_drop_any`](Self::max_distinct_drop_any) for that
-    /// column. Needs [`evaluate_against`](Self::evaluate_against).
+    /// it [`NotEvaluated::ApproximateCount`] under either scope. Takes precedence
+    /// over [`max_distinct_drop_any`](Self::max_distinct_drop_any) for that column.
+    /// Needs [`evaluate_against`](Self::evaluate_against).
     pub fn max_distinct_drop(mut self, column: impl Into<String>, percent: f64) -> Self {
         self.max_distinct_drop.insert(column.into(), percent);
         self
@@ -3072,9 +3078,7 @@ impl QualityPolicy {
         }
         check.observed = Some(MetricValue::Count(observed));
         check.status = match (self.scope, check.evidence.gap()) {
-            (PolicyScope::FullSource, _) if estimated => {
-                CheckStatus::NotEvaluated(NotEvaluated::ApproximateCount)
-            }
+            (_, _) if estimated => CheckStatus::NotEvaluated(NotEvaluated::ApproximateCount),
             // A witnessed violation is a decision, whatever the scan missed.
             (PolicyScope::FullSource, Some(_)) if exceeded => CheckStatus::Failed,
             (PolicyScope::FullSource, Some(gap)) => {
@@ -3083,26 +3087,29 @@ impl QualityPolicy {
             _ if exceeded => CheckStatus::Failed,
             _ => CheckStatus::Passed,
         };
-        let message = match check.status {
-            CheckStatus::NotApplicable => NO_BASELINE,
-            CheckStatus::Passed => "the duplicate-row count is within the allowance",
-            CheckStatus::Failed if estimated => {
-                "the estimated duplicate-row count is above the allowance"
-            }
-            CheckStatus::Failed => "duplicate rows were observed above the allowance",
-            // Every row may have been read: the gap is the estimate, which
-            // can neither witness duplicates nor rule them out (#819).
-            CheckStatus::NotEvaluated(_) if estimated => {
-                "the duplicate-row count is an estimate, which can neither witness \
-                 duplicates above the allowance nor rule them out"
+        check.message = match check.status {
+            CheckStatus::NotApplicable => NO_BASELINE.to_string(),
+            CheckStatus::Passed => "the duplicate-row count is within the allowance".to_string(),
+            CheckStatus::Failed => "duplicate rows were observed above the allowance".to_string(),
+            CheckStatus::NotEvaluated(NotEvaluated::ApproximateCount) => {
+                let rows = uniqueness.rows_checked;
+                let configured = uniqueness
+                    .duplicate_rows_exact_limit
+                    .map(|limit| format!(". The configured limit was {limit} distinct rows"))
+                    .unwrap_or_default();
+                format!(
+                    "the duplicate-row count is an estimate, which can neither witness \
+                     duplicates above the allowance nor rule them out{configured}. Profile again \
+                     with duplicate_rows_exact_limit set to at least {rows}, the rows checked \
+                     (CLI: --duplicate-rows-exact-limit {rows})."
+                )
             }
             CheckStatus::NotEvaluated(_) => {
                 "no duplicate above the allowance was observed, and the rows that were not \
                  read may hold more"
+                    .to_string()
             }
         };
-        let undecided_estimate = estimated && matches!(check.status, CheckStatus::NotEvaluated(_));
-        check.message = with_exact_count_hint(message, report, undecided_estimate);
         check
     }
 
@@ -7593,7 +7600,7 @@ mod tests {
         for (count, max) in [(2, 0), (0, 0), (0, 1)] {
             let report = duplicate_report(count, true);
             let policy = QualityPolicy::new().max_duplicate_rows(max);
-            let result = policy.clone().evaluate(&report).unwrap();
+            let result = policy.evaluate(&report).unwrap();
 
             assert_eq!(result.verdict, Verdict::Inconclusive);
             let check = check_for(&result, CheckCode::MaxDuplicateRows);
@@ -7610,20 +7617,19 @@ mod tests {
             assert_eq!(
                 check.message,
                 "the duplicate-row count is an estimate, which can neither witness \
-                 duplicates above the allowance nor rule them out. A \
-                 duplicate_rows_exact_limit of 5, the rows checked, counts every row exactly"
+                 duplicates above the allowance nor rule them out. Profile again with \
+                 duplicate_rows_exact_limit set to at least 5, the rows checked \
+                 (CLI: --duplicate-rows-exact-limit 5)."
             );
 
             let observed = policy
                 .scope(PolicyScope::Observed)
                 .evaluate(&report)
                 .unwrap();
-            let expected = if count > max {
-                Verdict::Fail
-            } else {
-                Verdict::Pass
-            };
-            assert_eq!(observed.verdict, expected);
+            assert_eq!(observed.verdict, Verdict::Inconclusive);
+            let observed_check = check_for(&observed, CheckCode::MaxDuplicateRows);
+            assert_eq!(observed_check.status, check.status);
+            assert_eq!(observed_check.message, check.message);
         }
     }
 

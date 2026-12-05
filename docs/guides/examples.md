@@ -586,6 +586,7 @@ set even past the memory budget, at about 10 to 20 bytes per distinct row.
 Read `duplicate_rows_approximate` in the uniqueness metrics. Estimated counts
 leave `max_duplicate_rows` unevaluated. A per-column estimated distinct count,
 marked `unique_count_is_approximate`, leaves `unique_columns` unevaluated too.
+Both rules apply under either scope.
 
 ```bash
 python -m dataprof.check orders.csv --unique-column order_id \

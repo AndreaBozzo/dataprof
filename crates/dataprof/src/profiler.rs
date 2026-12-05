@@ -345,11 +345,11 @@ impl Profiler {
     /// Count duplicate rows exactly up to `limit` distinct rows.
     ///
     /// Past one million distinct rows the duplicate-row count is an estimate
-    /// by default, and an estimate cannot fail `max_duplicate_rows`: it
-    /// witnesses no duplicate. A raised limit keeps the count exact on a
-    /// larger source, at 10 to 20 bytes per distinct row, and the row tracker
-    /// keeps that memory even past `memory_limit_mb`, so the verdict does not
-    /// depend on the machine. The report records the limit under
+    /// by default. An estimate leaves `max_duplicate_rows` unevaluated under
+    /// either scope. A raised limit keeps the count exact on a larger source,
+    /// at 10 to 20 bytes per distinct row. The row tracker keeps that memory
+    /// even past `memory_limit_mb`, so the verdict does not depend on the
+    /// machine. The report records the limit under
     /// `quality.metrics.uniqueness.duplicate_rows_exact_limit`.
     ///
     /// The exact count compares 64-bit fingerprints of the rows, so two

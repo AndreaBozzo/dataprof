@@ -1217,7 +1217,7 @@
         },
         {
           "const": "observed",
-          "description": "Whatever the metric actually measured — the scanned rows, the retained\nquality sample, the profiled columns. Always evaluable, and says\nnothing about the rows that were not read.",
+          "description": "The population measured by the metric, such as the scanned rows, the\nretained quality sample, or the profiled columns. An estimated count\nleaves a count check unevaluated under either scope.",
           "type": "string"
         }
       ]
