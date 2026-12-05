@@ -12,7 +12,7 @@
 
 </div>
 
-dataprof profiles CSV, JSON, JSONL, Parquet, DataFrames and Arrow tables in one call: types, nulls, distributions, patterns, and quality dimensions that name the columns behind them. Then it gates your pipeline on what it found, including changes from a saved baseline. A Rust library with a Python package on top; local profiling needs no server, account or network access.
+dataprof profiles CSV, JSON, JSONL, Parquet, DataFrames and Arrow tables in one call: types, nulls, distributions, patterns, and quality dimensions that name the columns behind them. Then it gates your pipeline on what it found, including changes from a saved baseline. A check the evidence cannot decide, such as one on an estimated count or, by default, over rows that were not read, is reported as undecided, never as passed. A Rust library with a Python package on top; local profiling needs no server, account or network access.
 
 ## Install
 
