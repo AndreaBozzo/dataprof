@@ -1111,7 +1111,10 @@ class ProfileReport:
             max_null_count: Ceiling for a column's null count, decided on the
                 exact count. Same mapping shape as ``max_null_percentage``.
                 ``{"customer_id": 0}`` states "no nulls" at any row count.
-            max_duplicate_rows: Ceiling for the duplicate-row count.
+            max_duplicate_rows: Ceiling for the exact duplicate-row count.
+                An estimate leaves this check ``approximate_count`` under either
+                scope. Profile again with ``duplicate_rows_exact_limit`` set
+                to at least the number of rows checked.
             unique_columns: Columns whose non-null values must not repeat,
                 such as a business key: ``["order_id"]``. One
                 ``unique_column`` check per name, in name order, observing
@@ -1216,9 +1219,9 @@ class ProfileReport:
             scope: ``"full_source"`` (the default) states the requirements
                 about the entire source, so a truncated or sampled scan leaves
                 them unevaluated unless it already witnessed a violation.
-                ``"observed"`` states them about whatever the metrics actually
-                measured, which is always evaluable and says nothing about the
-                rows that were not read.
+                ``"observed"`` limits them to the population measured.
+                An estimated count leaves a count check unevaluated under
+                either scope.
             baseline: A saved report to measure change from, such as
                 yesterday's run. The rules about change below need one; the
                 other rules ignore it. It may be loaded from a flat

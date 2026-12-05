@@ -228,9 +228,9 @@ def profile_file(
             Its count becomes approximate above the limit.
         duplicate_rows_exact_limit: Distinct rows counted exactly for
             duplicate rows before the count becomes an estimate. None keeps
-            one million. An estimated count witnesses no duplicate, so
-            ``max_duplicate_rows`` cannot fail on it; raise the limit to the
-            source's row count to make the check decide. It costs 10 to 20
+            one million. An estimated count leaves ``max_duplicate_rows``
+            unevaluated under either scope. Set the limit to at least the
+            number of rows being profiled for an exact count. It costs 10 to 20
             bytes per distinct row, kept even past ``memory_limit_mb`` so the
             verdict does not depend on the machine. The report records it under
             ``quality.metrics.uniqueness["duplicate_rows_exact_limit"]``.
@@ -444,9 +444,9 @@ def profile(
             Its count becomes approximate above the limit.
         duplicate_rows_exact_limit: Distinct rows counted exactly for
             duplicate rows before the count becomes an estimate. None keeps
-            one million. An estimated count witnesses no duplicate, so
-            ``max_duplicate_rows`` cannot fail on it; raise the limit to the
-            source's row count to make the check decide. It costs 10 to 20
+            one million. An estimated count leaves ``max_duplicate_rows``
+            unevaluated under either scope. Set the limit to at least the
+            number of rows being profiled for an exact count. It costs 10 to 20
             bytes per distinct row, kept even past ``memory_limit_mb`` so the
             verdict does not depend on the machine. The report records it under
             ``quality.metrics.uniqueness["duplicate_rows_exact_limit"]``.

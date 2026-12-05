@@ -220,16 +220,17 @@ def test_an_undecided_check_names_the_setting_and_a_raised_limit_decides_it(
     csv.write_text(CSV)
     policy: dict[str, Any] = {"max_duplicate_rows": 0, "forbid_findings": ["duplicate_rows"]}
     rows = DISTINCT + DUPLICATES
-    hint = (
+    finding_hint = (
         f"It was counted under a duplicate_rows_exact_limit of {LOW_LIMIT} distinct rows; "
         f"a limit of {rows}, the rows checked, counts every row exactly"
     )
 
     estimated = dp.profile(csv, duplicate_rows_exact_limit=LOW_LIMIT).check(**policy)
     assert estimated.verdict == "inconclusive"
-    for check in estimated.checks:
-        assert check.status == "not_evaluated", check
-        assert check.message.endswith(hint), check.message
+    ceiling, finding = estimated.checks
+    assert ceiling.status == finding.status == "not_evaluated"
+    assert ceiling.message.endswith(f"(CLI: --duplicate-rows-exact-limit {rows}).")
+    assert finding.message.endswith(finding_hint), finding.message
 
     decided = dp.profile(csv, duplicate_rows_exact_limit=rows).check(**policy)
     assert decided.verdict == "fail"

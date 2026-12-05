@@ -186,6 +186,11 @@ fn spawn(
     SwapServer { url, requests }
 }
 
+pub(super) fn serve_parquet(data: Vec<u8>) -> String {
+    let data = Arc::new(data);
+    spawn(data.clone(), data, usize::MAX, Validators::EtagOnly).url
+}
+
 /// `a`'s min, max and mean.
 fn summary(report: &ProfileReport) -> String {
     let a = serde_json::to_value(&report.column_profiles[0]).unwrap();

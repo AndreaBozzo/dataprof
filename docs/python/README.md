@@ -1097,7 +1097,7 @@ dp.profile("orders.csv", metrics=["schema"]).findings().not_evaluated
 |---|---|
 | `quality_unavailable` | The report carries no quality assessment; `quality_status` says why |
 | `not_assessed` | Quality was computed, but the dimension the rule reads had nothing to assess |
-| `estimated` | The duplicate count, or the key column's distinct count, is an estimate, which witnesses nothing |
+| `estimated` | The rule reads an estimated duplicate or distinct count |
 | `sampled` | The count is zero, but it came from the retained quality sample, so it rules nothing out for the rows the sample left behind. This is the ordinary state for timeliness on a source larger than the sample. A nonzero count is still reported |
 | `unrecorded` | The report does not record what the rule needs. Either the document was written before dataprof recorded it (ragged rows before 0.10, quality sample coverage, locale-formatted numbers and the CSV quote state before 0.12, how the key column was chosen before 0.13), a saved report or flat summary omits it (`ragged_row_count`, `source_exhausted`, `sampling_applied`, `unterminated_quote`), or a CSV scan stopped before the end of its source, where the quote state is checked. A quote check on a source that is not CSV passes instead: it does not apply |
 | `not_computed` | The metric was not computed for the listed `columns` (pack not selected, or a nested column) |
@@ -1141,7 +1141,7 @@ if not result.passed:
 | `min_dimension_scores` | `dict[str, float]` | Floor per ISO 25012 dimension, 0--100. When a dimension fails, `check.message` names up to its three worst failing scored contributions |
 | `max_null_percentage` | `dict[str, float] \| float` | Ceiling for a column's null percentage, 0--100. `"*"` sets the limit for every column without its own entry; a bare number means the same as `{"*": number}`. On a report without columns a `"*"` limit leaves one check with no column, `not_evaluated` (0.15+) |
 | `max_null_count` | `dict[str, int] \| int` | Ceiling for a column's null count, decided on the exact count (0.13.1+). Same shape as `max_null_percentage`; `{"customer_id": 0}` means no nulls at any row count |
-| `max_duplicate_rows` | `int` | Ceiling for the duplicate-row count |
+| `max_duplicate_rows` | `int` | Ceiling for the exact duplicate-row count |
 | `unique_columns` | `Sequence[str \| Sequence[str]]` | Columns whose non-null values must not repeat, such as a business key; whole-row duplicates miss a reused key whenever another column differs (0.14+). An ordered group such as `["country", "year"]` checks a key over several columns, profiled with `unique_keys` (0.15+) |
 | `max_date_age` | `dict[str, int]` | Days a column's newest date may lie before the timeliness reference date the report recorded, so a feed that stopped moving fails: `{"published_at": 3}`. Names its columns; there is no `"*"` form (0.14+) |
 | `max_date_gap` | `dict[str, int]` | Days the largest gap between a column's consecutive distinct dates may span, so a daily file that lost a period from its middle fails: `{"published_at": 1}` allows no missing day. Names its columns; there is no `"*"` form (0.14+) |
@@ -1355,9 +1355,9 @@ being duplicates when more rows are read, so an exact duplicate count above the
 allowance fails conclusively even on a partial scan -- while a count at or
 below it is still not a pass, and an estimated count settles neither direction.
 
-`scope="observed"` evaluates available evidence over the analyzed population
-and says nothing about the rest of the source. Missing or unassessed metrics
-can still leave requirements unevaluated.
+`scope="observed"` limits the requirements to the analyzed population.
+Missing or unassessed metrics can still leave requirements unevaluated.
+An estimated count leaves a count check unevaluated under either scope.
 
 Each check records its own `evidence`, which can be weaker than the scan's:
 `report.quality_sampled_dimensions` names the components computed from a
@@ -1414,7 +1414,7 @@ estimates rather than samples. They are bounded with certainty instead of at
 the true count cannot go under. Uniqueness then gets an interval from those
 floors, wide on a source far past a million rows (the floor is a million of
 its rows), and the overall score is bounded again. A `max_duplicate_rows`
-requirement with full-source scope stays unevaluated with reason
+requirement under either scope stays unevaluated with reason
 `approximate_count` when the count is estimated. The check's `evidence`
 describes the coverage of the scan.
 
@@ -1424,8 +1424,9 @@ when profiling: `profile(path, duplicate_rows_exact_limit=30_000_000)`, or
 limit is a row count, so the verdict does not depend on the machine: the row
 tracker keeps its exact set up to the limit even past `memory_limit_mb`, at 10
 to 20 bytes per distinct row (about 400 MB for 27 million rows). The report
-records the limit as `quality.uniqueness["duplicate_rows_exact_limit"]`, and a
-check left unevaluated by an estimate names the limit that would decide it.
+records the limit as `quality.uniqueness["duplicate_rows_exact_limit"]`. An
+unevaluated check reports how many rows it checked. Use at least that many
+for an exact count over those rows.
 The exact count compares 64-bit fingerprints of the rows, so two different
 rows read as one duplicate with probability about `n^2 / 2^65` over `n`
 distinct rows: 3e-8 at one million, 2e-5 at 27 million.
@@ -1816,10 +1817,10 @@ also count every value read: it is decided when each column's
 `pattern_values_checked` reaches its non-null count, and stays
 `evidence_incomplete` otherwise.
 
-`scope="observed"` decides every one on the rows read. A rule `findings()`
-lists in `not_evaluated`, such as `duplicate_rows` without a quality
-assessment, leaves the check `finding_not_evaluated` when it found nothing,
-with that rule's entries under `rules`.
+`scope="observed"` applies the rules to the rows read. A rule `findings()`
+lists in `not_evaluated`, such as `duplicate_rows` with an estimated count
+or without a quality assessment, leaves the check `finding_not_evaluated`
+when it found nothing, with that rule's entries under `rules`.
 
 **`result.to_dict()` / `to_json()`** serialize the whole result, identical to
 what the Rust `QualityPolicy` writes for the same report and policy:
@@ -1982,6 +1983,10 @@ through to `profile_file()`. As with the library, capped or sampled evidence may
 full-source requirement inconclusive. `--scope observed` explicitly limits the
 claim to the analyzed population. A threshold on an unavailable metric stays
 unevaluated; an explicit `--require-metric` requirement fails if it is absent.
+If the duplicate-row count is estimated, `--max-duplicate-rows` stays
+unevaluated under either scope. An inconclusive run exits 2. Profile again
+with `--duplicate-rows-exact-limit` set to at least the number of rows checked
+to obtain an exact count over those rows.
 
 | Exit code | Single source | Multiple sources or directory |
 |---|---|---|

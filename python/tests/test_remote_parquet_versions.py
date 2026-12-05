@@ -60,7 +60,7 @@ class _Server(socketserver.ThreadingMixIn, socketserver.TCPServer):
 
 
 @contextlib.contextmanager
-def _swap_server(swap_after: int, mode: str):
+def _swap_server(swap_after: int, mode: str, *, first: bytes = A):
     """Serve A for the first ``swap_after`` requests and B after.
 
     ``if_match_only``: an ``ETag`` on HEAD only, and 412 when ``If-Match`` names
@@ -77,7 +77,7 @@ def _swap_server(swap_after: int, mode: str):
             with lock:
                 index = served[0]
                 served[0] += 1
-            return (A, '"v-A"') if index < swap_after else (B, '"v-B"')
+            return (first, '"v-A"') if index < swap_after else (B, '"v-B"')
 
         def _etag(self, etag, head):
             if mode == "etag_only" or (mode == "if_match_only" and head):

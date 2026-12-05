@@ -401,7 +401,7 @@ fn a_raised_limit_decides_max_duplicate_rows_past_one_million_rows() {
     let policy = QualityPolicy::new()
         .max_duplicate_rows(0)
         .forbid_findings([FindingCode::DuplicateRows]);
-    let hint = format!(
+    let finding_hint = format!(
         "It was counted under a duplicate_rows_exact_limit of {DEFAULT_LIMIT} distinct rows; \
          a limit of {}, the rows checked, counts every row exactly",
         DEFAULT_LIMIT + 107
@@ -410,10 +410,26 @@ fn a_raised_limit_decides_max_duplicate_rows_past_one_million_rows() {
     // Both the threshold and the forbidden finding are undecided, and say why.
     let estimated = policy.evaluate(&run(None)).unwrap();
     assert_eq!(estimated.checks.len(), 2);
-    for check in &estimated.checks {
-        assert!(check.not_evaluated().is_some(), "{check:?}");
-        assert!(check.message.ends_with(&hint), "{}", check.message);
-    }
+    let ceiling = &estimated.checks[0];
+    let finding = &estimated.checks[1];
+    assert_eq!(
+        ceiling.not_evaluated(),
+        Some(&NotEvaluated::ApproximateCount)
+    );
+    assert!(finding.not_evaluated().is_some(), "{finding:?}");
+    assert!(
+        ceiling.message.ends_with(&format!(
+            "(CLI: --duplicate-rows-exact-limit {}).",
+            DEFAULT_LIMIT + 107
+        )),
+        "{}",
+        ceiling.message
+    );
+    assert!(
+        finding.message.ends_with(&finding_hint),
+        "{}",
+        finding.message
+    );
 
     let exact = run(Some(2_000_000));
     assert_eq!(uniqueness(&exact).duplicate_rows, 7);
