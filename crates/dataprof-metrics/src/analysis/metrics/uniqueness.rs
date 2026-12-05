@@ -112,7 +112,7 @@ impl<'a> UniquenessCalculator<'a> {
             };
         let key = Self::calculate_key_uniqueness(column_profiles, identifier_columns)?;
         let high_cardinality_warning =
-            self.check_high_cardinality(column_profiles, total_rows, identifier_columns);
+            self.check_high_cardinality(column_profiles, identifier_columns);
 
         let mut contributions = Vec::new();
         if rows_scanned > 0 {
@@ -282,30 +282,27 @@ impl<'a> UniquenessCalculator<'a> {
         })
     }
 
-    /// Check for high cardinality warning
-    /// Uses configurable high_cardinality_threshold from ISO thresholds (default: 95%)
+    /// Check for high cardinality warning over each column's non-null values.
+    ///
+    /// Flags when any non-identifier column has a distinct-value ratio
+    /// (`unique_count / (total_count - null_count)`) strictly above
+    /// `high_cardinality_threshold` (default: 95%). Columns with no distinct
+    /// count or no non-null values do not trigger the warning.
     fn check_high_cardinality(
         &self,
         column_profiles: &[ColumnProfile],
-        total_rows: usize,
         identifier_columns: &[String],
     ) -> bool {
-        if total_rows == 0 {
-            return false;
-        }
-
         let threshold = self.thresholds.high_cardinality_threshold / 100.0;
 
         column_profiles.iter().any(|profile| {
-            if let Some(unique_count) = profile.unique_count {
-                let cardinality_ratio = unique_count as f64 / total_rows as f64;
-                // Flag if a column exceeds threshold (excluding obvious ID columns)
-                let is_identifier = identifier_columns.contains(&profile.name)
-                    || is_likely_id_column(&profile.name);
-                cardinality_ratio > threshold && !is_identifier
-            } else {
-                false
-            }
+            let Some(cardinality_ratio) = profile.uniqueness_ratio() else {
+                return false;
+            };
+            // Flag if a column exceeds threshold (excluding obvious ID columns)
+            let is_identifier =
+                identifier_columns.contains(&profile.name) || is_likely_id_column(&profile.name);
+            cardinality_ratio > threshold && !is_identifier
         })
     }
 }
@@ -633,5 +630,47 @@ mod tests {
         assert_eq!(all_null.key_column.as_deref(), Some("id"));
         assert_eq!(all_null.key_values_checked, Some(0));
         assert_eq!(all_null.key_uniqueness, None);
+    }
+
+    #[test]
+    fn high_cardinality_warning_counts_over_non_null_values() {
+        let thresholds = IsoQualityConfig::default();
+        let calculator = UniquenessCalculator::new(&thresholds);
+
+        let make = |total: usize, nulls: usize, unique: Option<usize>| {
+            let mut p = profile("note", total, unique);
+            p.null_count = nulls;
+            p
+        };
+
+        // 100 distinct non-null values + 100 nulls -> ratio 1.0 > 0.95 -> warning.
+        let half_null_distinct = calculator
+            .calculate(
+                &HashMap::new(),
+                &[make(200, 100, Some(100))],
+                200,
+                &[],
+                None,
+            )
+            .unwrap();
+        assert!(half_null_distinct.high_cardinality_warning);
+
+        // 200 nulls -> no ratio -> no warning.
+        let all_null = calculator
+            .calculate(&HashMap::new(), &[make(200, 200, Some(0))], 200, &[], None)
+            .unwrap();
+        assert!(!all_null.high_cardinality_warning);
+
+        // 95 distinct out of 100 non-nulls (+ 100 nulls) -> exactly 0.95 (not >) -> no warning.
+        let at_threshold = calculator
+            .calculate(&HashMap::new(), &[make(200, 100, Some(95))], 200, &[], None)
+            .unwrap();
+        assert!(!at_threshold.high_cardinality_warning);
+
+        // 96 distinct out of 100 non-nulls (+ 100 nulls) -> 0.96 > 0.95 -> warning.
+        let above_threshold = calculator
+            .calculate(&HashMap::new(), &[make(200, 100, Some(96))], 200, &[], None)
+            .unwrap();
+        assert!(above_threshold.high_cardinality_warning);
     }
 }

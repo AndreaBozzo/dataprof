@@ -230,12 +230,13 @@ class TestInterop:
         batch = pa.record_batch(interop.analyze_csv_to_arrow(CSV_FILE))
         uniq = batch.column("unique_count").to_pylist()
         totals = batch.column("total_count").to_pylist()
+        nulls = batch.column("null_count").to_pylist()
         ratios = batch.column("uniqueness_ratio").to_pylist()
-        for uc, tot, ratio in zip(uniq, totals, ratios):
+        for uc, tot, nc, ratio in zip(uniq, totals, nulls, ratios):
             if ratio is None:
                 continue
             assert 0.0 <= ratio <= 1.0
-            assert ratio == pytest.approx(uc / tot, abs=1e-9)
+            assert ratio == pytest.approx(uc / (tot - nc), abs=1e-9)
 
     def test_analyze_parquet_to_arrow_path_object(self):
         import dataprof.interop as interop

@@ -66,6 +66,7 @@ mod declared_not_null;
 mod digit_codes;
 mod directory_source;
 mod distinct_drop_gate;
+mod distinct_ratio_units;
 mod duplicate_rows_exact_limit;
 mod encoding_sample_boundary;
 mod error_contract;

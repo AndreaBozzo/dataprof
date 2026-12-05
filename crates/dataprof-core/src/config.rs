@@ -73,7 +73,8 @@ impl QualityScoreWeights {
 pub struct IsoQualityConfig {
     /// Maximum acceptable null percentage for a column (default: 50%).
     pub max_null_percentage: f64,
-    /// High cardinality warning threshold (uniqueness ratio, default: 95%).
+    /// High cardinality warning threshold as a percentage of non-null values
+    /// (`unique_count / (total_count - null_count)`, default: 95%).
     pub high_cardinality_threshold: f64,
     /// IQR multiplier for outlier detection (default: 1.5, ISO standard).
     pub outlier_iqr_multiplier: f64,

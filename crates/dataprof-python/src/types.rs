@@ -5,8 +5,8 @@ use pyo3::types::{PyDict, PyList};
 use dataprof::{
     AccuracyComparison, AccuracyScoring, ColumnProfile, ColumnStats, CompletenessScoring,
     ContributionCoverage, ContributionRuleValue, DataSource, DateForms, DateStatistics,
-    JsonNumberReading, KeyColumnSource, KeyUniquenessUnits, NullTokenSet, OutlierSpread,
-    OutlierUnits, Pattern, PatternMatchCount, PrecisionScoring, ProfileReport,
+    DistinctRatioUnits, JsonNumberReading, KeyColumnSource, KeyUniquenessUnits, NullTokenSet,
+    OutlierSpread, OutlierUnits, Pattern, PatternMatchCount, PrecisionScoring, ProfileReport,
     QualityAnalysisStatus, QualityAssessment, QualityContribution, QualityDimension,
     QualityMetrics, QualityPolicy, QualityScores, RangeRuleCount, SampledScoreEstimator,
     ScoreInterval, SemanticHintKind, ShapeMomentEstimator, SlashDateConsistency, SourceIdentity,
@@ -115,8 +115,8 @@ pub struct PyColumnProfile {
     /// measured", never "0% nulls".
     #[pyo3(get)]
     pub null_percentage: Option<f64>,
-    /// Distinct-value ratio, or `None` when it was not computed (no
-    /// `unique_count`) or the column has zero rows.
+    /// Distinct-value ratio over non-null values (`unique_count / (total_count - null_count)`),
+    /// or `None` when distinct values were not counted or the column has no non-null values.
     #[pyo3(get)]
     pub uniqueness_ratio: Option<f64>,
     // Numeric statistics (None for non-numeric columns)
@@ -184,10 +184,7 @@ impl From<&ColumnProfile> for PyColumnProfile {
             None
         };
 
-        let uniqueness_ratio = match profile.unique_count {
-            Some(unique) if has_rows => Some(unique as f64 / profile.total_count as f64),
-            _ => None,
-        };
+        let uniqueness_ratio = profile.uniqueness_ratio();
 
         let (
             min,
@@ -1564,6 +1561,14 @@ impl PyProfileReport {
                 "key_uniqueness_units",
                 match units {
                     KeyUniquenessUnits::NonNullValues => "non_null_values",
+                },
+            )?;
+        }
+        if let Some(units) = semantics.distinct_ratio_units {
+            dict.set_item(
+                "distinct_ratio_units",
+                match units {
+                    DistinctRatioUnits::NonNullValues => "non_null_values",
                 },
             )?;
         }

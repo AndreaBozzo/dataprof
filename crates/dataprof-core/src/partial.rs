@@ -73,6 +73,9 @@ pub struct StructureColumnSummary {
     pub null_count: Option<usize>,
     pub null_ratio: Option<f64>,
     pub unique_count: Option<usize>,
+    /// Distinct values as a fraction of the column's non-null values
+    /// (`unique_count / (total_count - null_count)`), or `None` when distinct
+    /// values were not counted or the column has no non-null values.
     pub uniqueness_ratio: Option<f64>,
     pub distinct_count_approximate: Option<bool>,
     /// Which source governs this column's type: `"metadata"` when the declared

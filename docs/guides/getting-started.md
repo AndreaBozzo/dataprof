@@ -278,7 +278,10 @@ Measures duplication in the data.
   holding no value leaves `key_uniqueness` as `None`/`null` and out of the
   score. With no key declared `key_uniqueness` is `None`/`null` and there is
   no key component: a column name cannot tell a table's key from a foreign key
-- `high_cardinality_warning` -- flagged when a column has suspiciously many unique values
+- `high_cardinality_warning` -- flagged when any non-identifier column's
+  distinct values over its non-null values (`unique_count / (total_count - null_count)`)
+  strictly exceeds `high_cardinality_threshold` (default 95%). Columns with no
+  non-null values or no distinct count do not raise the warning
 
 Whole-row duplicates and key duplicates answer separate questions. The
 `key_duplicates` finding reads the first declared `identifier_columns` entry

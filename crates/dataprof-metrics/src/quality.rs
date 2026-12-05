@@ -185,6 +185,10 @@ pub struct UniquenessMetrics {
     /// identified or when the key held no non-null values.
     #[serde(serialize_with = "crate::serde_helpers::round_2_opt")]
     pub key_uniqueness: Option<f64>,
+    /// True when any non-identifier column has a distinct-value ratio over its
+    /// non-null values (`unique_count / (total_count - null_count)`) strictly
+    /// above `high_cardinality_threshold` (default: 95%). Columns with no
+    /// non-null values or no distinct count do not raise this flag.
     pub high_cardinality_warning: bool,
     /// Rows scanned for exact duplicates. 0 means the dimension had nothing
     /// to assess and it is excluded from the overall score.
@@ -1331,6 +1335,8 @@ impl QualityMetrics {
         self.uniqueness.as_ref().and_then(|u| u.key_uniqueness)
     }
 
+    /// True when any non-identifier column has a distinct-value ratio over its
+    /// non-null values strictly above `high_cardinality_threshold` (default: 95%).
     pub fn high_cardinality_warning(&self) -> bool {
         self.uniqueness
             .as_ref()

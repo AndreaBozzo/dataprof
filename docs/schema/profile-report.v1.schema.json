@@ -1186,6 +1186,16 @@
       ],
       "type": "object"
     },
+    "DistinctRatioUnits": {
+      "description": "What `uniqueness_ratio` and `high_cardinality_warning` divide a column's\ndistinct count by, as recorded in a report's metric semantics.\n\nOnly the current definition has a value. Through 0.14 both divided by every\nrow, nulls included, so a nullable column whose values were all distinct\nread below 1.0 and stopped raising the high-cardinality warning; those\nreleases recorded no definition.",
+      "oneOf": [
+        {
+          "const": "non_null_values",
+          "description": "The column's non-null values.",
+          "type": "string"
+        }
+      ]
+    },
     "ExactNumericStats": {
       "description": "The order statistics of an integer or decimal column, exactly, as\ncanonical decimal strings: no exponent, no trailing zeros in a fraction,\n`-` for a negative value (#1038). An integer past 2^53 or a decimal with\nmore digits than `f64` keeps is rounded in the `f64` fields beside these.\n\nPresent on every integer column and every decimal-typed column, absent on\na float column. Each field covers what the `f64` field of the same name\ncovers: `min` and `max` every value, the others the same sample, and each\nis present exactly when that field is.",
       "properties": {
@@ -1602,6 +1612,10 @@
         "date_statistics": {
           "$ref": "#/$defs/DateStatistics",
           "description": "Which values a date column's `min_datetime`, `max_datetime`,\n`duration_days`, distributions, `slash_date_order` and `largest_gap`\nare computed over.\n\nAbsent means not recorded: through 0.13 an engine that retained a\nbounded sample computed them from it, so on a source larger than the\nsample a date outside it was missing."
+        },
+        "distinct_ratio_units": {
+          "$ref": "#/$defs/DistinctRatioUnits",
+          "description": "What `uniqueness_ratio` and `high_cardinality_warning` divide a\ncolumn's distinct values by.\n\nAbsent means not recorded: through 0.14 both divided by every row,\nnulls included."
         },
         "json_number_reading": {
           "$ref": "#/$defs/JsonNumberReading",
@@ -2264,6 +2278,7 @@
           ]
         },
         "uniqueness_ratio": {
+          "description": "Distinct values as a fraction of the column's non-null values\n(`unique_count / (total_count - null_count)`), or `null` when distinct\nvalues were not counted or the column holds no non-null values.",
           "format": "double",
           "type": [
             "number",
@@ -2966,6 +2981,7 @@
           ]
         },
         "high_cardinality_warning": {
+          "description": "True when any non-identifier column has a distinct-value ratio over its\nnon-null values (`unique_count / (total_count - null_count)`) strictly\nabove `high_cardinality_threshold` (default: 95%).",
           "type": "boolean"
         },
         "key_column": {
@@ -4102,6 +4118,7 @@
           ]
         },
         "high_cardinality_warning": {
+          "description": "True when any non-identifier column has a distinct-value ratio over its\nnon-null values (`unique_count / (total_count - null_count)`) strictly\nabove `high_cardinality_threshold` (default: 95%). Columns with no\nnon-null values or no distinct count do not raise this flag.",
           "type": "boolean"
         },
         "key_column": {

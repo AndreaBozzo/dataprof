@@ -212,6 +212,9 @@ class ColumnProfile:
     #: JSONL, Python objects, SQLite), or the report predates the field.
     native_type: dict[str, str] | None
     null_percentage: float | None
+    #: Distinct-value ratio over non-null values
+    #: (``unique_count / (total_count - null_count)``), or ``None`` when
+    #: distinct values were not counted or the column has no non-null values.
     uniqueness_ratio: float | None
     min: float | None
     max: float | None
@@ -320,7 +323,9 @@ class StructureColumnSummary:
     @property
     def unique_count(self) -> int | None: ...
     @property
-    def uniqueness_ratio(self) -> float | None: ...
+    def uniqueness_ratio(self) -> float | None:
+        """Distinct-value ratio over non-null values, or ``None`` when unavailable."""
+        ...
     @property
     def distinct_count_approximate(self) -> bool | None: ...
     @property

@@ -3,12 +3,12 @@ use std::sync::OnceLock;
 
 use dataprof_core::{
     AccuracyComparison, AccuracyScoring, AnalysisOptions, ColumnProfile, CompletenessScoring,
-    CsvSourceMetadata, DataSource, DateForms, DateStatistics, ExecutionMetadata, FileFormat,
-    JsonNumberReading, KeyColumnSource, KeyUniquenessUnits, Locale, MetricPack, NullTokenSet,
-    OutlierSpread, OutlierUnits, PatternMatchCount, PrecisionScoring, QualityScoreWeights,
-    RangeRuleCount, SampledScoreEstimator, SemanticHintBinding, ShapeMomentEstimator,
-    SlashDateConsistency, StatisticRounding, TemporalPairOrder, TextLengthUnit,
-    TimelinessStaleness, ValueFacts,
+    CsvSourceMetadata, DataSource, DateForms, DateStatistics, DistinctRatioUnits,
+    ExecutionMetadata, FileFormat, JsonNumberReading, KeyColumnSource, KeyUniquenessUnits, Locale,
+    MetricPack, NullTokenSet, OutlierSpread, OutlierUnits, PatternMatchCount, PrecisionScoring,
+    QualityScoreWeights, RangeRuleCount, SampledScoreEstimator, SemanticHintBinding,
+    ShapeMomentEstimator, SlashDateConsistency, StatisticRounding, TemporalPairOrder,
+    TextLengthUnit, TimelinessStaleness, ValueFacts,
 };
 use dataprof_metrics::{
     AccuracyMetrics, CompletenessMetrics, ConsistencyMetrics, MetricConfidence, PrecisionMetrics,
@@ -190,6 +190,18 @@ pub struct MetricSemantics {
     )]
     #[schemars(with = "KeyUniquenessUnits")]
     pub key_uniqueness_units: Option<KeyUniquenessUnits>,
+    /// What `uniqueness_ratio` and `high_cardinality_warning` divide a
+    /// column's distinct values by.
+    ///
+    /// Absent means not recorded: through 0.14 both divided by every row,
+    /// nulls included.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    #[schemars(with = "DistinctRatioUnits")]
+    pub distinct_ratio_units: Option<DistinctRatioUnits>,
     /// What `outlier_ratio` is measured over.
     ///
     /// Absent means not recorded: through 0.12 an untested source read 0 and
@@ -385,6 +397,7 @@ impl MetricSemantics {
             statistic_rounding: Some(StatisticRounding::FourDecimalsTwelveSignificant),
             range_rule_count: Some(RangeRuleCount::ViolatingValues),
             key_uniqueness_units: Some(KeyUniquenessUnits::NonNullValues),
+            distinct_ratio_units: Some(DistinctRatioUnits::NonNullValues),
             outlier_units: Some(OutlierUnits::TestedValues),
             key_column_source: Some(KeyColumnSource::Declared),
             accuracy_comparison: Some(AccuracyComparison::ExactValues),
@@ -418,6 +431,7 @@ impl MetricSemantics {
             statistic_rounding,
             range_rule_count,
             key_uniqueness_units,
+            distinct_ratio_units,
             outlier_units,
             key_column_source,
             accuracy_comparison,
@@ -443,6 +457,7 @@ impl MetricSemantics {
             && statistic_rounding.is_some()
             && range_rule_count.is_some()
             && key_uniqueness_units.is_some()
+            && distinct_ratio_units.is_some()
             && outlier_units.is_some()
             && key_column_source.is_some()
             && accuracy_comparison.is_some()
@@ -1144,6 +1159,9 @@ struct PythonColumnDocument {
     null_percentage: Option<f64>,
     unique_count: Option<usize>,
     unique_count_is_approximate: Option<bool>,
+    /// Distinct values as a fraction of the column's non-null values
+    /// (`unique_count / (total_count - null_count)`), or `null` when distinct
+    /// values were not counted or the column holds no non-null values.
     #[serde(serialize_with = "dataprof_core::serde_helpers::round_4_opt")]
     uniqueness_ratio: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1362,6 +1380,9 @@ enum PythonQualityDimension {
 struct PythonUniquenessDocument {
     duplicate_rows: usize,
     key_uniqueness: Option<f64>,
+    /// True when any non-identifier column has a distinct-value ratio over its
+    /// non-null values (`unique_count / (total_count - null_count)`) strictly
+    /// above `high_cardinality_threshold` (default: 95%).
     high_cardinality_warning: bool,
     rows_checked: usize,
     key_column: Option<String>,
@@ -1417,10 +1438,7 @@ impl PythonProfileReportDocument {
                         .then(|| column.null_count as f64 / column.total_count as f64 * 100.0),
                     unique_count: column.unique_count,
                     unique_count_is_approximate: column.unique_count_is_approximate,
-                    uniqueness_ratio: column
-                        .unique_count
-                        .filter(|_| column.total_count > 0)
-                        .map(|count| count as f64 / column.total_count as f64),
+                    uniqueness_ratio: column.uniqueness_ratio(),
                     invalid_count: column.invalid_count,
                     type_homogeneity: column.type_homogeneity,
                     locale_number_count: column.locale_number_count,
@@ -2119,6 +2137,7 @@ mod tests {
             "statistic_rounding": "four_decimals_twelve_significant",
             "range_rule_count": "violating_values",
             "key_uniqueness_units": "non_null_values",
+            "distinct_ratio_units": "non_null_values",
             "outlier_units": "tested_values",
             "key_column_source": "declared",
             "accuracy_comparison": "exact_values",
@@ -2168,6 +2187,8 @@ mod tests {
             json!({"range_rule_count": null}),
             json!({"key_uniqueness_units": "rows"}),
             json!({"key_uniqueness_units": null}),
+            json!({"distinct_ratio_units": "rows"}),
+            json!({"distinct_ratio_units": null}),
             json!({"outlier_units": "numeric_values"}),
             json!({"outlier_units": null}),
             json!({"key_column_source": "name_heuristic"}),

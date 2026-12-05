@@ -398,7 +398,8 @@ def test_small_uniqueness_ratio_is_not_rounded_to_zero(rich_report):
     columns = {col["name"]: col for col in document["columns"]}
 
     small = columns["notes"]
-    exact = small["unique_count"] / small["total_count"]
+    non_null = small["total_count"] - small["null_count"]
+    exact = small["unique_count"] / non_null
     assert 0.0 < exact < 0.005, "fixture must have a sub-0.5% uniqueness column"
     assert small["uniqueness_ratio"] > 0.0, (
         f"nonzero uniqueness ratio {exact!r} serialized as "
@@ -408,10 +409,14 @@ def test_small_uniqueness_ratio_is_not_rounded_to_zero(rich_report):
 
     # Every column, not just the small one, must survive at 4dp resolution.
     for name, col in columns.items():
-        if col["unique_count"] is None or not col["total_count"]:
+        if col["unique_count"] is None:
+            continue
+        col_non_null = col["total_count"] - col["null_count"]
+        if col_non_null == 0:
+            assert col["uniqueness_ratio"] is None, f"{name}: all-null column must have no ratio"
             continue
         assert col["uniqueness_ratio"] == pytest.approx(
-            col["unique_count"] / col["total_count"], abs=5e-5
+            col["unique_count"] / col_non_null, abs=5e-5
         ), f"{name}: uniqueness_ratio lost more than 4dp of precision"
 
 
@@ -420,7 +425,7 @@ def test_small_uniqueness_ratio_survives_the_record_export(rich_report):
     pytest.importorskip("pandas")
     frame = rich_report.to_dataframe()
     row = frame.loc[frame["name"] == "notes"].iloc[0]
-    exact = row["unique_count"] / row["total_count"]
+    exact = row["unique_count"] / (row["total_count"] - row["null_count"])
     assert row["uniqueness_ratio"] > 0.0, (
         f"nonzero uniqueness ratio {exact!r} exported as {row['uniqueness_ratio']!r}"
     )
