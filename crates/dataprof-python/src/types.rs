@@ -10,8 +10,8 @@ use dataprof::{
     QualityAnalysisStatus, QualityAssessment, QualityContribution, QualityDimension,
     QualityMetrics, QualityPolicy, QualityScores, RangeRuleCount, SampledScoreEstimator,
     ScoreInterval, SemanticHintKind, ShapeMomentEstimator, SlashDateConsistency, SourceIdentity,
-    StatisticRounding, TemporalPairOrder, TextLengthUnit, TimelinessStaleness, TruncationReason,
-    ValueFacts,
+    StatisticRounding, StructParentNulls, TemporalPairOrder, TextLengthUnit, TimelinessStaleness,
+    TruncationReason, ValueFacts,
 };
 
 /// Python wrapper for Pattern metrics
@@ -1500,6 +1500,14 @@ impl PyProfileReport {
                 },
             )?;
         }
+        if let Some(rule) = semantics.struct_parent_nulls {
+            dict.set_item(
+                "struct_parent_nulls",
+                match rule {
+                    StructParentNulls::Propagated => "propagated",
+                },
+            )?;
+        }
         if let Some(count) = semantics.pattern_match_count {
             dict.set_item(
                 "pattern_match_count",
@@ -1739,6 +1747,15 @@ impl PyProfileReport {
     }
 
     /// Repeat counts and samples for explicitly requested key groups.
+    #[getter]
+    fn struct_parent_null_columns(&self) -> Vec<String> {
+        self.inner
+            .struct_parent_null_columns
+            .iter()
+            .cloned()
+            .collect()
+    }
+
     #[getter]
     fn composite_keys<'py>(&self, py: Python<'py>) -> PyResult<Option<Vec<Bound<'py, PyDict>>>> {
         self.inner

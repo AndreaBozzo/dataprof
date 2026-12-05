@@ -74,7 +74,7 @@
 //! }
 //! ```
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use dataprof_core::serde_helpers::{rounded_2, rounded_statistic};
 use dataprof_core::{
@@ -189,10 +189,11 @@ pub struct ScoreChange {
     pub a: Option<f64>,
     /// The score in `b`, or `None` when `b` did not assess it.
     pub b: Option<f64>,
-    /// `b - a` in score points, when both sides have a score.
+    /// `b - a` in score points. Absent when a score is missing or the struct
+    /// parent-null definition makes it incomparable.
     pub abs: Option<f64>,
-    /// `b - a` as a percentage of `a`, when both have a score and `a` is not
-    /// zero.
+    /// `b - a` as a percentage of `a`, available when `abs` is available and
+    /// `a` is nonzero.
     pub rel_pct: Option<f64>,
     /// The evidence behind each side's score: the scan's coverage, and
     /// whether the score was computed from a retained sample of the rows.
@@ -337,9 +338,10 @@ impl StatisticChange {
         b: Option<usize>,
         evidence: Sides<Evidence>,
         approximate: Option<Sides<Option<bool>>>,
+        comparable: bool,
     ) -> Self {
-        let (delta, rel_pct) = match (a, b) {
-            (Some(a), Some(b)) => (
+        let (delta, rel_pct) = match (a, b, comparable) {
+            (Some(a), Some(b), true) => (
                 Some(StatisticValue::CountChange(count_change(a, b))),
                 rel_pct_of(a as f64, (b as i128 - a as i128) as f64),
             ),
@@ -432,8 +434,8 @@ pub struct ColumnChange {
     pub null_pct_a: Option<f64>,
     /// Null percentage in `b`, under the same rules.
     pub null_pct_b: Option<f64>,
-    /// `null_pct_b - null_pct_a`, when both are present. Positive means more
-    /// nulls.
+    /// `null_pct_b - null_pct_a`, when both are present and comparable.
+    /// Positive means more nulls.
     pub null_pct_delta: Option<f64>,
     /// The type `a` inferred, by its lowercase name (`"integer"`), or `None`
     /// when `a` has no such column, read no value for it that is not null,
@@ -676,6 +678,8 @@ pub struct ReportDelta {
     pub schema: SchemaChange,
     /// Which two reports were compared, and whether one build wrote both.
     pub reports: ReportPair,
+    #[serde(skip)]
+    pub(crate) incomparable_struct_null_columns: BTreeSet<String>,
 }
 
 impl ReportDelta {
@@ -687,12 +691,31 @@ impl ReportDelta {
     /// Compare two sides, either of which may come from a flat summary.
     pub fn between_sides(a: &ReportSide, b: &ReportSide) -> Self {
         let pair = |a: Evidence, b: Evidence| Sides { a, b };
-        let quality_score = ScoreChange::new(
-            a.quality_score,
-            b.quality_score,
-            pair(a.overall_evidence, b.overall_evidence),
-        );
-        let dimensions = a
+        let incomparable_struct_null_columns: BTreeSet<_> = [(a, b), (b, a)]
+            .into_iter()
+            .filter(|(recorded, legacy)| {
+                recorded.records_struct_parent_nulls()
+                    && !legacy.records_struct_parent_nulls()
+                    && legacy.may_have_struct_parent_nulls
+            })
+            .flat_map(|(recorded, legacy)| {
+                legacy.columns.iter().filter_map(|column| {
+                    recorded
+                        .struct_parent_null_columns
+                        .get(&column.name)
+                        .cloned()
+                })
+            })
+            .collect();
+        let score_change = |a, b, evidence, reads_completeness| {
+            let mut score = ScoreChange::new(a, b, evidence);
+            if reads_completeness && !incomparable_struct_null_columns.is_empty() {
+                score.abs = None;
+                score.rel_pct = None;
+            }
+            score
+        };
+        let dimensions: Vec<_> = a
             .dimensions
             .iter()
             .zip(&b.dimensions)
@@ -700,14 +723,21 @@ impl ReportDelta {
                 debug_assert_eq!(left.dimension, right.dimension);
                 DimensionChange {
                     dimension: left.dimension,
-                    score: ScoreChange::new(
+                    score: score_change(
                         left.score,
                         right.score,
                         pair(left.evidence, right.evidence),
+                        left.dimension == QualityDimension::Completeness,
                     ),
                 }
             })
             .collect();
+        let quality_score = score_change(
+            a.quality_score,
+            b.quality_score,
+            pair(a.overall_evidence, b.overall_evidence),
+            completeness_scored(&dimensions),
+        );
 
         let a_names: HashSet<&str> = a
             .columns
@@ -755,16 +785,20 @@ impl ReportDelta {
                 let side_b = b_by_name.get(name.as_str()).copied();
                 let null_pct_a = side_a.and_then(|column| column.null_pct);
                 let null_pct_b = side_b.and_then(|column| column.null_pct);
+                let nulls_comparable = !incomparable_struct_null_columns.contains(name);
                 ColumnChange {
                     name: name.clone(),
                     null_pct_a,
                     null_pct_b,
-                    null_pct_delta: null_pct_a.zip(null_pct_b).map(|(a, b)| rounded_2(b - a)),
+                    null_pct_delta: null_pct_a
+                        .zip(null_pct_b)
+                        .filter(|_| nulls_comparable)
+                        .map(|(a, b)| rounded_2(b - a)),
                     data_type_a: side_a.and_then(ColumnSide::established_type),
                     data_type_b: side_b.and_then(ColumnSide::established_type),
                     native_type_a: side_a.and_then(|column| column.native_type.clone()),
                     native_type_b: side_b.and_then(|column| column.native_type.clone()),
-                    fingerprint_changed: fingerprints_comparable
+                    fingerprint_changed: (fingerprints_comparable && nulls_comparable)
                         .then(|| {
                             let a = side_a?.fingerprint.as_ref()?;
                             let b = side_b?.fingerprint.as_ref()?;
@@ -776,6 +810,7 @@ impl ReportDelta {
                         side_b,
                         a.reference.evidence,
                         b.reference.evidence,
+                        nulls_comparable,
                     ),
                 }
             })
@@ -851,8 +886,27 @@ impl ReportDelta {
                 common,
             },
             reports: ReportPair::new(a.reference.clone(), b.reference.clone()),
+            incomparable_struct_null_columns,
         }
     }
+
+    pub(crate) fn struct_parent_nulls_affect_score(
+        &self,
+        dimension: Option<QualityDimension>,
+    ) -> bool {
+        !self.incomparable_struct_null_columns.is_empty()
+            && match dimension {
+                None => completeness_scored(&self.dimensions),
+                Some(dimension) => dimension == QualityDimension::Completeness,
+            }
+    }
+}
+
+fn completeness_scored(dimensions: &[DimensionChange]) -> bool {
+    dimensions.iter().any(|change| {
+        change.dimension == QualityDimension::Completeness
+            && (change.score.a.is_some() || change.score.b.is_some())
+    })
 }
 
 fn serialize_dimensions<S: Serializer>(
@@ -900,6 +954,9 @@ pub struct ReportSide {
     columns: Vec<ColumnSide>,
     unterminated_quote: bool,
     metric_semantics: Option<MetricSemantics>,
+    struct_parent_null_columns: BTreeSet<String>,
+    /// Could the old import have discarded an Arrow struct's row mask?
+    may_have_struct_parent_nulls: bool,
     score_weights: Option<QualityScoreWeights>,
     semantic_hints: Option<RecordedHints>,
     /// The `identifier_columns` hint in the order it was given, which
@@ -1289,6 +1346,7 @@ fn column_statistics(
     side_b: Option<&ColumnSide>,
     scan_a: Evidence,
     scan_b: Evidence,
+    nulls_comparable: bool,
 ) -> BTreeMap<ColumnStatistic, StatisticChange> {
     let mut stats = BTreeMap::new();
     let stat_evidence = |stat: ColumnStatistic| Sides {
@@ -1310,6 +1368,7 @@ fn column_statistics(
                 null_b,
                 stat_evidence(ColumnStatistic::NullCount),
                 None,
+                nulls_comparable,
             ),
         );
     }
@@ -1330,6 +1389,7 @@ fn column_statistics(
                 unique_b,
                 stat_evidence(ColumnStatistic::UniqueCount),
                 approximate,
+                nulls_comparable,
             ),
         );
     }
@@ -1501,6 +1561,14 @@ impl ReportSide {
             })),
             unterminated_quote: report.execution.unterminated_quote == Some(true),
             metric_semantics: report.metric_semantics.clone(),
+            struct_parent_null_columns: report.struct_parent_null_columns.clone(),
+            may_have_struct_parent_nulls: match &report.data_source {
+                DataSource::DataFrame { .. } => true,
+                DataSource::Stream { format, .. } => format
+                    .as_ref()
+                    .is_none_or(|format| *format == FileFormat::Arrow),
+                _ => false,
+            },
             // The weights behind the score this build reports: recorded, or
             // the defaults, which did not change from 0.10 (when weights
             // became configurable) to 0.12, and which a document written
@@ -1610,6 +1678,12 @@ impl ReportSide {
         self.metric_semantics
             .as_ref()
             .and_then(|semantics| semantics.date_forms)
+    }
+
+    fn records_struct_parent_nulls(&self) -> bool {
+        self.metric_semantics
+            .as_ref()
+            .is_some_and(|semantics| semantics.struct_parent_nulls.is_some())
     }
 
     /// Whether a column the side scored may hold a value that the two
@@ -1951,6 +2025,17 @@ impl ReportSide {
                 .is_some_and(|version| version >= 1)
                 .then(|| identifier_order(&summary.semantic_hint_bindings)),
             metric_semantics: summary.metric_semantics,
+            struct_parent_null_columns: summary.struct_parent_null_columns,
+            may_have_struct_parent_nulls: match summary.source_type {
+                Some(SummarySourceType::Dataframe | SummarySourceType::Other) | None => true,
+                Some(SummarySourceType::Stream) => summary
+                    .source_format
+                    .as_ref()
+                    .is_none_or(|format| *format == FileFormat::Arrow),
+                Some(
+                    SummarySourceType::File | SummarySourceType::Bytes | SummarySourceType::Query,
+                ) => false,
+            },
             pattern_locale: summary
                 .analysis_settings
                 .as_ref()
@@ -2073,6 +2158,8 @@ struct Summary {
     quality: Option<SummaryQuality>,
     #[serde(default, deserialize_with = "summary_metric_semantics")]
     metric_semantics: Option<MetricSemantics>,
+    #[serde(default)]
+    struct_parent_null_columns: BTreeSet<String>,
     /// Absent before 0.10, whose summaries did not record hints either.
     #[serde(default, deserialize_with = "summary_schema_version")]
     schema_version: Option<u32>,

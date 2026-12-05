@@ -1967,3 +1967,27 @@ The published copy is at
 <https://andreabozzo.github.io/dataprof/schema/gate-result.v1.schema.json>.
 `cargo run --example generate_profile_schema` regenerates it from the Rust types,
 and CI fails when the committed file differs.
+
+## v1 additive change: `metric_semantics.struct_parent_nulls`
+
+Both report forms record `metric_semantics.struct_parent_nulls: "propagated"`.
+When an Arrow import exposes a top-level struct validity mask, a null struct
+row makes each child null. The optional `struct_parent_null_columns` list
+contains the sorted names of columns whose counted nulls increased after the
+mask was applied to the rows and columns selected for profiling. A child
+already counted as null adds no evidence. Writers omit an empty list.
+
+An older Arrow-capable report without this definition is comparable on the
+shared columns outside this list. On affected columns, the null count and
+percentage increase rules, `max_distinct_drop` and `forbid_value_changes` return
+`definition_not_comparable` with `definition: "struct_parent_nulls"`. The
+same reason applies to completeness score drop and to overall score drop
+when the overall score includes completeness. The baseline diagnostic
+`column_all_null` is omitted on an affected column. Reports that both record
+the definition can compare these measurements under the usual evidence
+requirements.
+
+`compare()` preserves each side's recorded values. It leaves the relevant
+null count, null percentage, distinct count, fingerprint, completeness and
+overall changes unavailable when the definition differs. The field is absent
+from earlier reports and remains absent when they are loaded and saved.

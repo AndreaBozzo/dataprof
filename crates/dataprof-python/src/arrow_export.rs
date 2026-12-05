@@ -517,7 +517,8 @@ pub fn profile_dataframe(
             .with_timeliness_tallies(analyzer.timeliness_tallies());
     }
 
-    let report = assembler.build();
+    let mut report = assembler.build();
+    report.struct_parent_null_columns = analyzer.into_struct_parent_null_columns();
     super::errors::validate_report_hints(&report, &semantic_hints, include_quality)?;
 
     Ok(super::types::PyProfileReport::new(report))
@@ -660,7 +661,8 @@ pub fn profile_arrow(
             .with_timeliness_tallies(analyzer.timeliness_tallies());
     }
 
-    let report = assembler.build();
+    let mut report = assembler.build();
+    report.struct_parent_null_columns = analyzer.into_struct_parent_null_columns();
     super::errors::validate_report_hints(&report, &semantic_hints, include_quality)?;
 
     Ok(super::types::PyProfileReport::new(report))
@@ -1043,13 +1045,13 @@ impl ImportedBatch {
     }
 
     /// The batch with the struct's null rows made null in every column.
-    fn masked(&self) -> PyResult<RecordBatch> {
+    fn masked(&self, analyzer: &mut RecordBatchAnalyzer) -> PyResult<RecordBatch> {
         match &self.row_nulls {
-            Some(row_nulls) => {
-                dataprof_parquet::apply_row_nulls(&self.batch, row_nulls).map_err(|e| {
+            Some(row_nulls) => analyzer
+                .mask_struct_parent_nulls(&self.batch, row_nulls)
+                .map_err(|e| {
                     PyValueError::new_err(format!("Arrow struct array cannot be profiled: {e}"))
-                })
-            }
+                }),
             None => Ok(self.batch.clone()),
         }
     }
@@ -1455,7 +1457,7 @@ fn analyze_imported_batch(
     }
     // Masked after validation: decoding a run-end encoded column to mask it
     // reads its run ends.
-    let masked = batch.masked()?;
+    let masked = batch.masked(analyzer)?;
     if initialize_schema {
         analyzer
             .initialize_schema(masked.schema().as_ref())
