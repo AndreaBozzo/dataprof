@@ -280,6 +280,47 @@ fn decimal(value: ExactDecimal, output: &mut Vec<u8>) {
     value.write_canonical(output);
 }
 
+/// Normalize a recognized padded binary-float spelling (such as `%.17g`,
+/// #783, #1182) already written to `output` into its shortest float encoding.
+/// Returns `true` when `output` was rewritten.
+///
+/// Shared by [`ColumnFingerprint`] and [`super::composite_keys::CompositeKeyTracker`]
+/// so text cells encode the same way for fingerprints and keys; declared
+/// decimal columns skip this step to preserve their literal digits.
+pub(crate) fn normalize_padded_float_encoding(raw: &str, output: &mut Vec<u8>) -> bool {
+    let Some(&tag) = output.first() else {
+        return false;
+    };
+    if (tag == WIDE_DECIMAL || (tag == DECIMAL && output.len() >= 18))
+        && let Some(float) = padded_float(raw.trim())
+    {
+        output.clear();
+        encode_float(float, format_args!("{float}"), output);
+        return true;
+    }
+    false
+}
+
+/// Recover a float only if its digits are what the float writer produced.
+/// Subnormals can have extra digits at shorter precisions too. A literal
+/// that underflows to zero retains its own encoding.
+fn padded_float(value: &str) -> Option<f64> {
+    let literal = WideDecimal::read(value)?;
+    let digits = literal.digits().count();
+    if literal.scale <= 0 || !(1..=17).contains(&digits) {
+        return None;
+    }
+    let float = value.parse::<f64>().expect("encoded numeric literal");
+    if !float.is_finite() || float == 0.0 || (float.is_normal() && digits != 17) {
+        return None;
+    }
+    let mut written = CellText::new();
+    written.write(format_args!("{:.*e}", digits - 1, float));
+    WideDecimal::read(written.as_str())
+        .is_some_and(|rendered| literal.same_value(&rendered))
+        .then_some(float)
+}
+
 fn encode_float(value: f64, display: fmt::Arguments<'_>, output: &mut Vec<u8>) {
     if value.is_nan() {
         output.push(NULL_TAG);

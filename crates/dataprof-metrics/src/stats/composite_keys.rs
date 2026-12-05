@@ -7,7 +7,9 @@ use arrow_array::Array;
 use dataprof_core::{AnalysisOptions, DataProfilerError, is_null_like_token};
 use twox_hash::XxHash3_128;
 
-use super::canonical_value::{NULL_TAG, encode_text, encode_text_month_first, sample_value};
+use super::canonical_value::{
+    NULL_TAG, encode_text, encode_text_month_first, normalize_padded_float_encoding, sample_value,
+};
 #[cfg(feature = "arrow")]
 use super::canonical_value::{arrow_text, encode_arrow};
 use super::datetime::{SlashReading, SlashTally, reads_month_first, slash_reading};
@@ -179,11 +181,24 @@ impl CompositeKeyTracker {
 
     /// Record a text cell. A missing field in the row is implicitly null.
     pub fn text_field(&mut self, name: &str, value: Option<&str>) {
+        self.encode_text_field(name, value, false);
+    }
+
+    /// Record a text cell from a column declared as an exact decimal
+    /// (PostgreSQL `NUMERIC`, MySQL `DECIMAL`). Keeps the literal digits
+    /// instead of normalizing padded binary-float spellings.
+    pub fn decimal_text_field(&mut self, name: &str, value: Option<&str>) {
+        self.encode_text_field(name, value, true);
+    }
+
+    fn encode_text_field(&mut self, name: &str, value: Option<&str>, declared_decimal: bool) {
         if let Some(&index) = self.fields.get(name) {
             let cell = &mut self.values[index];
             cell.clear();
             encode_text(value, &mut cell.day_first);
-            if let Some(text) = value {
+            if let Some(text) = value
+                && (declared_decimal || !normalize_padded_float_encoding(text, &mut cell.day_first))
+            {
                 cell.read_text(text);
             }
         }
@@ -206,7 +221,9 @@ impl CompositeKeyTracker {
                     "Choose scalar key columns.",
                 )
             })?;
-            if let Some(text) = arrow_text(array, row) {
+            if let Some(text) = arrow_text(array, row)
+                && !normalize_padded_float_encoding(text, &mut cell.day_first)
+            {
                 cell.read_text(text);
             }
         }
@@ -629,5 +646,122 @@ mod tests {
             keys.keys[0].month_first.as_ref().unwrap().occurrences.len(),
             3
         );
+    }
+
+    #[test]
+    fn padded_float_spellings_count_as_one_key_in_every_split() {
+        type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], usize, usize);
+        let cases: [Case; 6] = [
+            (
+                "padded 0.1",
+                &[("0.1", "x"), ("0.10000000000000001", "x")],
+                1,
+                1,
+            ),
+            (
+                "integer before float",
+                &[("1", "a"), ("0.1", "x"), ("0.10000000000000001", "x")],
+                2,
+                1,
+            ),
+            (
+                "padded subnormal",
+                &[("5e-324", "x"), ("4.9406564584124654e-324", "x")],
+                1,
+                1,
+            ),
+            ("signed zero", &[("-0.0", "x"), ("0.0", "x")], 1, 1),
+            ("exponent vs decimal", &[("1e1", "x"), ("10.0", "x")], 1, 1),
+            (
+                "zero-padded code vs integer",
+                &[("1", "x"), ("01", "x")],
+                2,
+                0,
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (label, rows, distinct, repeated) in cases {
+            for found in every_split(rows) {
+                let got = (found.distinct_keys, found.repeated_rows);
+                if got != (distinct, repeated) {
+                    wrong.push(format!(
+                        "{label}: expected ({distinct}, {repeated}), got {got:?}"
+                    ));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn declared_decimal_text_keeps_distinct_digits() {
+        let mut keys = tracker();
+        for (a, b) in [("0.1", "x"), ("0.10000000000000001", "x")] {
+            keys.decimal_text_field("a", Some(a));
+            keys.text_field("b", Some(b));
+            keys.finish_row();
+        }
+        let summary = only(&keys);
+        assert_eq!((summary.distinct_keys, summary.repeated_rows), (2, 0));
+
+        let mut equal_decimals = tracker();
+        for (a, b) in [("0.10", "x"), ("0.1", "x")] {
+            equal_decimals.decimal_text_field("a", Some(a));
+            equal_decimals.text_field("b", Some(b));
+            equal_decimals.finish_row();
+        }
+        let summary = only(&equal_decimals);
+        assert_eq!((summary.distinct_keys, summary.repeated_rows), (1, 1));
+    }
+
+    #[cfg(feature = "arrow")]
+    #[test]
+    fn arrow_string_arrays_normalize_padded_floats_while_decimals_stay_exact() {
+        use arrow_array::{Decimal128Array, LargeStringArray, StringArray, StringViewArray};
+
+        let mut wrong = Vec::new();
+        let string_arrays: [(&str, &dyn Array); 3] = [
+            (
+                "Utf8",
+                &StringArray::from(vec!["0.1", "0.10000000000000001"]),
+            ),
+            (
+                "LargeUtf8",
+                &LargeStringArray::from(vec!["0.1", "0.10000000000000001"]),
+            ),
+            (
+                "Utf8View",
+                &StringViewArray::from(vec!["0.1", "0.10000000000000001"]),
+            ),
+        ];
+        let keys_col = StringArray::from(vec!["x", "x"]);
+        for (label, values) in string_arrays {
+            let mut keys = tracker();
+            for row in 0..2 {
+                keys.arrow_field("a", values, row).unwrap();
+                keys.arrow_field("b", &keys_col, row).unwrap();
+                keys.finish_row();
+            }
+            let summary = only(&keys);
+            if (summary.distinct_keys, summary.repeated_rows) != (1, 1) {
+                wrong.push(format!("{label}: {summary:?}"));
+            }
+        }
+
+        let exact =
+            Decimal128Array::from(vec![100_000_000_000_000_000_i128, 100_000_000_000_000_001])
+                .with_precision_and_scale(18, 17)
+                .unwrap();
+        let mut keys = tracker();
+        for row in 0..2 {
+            keys.arrow_field("a", &exact, row).unwrap();
+            keys.arrow_field("b", &keys_col, row).unwrap();
+            keys.finish_row();
+        }
+        let summary = only(&keys);
+        if (summary.distinct_keys, summary.repeated_rows) != (2, 0) {
+            wrong.push(format!("Decimal128 distinct: {summary:?}"));
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }

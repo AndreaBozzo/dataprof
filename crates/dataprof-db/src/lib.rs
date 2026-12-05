@@ -350,6 +350,10 @@ pub async fn analyze_database_with_options(
             key_tracker.unsupported_field(name);
         }
     }
+    let declared_decimals: Vec<bool> = columns
+        .type_names()
+        .map(|type_name| is_declared_decimal_column(type_system, type_name))
+        .collect();
     if !aligned.is_empty() {
         let container_rows: Vec<&[usize]> = columns.container_rows().collect();
         let names: Vec<_> = columns.names().collect();
@@ -368,7 +372,12 @@ pub async fn analyze_database_with_options(
                 } else {
                     signature.push_field(value);
                     if key_tracker.is_enabled() {
-                        key_tracker.text_field(name, Some(value));
+                        record_database_key_cell(
+                            &mut key_tracker,
+                            name,
+                            value,
+                            declared_decimals[index],
+                        );
                     }
                     if temporal_pairs.is_enabled() {
                         temporal_pairs.record_text(name, Some(value));
@@ -430,6 +439,28 @@ pub async fn analyze_database_with_options(
     .build();
     validate_semantic_hints(options, &report)?;
     Ok(report)
+}
+
+/// Whether a database column's server-reported type declares an exact decimal
+/// (`PostgreSQL NUMERIC`, `MySQL DECIMAL`), matching `analyze_declared_column`.
+fn is_declared_decimal_column(type_system: Option<&str>, type_name: Option<&str>) -> bool {
+    type_system
+        .zip(type_name)
+        .map(|(system, name)| NativeType::new(system, name))
+        .is_some_and(|native| native.declares_decimal())
+}
+
+fn record_database_key_cell(
+    key_tracker: &mut dataprof_runtime::CompositeKeyTracker,
+    name: &str,
+    value: &str,
+    declared_decimal: bool,
+) {
+    if declared_decimal {
+        key_tracker.decimal_text_field(name, Some(value));
+    } else {
+        key_tracker.text_field(name, Some(value));
+    }
 }
 
 /// Reject semantic hints that could not bind to the profiled query result.
@@ -498,6 +529,54 @@ mod tests {
             connector.is_ok(),
             "sqlite::memory: must route to SqliteConnector"
         );
+    }
+
+    #[test]
+    fn declared_database_decimals_keep_distinct_digits_in_composite_keys() {
+        let options =
+            AnalysisOptions::default().with_unique_keys(vec![vec!["v".into(), "k".into()]]);
+        let cases = [
+            (
+                "PostgreSQL NUMERIC",
+                Some(NativeType::POSTGRESQL),
+                Some("NUMERIC"),
+                2,
+                0,
+            ),
+            (
+                "MySQL DECIMAL",
+                Some(NativeType::MYSQL),
+                Some("DECIMAL"),
+                2,
+                0,
+            ),
+            (
+                "PostgreSQL FLOAT8",
+                Some(NativeType::POSTGRESQL),
+                Some("FLOAT8"),
+                1,
+                1,
+            ),
+            ("SQLite undeclared", None, Some("NUMERIC"), 1, 1),
+        ];
+        let mut wrong = Vec::new();
+        for (label, system, type_name, distinct, repeated) in cases {
+            let declared = is_declared_decimal_column(system, type_name);
+            let mut tracker = dataprof_runtime::CompositeKeyTracker::new(&options);
+            for (v, k) in [("0.1", "x"), ("0.10000000000000001", "x")] {
+                record_database_key_cell(&mut tracker, "v", v, declared);
+                record_database_key_cell(&mut tracker, "k", k, false);
+                tracker.finish_row();
+            }
+            let summary = &tracker.summaries().unwrap()[0];
+            if (summary.distinct_keys, summary.repeated_rows) != (distinct, repeated) {
+                wrong.push(format!(
+                    "{label}: expected ({distinct}, {repeated}), got ({}, {})",
+                    summary.distinct_keys, summary.repeated_rows
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }
 
