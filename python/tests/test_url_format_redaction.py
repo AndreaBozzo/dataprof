@@ -32,9 +32,10 @@ CASES = {
 
 # Without an extension the URL is read as CSV, so the request is sent and
 # refused; only an unknown extension stops before it.
+# A format error names the URL as ``redact_url`` gives it.
 _EXPECTED = {
-    "unknown extension": "from its path. Use .format()",
-    "unencoded / in the password": "from its path. Use .format()",
+    "unknown extension": "of http://***@localhost:9/data.xyz?*** from its path. Use .format()",
+    "unencoded / in the password": "of http://*** from its path. Use .format()",
 }
 
 

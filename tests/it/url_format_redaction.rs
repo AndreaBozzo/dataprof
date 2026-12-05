@@ -62,13 +62,15 @@ fn unknown_format_error_shows_no_credentials() {
                     wrong.push(format!("{case}: leaks a credential: {text}"));
                 }
                 // Without an extension the URL is read as CSV, so the request
-                // is sent and refused; only an unknown extension stops first.
-                let expected =
-                    if matches!(*case, "unknown extension" | "unencoded / in the password") {
-                        "from its path. Use .format()"
-                    } else {
-                        "HTTP request failed"
-                    };
+                // is sent and refused; only an unknown extension stops first,
+                // and its error names the URL as `redact_url` gives it.
+                let expected = match *case {
+                    "unknown extension" => {
+                        "of http://***@localhost:9/data.xyz?*** from its path. Use .format()"
+                    }
+                    "unencoded / in the password" => "of http://*** from its path. Use .format()",
+                    _ => "HTTP request failed",
+                };
                 if !text.contains(expected) {
                     wrong.push(format!("{case}: expected {expected:?}: {text}"));
                 }
