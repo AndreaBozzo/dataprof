@@ -102,3 +102,31 @@ fn a_csv_path_still_infers_csv() {
         "leaks a credential: {text}"
     );
 }
+
+/// A password holding an unencoded '/', '?' or '#' right after a user name and
+/// a `:` leaves an authority that reads as a host and port (`user:1234`), so
+/// neither the user name nor the password may reach the error on any route.
+#[test]
+fn a_password_with_an_unencoded_delimiter_reaches_no_error() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let user = "sentineluser";
+    let mut wrong = Vec::new();
+    for password in ["1234/", "123456/", "/", "p]a/", "12?", "12#"] {
+        for suffix in ["", "/data.xyz", "/data.csv", "/data.parquet?token=x"] {
+            let url = format!("http://{user}:{password}{SECRET}@localhost:9{suffix}");
+            match rt.block_on(Profiler::new().profile_url(&url)) {
+                Ok(_) => wrong.push(format!("{url}: profiled, expected an error")),
+                Err(error) => {
+                    let lower = error.to_string().to_lowercase();
+                    if lower.contains(user) || lower.contains(SECRET) {
+                        wrong.push(format!("{url}: leaks a credential: {error}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

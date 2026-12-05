@@ -66,3 +66,20 @@ def test_a_csv_path_still_infers_csv() -> None:
     text = _error(f"http://user:pw.{SECRET}@127.0.0.1:9/data.csv?token={QUERY}")
     assert "HTTP request failed" in text, text
     assert SECRET not in text.lower() and QUERY not in text.lower(), text
+
+
+def test_a_password_with_an_unencoded_delimiter_reaches_no_error() -> None:
+    # A password holding an unencoded '/', '?' or '#' right after a user name
+    # and a ':' leaves an authority that reads as a host and port
+    # (``user:1234``), so neither may reach the error on any route.
+    user = "sentineluser"
+    wrong = []
+    for password in ("1234/", "123456/", "/", "p]a/", "12?", "12#"):
+        for suffix in ("", "/data.xyz", "/data.csv", "/data.parquet?token=x"):
+            url = f"http://{user}:{password}{SECRET}@localhost:9{suffix}"
+            text = _error(url)
+            if not text:
+                wrong.append(f"{url}: profiled, expected an error")
+            elif user in text.lower() or SECRET in text.lower():
+                wrong.append(f"{url}: leaks a credential: {text}")
+    assert not wrong, "\n".join(wrong)
