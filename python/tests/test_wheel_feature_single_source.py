@@ -221,7 +221,6 @@ def test_shipped_set_jobs_build_without_a_feature_flag():
 SOURCE_BUILD_DOCS = (
     "docs/python/README.md",
     "docs/guides/database-connectors.md",
-    "Makefile",
     "python/dataprof/_database.py",
     "python/tests/test_column_order.py",
     "python/tests/test_database_api.py",

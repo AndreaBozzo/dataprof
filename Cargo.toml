@@ -100,12 +100,10 @@ documentation = "https://docs.rs/dataprof"
 homepage = "https://andreabozzo.github.io/dataprof/"
 exclude = [
     "fuzz/*",
-    "assets/animations/*",
     "assets/images/*.png",
     "examples/test_data/*",
     "examples/test_datasets/*",
     ".venv/*",
-    ".mypy_cache/*",
     "python/dataprof/*",
     "python/tests/*",
     "python/examples/*.py",

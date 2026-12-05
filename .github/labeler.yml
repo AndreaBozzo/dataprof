@@ -23,7 +23,6 @@
           - "Cargo.lock"
           - "clippy.toml"
           - "deny.toml"
-          - "Cross.toml"
 
 # The Python surface is both the package and the PyO3 crate behind it; a change
 # to either can alter what users import.
