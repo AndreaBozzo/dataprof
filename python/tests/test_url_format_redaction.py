@@ -83,3 +83,20 @@ def test_a_password_with_an_unencoded_delimiter_reaches_no_error() -> None:
             elif user in text.lower() or SECRET in text.lower():
                 wrong.append(f"{url}: leaks a credential: {text}")
     assert not wrong, "\n".join(wrong)
+
+
+def test_a_bracket_that_opens_no_address_reaches_no_error() -> None:
+    # A user name that starts with a '[' opens no IPv6 literal, so the ':'
+    # after it still starts a password, and neither may reach the error on
+    # any route (#1508).
+    user = "sentineluser"
+    wrong = []
+    for shape in ("pw/", "1234/", "12?", "12#", "p]a/", "]/"):
+        for suffix in ("", "/data.xyz", "/data.csv", "/data.parquet?token=x"):
+            url = f"http://[{user}:{shape}{SECRET}@localhost:9{suffix}"
+            text = _error(url)
+            if not text:
+                wrong.append(f"{url}: profiled, expected an error")
+            elif user in text.lower() or SECRET in text.lower():
+                wrong.append(f"{url}: leaks a credential: {text}")
+    assert not wrong, "\n".join(wrong)
