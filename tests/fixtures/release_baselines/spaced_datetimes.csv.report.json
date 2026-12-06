@@ -15,10 +15,12 @@
   "column_profiles": [
     {
       "data_type": "Integer",
+      "fingerprint": "2877e45fec62a2bcc84872f159291aae",
       "invalid_count": 0,
       "locale_number_count": 0,
       "name": "id",
       "null_count": 0,
+      "pattern_values_checked": 4,
       "patterns": [],
       "stats": {
         "Numeric": {
@@ -57,13 +59,16 @@
         "text": 0
       },
       "unique_count": 4,
-      "unique_count_is_approximate": false
+      "unique_count_is_approximate": false,
+      "zero_padded_count": 0
     },
     {
       "data_type": "String",
+      "fingerprint": "a49ff8b010e7298aa92b8a4a7a7ae7d7",
       "locale_number_count": 0,
       "name": "event",
       "null_count": 0,
+      "pattern_values_checked": 4,
       "patterns": [],
       "stats": {
         "Text": {
@@ -80,14 +85,17 @@
         "text": 2
       },
       "unique_count": 4,
-      "unique_count_is_approximate": false
+      "unique_count_is_approximate": false,
+      "zero_padded_count": 0
     },
     {
       "data_type": "Date",
+      "fingerprint": "f3c9b8c90dc3b12742d72414decc804c",
       "invalid_count": 0,
       "locale_number_count": 0,
       "name": "logged_at",
       "null_count": 0,
+      "pattern_values_checked": 4,
       "patterns": [],
       "stats": {
         "DateTime": {
@@ -125,14 +133,17 @@
         "text": 0
       },
       "unique_count": 4,
-      "unique_count_is_approximate": false
+      "unique_count_is_approximate": false,
+      "zero_padded_count": 0
     },
     {
       "data_type": "Date",
+      "fingerprint": "b8cd433facdba67d3b15c7cc838f809d",
       "invalid_count": 0,
       "locale_number_count": 0,
       "name": "day",
       "null_count": 0,
+      "pattern_values_checked": 4,
       "patterns": [
         {
           "category": "other",
@@ -175,7 +186,8 @@
         "text": 0
       },
       "unique_count": 4,
-      "unique_count_is_approximate": false
+      "unique_count_is_approximate": false,
+      "zero_padded_count": 0
     }
   ],
   "data_source": {
@@ -187,6 +199,7 @@
       }
     },
     "format": "csv",
+    "modified_at": "2026-12-06T11:27:53Z",
     "path": "spaced_datetimes.csv",
     "size_bytes": 244,
     "type": "file"
@@ -196,26 +209,30 @@
     "columns_detected": 4,
     "engine": "incremental",
     "error_count": 0,
-    "memory_peak_mb": 28.80859375,
+    "memory_peak_mb": 29.16796875,
     "ragged_row_count": 0,
     "recovery_events": [],
     "rows_processed": 4,
     "sampling_applied": false,
-    "scan_time_ms": 22,
+    "scan_time_ms": 46,
     "source_exhausted": true,
-    "throughput_rows_sec": 181.81818181818184,
+    "throughput_rows_sec": 86.95652173913044,
     "unterminated_quote": false
   },
   "generator": {
-    "commit": "f54988c02536a71312ad567c6e84e7e5c5e51efd",
+    "commit": "f3089f8019246093688b5a5d0b437c6e084c487a",
     "dirty": false,
-    "version": "0.14.1"
+    "version": "0.15.0"
   },
-  "id": "d8943ce9-f914-4442-a433-62ffdc86241c",
+  "id": "191b68f6-0265-41a8-97f3-1df32dc475bf",
   "metric_semantics": {
     "accuracy_comparison": "exact_values",
-    "date_forms": "spaced_iso_datetimes",
+    "accuracy_scoring": "rules_only",
+    "column_fingerprint": "xxh3_128_sum_v1",
+    "completeness_scoring": "cell_share",
+    "date_forms": "month_name_dates",
     "date_statistics": "every_value",
+    "distinct_ratio_units": "non_null_values",
     "json_number_reading": "literal_digits",
     "key_column_source": "declared",
     "key_uniqueness_units": "non_null_values",
@@ -223,17 +240,38 @@
     "outlier_spread": "nonzero_iqr",
     "outlier_units": "tested_values",
     "pattern_match_count": "validated",
+    "precision_scoring": "diagnostic_literal_scale",
     "range_rule_count": "violating_values",
     "sampled_score_estimator": "population_weighted",
     "shape_moments": "adjusted_sample",
+    "slash_date_consistency": "majority_order",
     "statistic_rounding": "four_decimals_twelve_significant",
-    "text_length_unit": "unicode_scalar"
+    "struct_parent_nulls": "propagated",
+    "temporal_pair_order": "timestamp",
+    "text_length_unit": "unicode_scalar",
+    "timeliness_staleness": "declared_only",
+    "value_facts": "scan_tallies"
   },
   "quality": {
     "columns_without_value_checks": [],
     "confidence": "Exact",
     "metrics": {
       "accuracy": {
+        "contributions": [
+          {
+            "checked": 4,
+            "column": "id",
+            "component": "outliers",
+            "coverage": "complete",
+            "failing": 0,
+            "rule": {
+              "lower_fence": -0.5,
+              "outlier_iqr_multiplier": 1.5,
+              "upper_fence": 5.5
+            },
+            "scored": false
+          }
+        ],
         "negative_values_in_positive": 0,
         "numeric_values_checked": 4,
         "outlier_ratio": 0.0,
@@ -244,11 +282,148 @@
       },
       "completeness": {
         "complete_records_ratio": 100.0,
+        "contributions": [
+          {
+            "checked": 4,
+            "column": "id",
+            "component": "null_cells",
+            "coverage": "complete",
+            "failing": 0,
+            "rule": {},
+            "scored": true
+          },
+          {
+            "checked": 4,
+            "column": "event",
+            "component": "null_cells",
+            "coverage": "complete",
+            "failing": 0,
+            "rule": {},
+            "scored": true
+          },
+          {
+            "checked": 4,
+            "column": "logged_at",
+            "component": "null_cells",
+            "coverage": "complete",
+            "failing": 0,
+            "rule": {},
+            "scored": true
+          },
+          {
+            "checked": 4,
+            "column": "day",
+            "component": "null_cells",
+            "coverage": "complete",
+            "failing": 0,
+            "rule": {},
+            "scored": true
+          },
+          {
+            "checked": 4,
+            "column": null,
+            "component": "incomplete_rows",
+            "coverage": "complete",
+            "failing": 0,
+            "rule": {},
+            "scored": false
+          }
+        ],
         "missing_values_ratio": 0.0,
         "null_columns": [],
         "total_cells": 16
       },
       "consistency": {
+        "contributions": [
+          {
+            "checked": 4,
+            "column": "id",
+            "component": "type_mismatch",
+            "coverage": "complete",
+            "failing": 0,
+            "rule": {
+              "expected_type": "integer"
+            },
+            "scored": true
+          },
+          {
+            "checked": 4,
+            "column": "event",
+            "component": "type_mismatch",
+            "coverage": "complete",
+            "failing": 2,
+            "rule": {
+              "dominant_class": "date"
+            },
+            "scored": true
+          },
+          {
+            "checked": 4,
+            "column": "event",
+            "component": "encoding_artifacts",
+            "coverage": "complete",
+            "failing": 0,
+            "rule": {
+              "encoding": "utf-8"
+            },
+            "scored": true
+          },
+          {
+            "checked": 4,
+            "column": "logged_at",
+            "component": "type_mismatch",
+            "coverage": "complete",
+            "failing": 0,
+            "rule": {
+              "expected_type": "date"
+            },
+            "scored": true
+          },
+          {
+            "checked": 4,
+            "column": "logged_at",
+            "component": "invalid_dates",
+            "coverage": "complete",
+            "failing": 0,
+            "rule": {
+              "expected_type": "date"
+            },
+            "scored": true
+          },
+          {
+            "checked": 4,
+            "column": "day",
+            "component": "type_mismatch",
+            "coverage": "complete",
+            "failing": 0,
+            "rule": {
+              "expected_type": "date"
+            },
+            "scored": true
+          },
+          {
+            "checked": 4,
+            "column": "day",
+            "component": "mixed_date_formats",
+            "coverage": "complete",
+            "failing": 0,
+            "rule": {
+              "dominant_format": "YYYY-MM-DD"
+            },
+            "scored": true
+          },
+          {
+            "checked": 4,
+            "column": "day",
+            "component": "invalid_dates",
+            "coverage": "complete",
+            "failing": 0,
+            "rule": {
+              "expected_type": "date"
+            },
+            "scored": true
+          }
+        ],
         "data_type_consistency": 87.5,
         "encoding_issues": 0,
         "format_violations": 0,
@@ -268,9 +443,33 @@
         "clock": {
           "max_data_age_years": 5.0,
           "mode": "rolling",
-          "reference_date": "2026-11-22",
+          "reference_date": "2026-12-06",
           "timezone": "UTC"
         },
+        "contributions": [
+          {
+            "checked": 4,
+            "column": "logged_at",
+            "component": "future_dates",
+            "coverage": "complete",
+            "failing": 0,
+            "rule": {
+              "reference_date": "2026-12-06"
+            },
+            "scored": true
+          },
+          {
+            "checked": 4,
+            "column": "day",
+            "component": "future_dates",
+            "coverage": "complete",
+            "failing": 0,
+            "rule": {
+              "reference_date": "2026-12-06"
+            },
+            "scored": true
+          }
+        ],
         "date_values_checked": 8,
         "future_dates_count": 0,
         "invalid_date_values": 0,
@@ -279,13 +478,40 @@
         "temporal_violations": 0
       },
       "uniqueness": {
+        "contributions": [
+          {
+            "checked": 4,
+            "column": null,
+            "component": "duplicate_rows",
+            "coverage": "complete",
+            "failing": 0,
+            "rule": {
+              "exact_limit": 1000000
+            },
+            "scored": true
+          }
+        ],
         "duplicate_rows": 0,
         "duplicate_rows_exact_limit": 1000000,
         "high_cardinality_warning": true,
-        "key_uniqueness": 100.0,
+        "key_uniqueness": null,
         "rows_checked": 4
       },
       "validity": {
+        "contributions": [
+          {
+            "checked": 4,
+            "column": "day",
+            "component": "pattern_mismatch",
+            "coverage": "complete",
+            "failing": 0,
+            "rule": {
+              "min_confidence": 0.5,
+              "pattern": "Date (ISO)"
+            },
+            "scored": true
+          }
+        ],
         "invalid_values": 0,
         "valid_values_ratio": 100.0,
         "values_checked": 4
@@ -293,7 +519,7 @@
     },
     "scores": {
       "dimension_scores": {
-        "accuracy": 100.0,
+        "accuracy": null,
         "completeness": 100.0,
         "consistency": 87.5,
         "precision": null,
@@ -301,12 +527,15 @@
         "uniqueness": 100.0,
         "validity": 100.0
       },
-      "overall_score": 97.37
+      "overall_score": 96.88
     }
   },
   "quality_status": {
     "state": "computed"
   },
   "schema_version": 1,
-  "timestamp": "2026-11-22T13:24:39.136956400+00:00"
+  "source_identity": {
+    "content_sha256": "3e1c8a684be5cd459497ea04a78cbf748da4ebb4c8580281469710d796048ebb"
+  },
+  "timestamp": "2026-12-06T11:28:00.956140600+00:00"
 }

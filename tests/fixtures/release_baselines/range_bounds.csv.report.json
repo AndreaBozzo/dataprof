@@ -15,10 +15,12 @@
   "column_profiles": [
     {
       "data_type": "Float",
+      "fingerprint": "ff01f3c67f7a9ab63c60e148820cf265",
       "invalid_count": 0,
       "locale_number_count": 0,
       "name": "discount_percent",
       "null_count": 0,
+      "pattern_values_checked": 5,
       "patterns": [],
       "stats": {
         "Numeric": {
@@ -49,14 +51,17 @@
         "text": 0
       },
       "unique_count": 5,
-      "unique_count_is_approximate": false
+      "unique_count_is_approximate": false,
+      "zero_padded_count": 0
     },
     {
       "data_type": "Integer",
+      "fingerprint": "80050ab9cd43270eff032bafc408b29b",
       "invalid_count": 0,
       "locale_number_count": 0,
       "name": "age",
       "null_count": 0,
+      "pattern_values_checked": 5,
       "patterns": [],
       "stats": {
         "Numeric": {
@@ -95,7 +100,8 @@
         "text": 0
       },
       "unique_count": 5,
-      "unique_count_is_approximate": false
+      "unique_count_is_approximate": false,
+      "zero_padded_count": 0
     },
     {
       "data_type": "Float",
@@ -103,6 +109,7 @@
       "locale_number_count": 0,
       "name": "price",
       "null_count": 0,
+      "pattern_values_checked": 5,
       "patterns": [
         {
           "category": "other",
@@ -142,7 +149,8 @@
         "text": 0
       },
       "unique_count": 5,
-      "unique_count_is_approximate": false
+      "unique_count_is_approximate": false,
+      "zero_padded_count": 0
     }
   ],
   "data_source": {
@@ -154,6 +162,7 @@
       }
     },
     "format": "csv",
+    "modified_at": "2026-12-06T11:27:53Z",
     "path": "range_bounds.csv",
     "size_bytes": 105,
     "type": "file"
@@ -163,26 +172,30 @@
     "columns_detected": 3,
     "engine": "incremental",
     "error_count": 0,
-    "memory_peak_mb": 28.77734375,
+    "memory_peak_mb": 28.9140625,
     "ragged_row_count": 0,
     "recovery_events": [],
     "rows_processed": 5,
     "sampling_applied": false,
-    "scan_time_ms": 27,
+    "scan_time_ms": 23,
     "source_exhausted": true,
-    "throughput_rows_sec": 185.1851851851852,
+    "throughput_rows_sec": 217.3913043478261,
     "unterminated_quote": false
   },
   "generator": {
-    "commit": "f54988c02536a71312ad567c6e84e7e5c5e51efd",
+    "commit": "f3089f8019246093688b5a5d0b437c6e084c487a",
     "dirty": false,
-    "version": "0.14.1"
+    "version": "0.15.0"
   },
-  "id": "9667f624-124e-4e04-a97b-d711a436a7bf",
+  "id": "90eeacbc-9d7f-455c-9eb6-f4ea8640eeca",
   "metric_semantics": {
     "accuracy_comparison": "exact_values",
-    "date_forms": "spaced_iso_datetimes",
+    "accuracy_scoring": "rules_only",
+    "column_fingerprint": "xxh3_128_sum_v1",
+    "completeness_scoring": "cell_share",
+    "date_forms": "month_name_dates",
     "date_statistics": "every_value",
+    "distinct_ratio_units": "non_null_values",
     "json_number_reading": "literal_digits",
     "key_column_source": "declared",
     "key_uniqueness_units": "non_null_values",
@@ -190,17 +203,90 @@
     "outlier_spread": "nonzero_iqr",
     "outlier_units": "tested_values",
     "pattern_match_count": "validated",
+    "precision_scoring": "diagnostic_literal_scale",
     "range_rule_count": "violating_values",
     "sampled_score_estimator": "population_weighted",
     "shape_moments": "adjusted_sample",
+    "slash_date_consistency": "majority_order",
     "statistic_rounding": "four_decimals_twelve_significant",
-    "text_length_unit": "unicode_scalar"
+    "struct_parent_nulls": "propagated",
+    "temporal_pair_order": "timestamp",
+    "text_length_unit": "unicode_scalar",
+    "timeliness_staleness": "declared_only",
+    "value_facts": "scan_tallies"
   },
   "quality": {
     "columns_without_value_checks": [],
     "confidence": "Exact",
     "metrics": {
       "accuracy": {
+        "contributions": [
+          {
+            "checked": 5,
+            "column": "discount_percent",
+            "component": "outliers",
+            "coverage": "complete",
+            "failing": 0,
+            "rule": {
+              "lower_fence": -86.25,
+              "outlier_iqr_multiplier": 1.5,
+              "upper_fence": 211.75
+            },
+            "scored": false
+          },
+          {
+            "checked": 5,
+            "column": "discount_percent",
+            "component": "range_rule",
+            "coverage": "complete",
+            "failing": 1,
+            "rule": {
+              "max": 100,
+              "min": 0,
+              "rule": "percent"
+            },
+            "scored": true
+          },
+          {
+            "checked": 5,
+            "column": "age",
+            "component": "outliers",
+            "coverage": "complete",
+            "failing": 0,
+            "rule": {
+              "lower_fence": -96.0,
+              "outlier_iqr_multiplier": 1.5,
+              "upper_fence": 160.0
+            },
+            "scored": false
+          },
+          {
+            "checked": 5,
+            "column": "age",
+            "component": "range_rule",
+            "coverage": "complete",
+            "failing": 1,
+            "rule": {
+              "max": 150,
+              "min": 0,
+              "rule": "age"
+            },
+            "scored": true
+          },
+          {
+            "checked": 4,
+            "column": "price",
+            "component": "outliers",
+            "coverage": "complete",
+            "failing": 0,
+            "rule": {
+              "lower_fence": -12.5587,
+              "outlier_iqr_multiplier": 1.5,
+              "upper_fence": 20.9313
+            },
+            "scored": false
+          }
+        ],
         "negative_values_in_positive": 0,
         "numeric_values_checked": 15,
         "outlier_ratio": 0.0,
@@ -211,11 +297,84 @@
       },
       "completeness": {
         "complete_records_ratio": 100.0,
+        "contributions": [
+          {
+            "checked": 5,
+            "column": "discount_percent",
+            "component": "null_cells",
+            "coverage": "complete",
+            "failing": 0,
+            "rule": {},
+            "scored": true
+          },
+          {
+            "checked": 5,
+            "column": "age",
+            "component": "null_cells",
+            "coverage": "complete",
+            "failing": 0,
+            "rule": {},
+            "scored": true
+          },
+          {
+            "checked": 5,
+            "column": "price",
+            "component": "null_cells",
+            "coverage": "complete",
+            "failing": 0,
+            "rule": {},
+            "scored": true
+          },
+          {
+            "checked": 5,
+            "column": null,
+            "component": "incomplete_rows",
+            "coverage": "complete",
+            "failing": 0,
+            "rule": {},
+            "scored": false
+          }
+        ],
         "missing_values_ratio": 0.0,
         "null_columns": [],
         "total_cells": 15
       },
       "consistency": {
+        "contributions": [
+          {
+            "checked": 5,
+            "column": "discount_percent",
+            "component": "type_mismatch",
+            "coverage": "complete",
+            "failing": 0,
+            "rule": {
+              "expected_type": "float"
+            },
+            "scored": true
+          },
+          {
+            "checked": 5,
+            "column": "age",
+            "component": "type_mismatch",
+            "coverage": "complete",
+            "failing": 0,
+            "rule": {
+              "expected_type": "integer"
+            },
+            "scored": true
+          },
+          {
+            "checked": 5,
+            "column": "price",
+            "component": "type_mismatch",
+            "coverage": "complete",
+            "failing": 0,
+            "rule": {
+              "expected_type": "float"
+            },
+            "scored": true
+          }
+        ],
         "data_type_consistency": 100.0,
         "encoding_issues": 0,
         "format_violations": 0,
@@ -223,6 +382,30 @@
       },
       "low_sample_warning": true,
       "precision": {
+        "contributions": [
+          {
+            "checked": 5,
+            "column": "discount_percent",
+            "component": "decimal_scale",
+            "coverage": "complete",
+            "failing": 2,
+            "rule": {
+              "dominant_scale": 0
+            },
+            "scored": false
+          },
+          {
+            "checked": 4,
+            "column": "price",
+            "component": "decimal_scale",
+            "coverage": "complete",
+            "failing": 3,
+            "rule": {
+              "dominant_scale": 0
+            },
+            "scored": false
+          }
+        ],
         "decimal_places_consistency": 44.44,
         "inconsistent_precision_values": 5,
         "numeric_values_checked": 9
@@ -237,10 +420,23 @@
         "validity": 0.1
       },
       "uniqueness": {
+        "contributions": [
+          {
+            "checked": 5,
+            "column": null,
+            "component": "duplicate_rows",
+            "coverage": "complete",
+            "failing": 0,
+            "rule": {
+              "exact_limit": 1000000
+            },
+            "scored": true
+          }
+        ],
         "duplicate_rows": 0,
         "duplicate_rows_exact_limit": 1000000,
         "high_cardinality_warning": true,
-        "key_uniqueness": 100.0,
+        "key_uniqueness": null,
         "rows_checked": 5
       }
     },
@@ -249,17 +445,20 @@
         "accuracy": 80.0,
         "completeness": 100.0,
         "consistency": 100.0,
-        "precision": 44.44,
+        "precision": null,
         "timeliness": null,
         "uniqueness": 100.0,
         "validity": null
       },
-      "overall_score": 92.78
+      "overall_score": 96.0
     }
   },
   "quality_status": {
     "state": "computed"
   },
   "schema_version": 1,
-  "timestamp": "2026-11-22T13:24:39.096795700+00:00"
+  "source_identity": {
+    "content_sha256": "057d9f22c42c6985fb025bd618dde4f5eda64849a8d83ce16502d3eed2866f97"
+  },
+  "timestamp": "2026-12-06T11:28:00.894902300+00:00"
 }
