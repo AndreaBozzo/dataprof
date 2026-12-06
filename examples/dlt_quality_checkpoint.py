@@ -70,7 +70,7 @@ def main() -> int:
         f"verdict: {result.verdict} (baseline rows: {baseline.rows}, rows profiled: {report.rows})"
     )
     for check in [*result.violations, *result.unevaluated]:
-        print(f"  {check.code}: observed={check.observed}, reason={check.reason}")
+        print(f"  {check.code}: observed={check.observed}, {check.message}")
 
     if result.verdict == "fail":
         return 1

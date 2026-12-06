@@ -136,7 +136,7 @@ result = report.check(
 )
 print(result.verdict)
 for check in [*result.violations, *result.unevaluated]:
-    print(check.code, check.column, check.reason)
+    print(check.code, check.column, check.message)
 ```
 
 For a checkpoint, compare each batch with the last accepted report and promote
