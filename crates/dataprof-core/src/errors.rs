@@ -128,23 +128,40 @@ pub fn redact_url(url: &str) -> String {
 /// `u:1234/pw@host` reads as host `u`, port `1234` and a path, so a later '@'
 /// makes the whole URL suspect. Without a `:` there is no password, and an '@'
 /// later on is a path or query, as in `cdn.example/npm/pkg@2/data.json`.
+/// A `[` that opens no IPv6 literal may start a user name, as in
+/// `[u:pw/x@host`, so it counts as naming one too.
 fn names_a_port(authority: &str) -> bool {
-    after_address(authority).contains(':')
+    after_address(authority).is_none_or(|rest| rest.contains(':'))
 }
 
 fn is_host_and_port(authority: &str) -> bool {
-    match after_address(authority).split_once(':') {
-        Some((_, port)) => port.bytes().all(|byte| byte.is_ascii_digit()),
-        None => true,
+    match after_address(authority).map(|rest| rest.split_once(':')) {
+        Some(Some((_, port))) => port.bytes().all(|byte| byte.is_ascii_digit()),
+        Some(None) => true,
+        None => false,
     }
 }
 
-/// The authority after an IPv6 literal (`[::1]`), where a `:` names a port.
-fn after_address(authority: &str) -> &str {
-    match authority.strip_prefix('[') {
-        Some(literal) => literal.find(']').map_or("", |end| &literal[end + 1..]),
-        None => authority,
-    }
+/// The part of an authority where a `:` names a port: all of it, or what
+/// follows an IPv6 literal (`[::1]:8080`). `None` when a `[` opens no IPv6
+/// literal, or anything but a `:` follows its `]`: no host reads that way, so
+/// the brackets belong to a user name or a password.
+fn after_address(authority: &str) -> Option<&str> {
+    let Some(literal) = authority.strip_prefix('[') else {
+        return Some(authority);
+    };
+    let (address, rest) = literal.split_once(']')?;
+    (is_ipv6_literal(address) && (rest.is_empty() || rest.starts_with(':'))).then_some(rest)
+}
+
+/// An IPv6 address, with an optional zone (`fe80::1%25eth0`). IPvFuture
+/// literals (`[v1.x]`) are not read as one: their URL prints as `scheme://***`.
+fn is_ipv6_literal(address: &str) -> bool {
+    let (address, zone) = address.split_once('%').unwrap_or((address, ""));
+    address.parse::<std::net::Ipv6Addr>().is_ok()
+        && zone
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-._~%".contains(&byte))
 }
 
 fn io_error_hint(source: Option<&(dyn std::error::Error + Send + Sync + 'static)>) -> &'static str {
@@ -1105,6 +1122,68 @@ mod tests {
             ),
         ] {
             assert_eq!(redact_url(url), expected, "{url}");
+        }
+    }
+
+    /// Brackets around something other than an IPv6 address belong to a user
+    /// name or a password (#1508): `[u:pw/x@host` once read as an unclosed
+    /// literal, so its `:` went unseen and the URL printed whole.
+    #[test]
+    fn redact_url_reads_brackets_as_an_address_only_around_one() {
+        for (url, expected) in [
+            ("http://[u:pw/word@localhost:9/data.xyz", "http://***"),
+            ("http://[u:1234/word@localhost:9/data.xyz", "http://***"),
+            ("http://[u:pw?word@localhost:9/data.xyz", "http://***"),
+            ("http://[u:p]w/x@localhost:9/data.xyz", "http://***"),
+            ("http://[ab:cd]/pw@localhost:9/data.xyz", "http://***"),
+            ("http://[::1]x/pw@localhost:9/data.xyz", "http://***"),
+            ("http://[::1]:9/pw@localhost:9/data.xyz", "http://***"),
+            (
+                "http://[u:pw@localhost:9/a.csv",
+                "http://***@localhost:9/a.csv",
+            ),
+            ("http://[v1.x]/a.csv", "http://***"),
+            // An IPv6 literal, with or without a port or zone, stays.
+            ("http://[::1]/a.csv", "http://[::1]/a.csv"),
+            ("http://[::1]:8080/a.csv?t=1", "http://[::1]:8080/a.csv?***"),
+            (
+                "http://[fe80::1%25eth0]:8080/a.csv",
+                "http://[fe80::1%25eth0]:8080/a.csv",
+            ),
+            (
+                "http://[::ffff:192.0.2.1]/a.csv",
+                "http://[::ffff:192.0.2.1]/a.csv",
+            ),
+            (
+                "http://[::1]/npm/pkg@2/a.csv",
+                "http://[::1]/npm/pkg@2/a.csv",
+            ),
+        ] {
+            assert_eq!(redact_url(url), expected, "{url}");
+        }
+    }
+
+    #[test]
+    fn redact_credentials_reads_brackets_as_an_address_only_around_one() {
+        for (message, expected) in [
+            (
+                "Failed to connect to postgres://[u:pw/word@db.internal/sales",
+                "Failed to connect to postgres://***@db.internal/sales",
+            ),
+            (
+                "postgres://[u:p]w/x@db.internal/sales refused",
+                "postgres://***@db.internal/sales refused",
+            ),
+            (
+                "fetching http://[::1]/npm/pkg@2/a.csv failed",
+                "fetching http://[::1]/npm/pkg@2/a.csv failed",
+            ),
+            (
+                "fetching http://[::1]:8080/a.csv failed",
+                "fetching http://[::1]:8080/a.csv failed",
+            ),
+        ] {
+            assert_eq!(redact_credentials(message), expected, "{message}");
         }
     }
 
