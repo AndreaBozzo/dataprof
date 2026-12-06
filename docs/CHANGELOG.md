@@ -6,7 +6,209 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 For the user-oriented overview, upgrade checklist, and migration details, read
-the [0.14.1 release notes](release-notes.md).
+the [0.15.0 release notes](release-notes.md).
+
+## [0.15.0] - 2026-12-06
+
+### Added
+
+- **Python**: Reference date and semantic hints for python -m dataprof.check (#1467) (#1493) by @AndreaBozzo
+
+- **Metrics**: Read month-name dates in English, Italian, German and French (#815) (#1490) by @AndreaBozzo
+
+- **Metrics**: Type dates with a one-digit day, month or hour as dates (#815) (#1488) by @AndreaBozzo
+
+- **Db**: Accept semantic hints on database queries (#1450) (#1486) by @AndreaBozzo
+
+- **Metrics**: Datetimes without seconds, times on every date form, and short UTC offsets (#815) (#1485) by @AndreaBozzo
+
+- **Gate**: A versioned JSON Schema for the gate result (#1135) (#1468) by @AndreaBozzo
+
+- **Report**: Record which data a report describes: modified_at, a content digest and HTTP validators (#866) (#1464) by @AndreaBozzo
+
+- **Python**: A query-result guide, and clear errors for a directory or a list of non-dict rows (#1462) (#1463) by @AndreaBozzo
+
+- **Gate**: Decide the row count rules on any column set (#1459) (#1461) by @AndreaBozzo
+
+- **Compare**: Report each column's statistics in compare() (#1153) (#1460) by @AndreaBozzo
+
+- **Gate**: Check a column's inferred type against a declared type (#1025) (#1454) by @AndreaBozzo
+
+- **Gate**: Bound a column's values with min_value and max_value (#908) (#1453) by @AndreaBozzo
+
+- **Quality**: Score only what each dimension measures (step 4) (#1447) by @AndreaBozzo
+
+- **Quality**: Explain every dimension with per-column contributions (#1443) by @AndreaBozzo
+
+- **Metrics**: Count validity over every scanned value (#1442) by @AndreaBozzo
+
+- **Metrics**: Shrink score_bounds to what one pass cannot make exact (#788) (#1431) by @AndreaBozzo
+
+- **Gate**: Compare column fingerprints against a baseline (#1430) by @AndreaBozzo
+
+- **Metrics**: Fingerprint complete column values (#1426) by @AndreaBozzo
+
+- **Metrics**: Compute timeliness over every value with the date statistics reader (#1425) by @AndreaBozzo
+
+- **Metrics**: Count accuracy rules and hint bindings over every value read (#1423) by @AndreaBozzo
+
+- **Check**: Gate uniqueness of keys over several columns (#1418) by @AndreaBozzo
+
+- Count repeated keys over several columns (#1416) by @AndreaBozzo
+
+- **Metrics**: A canonical typed encoding for cell values (#1415) by @AndreaBozzo
+
+- **Metrics**: Count consistency and precision over every value read (#1414) by @AndreaBozzo
+
+- An exact distinct limit for named key columns (#1412) by @AndreaBozzo
+
+- **Metrics**: Count type and lexical forms over every value read (#788) (#1398) by @AndreaBozzo
+
+### Changed
+
+- Remove legacy root files nothing runs (#1504) by @AndreaBozzo
+
+- Run the Python suite in parallel (#1445) (#1479) by @AndreaBozzo
+
+- **Tests**: Build the integration tests as one binary (#1449) by @AndreaBozzo
+
+- **Metrics**: Require scan tallies for quality calculation (#1441) by @AndreaBozzo
+
+- **Core**: Fold value facts into one scan definition (#1440) by @AndreaBozzo
+
+- **Metrics**: Classify each cell once for the tally and the fingerprint (#1427) by @AndreaBozzo
+
+- Compare to_json() runs without the timing fields, which a fast run omits (#1421) by @AndreaBozzo
+
+- **Pages**: Retry the deploy once when the artifact is not listed yet (#1409) by @AndreaBozzo
+
+- Scan the Rust code with CodeQL and list the security checks (#1407) by @AndreaBozzo
+
+- **Python**: Profile arro3 capsule sources with PyArrow blocked (#1406) by @AndreaBozzo
+
+- **Release**: Regenerate the release baselines from the 0.14.1 wheel by @AndreaBozzo
+
+### Dependencies
+
+- **Deps**: Bump github/codeql-action/init from 4.39.3 to 4.39.5 (#1456) by @dependabot[bot]
+
+- **Deps**: Bump github/codeql-action/upload-sarif (#1457) by @dependabot[bot]
+
+- **Deps**: Bump astral-sh/setup-uv from 10.3.3 to 10.4.0 (#1455) by @dependabot[bot]
+
+- **Deps**: Bump polars from 2.1.0 to 2.2.0 in /benches (#1439) by @dependabot[bot]
+
+- **Deps-dev**: Bump ty from 0.0.107 to 0.0.112 (#1438) by @dependabot[bot]
+
+- **Deps**: Bump ipython from 9.18.1 to 9.19.1 (#1437) by @dependabot[bot]
+
+- **Deps-dev**: Bump polars from 2.1.0 to 2.2.0 (#1436) by @dependabot[bot]
+
+- **Deps**: Bump jsonschema from 0.61.2 to 0.63.2 (#1432) by @dependabot[bot]
+
+- **Deps**: Bump twox-hash from 2.1.3 to 2.1.5 (#1435) by @dependabot[bot]
+
+- **Deps**: Bump env_logger from 0.11.11 to 0.11.12 (#1434) by @dependabot[bot]
+
+- **Deps**: Bump anyhow from 1.0.104 to 1.0.105 (#1433) by @dependabot[bot]
+
+- **Deps**: Move to sqlx 0.9.1, which clears RUSTSEC-2023-0071 and RUSTSEC-2026-0459 (#1410) by @AndreaBozzo
+
+- **Deps**: Drop the RUSTSEC-2024-0436 ignore now that paste is gone (#1397) by @AndreaBozzo
+
+- **Deps-dev**: Bump ruff from 0.17.5 to 0.17.6 (#1396) by @dependabot[bot]
+
+- **Deps-dev**: Bump ty from 0.0.102 to 0.0.107 (#1395) by @dependabot[bot]
+
+- **Deps**: Bump bytes from 1.12.1 to 1.12.2 (#1394) by @dependabot[bot]
+
+- **Deps**: Bump sysinfo from 0.40.3 to 0.40.4 (#1393) by @dependabot[bot]
+
+- **Deps**: Bump regex from 1.13.1 to 1.13.2 (#1392) by @dependabot[bot]
+
+- **Deps**: Bump uuid from 1.29.2 to 1.29.3 (#1391) by @dependabot[bot]
+
+### Documentation
+
+- Describe dataprof by its pipeline gate in the package metadata and READMEs (#1494) by @AndreaBozzo
+
+- **Examples**: Add freshness and database checkpoints (#1484) (#1487) by @AndreaBozzo
+
+- List the decode-audit check among the local gates in AGENTS.md by @AndreaBozzo
+
+- Correct the guides against the code, and a clear error for a URL given as a path (#1475) by @AndreaBozzo
+
+- **Python**: Clarify entry points accepting ProfilerConfig (#1429) by @RajGahoi
+
+- **Rust**: A crate-level guide, sub-crate overviews and docs.rs feature badges (#1458) by @AndreaBozzo
+
+- Lead quality gates with column rules, not the overall score (#1452) by @AndreaBozzo
+
+- A recipe to gate a training set before a training run (#1419) by @AndreaBozzo
+
+- Stop public rustdoc linking to private items, and gate rustdoc warnings in CI (#1413) by @AndreaBozzo
+
+- **Examples**: Gate a dlt batch before loading it (#1405) by @AndreaBozzo
+
+- Fix three misleading doc comments on the Rust embedding path (#1403) by @AndreaBozzo
+
+- Show all three gate verdicts in the README and shorten it (#1402) by @AndreaBozzo
+
+- **Examples**: Add an offline dlt quality checkpoint (#1400) by @AndreaBozzo
+
+- Lead with ADBC as the database route for the published wheel (#1389) by @AndreaBozzo
+
+- Point to dataprof-action v2 from the README and the CI recipes (#1387) by @AndreaBozzo
+
+### Fixed
+
+- **Core**: Read brackets in a URL's authority as an address only around an IPv6 literal (#1508) (#1509) by @AndreaBozzo
+
+- **Core**: Redact a URL whose password holds an unencoded '/', '?' or '#' (#1506) (#1507) by @AndreaBozzo
+
+- **Metrics**: Distinct-value ratios count over non-null values (#1050) (#1505) by @AndreaBozzo
+
+- **Metrics**: Composite keys read two spellings of one float as one key (#1497) (#1503) by @AndreaBozzo
+
+- **Url**: Infer a URL's format from its path, and name the redacted URL when it is unknown (#1499) (#1502) by @AndreaBozzo
+
+- **Gate**: A baseline counted before struct parent nulls is not comparable for their null counts (#1498) (#1501) by @AndreaBozzo
+
+- **Gate**: A capped read leaves a witness on an unsettled slash-date order undecided under full_source (#1496) (#1500) by @AndreaBozzo
+
+- **Gate**: An estimated count never decides, under either scope (#1381) (#1495) by @AndreaBozzo
+
+- **Metrics**: Count a non-date value in a date column once (#815) (#1491) by @AndreaBozzo
+
+- **Arrow**: Profile a column declared not null that holds nulls (#1483) (#1489) by @AndreaBozzo
+
+- **Python**: A null struct row is null in every column it holds (#1474) (#1482) by @AndreaBozzo
+
+- **Python**: Profile a pandas frame's columns, not its index (#1472) (#1481) by @AndreaBozzo
+
+- **Metrics**: Key groups read ambiguous slash dates in their column's order (#1470) (#1480) by @AndreaBozzo
+
+- **Gate**: Undeclared columns of a capped record list, and times of start/end pairs (#1469, #1471) (#1478) by @AndreaBozzo
+
+- **Gate**: A rule over every column leaves a check when there is no column (#1473) (#1477) by @AndreaBozzo
+
+- **Metrics**: Count slash dates that contradict the column's order (#1451) (#1476) by @AndreaBozzo
+
+- **Http**: Keep credentials and queries of a profiled URL out of reports and errors by @AndreaBozzo
+
+- **Parquet**: The columnar CSV engine reads one opened file (#1465) (#1466) by @AndreaBozzo
+
+- **Metrics**: Report column patterns over every scanned value (#1446) by @AndreaBozzo
+
+- **Db**: Keep the UTC marker on PostgreSQL TIMESTAMPTZ values (#1424) by @AndreaBozzo
+
+- **Db**: Accept a Windows drive or UNC path in a sqlite:// URL (#1411) by @AndreaBozzo
+
+- Read an omitted ragged_row_count as unrecorded, not zero (#1408) by @AndreaBozzo
+
+- **Deps**: Bump parquet to 60.2.0 for RUSTSEC-2026-0595 (#1401) by @AndreaBozzo
+
+- Report key_uniqueness as absent when no key column was measured (#1388) by @AndreaBozzo
 
 ## [0.14.1] - 2026-11-22
 
