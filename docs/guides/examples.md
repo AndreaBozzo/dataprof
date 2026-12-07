@@ -369,8 +369,10 @@ result = report.check(
     forbid_removed_columns=True,
 )
 print(result.verdict)
-for check in [*result.violations, *result.unevaluated]:
+for check in result.violations:
     print(check.code, check.message)
+for check in result.unevaluated:
+    print(check.code, check.message, check.reason)
 if result.passed:
     candidate_path.replace(baseline_path)
 ```
