@@ -1979,7 +1979,8 @@ already counted as null adds no evidence. Writers omit an empty list.
 
 An older Arrow-capable report without this definition is comparable on the
 shared columns outside this list. On affected columns, the null count and
-percentage increase rules, `max_distinct_drop` and `forbid_value_changes` return
+percentage increase rules, `max_distinct_drop`, `forbid_value_changes` and
+`forbid_date_regression` return
 `definition_not_comparable` with `definition: "struct_parent_nulls"`. The
 same reason applies to every score drop rule, overall and per dimension,
 while any shared column is affected: a value the old import read under a

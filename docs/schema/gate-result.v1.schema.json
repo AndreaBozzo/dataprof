@@ -47,7 +47,7 @@
               "type": "null"
             }
           ],
-          "description": "The check's `observed` minus the baseline's, at the report's\nserialized precision: in points, or, for a rule on a relative change\nsuch as `max_distinct_drop` and the row count rules, in percent of the\nbaseline's value, or, for `max_null_count_increase`, in nulls.\n`None` when either side has no value or the struct parent-null change\nmakes the values incomparable."
+          "description": "The check's `observed` minus the baseline's, at the report's\nserialized precision: in points, or, for a rule on a relative change\nsuch as `max_distinct_drop` and the row count rules, in percent of the\nbaseline's value, or, for `max_null_count_increase`, in nulls, or,\nfor `forbid_date_regression`, in days.\n`None` when either side has no value or the struct parent-null change\nmakes the values incomparable."
         },
         "evidence": {
           "$ref": "#/$defs/Evidence",
@@ -327,6 +327,11 @@
         {
           "const": "forbid_value_changes",
           "description": "The canonical values of a named column must match the baseline.",
+          "type": "string"
+        },
+        {
+          "const": "forbid_date_regression",
+          "description": "A date column's newest date must not move earlier than the baseline's.",
           "type": "string"
         },
         {
@@ -648,7 +653,7 @@
           "type": "object"
         },
         {
-          "description": "The change from the baseline, `observed` minus the baseline's value,\nmust be at least `value` points. A permitted drop is a negative value.",
+          "description": "The change from the baseline, `observed` minus the baseline's value,\nmust be at least `value` points, or days for a date. A permitted drop\nis a negative value.",
           "properties": {
             "comparison": {
               "const": "change_at_least",
@@ -656,7 +661,7 @@
             },
             "value": {
               "$ref": "#/$defs/MetricValue",
-              "description": "The threshold, in points."
+              "description": "The threshold, in points, or in days for `forbid_date_regression`."
             }
           },
           "required": [
@@ -974,6 +979,11 @@
             "boolean",
             "nested"
           ],
+          "type": "string"
+        },
+        {
+          "description": "A calendar date (`YYYY-MM-DD`), such as a column's newest date.",
+          "pattern": "^[+-]?[0-9]{4,}-[0-9]{2}-[0-9]{2}$",
           "type": "string"
         }
       ],

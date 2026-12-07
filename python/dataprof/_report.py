@@ -1064,6 +1064,7 @@ class ProfileReport:
         max_null_percentage_increase: _Mapping[str, float] | float | None = None,
         max_null_count_increase: _Mapping[str, int] | int | None = None,
         forbid_value_changes: _Sequence[str] | None = None,
+        forbid_date_regression: _Sequence[str] | None = None,
         max_distinct_drop: _Mapping[str, float] | float | None = None,
         max_row_count_drop: float | None = None,
         max_row_count_growth: float | None = None,
@@ -1278,6 +1279,16 @@ class ProfileReport:
             forbid_value_changes: Literal column names whose canonical values
                 must match the baseline. The check needs comparable fingerprints
                 from complete reads on both sides. It detects accidental changes.
+            forbid_date_regression: Literal date column names whose newest date
+                (``max_datetime``) must not move earlier than the baseline's.
+                Equal and later dates pass; an earlier date fails with the
+                negative calendar-day delta. Pair with a lag-aware
+                ``max_date_age`` ceiling to catch both frozen feeds and
+                backward rollbacks inside the lag window. Under
+                ``"full_source"``, a pass requires complete baseline evidence
+                and a settled current column (native date type or complete
+                scan, plus settled slash-date order), while a failure requires
+                complete current evidence and a settled baseline column.
             require_columns: Columns this report must have; needs no baseline.
                 One check per name, in name order.
             forbid_removed_columns: Require every column the baseline profiled
@@ -1382,6 +1393,7 @@ class ProfileReport:
                 max_null_percentage_increase=max_null_percentage_increase,
                 max_null_count_increase=max_null_count_increase,
                 forbid_value_changes=forbid_value_changes,
+                forbid_date_regression=forbid_date_regression,
                 max_distinct_drop=max_distinct_drop,
                 max_row_count_drop=max_row_count_drop,
                 max_row_count_growth=max_row_count_growth,

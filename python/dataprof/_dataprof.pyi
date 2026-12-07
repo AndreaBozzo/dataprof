@@ -499,6 +499,7 @@ class ProfileReport:
         max_null_count_increase: list[tuple[str, int]] = ...,
         max_null_count_increase_any: int | None = ...,
         forbid_value_changes: list[str] = ...,
+        forbid_date_regression: list[str] = ...,
         max_distinct_drop: list[tuple[str, float]] = ...,
         max_distinct_drop_any: float | None = ...,
         max_row_count_drop: float | None = ...,

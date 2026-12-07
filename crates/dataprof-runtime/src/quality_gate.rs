@@ -627,6 +627,8 @@ pub enum CheckCode {
     MaxNullCountIncrease,
     /// The canonical values of a named column must match the baseline.
     ForbidValueChanges,
+    /// A date column's newest date must not move earlier than the baseline's.
+    ForbidDateRegression,
     /// A column's distinct count may fall at most the threshold's percentage
     /// of the baseline's, unless its distinct share of non-null values held.
     MaxDistinctDrop,
@@ -664,6 +666,7 @@ impl fmt::Display for CheckCode {
             Self::MaxNullPercentageIncrease => write!(f, "max_null_percentage_increase"),
             Self::MaxNullCountIncrease => write!(f, "max_null_count_increase"),
             Self::ForbidValueChanges => write!(f, "forbid_value_changes"),
+            Self::ForbidDateRegression => write!(f, "forbid_date_regression"),
             Self::MaxDistinctDrop => write!(f, "max_distinct_drop"),
             Self::RequireColumn => write!(f, "require_column"),
             Self::ForbidRemovedColumn => write!(f, "forbid_removed_column"),
@@ -698,6 +701,8 @@ pub enum MetricValue {
     /// A lowercase [`DataType`] name, as [`DataType::name`] spells it (for
     /// example `"integer"`).
     Type(#[schemars(schema_with = "data_type_name_schema")] &'static str),
+    /// A calendar date (`YYYY-MM-DD`), such as a column's newest date.
+    Date(#[schemars(schema_with = "date_value_schema")] chrono::NaiveDate),
 }
 
 impl fmt::Display for MetricValue {
@@ -711,6 +716,7 @@ impl fmt::Display for MetricValue {
             Self::CountChange(change) => write!(f, "{change}"),
             Self::Value(value) => write!(f, "{value}"),
             Self::Type(name) => write!(f, "{name}"),
+            Self::Date(date) => write!(f, "{date}"),
         }
     }
 }
@@ -742,10 +748,11 @@ pub enum Expectation {
     /// The metric must have been analyzed. No number is compared.
     Analyzed,
     /// The change from the baseline, `observed` minus the baseline's value,
-    /// must be at least `value` points. A permitted drop is a negative value.
+    /// must be at least `value` points, or days for a date. A permitted drop
+    /// is a negative value.
     #[non_exhaustive]
     ChangeAtLeast {
-        /// The threshold, in points.
+        /// The threshold, in points, or in days for `forbid_date_regression`.
         value: MetricValue,
     },
     /// The change from the baseline must be at most `value` points.
@@ -1024,7 +1031,8 @@ pub struct BaselineReading {
     /// The check's `observed` minus the baseline's, at the report's
     /// serialized precision: in points, or, for a rule on a relative change
     /// such as `max_distinct_drop` and the row count rules, in percent of the
-    /// baseline's value, or, for `max_null_count_increase`, in nulls.
+    /// baseline's value, or, for `max_null_count_increase`, in nulls, or,
+    /// for `forbid_date_regression`, in days.
     /// `None` when either side has no value or the struct parent-null change
     /// makes the values incomparable.
     pub change: Option<MetricValue>,
@@ -1152,6 +1160,17 @@ fn data_type_name_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema 
     schemars::json_schema!({
         "type": "string",
         "enum": DataType::ALL.each_ref().map(DataType::name),
+    })
+}
+
+/// A calendar date (`YYYY-MM-DD`) as `chrono::NaiveDate` serializes it.
+/// Carrying `pattern` alongside `format: "date"` ensures Draft 2020-12
+/// validators without format-assertion still reject arbitrary strings such as
+/// unknown data type names.
+fn date_value_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "string",
+        "pattern": "^[+-]?[0-9]{4,}-[0-9]{2}-[0-9]{2}$",
     })
 }
 
@@ -1347,6 +1366,7 @@ pub struct QualityPolicy {
     max_null_count_increase: BTreeMap<String, usize>,
     max_null_count_increase_any: Option<usize>,
     forbid_value_changes: BTreeSet<String>,
+    forbid_date_regression: BTreeSet<String>,
     max_distinct_drop: BTreeMap<String, f64>,
     max_distinct_drop_any: Option<f64>,
     max_row_count_drop: Option<f64>,
@@ -1775,6 +1795,28 @@ impl QualityPolicy {
         self
     }
 
+    /// Fail when any named date column's newest date (`max_datetime`) moves
+    /// earlier than the baseline's (#1523). Needs
+    /// [`evaluate_against`](Self::evaluate_against).
+    ///
+    /// Equal and later dates pass; an earlier date fails with the negative
+    /// change in calendar days. Reading more rows can only push a column's
+    /// newest date later once its date type and slash-date order are settled,
+    /// so under [`PolicyScope::FullSource`] a pass requires complete baseline
+    /// evidence plus a settled current column, and a failure requires complete
+    /// current evidence plus a settled baseline column. Pair with a lag-aware
+    /// [`max_date_age`](Self::max_date_age) ceiling to catch both frozen feeds
+    /// and backward rollbacks inside the lag window.
+    pub fn forbid_date_regression<I, S>(mut self, columns: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.forbid_date_regression
+            .extend(columns.into_iter().map(Into::into));
+        self
+    }
+
     /// Require every column the report profiled to be one the baseline
     /// profiled: a closed schema. Under [`PolicyScope::FullSource`], a report
     /// whose profiled columns may not be all of its source's also gets one
@@ -1963,6 +2005,7 @@ impl QualityPolicy {
             || !self.max_null_count_increase.is_empty()
             || self.max_null_count_increase_any.is_some()
             || !self.forbid_value_changes.is_empty()
+            || !self.forbid_date_regression.is_empty()
             || !self.max_distinct_drop.is_empty()
             || self.max_distinct_drop_any.is_some()
             || self.max_row_count_drop.is_some()
@@ -2113,6 +2156,14 @@ impl QualityPolicy {
                 Expectation::Unchanged,
             );
         }
+        for column in &self.forbid_date_regression {
+            record(
+                CheckCode::ForbidDateRegression,
+                Some(column),
+                None,
+                date_regression_expectation(),
+            );
+        }
         for (column, percent) in &self.max_distinct_drop {
             record(
                 CheckCode::MaxDistinctDrop,
@@ -2200,6 +2251,7 @@ impl QualityPolicy {
         checks.extend(self.null_increase_checks(&delta, baseline, &current));
         checks.extend(self.null_count_increase_checks(&delta, baseline, &current));
         checks.extend(self.fingerprint_checks(&delta, &sides));
+        checks.extend(self.date_regression_checks(&delta, &sides));
         checks.extend(self.distinct_drop_checks(&delta, baseline, &current));
         // Collected once, so a rule over every column does not rescan the
         // other side's columns for each one.
@@ -2365,6 +2417,227 @@ impl QualityPolicy {
                 not_evaluated_change(check, reason, "this column's fingerprint")
             })
             .collect()
+    }
+
+    /// One check per named date column, in name order, requiring its newest
+    /// date (`max_datetime`) not to move earlier than the baseline's (#1523).
+    fn date_regression_checks(
+        &self,
+        delta: &ReportDelta,
+        sides: &Sides<&ReportSide>,
+    ) -> Vec<Check> {
+        if self.forbid_date_regression.is_empty() {
+            return Vec::new();
+        }
+        let columns = Sides {
+            a: columns_by_name(sides.a),
+            b: columns_by_name(sides.b),
+        };
+        self.forbid_date_regression
+            .iter()
+            .map(|column| self.date_regression_check(delta, sides, &columns, column))
+            .collect()
+    }
+
+    fn date_regression_check(
+        &self,
+        delta: &ReportDelta,
+        sides: &Sides<&ReportSide>,
+        columns: &Sides<HashMap<&str, &ColumnSide>>,
+        column: &str,
+    ) -> Check {
+        let (a, b) = (
+            columns.a.get(column).copied(),
+            columns.b.get(column).copied(),
+        );
+        let date_a = a.and_then(|side| side.date_stats.as_ref());
+        let date_b = b.and_then(|side| side.date_stats.as_ref());
+        let newest_a = date_a.and_then(|stats| stats.max_datetime);
+        let newest_b = date_b.and_then(|stats| stats.max_datetime);
+        let nulls_comparable = !delta.incomparable_struct_null_columns.contains(column);
+        let evidence = Sides {
+            a: match (newest_a, date_a) {
+                (Some(_), Some(stats)) => delta.reports.a.evidence.and(stats.statistics_evidence),
+                _ => delta.reports.a.evidence,
+            },
+            b: match (newest_b, date_b) {
+                (Some(_), Some(stats)) => delta.reports.b.evidence.and(stats.statistics_evidence),
+                _ => delta.reports.b.evidence,
+            },
+        };
+        let change = newest_a
+            .zip(newest_b)
+            .filter(|_| nulls_comparable)
+            .map(|(a, b)| (b - a).num_days());
+        let mut check = Check {
+            code: CheckCode::ForbidDateRegression,
+            column: Some(column.to_string()),
+            dimension: None,
+            finding: None,
+            findings: Vec::new(),
+            key: None,
+            expected: date_regression_expectation(),
+            observed: newest_b.map(MetricValue::Date),
+            scope: self.scope,
+            evidence: evidence.b,
+            bounds: None,
+            baseline: Some(BaselineReading {
+                observed: newest_a.map(MetricValue::Date),
+                evidence: evidence.a,
+                change: change.map(MetricValue::Days),
+                bounds: None,
+            }),
+            status: CheckStatus::Passed,
+            message: String::new(),
+        };
+        let subject = "this column's newest date";
+        let Some(b) = b else {
+            return not_evaluated_change(check, NotEvaluated::ColumnNotProfiled, subject);
+        };
+        let Some(a) = a else {
+            return not_evaluated_change(check, NotEvaluated::NotInBaseline, subject);
+        };
+        if newest_b.is_none() {
+            check.status = CheckStatus::NotEvaluated(NotEvaluated::NotAssessed);
+            check.message = if date_b.is_some_and(|stats| stats.malformed) {
+                "the newest date recorded for this column is not a YYYY-MM-DD date"
+            } else if b.data_type == Some(DataType::Date) {
+                "no newest date was recorded for this column"
+            } else {
+                "this column is not typed as a date, so it has no newest date"
+            }
+            .to_string();
+            return check;
+        }
+        if newest_a.is_none() {
+            check.status = CheckStatus::NotEvaluated(NotEvaluated::NotInBaseline);
+            check.message = if date_a.is_some_and(|stats| stats.malformed) {
+                "the baseline's newest date for this column is not a YYYY-MM-DD date"
+            } else {
+                "the baseline recorded no newest date for this column"
+            }
+            .to_string();
+            return check;
+        }
+        if !nulls_comparable {
+            return not_evaluated_change(check, struct_parent_nulls_gap(), subject);
+        }
+        // Native date columns do not parse text grammars, so they compare
+        // across `date_forms` revisions; text-inferred columns need the same
+        // recorded grammar on both sides.
+        let both_native_date = a
+            .native_type
+            .as_ref()
+            .is_some_and(NativeType::declares_date)
+            && b.native_type
+                .as_ref()
+                .is_some_and(NativeType::declares_date);
+        if !both_native_date
+            && (sides.a.date_forms().is_none() || sides.a.date_forms() != sides.b.date_forms())
+        {
+            return not_evaluated_change(
+                check,
+                NotEvaluated::DefinitionNotComparable {
+                    definition: "date_forms".to_string(),
+                },
+                subject,
+            );
+        }
+        let (Some(d_a), Some(d_b), Some(date_a), Some(date_b)) =
+            (newest_a, newest_b, date_a, date_b)
+        else {
+            unreachable!("a decided rule has a newest date on both sides")
+        };
+        let satisfied = d_b >= d_a;
+        let type_settled_a = date_type_settled(
+            delta.reports.a.evidence,
+            delta.metric_semantics.a.as_ref(),
+            a,
+        );
+        let type_settled_b = date_type_settled(
+            delta.reports.b.evidence,
+            delta.metric_semantics.b.as_ref(),
+            b,
+        );
+        let order_settled_a = date_order_settled(date_a.slash_date_order);
+        let order_settled_b = date_order_settled(date_b.slash_date_order);
+        let (status, message) = match self.scope {
+            PolicyScope::Observed => {
+                if satisfied {
+                    (
+                        CheckStatus::Passed,
+                        "this column's newest date did not move earlier than the baseline's",
+                    )
+                } else {
+                    (
+                        CheckStatus::Failed,
+                        "this column's newest date moved earlier than the baseline's",
+                    )
+                }
+            }
+            PolicyScope::FullSource => {
+                if satisfied {
+                    if let Some(gap) = evidence.a.gap() {
+                        (
+                            CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete { gap }),
+                            "this column's newest date did not move earlier than the baseline's, \
+                             and the values the baseline did not read may hold a newer one",
+                        )
+                    } else if let Some(gap) = evidence.b.gap()
+                        && !(type_settled_b && order_settled_b)
+                    {
+                        let message = if !order_settled_b {
+                            "this column's newest date did not move earlier than the baseline's, \
+                             and the values that were not read may change the day and month order \
+                             its slash dates are read in"
+                        } else {
+                            "this column's newest date did not move earlier than the baseline's, \
+                             and the rows that were not read may hold values that are not dates, \
+                             which would type the column as text"
+                        };
+                        (
+                            CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete { gap }),
+                            message,
+                        )
+                    } else {
+                        (
+                            CheckStatus::Passed,
+                            "this column's newest date did not move earlier than the baseline's",
+                        )
+                    }
+                } else if let Some(gap) = evidence.b.gap() {
+                    (
+                        CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete { gap }),
+                        "this column's newest date moved earlier than the baseline's, and the \
+                         values that were not read may hold a newer one",
+                    )
+                } else if let Some(gap) = evidence.a.gap()
+                    && !(type_settled_a && order_settled_a)
+                {
+                    let message = if !order_settled_a {
+                        "this column's newest date moved earlier than the baseline's, and the \
+                         values the baseline did not read may change the day and month order its \
+                         slash dates are read in"
+                    } else {
+                        "this column's newest date moved earlier than the baseline's, and the \
+                         rows the baseline did not read may hold values that are not dates, which \
+                         would type the column as text"
+                    };
+                    (
+                        CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete { gap }),
+                        message,
+                    )
+                } else {
+                    (
+                        CheckStatus::Failed,
+                        "this column's newest date moved earlier than the baseline's",
+                    )
+                }
+            }
+        };
+        check.status = status;
+        check.message = message.to_string();
+        check
     }
 
     /// The requirements about the report alone, in their fixed order.
@@ -3377,9 +3650,7 @@ impl QualityPolicy {
                 .native_type
                 .as_ref()
                 .is_some_and(NativeType::declares_date);
-        let order_settled = slash_order
-            .and_then(SlashDateOrder::alternate_reading)
-            .is_none();
+        let order_settled = date_order_settled(slash_order);
         check.status = match (self.scope, check.evidence.gap()) {
             (PolicyScope::FullSource, Some(gap)) if !(fresh && type_settled && order_settled) => {
                 CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete { gap })
@@ -6286,7 +6557,7 @@ fn null_percentage(profile: &ColumnProfile) -> Option<f64> {
 }
 
 /// What a column's date statistics say about its newest date.
-enum NewestDate {
+pub(crate) enum NewestDate {
     /// The newest date, from `max_datetime`, and the order the column's
     /// slash dates were read in.
     Date {
@@ -6303,7 +6574,7 @@ enum NewestDate {
     Malformed,
 }
 
-fn newest_date(profile: &ColumnProfile) -> NewestDate {
+pub(crate) fn newest_date(profile: &ColumnProfile) -> NewestDate {
     match &profile.stats {
         ColumnStats::DateTime(stats) if !stats.max_datetime.is_empty() => {
             match chrono::NaiveDate::parse_from_str(&stats.max_datetime, "%Y-%m-%d") {
@@ -6374,6 +6645,42 @@ fn date_finding_survives_slash_order(report: &ProfileReport, code: FindingCode) 
 /// because they could not be turned into rows are skipped on every scan of
 /// that source, so they leave no row of it unread, and a coverage the
 /// report does not record is not taken for a complete one.
+fn date_regression_expectation() -> Expectation {
+    Expectation::ChangeAtLeast {
+        value: MetricValue::Days(0),
+    }
+}
+
+fn date_order_settled(order: Option<SlashDateOrder>) -> bool {
+    order.and_then(SlashDateOrder::alternate_reading).is_none()
+}
+
+fn date_type_settled(
+    scan: Evidence,
+    semantics: Option<&MetricSemantics>,
+    column: &ColumnSide,
+) -> bool {
+    if column
+        .native_type
+        .as_ref()
+        .is_some_and(NativeType::declares_date)
+    {
+        return true;
+    }
+    if scan_left_rows_out(scan) {
+        return false;
+    }
+    if semantics.and_then(|s| s.value_facts) == Some(ValueFacts::ScanTallies) {
+        return true;
+    }
+    match (column.counts, column.forms) {
+        (Some((total, nulls)), Some(forms)) => {
+            forms.classified_count() >= total.saturating_sub(nulls)
+        }
+        _ => false,
+    }
+}
+
 fn scan_left_rows_out(scan: Evidence) -> bool {
     matches!(
         scan.gap(),
@@ -6389,7 +6696,10 @@ fn scan_left_rows_out(scan: Evidence) -> bool {
 /// whether that sample may have left some out. A report without the
 /// classification, or the record that replaces it, does not record which
 /// happened.
-fn date_statistics_evidence(report: &ProfileReport, profile: &ColumnProfile) -> Evidence {
+pub(crate) fn date_statistics_evidence(
+    report: &ProfileReport,
+    profile: &ColumnProfile,
+) -> Evidence {
     let every_value = report
         .metric_semantics
         .as_ref()
@@ -6822,6 +7132,7 @@ mod tests {
             max_null_count_increase: _,
             max_null_count_increase_any: _,
             forbid_value_changes: _,
+            forbid_date_regression: _,
             max_distinct_drop: _,
             max_distinct_drop_any: _,
             max_row_count_drop: _,
@@ -6858,6 +7169,7 @@ mod tests {
             new().max_null_count_increase("id", 5),
             new().max_null_count_increase_any(5),
             new().forbid_value_changes(["id"]),
+            new().forbid_date_regression(["id"]),
             new().max_distinct_drop("id", 100.0),
             new().max_distinct_drop_any(100.0),
             new().max_row_count_drop(100.0),
@@ -6897,6 +7209,8 @@ mod tests {
             .max_null_percentage_increase_any(6.0)
             .max_null_count_increase("note", 7)
             .max_null_count_increase_any(8)
+            .forbid_value_changes(["id"])
+            .forbid_date_regression(["id"])
             .max_distinct_drop("id", 9.0)
             .max_distinct_drop_any(10.0)
             .forbid_removed_columns()
@@ -6930,6 +7244,8 @@ mod tests {
                 (CheckCode::MaxNullPercentageIncrease, None, None),
                 (CheckCode::MaxNullCountIncrease, Some("note"), None),
                 (CheckCode::MaxNullCountIncrease, None, None),
+                (CheckCode::ForbidValueChanges, Some("id"), None),
+                (CheckCode::ForbidDateRegression, Some("id"), None),
                 (CheckCode::MaxDistinctDrop, Some("id"), None),
                 (CheckCode::MaxDistinctDrop, None, None),
                 (CheckCode::ForbidRemovedColumn, None, None),

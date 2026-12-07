@@ -1157,6 +1157,7 @@ if not result.passed:
 | `max_null_percentage_increase` | `dict[str, float] \| float` | How many points a column's null percentage may rise above the baseline's, 0--100. `"*"` covers every other column both reports profiled |
 | `max_null_count_increase` | `dict[str, int] \| int` | How many nulls a column may gain over the baseline's, decided on the exact `null_count` of both sides (0.14.1+). Same shape as `max_null_percentage_increase` |
 | `forbid_value_changes` | `list[str]` | Columns whose canonical values must match the baseline |
+| `forbid_date_regression` | `list[str]` | Date columns whose newest date (`max_datetime`) must not move earlier than the baseline's |
 | `max_distinct_drop` | `dict[str, float] \| float` | How far a column's distinct count may fall, in percent (0--100) of the baseline's count; fails only when its distinct share of non-null values fell as far (0.14+). Same shape as `max_null_percentage_increase` |
 | `max_row_count_drop` | `float` | How far the row count may fall, in percent (0--100) of the baseline's `rows_processed` (0.14+) |
 | `max_row_count_growth` | `float` | How far the row count may grow, in percent of the baseline's, 0 or more (0.14+) |
@@ -1699,6 +1700,36 @@ with different grammars, since a value read as a date encodes as one.
 The gate is `inconclusive` if no other check fails. On a first run with
 `allow_missing_baseline=True`, the rule is `not_applicable`.
 
+**No date regression against a baseline.** Use
+`report.check(baseline=baseline, forbid_date_regression=["published_at"])` to
+fail whenever a named date column's newest date (`max_datetime`) moves earlier
+than the baseline's. Equal and later dates pass; an earlier date fails with the
+negative calendar-day delta in `baseline["change"]` and `YYYY-MM-DD` dates in
+`observed` and `baseline["observed"]`. The rule reads `ColumnStats::DateTime`
+directly, so it needs no `quality` pack and ignores `timeliness_clock`. Under
+`scope="full_source"`, reading more rows can only push the newest date later
+once a column's type and slash-date order are settled, so a pass requires
+complete baseline evidence plus a settled current column, and a failure requires
+complete current evidence plus a settled baseline column; under
+`scope="observed"`, partial reads decide directly. A text-typed column (such
+as `YYYY-MM`) leaves the check not evaluated, with the reason `not_assessed`
+when the current run reads it as text, or `not_in_baseline` when only the
+baseline did (a migration from text to ISO dates); canonical `0.15.0`
+baselines work without re-baselining.
+
+For lagged feeds, pair `max_date_age` with `forbid_date_regression`: size
+`max_date_age` to the source's normal publication lag plus its refresh cadence
+to catch frozen feeds without false alarms, and add `forbid_date_regression` to
+catch a newest date that rolls back inside that window.
+
+```python
+result = report.check(
+    baseline=baseline,
+    max_date_age={"published_at": 14},        # normal lag + refresh cadence
+    forbid_date_regression=["published_at"],  # catches rollbacks inside the window
+)
+```
+
 **Rules about the column set (0.13+).** `require_columns` names columns the
 report must have, and needs no baseline. With a baseline,
 `forbid_removed_columns=True` requires every baseline column and
@@ -2124,6 +2155,7 @@ skipped).
 | `--forbid-removed-columns` | `forbid_removed_columns` |
 | `--forbid-added-columns` | `forbid_added_columns` |
 | `--forbid-value-change COLUMN` (repeatable) | `forbid_value_changes` |
+| `--forbid-date-regression COLUMN` (repeatable) | `forbid_date_regression` |
 | `--timeliness-clock fixed\|rolling` | `timeliness_clock` |
 
 A rule about change without `--baseline` is a policy error (exit `3`). The
