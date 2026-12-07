@@ -54,6 +54,7 @@ mod date_age_gate;
 mod date_column_names;
 mod date_consistency;
 mod date_gap_gate;
+mod date_regression_gate;
 mod date_share_every_value;
 mod date_statistics;
 mod decimal_columns;

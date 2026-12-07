@@ -491,6 +491,19 @@ include a column in staleness checks, pass `--reference-date 2026-06-10` and
 `--temporal-column reviewed_at`. Use `--temporal-pair valid_from,valid_until`
 for a declared start/end pair.
 
+For feeds with a normal publication lag, size `max_date_age` to the source's
+usual lag plus its refresh cadence, and pair it with `forbid_date_regression`
+(`--forbid-date-regression published_at`) against a rolling baseline to catch a
+newest date that moves backwards inside that window:
+
+```python
+result = report.check(
+    baseline=baseline,
+    max_date_age={"published_at": 14},
+    forbid_date_regression=["published_at"],
+)
+```
+
 ### Value bounds (catching sentinel values)
 
 A feed column whose missing values arrive as `-999.99` stays non-null and

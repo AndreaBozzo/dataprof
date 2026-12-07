@@ -78,8 +78,8 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use dataprof_core::serde_helpers::{rounded_2, rounded_statistic};
 use dataprof_core::{
-    ColumnStats, DataFrameLibrary, DataSource, DataType, DateForms, FileFormat, MetricPack,
-    NativeType, QualityDimension, QualityScoreWeights, Quartiles, SemanticHintBinding,
+    ColumnProfile, ColumnStats, DataFrameLibrary, DataSource, DataType, DateForms, FileFormat,
+    MetricPack, NativeType, QualityDimension, QualityScoreWeights, Quartiles, SemanticHintBinding,
     SemanticHintKind, SlashDateOrder, TypeHomogeneity, ValueFacts,
 };
 use dataprof_metrics::{
@@ -96,8 +96,9 @@ use crate::profile_report::{
     ProfileReport, ReportGenerator, SourceIdentity, TemporalPair,
 };
 use crate::quality_gate::{
-    Evidence, EvidenceGap, Provenance, count_change, normalize_zero, overall_left_open,
-    sampled_component_evidence, scan_coverage, scan_evidence, settled_rounded_4,
+    Evidence, EvidenceGap, NewestDate, Provenance, count_change, date_statistics_evidence,
+    newest_date, normalize_zero, overall_left_open, sampled_component_evidence, scan_coverage,
+    scan_evidence, settled_rounded_4,
 };
 
 /// The same fact about each side of a comparison.
@@ -1011,6 +1012,22 @@ pub(crate) struct NumericColumnStats {
     pub(crate) exact_max: Option<String>,
 }
 
+/// Date column extremes and coverage a comparison reads from a canonical
+/// report. Flat summaries do not carry `DateTime` statistics, so they leave
+/// this `None`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DateColumnStats {
+    /// Parsed `max_datetime`, `None` when absent or malformed.
+    pub(crate) max_datetime: Option<chrono::NaiveDate>,
+    /// True when `max_datetime` was non-empty text that did not parse as
+    /// `%Y-%m-%d`.
+    pub(crate) malformed: bool,
+    /// The slash-date order recorded on `DateTimeStats`, if any.
+    pub(crate) slash_date_order: Option<SlashDateOrder>,
+    /// Whether the column's date statistics saw every non-null value read.
+    pub(crate) statistics_evidence: Evidence,
+}
+
 /// What a comparison reads about one column.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ColumnSide {
@@ -1039,6 +1056,9 @@ pub(crate) struct ColumnSide {
     /// and `max` strings), `None` when non-numeric, empty/all-null, or not
     /// recorded.
     pub(crate) numeric_stats: Option<NumericColumnStats>,
+    /// Date statistics (`max_datetime`, slash-date order, and date-statistics
+    /// evidence), `None` when non-date or not recorded (such as a flat summary).
+    pub(crate) date_stats: Option<DateColumnStats>,
     /// The column's exact recorded quartiles differ. False when they
     /// coincide, are estimates, or were not recorded.
     pub(crate) quartiles_differ: bool,
@@ -1331,6 +1351,36 @@ fn numeric_stats_from_profile(
     )
 }
 
+fn date_stats_from_profile(
+    report: &ProfileReport,
+    profile: &ColumnProfile,
+) -> Option<DateColumnStats> {
+    let ColumnStats::DateTime(stats) = &profile.stats else {
+        return None;
+    };
+    let statistics_evidence = date_statistics_evidence(report, profile);
+    match newest_date(profile) {
+        NewestDate::Date { date, order } => Some(DateColumnStats {
+            max_datetime: Some(date),
+            malformed: false,
+            slash_date_order: order,
+            statistics_evidence,
+        }),
+        NewestDate::Malformed => Some(DateColumnStats {
+            max_datetime: None,
+            malformed: true,
+            slash_date_order: stats.slash_date_order,
+            statistics_evidence,
+        }),
+        NewestDate::Absent => Some(DateColumnStats {
+            max_datetime: None,
+            malformed: false,
+            slash_date_order: stats.slash_date_order,
+            statistics_evidence,
+        }),
+    }
+}
+
 fn column_statistics(
     side_a: Option<&ColumnSide>,
     side_b: Option<&ColumnSide>,
@@ -1536,6 +1586,7 @@ impl ReportSide {
                         column.total_count,
                         column.null_count,
                     ),
+                    date_stats: date_stats_from_profile(report, column),
                     quartiles_differ: match &column.stats {
                         ColumnStats::Numeric(stats) => {
                             exact_quartiles_differ(stats.quartiles.as_ref(), stats.is_approximate)
@@ -1990,6 +2041,7 @@ impl ReportSide {
                     numeric_stats: populated
                         .then(|| column.stats.as_ref().and_then(summary_numeric_stats))
                         .flatten(),
+                    date_stats: None,
                     quartiles_differ: column.stats.as_ref().is_some_and(summary_quartiles_differ),
                     max_text_length: column.stats.as_ref().and_then(summary_max_text_length),
                     forms: column.type_homogeneity.as_ref().and_then(summary_forms),
@@ -2650,5 +2702,126 @@ mod tests {
             let side = ReportSide::from_summary_json(&summary.to_string()).unwrap();
             assert_eq!(side.schema_declared, declared, "{recorded:?}");
         }
+    }
+
+    #[test]
+    fn column_side_preserves_date_stats_malformed_and_summary_absence() {
+        use crate::ReportAssembler;
+        use dataprof_core::{DateStatistics, DateTimeStats, ExecutionMetadata};
+
+        let make_col = |name: &str, total: usize, nulls: usize, stats: ColumnStats| ColumnProfile {
+            name: name.into(),
+            data_type: DataType::Date,
+            null_count: nulls,
+            total_count: total,
+            unique_count: None,
+            unique_count_is_approximate: None,
+            fingerprint: None,
+            unique_count_lower_bound: None,
+            invalid_count: None,
+            type_homogeneity: None,
+            locale_number_count: None,
+            zero_padded_count: None,
+            pattern_values_checked: None,
+            native_type: None,
+            stats,
+            patterns: None,
+        };
+
+        let mut dt = DateTimeStats::empty();
+        dt.max_datetime = "2026-06-15".into();
+        dt.slash_date_order = Some(SlashDateOrder::DayFirst);
+        let valid_col = make_col("d", 10, 0, ColumnStats::DateTime(dt));
+
+        let mut malformed_dt = DateTimeStats::empty();
+        malformed_dt.max_datetime = "not-a-date".into();
+        let malformed_col = make_col("bad", 1, 0, ColumnStats::DateTime(malformed_dt));
+
+        let empty_col = make_col("empty", 2, 2, ColumnStats::DateTime(DateTimeStats::empty()));
+
+        let report = ReportAssembler::new(
+            DataSource::File {
+                path: "test.csv".into(),
+                format: FileFormat::Csv,
+                size_bytes: 0,
+                modified_at: None,
+                parquet_metadata: None,
+                csv_metadata: None,
+            },
+            ExecutionMetadata::new(10, 3, 1),
+        )
+        .columns(vec![valid_col, malformed_col, empty_col])
+        .build();
+
+        let reloaded: ProfileReport =
+            serde_json::from_str(&serde_json::to_string(&report).unwrap()).unwrap();
+        let side = ReportSide::from_report(&reloaded);
+        let cols: BTreeMap<_, _> = side
+            .columns()
+            .iter()
+            .map(|c| (c.name.as_str(), c))
+            .collect();
+
+        assert_eq!(
+            cols["d"].date_stats,
+            Some(DateColumnStats {
+                max_datetime: Some(chrono::NaiveDate::from_ymd_opt(2026, 6, 15).unwrap()),
+                malformed: false,
+                slash_date_order: Some(SlashDateOrder::DayFirst),
+                statistics_evidence: Evidence::Complete,
+            })
+        );
+        assert_eq!(
+            cols["bad"].date_stats,
+            Some(DateColumnStats {
+                max_datetime: None,
+                malformed: true,
+                slash_date_order: None,
+                statistics_evidence: Evidence::Complete,
+            })
+        );
+        assert_eq!(
+            cols["empty"].date_stats,
+            Some(DateColumnStats {
+                max_datetime: None,
+                malformed: false,
+                slash_date_order: None,
+                statistics_evidence: Evidence::Complete,
+            })
+        );
+
+        // Pre-date_statistics report with sampled classification reports QualitySampled.
+        let mut legacy = reloaded.clone();
+        if let Some(semantics) = legacy.metric_semantics.as_mut() {
+            assert_eq!(semantics.date_statistics, Some(DateStatistics::EveryValue));
+            semantics.date_statistics = None;
+            semantics.value_facts = None;
+        }
+        legacy.column_profiles[0].total_count = 20_000;
+        legacy.column_profiles[0].type_homogeneity = Some(TypeHomogeneity {
+            date: 10_000,
+            ..TypeHomogeneity::default()
+        });
+        let legacy_side = ReportSide::from_report(&legacy);
+        assert_eq!(
+            legacy_side.columns()[0]
+                .date_stats
+                .as_ref()
+                .unwrap()
+                .statistics_evidence,
+            Evidence::Incomplete {
+                reason: EvidenceGap::QualitySampled,
+            }
+        );
+
+        // Flat summary leaves date_stats as None.
+        let summary_json = report.summary_json().unwrap();
+        let summary_side = ReportSide::from_summary_json(&summary_json).unwrap();
+        assert!(
+            summary_side
+                .columns()
+                .iter()
+                .all(|c| c.date_stats.is_none())
+        );
     }
 }

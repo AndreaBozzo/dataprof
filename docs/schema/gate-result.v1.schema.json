@@ -330,6 +330,11 @@
           "type": "string"
         },
         {
+          "const": "forbid_date_regression",
+          "description": "A date column's newest date must not move earlier than the baseline's.",
+          "type": "string"
+        },
+        {
           "const": "max_distinct_drop",
           "description": "A column's distinct count may fall at most the threshold's percentage\nof the baseline's, unless its distinct share of non-null values held.",
           "type": "string"
@@ -974,6 +979,12 @@
             "boolean",
             "nested"
           ],
+          "type": "string"
+        },
+        {
+          "description": "A calendar date (`YYYY-MM-DD`), such as a column's newest date.",
+          "format": "date",
+          "pattern": "^[+-]?[0-9]{4,}-[0-9]{2}-[0-9]{2}$",
           "type": "string"
         }
       ],

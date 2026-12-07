@@ -1980,6 +1980,7 @@ impl PyProfileReport {
         max_null_count_increase = Vec::new(),
         max_null_count_increase_any = None,
         forbid_value_changes = Vec::new(),
+        forbid_date_regression = Vec::new(),
         max_distinct_drop = Vec::new(),
         max_distinct_drop_any = None,
         max_row_count_drop = None,
@@ -2020,6 +2021,7 @@ impl PyProfileReport {
         max_null_count_increase: Vec<(String, usize)>,
         max_null_count_increase_any: Option<usize>,
         forbid_value_changes: Vec<String>,
+        forbid_date_regression: Vec<String>,
         max_distinct_drop: Vec<(String, f64)>,
         max_distinct_drop_any: Option<f64>,
         max_row_count_drop: Option<f64>,
@@ -2109,6 +2111,7 @@ impl PyProfileReport {
             policy = policy.max_null_count_increase_any(nulls);
         }
         policy = policy.forbid_value_changes(forbid_value_changes);
+        policy = policy.forbid_date_regression(forbid_date_regression);
         for (column, percent) in max_distinct_drop {
             policy = policy.max_distinct_drop(column, percent);
         }
