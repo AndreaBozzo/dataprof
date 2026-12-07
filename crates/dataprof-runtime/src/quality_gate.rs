@@ -748,10 +748,11 @@ pub enum Expectation {
     /// The metric must have been analyzed. No number is compared.
     Analyzed,
     /// The change from the baseline, `observed` minus the baseline's value,
-    /// must be at least `value` points. A permitted drop is a negative value.
+    /// must be at least `value` points, or days for a date. A permitted drop
+    /// is a negative value.
     #[non_exhaustive]
     ChangeAtLeast {
-        /// The threshold, in points.
+        /// The threshold, in points, or in days for `forbid_date_regression`.
         value: MetricValue,
     },
     /// The change from the baseline must be at most `value` points.
@@ -1030,7 +1031,8 @@ pub struct BaselineReading {
     /// The check's `observed` minus the baseline's, at the report's
     /// serialized precision: in points, or, for a rule on a relative change
     /// such as `max_distinct_drop` and the row count rules, in percent of the
-    /// baseline's value, or, for `max_null_count_increase`, in nulls.
+    /// baseline's value, or, for `max_null_count_increase`, in nulls, or,
+    /// for `forbid_date_regression`, in days.
     /// `None` when either side has no value or the struct parent-null change
     /// makes the values incomparable.
     pub change: Option<MetricValue>,
