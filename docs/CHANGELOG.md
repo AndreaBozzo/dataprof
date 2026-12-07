@@ -6,7 +6,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 For the user-oriented overview, upgrade checklist, and migration details, read
-the [0.15.0 release notes](release-notes.md).
+the [0.15.1 release notes](release-notes.md).
+
+## [0.15.1] - 2026-12-07
+
+### Added
+
+- **Gate**: Fail when a date column's newest date moves back (#1523) (#1527) by @AndreaBozzo
+
+### Changed
+
+- **Release**: Regenerate the release baselines from the 0.15.0 wheel by @AndreaBozzo
+
+### Dependencies
+
+- **Deps-dev**: Bump ty from 0.0.112 to 1.1.0 (#1519) by @dependabot[bot]
+
+- **Deps-dev**: Bump pandas from 3.1.1 to 3.1.2 (#1520) by @dependabot[bot]
+
+- **Deps**: Bump sha2 from 0.11.1 to 0.11.3 (#1518) by @dependabot[bot]
+
+- **Deps**: Bump jsonschema from 0.63.2 to 0.64.1 (#1517) by @dependabot[bot]
+
+- **Deps**: Bump sysinfo from 0.40.4 to 0.40.5 (#1516) by @dependabot[bot]
+
+### Documentation
+
+- Print check.message in the gate examples, since reason is None on a violation (#1515) by @AndreaBozzo
+
+### Fixed
+
+- **Csv**: Record an unterminated quote on the direct CSV route (#1522) (#1525) by @AndreaBozzo
+
+- **Deps**: Bump serde_json to 1.0.157 for RUSTSEC-2026-0649 and RUSTSEC-2026-0650 (#1521) by @AndreaBozzo
+
+- **Python**: Drop unused IPython from optional extras (#1512) by @tondad80-dev
 
 ## [0.15.0] - 2026-12-06
 

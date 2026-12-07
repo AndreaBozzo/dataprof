@@ -1,8 +1,8 @@
 # Python API Guide
 
-Complete reference for the `dataprof` Python package (v0.15.0). Options
+Complete reference for the `dataprof` Python package (v0.15.1). Options
 marked 0.14 need that release or later, options marked 0.14.1 need that patch,
-and options marked 0.15+ need 0.15.0 or later.
+options marked 0.15+ need 0.15.0 or later, and options marked 0.15.1 need that patch.
 
 For upgrade-sensitive changes to sampling, execution controls, quality scores,
 parser behavior, semantic hints, and exception types, read the
@@ -1157,7 +1157,7 @@ if not result.passed:
 | `max_null_percentage_increase` | `dict[str, float] \| float` | How many points a column's null percentage may rise above the baseline's, 0--100. `"*"` covers every other column both reports profiled |
 | `max_null_count_increase` | `dict[str, int] \| int` | How many nulls a column may gain over the baseline's, decided on the exact `null_count` of both sides (0.14.1+). Same shape as `max_null_percentage_increase` |
 | `forbid_value_changes` | `list[str]` | Columns whose canonical values must match the baseline |
-| `forbid_date_regression` | `list[str]` | Date columns whose newest date (`max_datetime`) must not move earlier than the baseline's |
+| `forbid_date_regression` | `list[str]` | Date columns whose newest date (`max_datetime`) must not move earlier than the baseline's (0.15.1) |
 | `max_distinct_drop` | `dict[str, float] \| float` | How far a column's distinct count may fall, in percent (0--100) of the baseline's count; fails only when its distinct share of non-null values fell as far (0.14+). Same shape as `max_null_percentage_increase` |
 | `max_row_count_drop` | `float` | How far the row count may fall, in percent (0--100) of the baseline's `rows_processed` (0.14+) |
 | `max_row_count_growth` | `float` | How far the row count may grow, in percent of the baseline's, 0 or more (0.14+) |
@@ -2155,7 +2155,7 @@ skipped).
 | `--forbid-removed-columns` | `forbid_removed_columns` |
 | `--forbid-added-columns` | `forbid_added_columns` |
 | `--forbid-value-change COLUMN` (repeatable) | `forbid_value_changes` |
-| `--forbid-date-regression COLUMN` (repeatable) | `forbid_date_regression` |
+| `--forbid-date-regression COLUMN` (repeatable, 0.15.1) | `forbid_date_regression` |
 | `--timeliness-clock fixed\|rolling` | `timeliness_clock` |
 
 A rule about change without `--baseline` is a policy error (exit `3`). The
@@ -2211,7 +2211,7 @@ runs this cycle over seven drops, including the ones that must not become the
 baseline, and shows it as a CI job that keeps the baseline in the repository.
 
 The [file publication CI recipe](../../examples/README.md#check-a-file-before-publishing-it-in-ci)
-uses a pinned 0.15.0 wheel, required columns and a per-column null limit, and
+uses a pinned 0.15.1 wheel, required columns and a per-column null limit, and
 retains both the profile and verdict on a rejected run. To run the current
 checkout instead, build the extension with `uv sync --no-install-project` and
 `uv run --no-sync maturin develop`, then invoke the module with
