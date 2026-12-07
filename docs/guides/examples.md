@@ -330,7 +330,7 @@ result = report.check(
 )
 report.save("candidate.json")
 for check in [*result.violations, *result.unevaluated]:
-    print(check.code, check.column, check.observed, check.reason)
+    print(check.code, check.column, check.observed, check.message)
 print(result.verdict)
 sys.exit({"pass": 0, "fail": 1, "inconclusive": 2}[result.verdict])
 ```
@@ -369,8 +369,10 @@ result = report.check(
     forbid_removed_columns=True,
 )
 print(result.verdict)
-for check in [*result.violations, *result.unevaluated]:
-    print(check.code, check.reason)
+for check in result.violations:
+    print(check.code, check.message)
+for check in result.unevaluated:
+    print(check.code, check.message, check.reason)
 if result.passed:
     candidate_path.replace(baseline_path)
 ```
