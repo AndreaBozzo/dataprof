@@ -1170,7 +1170,6 @@ fn data_type_name_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema 
 fn date_value_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({
         "type": "string",
-        "format": "date",
         "pattern": "^[+-]?[0-9]{4,}-[0-9]{2}-[0-9]{2}$",
     })
 }

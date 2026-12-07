@@ -1711,10 +1711,11 @@ directly, so it needs no `quality` pack and ignores `timeliness_clock`. Under
 once a column's type and slash-date order are settled, so a pass requires
 complete baseline evidence plus a settled current column, and a failure requires
 complete current evidence plus a settled baseline column; under
-`scope="observed"`, partial reads decide directly. Text-typed columns (such as
-`YYYY-MM`) leave the check `not_assessed` on the current run or
-`not_in_baseline` on a format migration from text to ISO dates; canonical
-`0.15.0` baselines work without re-baselining.
+`scope="observed"`, partial reads decide directly. A text-typed column (such
+as `YYYY-MM`) leaves the check not evaluated, with the reason `not_assessed`
+when the current run reads it as text, or `not_in_baseline` when only the
+baseline did (a migration from text to ISO dates); canonical `0.15.0`
+baselines work without re-baselining.
 
 For lagged feeds, pair `max_date_age` with `forbid_date_regression`: size
 `max_date_age` to the source's normal publication lag plus its refresh cadence
