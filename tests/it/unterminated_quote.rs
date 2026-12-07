@@ -241,3 +241,75 @@ mod stream {
         );
     }
 }
+
+/// `dataprof::analyze_csv_file`, the direct CSV route, records the quote as the
+/// engines do and so withholds the same fingerprints (#1522). The inputs are
+/// the issue's: the parity fuzz crash with the quote in the header, a broken
+/// last field, and a broken field after complete rows.
+#[test]
+fn the_direct_csv_route_reports_an_unclosed_quote_as_the_engines_do() {
+    let inputs = [
+        "41a,3,\"\n\n",
+        "a,b\n1,\"x\n",
+        "a,b\n1,2\n3,\"x\ny\n",
+        UNCLOSED,
+    ];
+    for contents in inputs {
+        let csv = write_csv(contents);
+        let direct =
+            dataprof::analyze_csv_file(csv.path(), &dataprof::CsvParserConfig::default()).unwrap();
+        assert_eq!(
+            direct.execution.unterminated_quote,
+            Some(true),
+            "{contents:?}"
+        );
+        let direct_columns = serde_json::to_value(&direct.column_profiles).unwrap();
+        for engine in ENGINES {
+            let report = Profiler::new()
+                .engine(engine)
+                .analyze_file(csv.path())
+                .unwrap();
+            assert_eq!(
+                serde_json::to_value(&report.column_profiles).unwrap(),
+                direct_columns,
+                "{engine:?} and the direct route serialize different columns for {contents:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_direct_csv_route_reads_a_closed_quote_as_clean() {
+    let csv = write_csv(CLOSED_ACROSS_LINES);
+    let report =
+        dataprof::analyze_csv_file(csv.path(), &dataprof::CsvParserConfig::default()).unwrap();
+    assert_eq!(report.execution.rows_processed, 2);
+    assert_eq!(report.execution.unterminated_quote, Some(false));
+}
+
+#[test]
+fn the_direct_csv_route_refuses_an_unclosed_quote_when_strict() {
+    let csv = write_csv(UNCLOSED);
+    let config = dataprof::CsvParserConfig {
+        flexible: false,
+        ..Default::default()
+    };
+    let message = dataprof::analyze_csv_file(csv.path(), &config)
+        .expect_err("strict parsing must refuse the file")
+        .to_string();
+    assert!(message.contains("ends inside a quoted field"), "{message}");
+}
+
+#[test]
+fn the_direct_csv_route_does_not_answer_for_a_capped_scan() {
+    // The parser reads the third record, which reaches the end of the file,
+    // before the cap stops the pass: the quote state is known but describes
+    // a record the report does not hold.
+    let csv = write_csv("id,text\n1,a\n2,b\n3,\"never closed\n");
+    let config = dataprof::CsvParserConfig {
+        max_rows: Some(2),
+        ..Default::default()
+    };
+    let report = dataprof::analyze_csv_file(csv.path(), &config).unwrap();
+    assert_eq!(report.execution.unterminated_quote, None);
+}

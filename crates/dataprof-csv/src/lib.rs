@@ -562,6 +562,9 @@ struct CsvScan {
     ragged_rows: usize,
     /// Set when `max_rows` stopped the pass with records left in the input.
     truncation: Option<TruncationReason>,
+    /// Whether the input ended inside a quoted field; `None` when the pass
+    /// stopped before the end, where the answer is not known (#1522).
+    unterminated_quote: Option<bool>,
     /// The delimiter the pass split records on and how it was chosen.
     csv_metadata: CsvSourceMetadata,
 }
@@ -601,7 +604,13 @@ fn scan_csv<R: Read>(
     };
     csv_builder.delimiter(delimiter);
 
-    let mut csv_reader = csv_builder.from_reader(boxed_reader);
+    // The engines record a source that ends inside a quoted field, which
+    // swallows every later row into one value; this route has to say so too
+    // (#782, #1522). The tracker sees the source from its first byte, detection
+    // head included, so a leading BOM is handled as the parser handles it.
+    let tracker = QuoteTrackingReader::new(boxed_reader, delimiter, config.quote_char);
+    let quote_outcome = tracker.outcome();
+    let mut csv_reader = csv_builder.from_reader(tracker);
 
     let header_names: Vec<String> = if config.has_header {
         let headers = csv_reader.headers()?;
@@ -656,6 +665,16 @@ fn scan_csv<R: Read>(
         rows_read += 1;
     }
 
+    // Only a pass that consumed the whole input has seen its end.
+    let unterminated_quote = if truncation.is_none() {
+        quote_outcome.at_end()
+    } else {
+        None
+    };
+    if unterminated_quote == Some(true) && !config.flexible {
+        return Err(unterminated_quote_error());
+    }
+
     if let Some(selected) = selected {
         let names = selected
             .into_iter()
@@ -670,6 +689,7 @@ fn scan_csv<R: Read>(
         rows_read,
         ragged_rows,
         truncation,
+        unterminated_quote,
         csv_metadata,
     })
 }
@@ -734,6 +754,9 @@ pub fn analyze_csv_file_with_options(
         .with_ragged_row_count(scan.ragged_rows);
     if let Some(reason) = scan.truncation {
         execution = execution.with_truncation(reason);
+    }
+    if let Some(ended_inside_quotes) = scan.unterminated_quote {
+        execution = execution.with_unterminated_quote(ended_inside_quotes);
     }
 
     let content_sha256 = execution
