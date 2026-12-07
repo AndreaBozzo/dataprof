@@ -95,8 +95,16 @@ impl<R: Read> QuoteTrackingReader<R> {
 }
 
 impl<R> QuoteTrackingReader<R> {
-    fn ends_a_field(&self, byte: u8) -> bool {
-        byte == self.delimiter || byte == b'\r' || byte == b'\n'
+    /// Whether a quote after `before` (`None` at the source start) opens a
+    /// quoted field. At the start of a record `csv-core` skips CR and LF before
+    /// it looks for a quote, so a CR or LF quote byte opens a field only after
+    /// a delimiter.
+    fn opens_a_field(&self, before: Option<u8>) -> bool {
+        if before.is_none_or(|byte| byte == b'\r' || byte == b'\n') {
+            !matches!(self.quote, b'\r' | b'\n')
+        } else {
+            before == Some(self.delimiter)
+        }
     }
 
     /// Follow the quote state over the next bytes of the source, visiting only
@@ -140,7 +148,7 @@ impl<R> QuoteTrackingReader<R> {
                 }
             } else {
                 let before = at.checked_sub(1).map_or(self.previous, |i| Some(bytes[i]));
-                if before.is_none_or(|byte| self.ends_a_field(byte)) {
+                if self.opens_a_field(before) {
                     self.state = State::InQuoted;
                 }
             }
@@ -201,6 +209,10 @@ mod tests {
     use super::*;
 
     fn tracked(input: &[u8], read_size: usize) -> bool {
+        tracked_with(input, read_size, b'"')
+    }
+
+    fn tracked_with(input: &[u8], read_size: usize, quote: u8) -> bool {
         struct Trickle<'a>(&'a [u8], usize);
         impl Read for Trickle<'_> {
             fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -210,19 +222,20 @@ mod tests {
                 Ok(n)
             }
         }
-        let mut reader = QuoteTrackingReader::new(Trickle(input, read_size), b',', b'"');
+        let mut reader = QuoteTrackingReader::new(Trickle(input, read_size), b',', quote);
         let outcome = reader.outcome();
         assert_eq!(outcome.at_end(), None);
         io::copy(&mut reader, &mut io::sink()).unwrap();
         let answer = outcome.at_end().expect("read to the end");
-        assert_eq!(answer, ends_inside_quotes(input, b',', b'"', true));
+        assert_eq!(answer, ends_inside_quotes(input, b',', quote, true));
         answer
     }
 
-    fn records(input: &[u8]) -> usize {
+    fn records(input: &[u8], quote: u8) -> usize {
         let mut reader = csv::ReaderBuilder::new()
             .has_headers(false)
             .flexible(true)
+            .quote(quote)
             .from_reader(input);
         let mut count = 0;
         for record in reader.byte_records() {
@@ -236,12 +249,34 @@ mod tests {
     /// starts a new record, unless the input ended inside a quoted field, where
     /// it lands in that field instead.
     fn csv_ended_inside_quotes(input: &[u8]) -> bool {
-        let extended = [input, b"\nZ"].concat();
-        records(&extended) == records(input)
+        csv_ended_inside_quotes_with(input, b'"')
+    }
+
+    /// As above with a configured quote byte. The appended terminator is the
+    /// one that is not the quote, so it cannot close the field.
+    fn csv_ended_inside_quotes_with(input: &[u8], quote: u8) -> bool {
+        let tail: &[u8] = if quote == b'\n' { b"\rZ" } else { b"\nZ" };
+        let extended = [input, tail].concat();
+        records(&extended, quote) == records(input, quote)
     }
 
     #[test]
     fn agrees_with_the_csv_crate_on_every_short_input() {
+        let (checked, inside) = agrees_with_the_csv_crate_for(b'"');
+        assert!(checked > 90_000 && inside > 10_000, "{checked} / {inside}");
+    }
+
+    #[test]
+    fn agrees_with_the_csv_crate_when_the_quote_is_a_record_terminator() {
+        // csv-core skips CR and LF at the start of a record before it looks
+        // for a quote, so a CR or LF quote byte opens no field there.
+        for quote in *b"\n\r" {
+            let (checked, inside) = agrees_with_the_csv_crate_for(quote);
+            assert!(checked > 90_000 && inside > 1_000, "{checked} / {inside}");
+        }
+    }
+
+    fn agrees_with_the_csv_crate_for(quote: u8) -> (usize, usize) {
         const ALPHABET: &[u8] = b"a,\"\r\n";
         let mut checked = 0;
         let mut inside = 0;
@@ -255,12 +290,12 @@ mod tests {
                         byte
                     })
                     .collect();
-                let expected = csv_ended_inside_quotes(&input);
+                let expected = csv_ended_inside_quotes_with(&input, quote);
                 for read_size in [1, 2, 64] {
                     assert_eq!(
-                        tracked(&input, read_size),
+                        tracked_with(&input, read_size, quote),
                         expected,
-                        "{:?} read {read_size} bytes at a time",
+                        "{:?} read {read_size} bytes at a time, quote {quote:?}",
                         String::from_utf8_lossy(&input)
                     );
                 }
@@ -268,7 +303,7 @@ mod tests {
                 inside += usize::from(expected);
             }
         }
-        assert!(checked > 90_000 && inside > 10_000, "{checked} / {inside}");
+        (checked, inside)
     }
 
     #[test]

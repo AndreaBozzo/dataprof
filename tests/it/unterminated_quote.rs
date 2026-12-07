@@ -301,6 +301,27 @@ fn the_direct_csv_route_refuses_an_unclosed_quote_when_strict() {
 }
 
 #[test]
+fn a_record_terminator_configured_as_the_quote_opens_nothing_at_a_record_start() {
+    // csv skips the blank line before it looks for a quote, so the source
+    // ends outside any quoted field whichever terminator is the quote byte.
+    for quote in *b"\n\r" {
+        let csv = write_csv(&"a,b\n1,2\n\n".replace('\n', &char::from(quote).to_string()));
+        for flexible in [true, false] {
+            let config = dataprof::CsvParserConfig {
+                quote_char: quote,
+                delimiter: Some(b','),
+                flexible,
+                ..Default::default()
+            };
+            let report = dataprof::analyze_csv_file(csv.path(), &config)
+                .unwrap_or_else(|e| panic!("quote {quote:?}, flexible {flexible}: {e}"));
+            assert_eq!(report.execution.rows_processed, 1);
+            assert_eq!(report.execution.unterminated_quote, Some(false));
+        }
+    }
+}
+
+#[test]
 fn the_direct_csv_route_does_not_answer_for_a_capped_scan() {
     // The parser reads the third record, which reaches the end of the file,
     // before the cap stops the pass: the quote state is known but describes
