@@ -20,11 +20,13 @@ Choose the interface that fits your workflow:
 
 ```bash
 # Python
-uv pip install dataprof
-# or: pip install dataprof
+pip install dataprof
+# or with uv in a new directory (activate .venv or run via `uv run python`):
+# uv venv && uv pip install dataprof
+# or in a uv project: uv add dataprof
 
 # Rust library -- add to Cargo.toml
-# dataprof = "0.14"
+# dataprof = "0.15"
 ```
 
 The published Python wheels cover the package API for local files, DataFrames, and Arrow objects, and the async helpers in `dataprof.asyncio`, URL profiling included. dataprof's own database helpers are not in the wheels: build the extension from source with the corresponding Rust features, or profile a query result on the wheel through the [ADBC route](../python/README.md#database-query-results-through-adbc).
@@ -33,7 +35,18 @@ Options marked 0.14 or 0.15 below need that release or later.
 
 ## Your First Profile
 
+If you do not have a CSV file ready, save this sample as `sales.csv`:
+
+```csv
+order_id,customer_id,price,order_date
+1,101,19.50,2026-12-01
+2,,8.25,2026-12-02
+3,103,14.00,2026-12-03
+```
+
 ### With Python
+
+The core API runs on a bare `dataprof` install with no extra packages:
 
 ```python
 import dataprof as dp
@@ -54,13 +67,25 @@ for name in report:
     col = report[name]
     print(f"  {col.name}: {col.data_type}, {col.null_percentage}% null")
 
-# Quick pandas-like summary
+# Transposed summary (returns a dict without pandas, or a DataFrame if pandas is installed)
 print(report.describe())
+```
 
-# Export to pandas, polars, or Arrow for further analysis
-df = report.to_dataframe()           # pandas
-pl_df = report.to_polars()           # polars (no pandas needed)
-table = report.to_arrow()            # pyarrow (no pandas needed)
+Optional exports each require their matching library (`pip install "dataprof[pandas]"`, `polars`, or `pyarrow`); pick the one you use:
+
+```python
+# With pandas installed
+df = report.to_dataframe()
+```
+
+```python
+# With polars installed (no pandas needed)
+pl_df = report.to_polars()
+```
+
+```python
+# With pyarrow installed (no pandas needed)
+table = report.to_arrow()
 ```
 
 ### With Rust
