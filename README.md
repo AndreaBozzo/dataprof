@@ -18,7 +18,8 @@ dataprof profiles CSV, JSON, JSONL, Parquet, DataFrames and Arrow tables in one 
 
 ```bash
 pip install dataprof
-# or with uv: uv venv && uv pip install dataprof
+# or with uv (activate .venv or run via `uv run python`):
+# uv venv && uv pip install dataprof
 ```
 
 Wheels for CPython 3.11 to 3.15 on Linux, macOS and Windows, with no Python dependencies. pandas and polars inputs need pyarrow; databases need a source build. See [input routes](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/guides/getting-started.md#working-with-different-formats).
@@ -38,6 +39,8 @@ print(amount.data_type, amount.mean, amount.null_percentage)
 No file handy? Profile inline CSV bytes or a dict with no setup:
 
 ```python
+import dataprof as dp
+
 report = dp.profile(b"order_id,customer_id,amount\n1,101,19.50\n2,,8.25\n", format="csv")
 ```
 

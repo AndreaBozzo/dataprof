@@ -21,7 +21,8 @@ Choose the interface that fits your workflow:
 ```bash
 # Python
 pip install dataprof
-# or with uv (in a new directory): uv venv && uv pip install dataprof
+# or with uv in a new directory (activate .venv or run via `uv run python`):
+# uv venv && uv pip install dataprof
 # or in a uv project: uv add dataprof
 
 # Rust library -- add to Cargo.toml
@@ -70,12 +71,21 @@ for name in report:
 print(report.describe())
 ```
 
-Optional exports require the matching library (`pip install "dataprof[pandas]"`, `polars`, or `pyarrow`):
+Optional exports each require their matching library (`pip install "dataprof[pandas]"`, `polars`, or `pyarrow`); pick the one you use:
 
 ```python
-df = report.to_dataframe()           # requires pandas
-pl_df = report.to_polars()           # requires polars (no pandas needed)
-table = report.to_arrow()            # requires pyarrow (no pandas needed)
+# With pandas installed
+df = report.to_dataframe()
+```
+
+```python
+# With polars installed (no pandas needed)
+pl_df = report.to_polars()
+```
+
+```python
+# With pyarrow installed (no pandas needed)
+table = report.to_arrow()
 ```
 
 ### With Rust

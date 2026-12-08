@@ -14,7 +14,8 @@ The Python API is built for quick inspection and follow-up analysis: point it at
 
 ```bash
 pip install dataprof
-# or with uv (in a new directory): uv venv && uv pip install dataprof
+# or with uv in a new directory (activate .venv or run via `uv run python`):
+# uv venv && uv pip install dataprof
 # or in a uv project: uv add dataprof
 ```
 
@@ -102,14 +103,19 @@ report = dp.profile("data.csv")
 report = dp.profile("data.parquet")
 ```
 
-Optional DataFrame and Arrow inputs require the producer library (`pandas` and `pyarrow`, or `pyarrow` alone for Arrow tables):
+Optional DataFrame and Arrow inputs require the producer library (`pandas` and `pyarrow` for pandas DataFrames; `pyarrow` alone for Arrow tables):
 
 ```python
+# Requires pandas and pyarrow
 import pandas as pd
-import pyarrow.parquet as pq
 
 df = pd.read_csv("data.csv")
 report = dp.profile(df)
+```
+
+```python
+# Requires pyarrow
+import pyarrow.parquet as pq
 
 table = pq.read_table("data.parquet")
 report = dp.profile(table)
