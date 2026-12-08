@@ -1040,6 +1040,26 @@ class ProfileReport:
         except ImportError:
             return summary
 
+    def starter_policy(self) -> dict[str, _Any]:
+        """Derive a conservative, deterministic starter policy from this report.
+
+        Returns a JSON-serializable dict of :meth:`check` keyword arguments
+        that can be passed directly as ``new_report.check(baseline=self, **policy)``
+        or saved to a JSON file for ``python -m dataprof.check --policy``.
+
+        Includes only rules that this baseline has enough evidence to evaluate
+        under ``scope="full_source"``: ``min_rows``, ``forbid_removed_columns``,
+        ``column_types`` (for columns with at least one non-null value), and on
+        a full read: ``max_row_count_drop`` (5%), ``unique_columns`` and
+        ``max_null_count_increase`` (0) on exact, non-null, non-float/boolean/nested
+        columns with at least 50 rows, ``forbid_date_regression`` on date columns
+        with recorded date bounds, and ``forbid_findings=["ragged_rows"]`` for
+        clean CSV baselines.
+        """
+        from ._gate import _derive_starter_policy
+
+        return _derive_starter_policy(self)
+
     def check(
         self,
         *,

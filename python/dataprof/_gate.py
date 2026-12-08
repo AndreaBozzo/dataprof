@@ -992,3 +992,99 @@ def _result_from_document(document: dict[str, _Any]) -> QualityGateResult:
         baseline_missing=document.get("baseline_missing", False),
         schema_version=document["schema_version"],
     )
+
+
+#: Default row-count drop allowance (%) for a baseline-derived starter policy.
+_STARTER_ROW_DROP_PERCENT = 5.0
+#: Minimum row count before a baseline column is treated as a unique key.
+_STARTER_UNIQUE_MIN_ROWS = 50
+#: Column types excluded from derived unique-key rules.
+_STARTER_UNIQUE_EXCLUDED_TYPES = frozenset({"float", "boolean", "nested"})
+
+
+def _derive_starter_policy(baseline: _Any) -> dict[str, _Any]:
+    """Derive a conservative, deterministic starter policy from a baseline report.
+
+    Includes only rules that the baseline has enough evidence to evaluate under
+    ``scope="full_source"`` without raising false alarms on healthy refreshes.
+    Returns a plain JSON-serializable dict compatible with ``report.check()``
+    and ``python -m dataprof.check --policy``.
+    """
+    summary = baseline.to_dict()
+    execution = summary.get("execution") or {}
+    full_read = (
+        execution.get("source_exhausted") is True
+        and not execution.get("sampling_applied")
+        and execution.get("truncation_reason") is None
+    )
+
+    # Read DateTime.max_datetime from the full report document because the flat
+    # summary omits date statistics (#1526).
+    date_has_max: set[str] = set()
+    try:
+        full_doc = _json.loads(baseline.to_json())
+    except (ValueError, TypeError):
+        full_doc = {}
+    if isinstance(full_doc, dict):
+        for raw_col in full_doc.get("column_profiles") or ():
+            if not isinstance(raw_col, dict):
+                continue
+            stats = raw_col.get("stats")
+            if isinstance(stats, dict):
+                dt = stats.get("DateTime")
+                if isinstance(dt, dict) and dt.get("max_datetime") is not None:
+                    name = raw_col.get("name")
+                    if isinstance(name, str):
+                        date_has_max.add(name)
+
+    policy: dict[str, _Any] = {}
+    if baseline.rows >= 1:
+        policy["min_rows"] = 1
+        if full_read:
+            policy["max_row_count_drop"] = _STARTER_ROW_DROP_PERCENT
+    if baseline.columns >= 1:
+        policy["forbid_removed_columns"] = True
+
+    column_types: dict[str, str] = {}
+    unique_columns: list[str] = []
+    max_null_count_increase: dict[str, int] = {}
+    forbid_date_regression: list[str] = []
+
+    for name in baseline:
+        col = baseline[name]
+        non_null = col.total_count - col.null_count
+        dtype = col.data_type
+
+        if non_null > 0 and dtype in _DATA_TYPES:
+            column_types[name] = dtype
+
+        if (
+            full_read
+            and col.null_count == 0
+            and col.total_count >= _STARTER_UNIQUE_MIN_ROWS
+            and col.unique_count is not None
+            and not col.unique_count_is_approximate
+            and col.unique_count == col.total_count
+            and dtype not in _STARTER_UNIQUE_EXCLUDED_TYPES
+        ):
+            unique_columns.append(name)
+            max_null_count_increase[name] = 0
+
+        if full_read and dtype == "date" and name in date_has_max:
+            forbid_date_regression.append(name)
+
+    if column_types:
+        policy["column_types"] = column_types
+    if unique_columns:
+        policy["unique_columns"] = unique_columns
+    if max_null_count_increase:
+        policy["max_null_count_increase"] = max_null_count_increase
+    if forbid_date_regression:
+        policy["forbid_date_regression"] = forbid_date_regression
+
+    if baseline.source_format == "csv" and execution.get("ragged_row_count", 0) == 0:
+        baseline_finding_codes = {finding.code for finding in baseline.findings()}
+        if "ragged_rows" not in baseline_finding_codes:
+            policy["forbid_findings"] = ["ragged_rows"]
+
+    return policy

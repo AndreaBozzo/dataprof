@@ -141,7 +141,17 @@ for check in [*result.violations, *result.unevaluated]:
 
 For a checkpoint, compare each batch with the last accepted report and promote
 it only on a pass. The same command serves before and after the first baseline
-exists; `--allow-missing-baseline` and `--promote` need 0.14.1:
+exists; `--allow-missing-baseline` and `--promote` need 0.14.1. From 0.16,
+passing `--baseline` with no `--policy` or rule flags derives a conservative
+starter policy from the baseline automatically (add `--write-policy policy.json`
+to save and customize it):
+
+```bash
+python -m dataprof.check orders.csv \
+  --baseline baseline.json --allow-missing-baseline --promote baseline.json
+```
+
+Or pass explicit rules and save the candidate profile and JSON verdict:
 
 ```bash
 python -m dataprof.check orders.csv --min-rows 1 --min-quality 90 \

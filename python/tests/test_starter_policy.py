@@ -1,0 +1,307 @@
+"""Tests for baseline-derived starter policies (#1528)."""
+
+from __future__ import annotations
+
+import json
+from datetime import date, timedelta
+from pathlib import Path
+
+import dataprof as dp
+import pytest
+from dataprof.check import __main__ as entrypoint
+
+
+def _write_series_csv(path: Path, rows: int = 60, *, start: date = date(2026, 1, 1)) -> Path:
+    lines = ["id,day,amount,note"]
+    for i in range(rows):
+        d = (start + timedelta(days=i)).isoformat()
+        note = "" if i % 5 == 0 else f"ok-{i}"
+        lines.append(f"{i + 1},{d},{10.5 + i * 0.25:.2f},{note}")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def test_starter_policy_is_deterministic_and_covers_full_read_csv(tmp_path: Path):
+    csv_path = _write_series_csv(tmp_path / "series.csv", rows=60)
+    baseline = dp.profile_file(csv_path)
+
+    p1 = baseline.starter_policy()
+    p2 = baseline.starter_policy()
+    assert p1 == p2
+    assert json.dumps(p1) == json.dumps(p2)
+
+    assert p1["min_rows"] == 1
+    assert p1["max_row_count_drop"] == 5.0
+    assert p1["forbid_removed_columns"] is True
+    assert p1["column_types"] == {
+        "id": "integer",
+        "day": "date",
+        "amount": "float",
+        "note": "string",
+    }
+    # Float column 'amount' is excluded from unique_columns even though all 60 values are distinct;
+    # 'note' has nulls so it is also excluded.
+    assert p1["unique_columns"] == ["id", "day"]
+    assert p1["max_null_count_increase"] == {"id": 0, "day": 0}
+    assert p1["forbid_date_regression"] == ["day"]
+    assert p1["forbid_findings"] == ["ragged_rows"]
+
+    # Checking the same source against itself passes cleanly.
+    result = baseline.check(baseline=baseline, **p1)
+    assert result.verdict == "pass"
+
+
+def test_starter_policy_skips_unique_and_key_nulls_on_small_tables(tmp_path: Path):
+    csv_path = _write_series_csv(tmp_path / "small.csv", rows=10)
+    baseline = dp.profile_file(csv_path)
+    policy = baseline.starter_policy()
+
+    assert "unique_columns" not in policy
+    assert "max_null_count_increase" not in policy
+    assert policy["forbid_date_regression"] == ["day"]
+    assert policy["max_row_count_drop"] == 5.0
+
+
+def test_starter_policy_skips_all_null_columns_in_column_types(tmp_path: Path):
+    csv_path = tmp_path / "null_col.csv"
+    csv_path.write_text("id,empty_col\n1,\n2,\n3,\n", encoding="utf-8")
+    baseline = dp.profile_file(csv_path)
+    policy = baseline.starter_policy()
+
+    assert policy["column_types"] == {"id": "integer"}
+
+
+def test_starter_policy_omits_full_read_rules_on_partial_baseline(tmp_path: Path):
+    csv_path = _write_series_csv(tmp_path / "series.csv", rows=60)
+    partial = dp.profile_file(csv_path, max_rows=20)
+    policy = partial.starter_policy()
+
+    assert policy["min_rows"] == 1
+    assert policy["forbid_removed_columns"] is True
+    assert "column_types" in policy
+    assert "max_row_count_drop" not in policy
+    assert "unique_columns" not in policy
+    assert "max_null_count_increase" not in policy
+    assert "forbid_date_regression" not in policy
+
+    # Checking a full candidate against a partial baseline must still decide (not inconclusive).
+    candidate = dp.profile_file(csv_path)
+    result = candidate.check(baseline=partial, **policy)
+    assert result.verdict == "pass"
+
+
+def test_starter_policy_omits_ragged_rows_when_baseline_is_already_ragged(tmp_path: Path):
+    csv_path = tmp_path / "ragged.csv"
+    csv_path.write_text("a,b\n1,2\n3,4,5\n", encoding="utf-8")
+    baseline = dp.profile_file(csv_path)
+    policy = baseline.starter_policy()
+
+    assert "forbid_findings" not in policy
+
+
+def test_starter_policy_omits_ragged_rows_for_non_csv_baseline(tmp_path: Path):
+    jsonl_path = tmp_path / "items.jsonl"
+    jsonl_path.write_text('{"id": 1, "val": 10}\n{"id": 2, "val": 20}\n', encoding="utf-8")
+    baseline = dp.profile_file(jsonl_path)
+    policy = baseline.starter_policy()
+
+    assert "forbid_findings" not in policy
+
+
+def test_starter_policy_catches_regressions(tmp_path: Path):
+    base_csv = _write_series_csv(tmp_path / "base.csv", rows=60)
+    baseline = dp.profile_file(base_csv)
+    policy = baseline.starter_policy()
+
+    # Date regression: newest date moves back by 10 days.
+    regressed_csv = _write_series_csv(tmp_path / "regressed.csv", rows=60, start=date(2025, 12, 20))
+    res = dp.profile_file(regressed_csv).check(baseline=baseline, **policy)
+    assert res.verdict == "fail"
+    assert any(c.code == "forbid_date_regression" for c in res.violations)
+
+    # Duplicate key: duplicate id=1.
+    dup_lines = base_csv.read_text(encoding="utf-8").splitlines()
+    dup_lines.append("1,2026-04-01,99.00,ok")
+    dup_csv = tmp_path / "dup.csv"
+    dup_csv.write_text("\n".join(dup_lines) + "\n", encoding="utf-8")
+    res_dup = dp.profile_file(dup_csv).check(baseline=baseline, **policy)
+    assert res_dup.verdict == "fail"
+    assert any(c.code == "unique_column" and c.column == "id" for c in res_dup.violations)
+
+    # Null introduced in unique key column.
+    null_lines = base_csv.read_text(encoding="utf-8").splitlines()
+    null_lines.append(",2026-04-01,99.00,ok")
+    null_csv = tmp_path / "null_key.csv"
+    null_csv.write_text("\n".join(null_lines) + "\n", encoding="utf-8")
+    res_null = dp.profile_file(null_csv).check(baseline=baseline, **policy)
+    assert res_null.verdict == "fail"
+    assert any(
+        c.code == "max_null_count_increase" and c.column == "id" for c in res_null.violations
+    )
+
+
+def test_cli_derives_starter_policy_by_default_with_baseline(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    base_csv = _write_series_csv(tmp_path / "base.csv", rows=60)
+    baseline_path = tmp_path / "baseline.json"
+    dp.profile_file(base_csv).save(baseline_path)
+
+    # Healthy refresh passes with no --policy and no rule flags.
+    good_csv = _write_series_csv(tmp_path / "good.csv", rows=62)
+    rc = entrypoint.main([str(good_csv), "--baseline", str(baseline_path), "--json"])
+    captured = capsys.readouterr()
+    assert rc == 0
+    doc = json.loads(captured.out)
+    assert doc["verdict"] == "pass"
+    assert len(doc["checks"]) >= 5
+    assert "policy: derived from baseline" in captured.err
+
+    # Regressed refresh (row drop > 5%) fails automatically.
+    bad_csv = _write_series_csv(tmp_path / "bad.csv", rows=40)
+    rc_bad = entrypoint.main([str(bad_csv), "--baseline", str(baseline_path), "--json"])
+    captured_bad = capsys.readouterr()
+    assert rc_bad == 1
+    doc_bad = json.loads(captured_bad.out)
+    assert doc_bad["verdict"] == "fail"
+    assert any(
+        c["code"] == "max_row_count_drop" and c["status"] == "failed" for c in doc_bad["checks"]
+    )
+
+
+def test_cli_bootstrap_with_allow_missing_baseline_and_promote(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    day1 = _write_series_csv(tmp_path / "day1.csv", rows=60)
+    baseline_path = tmp_path / "accepted.json"
+
+    # Run 1: baseline absent -> bootstraps with min_rows=1 and promotes accepted.json.
+    rc1 = entrypoint.main(
+        [
+            str(day1),
+            "--baseline",
+            str(baseline_path),
+            "--allow-missing-baseline",
+            "--promote",
+            str(baseline_path),
+        ]
+    )
+    cap1 = capsys.readouterr()
+    assert rc1 == 0
+    assert baseline_path.exists()
+    assert "derived bootstrap" in cap1.err
+
+    # Run 2: baseline exists -> derives full starter policy and catches a removed column.
+    day2 = tmp_path / "day2.csv"
+    day2.write_text("id,day,amount\n1,2026-01-01,10.50\n", encoding="utf-8")
+    rc2 = entrypoint.main(
+        [
+            str(day2),
+            "--baseline",
+            str(baseline_path),
+            "--allow-missing-baseline",
+            "--promote",
+            str(baseline_path),
+        ]
+    )
+    cap2 = capsys.readouterr()
+    assert rc2 == 1
+    assert "forbid_removed_column" in cap2.err
+
+
+def test_cli_write_policy_round_trips_identically(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    base_csv = _write_series_csv(tmp_path / "base.csv", rows=60)
+    baseline_path = tmp_path / "baseline.json"
+    dp.profile_file(base_csv).save(baseline_path)
+    policy_path = tmp_path / "starter.json"
+
+    rc = entrypoint.main(
+        [
+            str(base_csv),
+            "--baseline",
+            str(baseline_path),
+            "--write-policy",
+            str(policy_path),
+            "--json",
+        ]
+    )
+    cap = capsys.readouterr()
+    assert rc == 0
+    assert policy_path.exists()
+    assert f"wrote {policy_path}" in cap.err
+
+    # Re-running with --policy starter.json produces the same verdict and check codes.
+    derived_doc = json.loads(cap.out)
+    rc2 = entrypoint.main(
+        [
+            str(base_csv),
+            "--baseline",
+            str(baseline_path),
+            "--policy",
+            str(policy_path),
+            "--json",
+        ]
+    )
+    cap2 = capsys.readouterr()
+    assert rc2 == 0
+    reloaded_doc = json.loads(cap2.out)
+    assert [c["code"] for c in reloaded_doc["checks"]] == [c["code"] for c in derived_doc["checks"]]
+
+
+def test_cli_guardrails_do_not_derive_when_policy_or_rules_explicit(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    base_csv = _write_series_csv(tmp_path / "base.csv", rows=60)
+    baseline_path = tmp_path / "baseline.json"
+    dp.profile_file(base_csv).save(baseline_path)
+
+    # Empty --policy file must still exit 3, never silently fall back to derived rules.
+    empty_policy = tmp_path / "empty.json"
+    empty_policy.write_text("{}", encoding="utf-8")
+    rc = entrypoint.main(
+        [str(base_csv), "--baseline", str(baseline_path), "--policy", str(empty_policy)]
+    )
+    capsys.readouterr()
+    assert rc == 3
+
+    # Explicit rule flag runs only that rule, not derived rules.
+    shrunk = _write_series_csv(tmp_path / "shrunk.csv", rows=10)
+    rc_explicit = entrypoint.main(
+        [str(shrunk), "--baseline", str(baseline_path), "--min-rows", "1", "--json"]
+    )
+    cap_explicit = capsys.readouterr()
+    assert rc_explicit == 0
+    doc = json.loads(cap_explicit.out)
+    assert [c["code"] for c in doc["checks"]] == ["min_rows"]
+
+    # No --baseline and no rules still exits 3.
+    rc_no_base = entrypoint.main([str(base_csv)])
+    capsys.readouterr()
+    assert rc_no_base == 3
+
+
+def test_cli_write_policy_rejects_invalid_combinations(tmp_path: Path):
+    base_csv = _write_series_csv(tmp_path / "base.csv", rows=10)
+    baseline_path = tmp_path / "baseline.json"
+    dp.profile_file(base_csv).save(baseline_path)
+    out_policy = tmp_path / "out.json"
+
+    with pytest.raises(SystemExit) as exc1:
+        entrypoint.main([str(base_csv), "--write-policy", str(out_policy)])
+    assert exc1.value.code == 3
+
+    with pytest.raises(SystemExit) as exc2:
+        entrypoint.main(
+            [
+                str(base_csv),
+                "--baseline",
+                str(baseline_path),
+                "--min-rows",
+                "1",
+                "--write-policy",
+                str(out_policy),
+            ]
+        )
+    assert exc2.value.code == 3
