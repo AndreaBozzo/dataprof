@@ -13,9 +13,9 @@ The Python API is built for quick inspection and follow-up analysis: point it at
 ## Installation
 
 ```bash
-uv pip install dataprof
-# or
 pip install dataprof
+# or with uv (in a new directory): uv venv && uv pip install dataprof
+# or in a uv project: uv add dataprof
 ```
 
 Supports standard, GIL-enabled CPython 3.11–3.15. PyPy, preview Python and
@@ -76,11 +76,13 @@ depends on the exact build to the commit. Every report records the same in
 
 ## Quick Start
 
+These examples run on a bare `dataprof` install with no local files or optional packages:
+
 ```python
 import dataprof as dp
 
-# Profile a file
-report = dp.profile("data.csv")
+# Profile ad-hoc data or inline CSV bytes
+report = dp.profile({"age": [31, 42, 29], "city": ["Rome", "Milan", "Rome"]})
 print(f"{report.rows} rows, {report.columns} columns")
 print(report.explain())  # the columns that cost each quality dimension its points
 
@@ -88,18 +90,27 @@ print(report.explain())  # the columns that cost each quality dimension its poin
 col = report["age"]
 print(f"mean={col.mean}, nulls={col.null_percentage}%")
 
-# Profile a pandas DataFrame
+# Row lists and raw bytes work the same way
+report = dp.profile([{"age": 31, "city": "Rome"}, {"age": 42, "city": "Milan"}])
+report = dp.profile(b"age,city\n31,Rome\n42,Milan\n", format="csv")
+```
+
+To profile files on disk (CSV, JSON, JSONL, or Parquet; no extra packages needed):
+
+```python
+report = dp.profile("data.csv")
+report = dp.profile("data.parquet")
+```
+
+Optional DataFrame and Arrow inputs require the producer library (`pandas` and `pyarrow`, or `pyarrow` alone for Arrow tables):
+
+```python
 import pandas as pd
+import pyarrow.parquet as pq
+
 df = pd.read_csv("data.csv")
 report = dp.profile(df)
 
-# Profile ad-hoc notebook data
-report = dp.profile({"age": [31, 42, 29], "city": ["Rome", "Milan", "Rome"]})
-report = dp.profile([{"age": 31, "city": "Rome"}, {"age": 42, "city": "Milan"}])
-report = dp.profile(b"age,city\n31,Rome\n", format="csv")
-
-# Profile a PyArrow table
-import pyarrow.parquet as pq
 table = pq.read_table("data.parquet")
 report = dp.profile(table)
 ```
