@@ -62,13 +62,13 @@ Copy `.cursor/rules/dataprof.mdc` into a project that uses Cursor. It contains t
 
 ## Agent skill
 
-This repository ships a reusable skill under `.claude/skills/dataprof/` and registers it in `.agents/skills.json` for skill-aware runners.
+This repository ships a reusable skill under `.claude/skills/dataprof/`.
 
 To make it available in your own projects, copy the whole `dataprof/` directory (keep the folder name, including `reference/` and `scripts/`):
 
 - **Claude Code:** `.claude/skills/dataprof/` (project) or `~/.claude/skills/dataprof/` (global)
 - **Codex:** `~/.codex/skills/dataprof/`
-- **Antigravity:** `~/.gemini/config/skills/dataprof/`, or add a project `.agents/skills.json` entry pointing to `.claude/skills`
+- **Antigravity:** `~/.gemini/config/skills/dataprof/`, or register `.claude/skills` in your project's `.agents/skills.json`
 
 It packages the capabilities -> structure -> profile -> verify -> summarize -> compare -> gate workflow as on-demand knowledge, and it loads from that path in this repo too. Copy the whole directory, including `reference/`:
 

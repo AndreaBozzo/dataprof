@@ -89,7 +89,7 @@ A token-bounded summary for an LLM. Values that look like personal data are neve
 print(report.to_llm_context(max_tokens=500))
 ```
 
-Using a coding agent (Claude Code, Codex, Antigravity, or Cursor)? This repository ships a ready-to-use agent skill in `.claude/skills/dataprof/` (indexed by `.agents/skills.json`) and a Cursor rule in `.cursor/rules/dataprof.mdc`. See [Agent workflows](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/guides/agent-workflows.md#agent-skill) to install them in your own projects.
+Using a coding agent (Claude Code, Codex, Antigravity, or Cursor)? This repository ships a ready-to-use agent skill in `.claude/skills/dataprof/` and a Cursor rule in `.cursor/rules/dataprof.mdc`. See [Agent workflows](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/guides/agent-workflows.md#agent-skill) to install them in your own projects.
 
 ## Use it from Rust
 
