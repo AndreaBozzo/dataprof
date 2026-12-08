@@ -115,6 +115,7 @@ Structured alternatives:
 ```python
 report.to_markdown()      # markdown table of column profiles
 report.quality_summary()  # single-row quality dict
+report.explain()          # columns costing each quality dimension its points
 report.findings()         # coded findings with evidence, never raw values
 ```
 
@@ -143,6 +144,27 @@ delta = before.compare(after)
 
 Use this for before/after cleaning, pipeline changes, or version drift. Do not
 re-read and eyeball two files by hand.
+
+### 7. Gate a batch
+
+For pass/fail decisions in a pipeline or CI job, evaluate explicit requirements
+and inspect both `violations` and `unevaluated`:
+
+```python
+result = report.check(
+    min_rows=1,
+    max_null_count={"customer_id": 0},
+    unique_columns=["order_id"],
+    baseline=before,
+    max_row_count_drop=5,
+    forbid_removed_columns=True,
+    forbid_date_regression=["order_date"],
+)
+assert result.passed, result
+```
+
+In CI, `python -m dataprof.check` runs the same rules with exit codes `0`
+(pass), `1` (fail), `2` (inconclusive), and `3` (error).
 
 ## Reading the output honestly
 

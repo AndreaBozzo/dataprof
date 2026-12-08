@@ -29,6 +29,7 @@ The workflow above includes fields added in 0.14. Choose explicit checks for the
 | Question | Profiling option or gate rule |
 |---|---|
 | Did a feed stop advancing? | `max_date_age={"published_at": 3}`; `reference_date=` fixes the profiling clock |
+| Did a date column roll back to an older extract? | `baseline=...`, `forbid_date_regression=["published_at"]` (0.15.1+) |
 | Is a period missing inside its date range? | `max_date_gap={"published_at": 1}` checks consecutive distinct days |
 | Did a numeric column leave its range or pick up a sentinel value? | `min_value={"value": 0}`, `max_value={"value": 1000}` |
 | Does a column match its expected inferred type? | `column_types={"id": "integer", "amount": "float"}` |
@@ -59,11 +60,17 @@ an approximate domain.
 
 Copy `.cursor/rules/dataprof.mdc` into a project that uses Cursor. It contains the same workflow in Cursor rule form. Keep the `.mdc` extension and its frontmatter -- a plain `.md` file in `.cursor/rules/` is ignored by Cursor.
 
-## Claude Code skill
+## Agent skill
 
-Copy this repo's `.claude/skills/dataprof/` directory so that it lands at `.claude/skills/dataprof/SKILL.md` in your own project, or at `~/.claude/skills/dataprof/SKILL.md` to make it available everywhere. Keep the `dataprof/` directory -- a bare `.claude/skills/SKILL.md` will not load.
+This repository ships a reusable skill under `.claude/skills/dataprof/`.
 
-It packages the capabilities -> structure -> profile -> verify -> summarize -> compare workflow as on-demand knowledge, and it loads from that path in this repo too. Copy the whole directory, including `reference/`:
+To make it available in your own projects, copy the whole `dataprof/` directory (keep the folder name, including `reference/` and `scripts/`):
+
+- **Claude Code:** `.claude/skills/dataprof/` (project) or `~/.claude/skills/dataprof/` (global)
+- **Codex:** `~/.codex/skills/dataprof/`
+- **Antigravity:** `~/.gemini/config/skills/dataprof/`, or register `.claude/skills` in your project's `.agents/skills.json`
+
+It packages the capabilities -> structure -> profile -> verify -> summarize -> compare -> gate workflow as on-demand knowledge, and it loads from that path in this repo too. Copy the whole directory, including `reference/`:
 
 ```text
 .claude/skills/dataprof/
