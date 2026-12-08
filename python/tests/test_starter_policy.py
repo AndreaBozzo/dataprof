@@ -305,3 +305,54 @@ def test_cli_write_policy_rejects_invalid_combinations(tmp_path: Path):
             ]
         )
     assert exc2.value.code == 3
+
+
+def test_starter_policy_requires_explicit_exact_unique_flag(tmp_path: Path):
+    base_csv = _write_series_csv(tmp_path / "base.csv", rows=60)
+    summary = dp.profile_file(base_csv).to_dict()
+    for col in summary["columns"]:
+        col.pop("unique_count_is_approximate", None)
+    loaded = dp.ProfileReport.from_dict(summary)
+
+    policy = loaded.starter_policy()
+    assert "unique_columns" not in policy
+    assert "max_null_count_increase" not in policy
+
+
+def test_starter_policy_requires_recorded_unsampled_zero_error_scan(tmp_path: Path):
+    base_csv = _write_series_csv(tmp_path / "base.csv", rows=60)
+    raw = dp.profile_file(base_csv).to_dict()
+
+    no_sampling_flag = json.loads(json.dumps(raw))
+    no_sampling_flag["execution"].pop("sampling_applied", None)
+    p_unrecorded = dp.ProfileReport.from_dict(no_sampling_flag).starter_policy()
+    assert "max_row_count_drop" not in p_unrecorded
+    assert "unique_columns" not in p_unrecorded
+    assert "forbid_date_regression" not in p_unrecorded
+
+    with_errors = json.loads(json.dumps(raw))
+    with_errors["execution"]["error_count"] = 2
+    p_errors = dp.ProfileReport.from_dict(with_errors).starter_policy()
+    assert "max_row_count_drop" not in p_errors
+    assert "unique_columns" not in p_errors
+    assert "forbid_date_regression" not in p_errors
+
+
+def test_starter_policy_checks_date_statistics_coverage(tmp_path: Path):
+    base_csv = _write_series_csv(tmp_path / "base.csv", rows=60)
+    doc = json.loads(dp.profile_file(base_csv).to_json())
+    doc["metric_semantics"].pop("date_statistics", None)
+    doc["metric_semantics"].pop("value_facts", None)
+
+    # Complete retained population (classified == non_null == 60) still
+    # derives forbid_date_regression.
+    complete_legacy = dp.ProfileReport.from_json(json.dumps(doc))
+    assert complete_legacy.starter_policy()["forbid_date_regression"] == ["day"]
+
+    # Sampled retained population (classified < non_null) omits forbid_date_regression.
+    sampled_doc = json.loads(json.dumps(doc))
+    for col in sampled_doc["column_profiles"]:
+        if col["name"] == "day":
+            col["type_homogeneity"] = {"numeric": 0, "date": 30, "boolean": 0, "text": 0}
+    sampled_legacy = dp.ProfileReport.from_json(json.dumps(sampled_doc))
+    assert "forbid_date_regression" not in sampled_legacy.starter_policy()

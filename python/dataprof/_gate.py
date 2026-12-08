@@ -1000,6 +1000,24 @@ _STARTER_ROW_DROP_PERCENT = 5.0
 _STARTER_UNIQUE_MIN_ROWS = 50
 #: Column types excluded from derived unique-key rules.
 _STARTER_UNIQUE_EXCLUDED_TYPES = frozenset({"float", "boolean", "nested"})
+#: Column reservoir capacity used by older reports without date_statistics.
+_STARTER_SAMPLE_CAPACITY = 10_000
+
+
+def _date_statistics_complete(
+    metric_semantics: dict[str, _Any], non_null: int, type_homogeneity: _Any
+) -> bool:
+    """Mirror Rust ``date_statistics_evidence()`` for starter-policy gating."""
+    if metric_semantics.get("date_statistics") == "every_value":
+        return True
+    if metric_semantics.get("value_facts") == "scan_tallies":
+        return non_null <= _STARTER_SAMPLE_CAPACITY
+    if isinstance(type_homogeneity, dict):
+        classified = sum(
+            v for v in type_homogeneity.values() if isinstance(v, int) and not isinstance(v, bool)
+        )
+        return classified >= non_null
+    return False
 
 
 def _derive_starter_policy(baseline: _Any) -> dict[str, _Any]:
@@ -1014,18 +1032,23 @@ def _derive_starter_policy(baseline: _Any) -> dict[str, _Any]:
     execution = summary.get("execution") or {}
     full_read = (
         execution.get("source_exhausted") is True
-        and not execution.get("sampling_applied")
+        and execution.get("sampling_applied") is False
         and execution.get("truncation_reason") is None
+        and execution.get("error_count") == 0
     )
 
-    # Read DateTime.max_datetime from the full report document because the flat
-    # summary omits date statistics (#1526).
+    # Read DateTime.max_datetime and metric_semantics from the full report
+    # document because the flat summary omits date statistics (#1526).
     date_has_max: set[str] = set()
+    metric_semantics: dict[str, _Any] = {}
     try:
         full_doc = _json.loads(baseline.to_json())
     except (ValueError, TypeError):
         full_doc = {}
     if isinstance(full_doc, dict):
+        raw_semantics = full_doc.get("metric_semantics")
+        if isinstance(raw_semantics, dict):
+            metric_semantics = raw_semantics
         for raw_col in full_doc.get("column_profiles") or ():
             if not isinstance(raw_col, dict):
                 continue
@@ -1063,14 +1086,19 @@ def _derive_starter_policy(baseline: _Any) -> dict[str, _Any]:
             and col.null_count == 0
             and col.total_count >= _STARTER_UNIQUE_MIN_ROWS
             and col.unique_count is not None
-            and not col.unique_count_is_approximate
+            and col.unique_count_is_approximate is False
             and col.unique_count == col.total_count
             and dtype not in _STARTER_UNIQUE_EXCLUDED_TYPES
         ):
             unique_columns.append(name)
             max_null_count_increase[name] = 0
 
-        if full_read and dtype == "date" and name in date_has_max:
+        if (
+            full_read
+            and dtype == "date"
+            and name in date_has_max
+            and _date_statistics_complete(metric_semantics, non_null, col.type_homogeneity)
+        ):
             forbid_date_regression.append(name)
 
     if column_types:
