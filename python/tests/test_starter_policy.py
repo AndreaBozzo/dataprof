@@ -407,3 +407,23 @@ def test_starter_policy_requires_full_read_and_recorded_zero_for_ragged_rows(tmp
     unrecorded = json.loads(json.dumps(raw))
     unrecorded["execution"].pop("ragged_row_count", None)
     assert "forbid_findings" not in dp.ProfileReport.from_dict(unrecorded).starter_policy()
+
+
+def test_cli_write_policy_without_a_baseline_says_it_wrote_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    day1 = _write_series_csv(tmp_path / "day1.csv", rows=60)
+    policy_path = tmp_path / "policy.json"
+    rc = entrypoint.main(
+        [
+            str(day1),
+            "--baseline",
+            str(tmp_path / "missing.json"),
+            "--allow-missing-baseline",
+            "--write-policy",
+            str(policy_path),
+        ]
+    )
+    assert rc == 0
+    assert not policy_path.exists()
+    assert f"did not write {policy_path}" in capsys.readouterr().err

@@ -1260,6 +1260,11 @@ def _run_single(
                 "  policy: derived bootstrap (min_rows=1; full starter policy applies "
                 "once baseline exists)"
             )
+            if args.write_policy is not None:
+                note += (
+                    f"; did not write {args.write_policy}: there is no baseline to derive "
+                    "it from yet"
+                )
         elif policy_written:
             note = f"  policy: derived from baseline (wrote {args.write_policy})"
         else:

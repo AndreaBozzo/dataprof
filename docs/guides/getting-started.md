@@ -144,7 +144,8 @@ it only on a pass. The same command serves before and after the first baseline
 exists; `--allow-missing-baseline` and `--promote` need 0.14.1. From 0.16,
 passing `--baseline` with no `--policy` or rule flags derives a conservative
 starter policy from the baseline automatically (add `--write-policy policy.json`
-to save and customize it):
+to save and customize it). On the first run there is no baseline yet, so the
+check uses only `min_rows: 1` and the derived rules apply from the next run:
 
 ```bash
 python -m dataprof.check orders.csv \
@@ -167,7 +168,9 @@ all three verdicts. `verdict.json` follows a versioned
 the change rules are `not_applicable` and the absolute rules decide the verdict. A metric definition that changed or was
 not recorded can leave an affected change rule `definition_not_comparable`. Inspect it before
 regenerating the baseline with the current build. Retyping a column appears in
-baseline diagnostics; it does not itself fail the gate.
+baseline diagnostics; the diagnostic does not itself fail the gate, but a
+`column_types` rule does, and the derived starter policy records one for each
+column with values.
 
 For daily runs, `timeliness_clock="rolling"` allows two clocks that each used
 their own run's UTC day. For a reproducible comparison, profile both runs with
