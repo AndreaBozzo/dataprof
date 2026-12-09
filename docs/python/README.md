@@ -2058,6 +2058,53 @@ from the policy file. Without `--json`, errors
 go to stderr and stdout stays empty. `--help` prints usage to stdout and lists
 every flag and code. `--version` prints `dataprof <version>` to stdout and exits 0.
 
+#### Starter policy from a baseline (0.16+)
+
+When `--baseline PATH` is given for a single source without `--policy` or any
+rule flag, `python -m dataprof.check` derives a deterministic starter policy
+from the baseline report:
+
+```bash
+# Zero-config checkpoint: run 1 bootstraps with min_rows=1 and promotes accepted.json;
+# later runs derive change rules from accepted.json automatically.
+python -m dataprof.check orders.csv \
+  --baseline accepted.json --allow-missing-baseline --promote accepted.json
+
+# Save the derived policy to a file so you can inspect, edit, and commit it.
+python -m dataprof.check orders.csv --baseline accepted.json --write-policy policy.json
+```
+
+The same derivation is available in Python as `baseline.starter_policy()`,
+which returns a plain dict of `check()` keywords. Passing an explicit `--policy`
+file (including an empty `{}`) or any rule flag disables automatic derivation.
+
+The starter policy includes only rules the baseline has enough evidence to
+evaluate under `scope="full_source"`:
+
+- `min_rows: 1` (when the baseline has at least one row; also the bootstrap rule when `--allow-missing-baseline` runs before a baseline exists)
+- `forbid_removed_columns: true` (when the baseline has at least one column)
+- `column_types` for each column with at least one non-null value
+- On a full (unsampled, untruncated) baseline read:
+  - `max_row_count_drop: 5.0`
+  - `unique_columns` for non-null, exact-distinct columns with at least 50 rows, excluding `float`, `boolean`, and `nested` columns, and `max_null_count_increase: 0` for the same columns when the baseline records its null-token definition
+  - `forbid_date_regression` for each `date` column with recorded date bounds, when the baseline records its date-form definition
+  - `forbid_findings: ["ragged_rows"]` for CSV baselines with zero ragged rows
+
+A column literally named `*` gets no per-column rule, because `*` means every column in the null rules.
+
+Measured over 321 consecutive refresh pairs across seven public datasets (296
+healthy refreshes, 24 incidents), the starter policy caught 16 of 24 incidents
+with 9 false alarms (3.0%, 5 of which were intentional column renames or
+removals). On a separate held-out corpus split of 10 negative cases it produced
+0 false alarms.
+
+What the starter policy does not cover:
+
+- **Frozen feeds** that republish unchanged data (add `max_date_age` sized to the source's cadence plus lag).
+- **Live-snapshot tables** whose row count shrinks normally as items expire (raise or remove `max_row_count_drop`).
+- **Domain value bounds and sentinels** such as `-999.99` (add `min_value` and `max_value`).
+- **Null spikes in non-key columns** (add `max_null_percentage_increase` or `max_null_count_increase` in a saved policy file).
+
 #### Several sources and directories
 
 Passing two or more positional paths (including shell globs) or a directory

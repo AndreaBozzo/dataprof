@@ -265,10 +265,15 @@ def test_report_members_survive_roundtrip(rich_report, tmp_path, via):
         restored,
         "ProfileReport",
         # A flat summary omits identity/source/confidence metadata (including
-        # `data_source.modified_at`). Only the canonical JSON round trips can
-        # preserve that persistence document.
+        # `data_source.modified_at`) and date statistics (#1526), so
+        # `starter_policy()` omits `forbid_date_regression` on dict-backed
+        # reports while `from_json` and `load` retain full parity.
         skip=_UNCOMPARABLE_REPORT_MEMBERS
-        | ({"to_json", "id", "timestamp", "modified_at"} if via == "from_dict" else set()),
+        | (
+            {"to_json", "id", "timestamp", "modified_at", "starter_policy"}
+            if via == "from_dict"
+            else set()
+        ),
     )
 
 

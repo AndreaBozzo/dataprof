@@ -10,6 +10,7 @@ import math
 import os
 import stat
 import sys
+import tempfile
 from argparse import ArgumentParser
 from collections.abc import Sequence
 from decimal import Decimal
@@ -72,6 +73,36 @@ _POLICY_DEFAULTS: dict[str, Any] = {
     "allow_missing_baseline": False,
     "promote": None,
 }
+_NON_RULE_POLICY_KEYS = frozenset(
+    {"scope", "timeliness_clock", "allow_missing_baseline", "promote"}
+)
+
+
+def _has_explicit_policy(args: argparse.Namespace) -> bool:
+    """Return True when the caller supplied --policy or any explicit rule flag."""
+    if args.policy is not None or args.unique_key is not None:
+        return True
+    return any(
+        getattr(args, key) is not None
+        for key in _POLICY_DEFAULTS
+        if key not in _NON_RULE_POLICY_KEYS
+    )
+
+
+def _write_policy_file(path: Path, policy: dict[str, Any]) -> None:
+    """Atomically write a derived policy dict as UTF-8 JSON."""
+    payload = json.dumps(policy, indent=2) + "\n"
+    fd, tmp_name = tempfile.mkstemp(prefix=".dataprof-policy-", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(payload)
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def _named_percentage(text: str) -> tuple[str, float]:
@@ -581,6 +612,15 @@ def _parser(argv: list[str] | None = None) -> _CheckArgumentParser:
         type=Path,
         metavar="PATH",
         help="atomically save the profile to a .json path only on pass (single source file only)",
+    )
+    parser.add_argument(
+        "--write-policy",
+        type=Path,
+        metavar="PATH",
+        help=(
+            "write the starter policy derived from --baseline to a .json file "
+            "(single source file with --baseline and no explicit rules)"
+        ),
     )
     parser.add_argument(
         "--max-quality-drop",
@@ -1099,6 +1139,11 @@ def _run_single(
     allow_missing = policy["allow_missing_baseline"]
     if allow_missing and args.baseline is None:
         parser.error("--allow-missing-baseline requires --baseline PATH")
+    if args.write_policy is not None:
+        if args.baseline is None:
+            parser.error("--write-policy requires --baseline PATH")
+        if _has_explicit_policy(args):
+            parser.error("--write-policy cannot be combined with --policy or explicit rule flags")
 
     if promote is not None:
         error = _validate_output(
@@ -1110,6 +1155,24 @@ def _run_single(
                 ("source", "input", source),
                 ("--policy", "policy", args.policy),
                 ("--report", "output", args.report),
+                ("--write-policy", "output", args.write_policy),
+            ),
+        )
+        if error is not None:
+            return error
+
+    if args.write_policy is not None:
+        error = _validate_output(
+            parser,
+            args,
+            "--write-policy",
+            args.write_policy,
+            (
+                ("source", "input", source),
+                ("--policy", "policy", args.policy),
+                ("--baseline", "baseline", args.baseline),
+                ("--report", "output", args.report),
+                ("--promote", "output", promote),
             ),
         )
         if error is not None:
@@ -1127,6 +1190,28 @@ def _run_single(
                 path=args.baseline,
                 json_output=args.json,
             )
+
+    policy_derived = False
+    policy_written = False
+    if args.baseline is not None and not _has_explicit_policy(args):
+        if baseline is not None:
+            derived = baseline.starter_policy() or {"min_rows": 1}
+        else:
+            derived = {"min_rows": 1}
+        policy.update(derived)
+        policy_derived = True
+        if args.write_policy is not None and baseline is not None:
+            try:
+                _write_policy_file(args.write_policy, derived)
+            except OSError as exc:
+                return _report_error(
+                    "output",
+                    f"could not write policy {args.write_policy}: {exc}",
+                    path=args.write_policy,
+                    json_output=args.json,
+                )
+            policy_written = True
+
     validated = _validate_policy(args, policy, baseline)
     if isinstance(validated, int):
         return validated
@@ -1166,7 +1251,28 @@ def _run_single(
 
     if args.json:
         print(result.to_json())
-    for line in _summary_lines(result, version=dataprof.__version__, baseline_path=args.baseline):
+    summary_lines = _summary_lines(
+        result, version=dataprof.__version__, baseline_path=args.baseline
+    )
+    if policy_derived:
+        if baseline is None:
+            note = (
+                "  policy: derived bootstrap (min_rows=1; full starter policy applies "
+                "once baseline exists)"
+            )
+            if args.write_policy is not None:
+                note += (
+                    f"; did not write {args.write_policy}: there is no baseline to derive "
+                    "it from yet"
+                )
+        elif policy_written:
+            note = f"  policy: derived from baseline (wrote {args.write_policy})"
+        else:
+            note = (
+                "  policy: derived from baseline (pass --write-policy PATH to save and customize)"
+            )
+        summary_lines.insert(1, note)
+    for line in summary_lines:
         print(line, file=sys.stderr)
     return _EXIT_CODES[result.verdict]
 
@@ -1276,7 +1382,7 @@ def main(argv: list[str] | None = None) -> int:
         if error is not None:
             return error
     elif not single:
-        for key in ("promote", "allow_missing_baseline", "baseline", "report"):
+        for key in ("promote", "allow_missing_baseline", "baseline", "report", "write_policy"):
             if getattr(args, key) is not None:
                 flag = "--" + key.replace("_", "-")
                 parser.error(f"{flag} is only supported with a single source file")
