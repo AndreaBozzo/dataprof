@@ -1073,7 +1073,17 @@ def _derive_starter_policy(baseline: _Any) -> dict[str, _Any]:
     max_null_count_increase: dict[str, int] = {}
     forbid_date_regression: list[str] = []
 
+    # The null-count delta and text-date regression rules compare a recorded
+    # definition on both sides; a baseline that did not record it would leave
+    # the rule not evaluated even against an unchanged source.
+    null_tokens_recorded = metric_semantics.get("null_tokens") is not None
+    date_forms_recorded = metric_semantics.get("date_forms") is not None
+
     for name in baseline:
+        # "*" means every column in the null rules and is refused by the
+        # column-naming rules, so a column literally named "*" gets none.
+        if name == "*":
+            continue
         col = baseline[name]
         non_null = col.total_count - col.null_count
         dtype = col.data_type
@@ -1091,11 +1101,13 @@ def _derive_starter_policy(baseline: _Any) -> dict[str, _Any]:
             and dtype not in _STARTER_UNIQUE_EXCLUDED_TYPES
         ):
             unique_columns.append(name)
-            max_null_count_increase[name] = 0
+            if null_tokens_recorded:
+                max_null_count_increase[name] = 0
 
         if (
             full_read
             and dtype == "date"
+            and date_forms_recorded
             and name in date_has_max
             and _date_statistics_complete(metric_semantics, non_null, col.type_homogeneity)
         ):
@@ -1110,7 +1122,9 @@ def _derive_starter_policy(baseline: _Any) -> dict[str, _Any]:
     if forbid_date_regression:
         policy["forbid_date_regression"] = forbid_date_regression
 
-    if baseline.source_format == "csv" and execution.get("ragged_row_count", 0) == 0:
+    # A sampled read can miss ragged rows, and an unrecorded count is no
+    # evidence of a clean file.
+    if full_read and baseline.source_format == "csv" and execution.get("ragged_row_count") == 0:
         baseline_finding_codes = {finding.code for finding in baseline.findings()}
         if "ragged_rows" not in baseline_finding_codes:
             policy["forbid_findings"] = ["ragged_rows"]

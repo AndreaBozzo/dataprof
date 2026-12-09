@@ -2069,9 +2069,11 @@ evaluate under `scope="full_source"`:
 - `column_types` for each column with at least one non-null value
 - On a full (unsampled, untruncated) baseline read:
   - `max_row_count_drop: 5.0`
-  - `unique_columns` and `max_null_count_increase: 0` for non-null, exact-distinct columns with at least 50 rows, excluding `float`, `boolean`, and `nested` columns
-  - `forbid_date_regression` for each `date` column with recorded date bounds
+  - `unique_columns` for non-null, exact-distinct columns with at least 50 rows, excluding `float`, `boolean`, and `nested` columns, and `max_null_count_increase: 0` for the same columns when the baseline records its null-token definition
+  - `forbid_date_regression` for each `date` column with recorded date bounds, when the baseline records its date-form definition
   - `forbid_findings: ["ragged_rows"]` for CSV baselines with zero ragged rows
+
+A column literally named `*` gets no per-column rule, because `*` means every column in the null rules.
 
 Measured over 321 consecutive refresh pairs across seven public datasets (296
 healthy refreshes, 24 incidents), the starter policy caught 16 of 24 incidents

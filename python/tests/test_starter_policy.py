@@ -356,3 +356,54 @@ def test_starter_policy_checks_date_statistics_coverage(tmp_path: Path):
             col["type_homogeneity"] = {"numeric": 0, "date": 30, "boolean": 0, "text": 0}
     sampled_legacy = dp.ProfileReport.from_json(json.dumps(sampled_doc))
     assert "forbid_date_regression" not in sampled_legacy.starter_policy()
+
+
+def test_starter_policy_skips_a_column_named_star(tmp_path: Path):
+    csv_path = tmp_path / "star.csv"
+    csv_path.write_text("*,b\n" + "".join(f"{i},{i}\n" for i in range(60)), encoding="utf-8")
+    baseline = dp.profile_file(csv_path)
+    policy = baseline.starter_policy()
+
+    assert "*" not in policy["column_types"]
+    assert "*" not in policy["unique_columns"]
+    assert "*" not in policy["max_null_count_increase"]
+    assert baseline.check(baseline=baseline, **policy).verdict == "pass"
+
+
+def test_starter_policy_requires_recorded_null_tokens(tmp_path: Path):
+    csv_path = _write_series_csv(tmp_path / "base.csv", rows=60)
+    current = dp.profile_file(csv_path)
+    doc = json.loads(current.to_json())
+    doc["metric_semantics"].pop("null_tokens", None)
+    legacy = dp.ProfileReport.from_json(json.dumps(doc))
+    policy = legacy.starter_policy()
+
+    assert policy["unique_columns"] == ["id", "day"]
+    assert "max_null_count_increase" not in policy
+    assert current.check(baseline=legacy, **policy).verdict == "pass"
+
+
+def test_starter_policy_requires_recorded_date_forms(tmp_path: Path):
+    csv_path = _write_series_csv(tmp_path / "base.csv", rows=60)
+    current = dp.profile_file(csv_path)
+    doc = json.loads(current.to_json())
+    doc["metric_semantics"].pop("date_forms", None)
+    legacy = dp.ProfileReport.from_json(json.dumps(doc))
+    policy = legacy.starter_policy()
+
+    assert "forbid_date_regression" not in policy
+    assert current.check(baseline=legacy, **policy).verdict == "pass"
+
+
+def test_starter_policy_requires_full_read_and_recorded_zero_for_ragged_rows(tmp_path: Path):
+    csv_path = _write_series_csv(tmp_path / "base.csv", rows=60)
+    raw = dp.profile_file(csv_path).to_dict()
+    assert dp.ProfileReport.from_dict(raw).starter_policy()["forbid_findings"] == ["ragged_rows"]
+
+    sampled = json.loads(json.dumps(raw))
+    sampled["execution"]["sampling_applied"] = True
+    assert "forbid_findings" not in dp.ProfileReport.from_dict(sampled).starter_policy()
+
+    unrecorded = json.loads(json.dumps(raw))
+    unrecorded["execution"].pop("ragged_row_count", None)
+    assert "forbid_findings" not in dp.ProfileReport.from_dict(unrecorded).starter_policy()
