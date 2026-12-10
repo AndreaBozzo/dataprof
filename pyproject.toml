@@ -61,7 +61,7 @@ dev = [
     "ty>=0.0.56",
     "pandas>=2.0.0",
     "polars>=1.0.0",
-    "narwhals>=1.0.0",
+    "narwhals>=1.5",
     "pyarrow>=14.0",
     "arro3-core>=0.9",
 ]

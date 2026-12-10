@@ -817,8 +817,9 @@ def profile(
         hint = (
             " It is a Narwhals lazy frame: pass .collect() to materialize it, "
             "or .to_native() to access the underlying native object, "
-            "such as a DuckDB relation that DataProf can stream."
+            "such as a DuckDB relation that dataprof can stream."
         )
+
     raise TypeError(
         f"Unsupported source type: {type(source).__module__}.{type(source).__name__}. "
         "Expected a file path (str/Path), pandas DataFrame, polars DataFrame, "

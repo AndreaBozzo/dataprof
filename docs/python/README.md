@@ -199,8 +199,9 @@ emitted, and `auto` reports the engine it selected.
 | `str` or `Path` | File path (CSV, JSON, JSONL, Parquet) |
 | pandas `DataFrame` | In-memory DataFrame (`df.columns` only; index excluded) |
 | polars `DataFrame` | In-memory Polars DataFrame |
+| Narwhals `DataFrame` | Through its Arrow stream export; a Narwhals `LazyFrame` needs `.collect()` first |
 | PyArrow `Table` or `RecordBatch` | Zero-copy via PyCapsule interface |
-| Arrow `RecordBatchReader` / `__arrow_c_stream__` producer | One-shot, incremental batch profiling; supports DuckDB relations, Narwhals DataFrames, and any object exposing `__arrow_c_stream__`. Narwhals LazyFrames require `.collect()` first. Also includes `polars.LazyFrame.collect_batches()` (flat selections; nested columns require `.collect()`). |
+| Arrow `RecordBatchReader` / `__arrow_c_stream__` producer | One-shot, incremental batch profiling; supports DuckDB relations and any object exposing `__arrow_c_stream__`. Also includes `polars.LazyFrame.collect_batches()` (flat selections; nested columns require `.collect()`). |
 | `dict[str, list]` | Columns of cells; profiled natively, no dependencies |
 | `list[dict]` | Row-oriented notebook data; rows may omit keys, which read as nulls |
 | `bytes` or `io.BytesIO` | In-memory file contents; requires `format="csv"`, `"json"`, `"jsonl"`, or `"parquet"` |
