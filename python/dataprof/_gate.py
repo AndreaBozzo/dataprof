@@ -617,6 +617,7 @@ class _Policy:
         max_null_count_increase: _Mapping[str, int] | int | None = None,
         forbid_value_changes: _Sequence[str] | None = None,
         forbid_date_regression: _Sequence[str] | None = None,
+        max_date_lag_increase: _Mapping[str, int] | None = None,
         max_distinct_drop: _Mapping[str, float] | float | None = None,
         max_row_count_drop: float | None = None,
         max_row_count_growth: float | None = None,
@@ -787,6 +788,7 @@ class _Policy:
         self.forbid_date_regression = _column_names(
             "forbid_date_regression", forbid_date_regression
         )
+        self.max_date_lag_increase = _date_columns("max_date_lag_increase", max_date_lag_increase)
         for key, value in (
             ("forbid_removed_columns", forbid_removed_columns),
             ("forbid_added_columns", forbid_added_columns),
@@ -825,9 +827,9 @@ class _Policy:
                 "baseline",
                 "a rule about change (max_quality_score_drop, max_dimension_score_drops, "
                 "max_null_percentage_increase, max_null_count_increase, max_distinct_drop, "
-                "forbid_value_changes, forbid_date_regression, max_row_count_drop, "
-                "max_row_count_growth, forbid_removed_columns, forbid_added_columns) "
-                "needs a baseline report to compare against",
+                "forbid_value_changes, forbid_date_regression, max_date_lag_increase, "
+                "max_row_count_drop, max_row_count_growth, forbid_removed_columns, "
+                "forbid_added_columns) needs a baseline report to compare against",
             )
 
         self.require_quality = False
@@ -872,6 +874,7 @@ class _Policy:
             or self.max_null_count_increase_any is not None
             or bool(self.forbid_value_changes)
             or bool(self.forbid_date_regression)
+            or bool(self.max_date_lag_increase)
             or bool(self.max_distinct_drop)
             or self.max_distinct_drop_any is not None
             or self.max_row_count_drop is not None
@@ -925,6 +928,7 @@ class _Policy:
                 max_null_count_increase_any=self.max_null_count_increase_any,
                 forbid_value_changes=self.forbid_value_changes,
                 forbid_date_regression=self.forbid_date_regression,
+                max_date_lag_increase=list(self.max_date_lag_increase.items()),
                 max_distinct_drop=list(self.max_distinct_drop.items()),
                 max_distinct_drop_any=self.max_distinct_drop_any,
                 max_row_count_drop=self.max_row_count_drop,

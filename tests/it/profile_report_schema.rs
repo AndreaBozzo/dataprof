@@ -430,3 +430,32 @@ fn schema_rejects_wrong_versions_missing_fields_bad_enums_and_bad_primitives() {
     bad_primitive["execution"]["rows_processed"] = json!("one");
     assert!(!validator.is_valid(&bad_primitive));
 }
+
+#[test]
+fn date_lag_days_is_optional_additive_and_rejects_null_or_non_integers() {
+    let schema = committed_schema();
+    let v = validator(&schema);
+    let mut document = minimal_v1_document();
+    assert_valid(&schema, &document);
+
+    for valid in [json!({}), json!({"d": 3, "future": -2})] {
+        document["date_lag_days"] = valid.clone();
+        assert_valid(&schema, &document);
+        let report: ProfileReport = serde_json::from_value(document.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&report).unwrap()["date_lag_days"],
+            valid
+        );
+    }
+
+    for malformed in [
+        json!(null),
+        json!({"d": "3"}),
+        json!({"d": 1.5}),
+        json!([3]),
+    ] {
+        document["date_lag_days"] = malformed;
+        assert!(!v.is_valid(&document));
+        assert!(serde_json::from_value::<ProfileReport>(document.clone()).is_err());
+    }
+}

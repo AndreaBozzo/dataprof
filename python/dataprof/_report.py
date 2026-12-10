@@ -1060,6 +1060,25 @@ class ProfileReport:
 
         return _derive_starter_policy(self)
 
+    def for_promotion(self, baseline: ProfileReport) -> ProfileReport:
+        """Return a copy of this report prepared for promotion as the next baseline.
+
+        For each date column whose newest date did not advance past ``baseline``'s,
+        the promoted report carries the smaller of ``baseline``'s carried lag and
+        this report's lag so a stalled feed cannot creep across repeated promotions.
+        """
+        if not isinstance(baseline, ProfileReport):
+            raise TypeError(
+                f"baseline must be a dataprof ProfileReport, got {type(baseline).__name__}"
+            )
+        if self._native_report is None:
+            raise ValueError(
+                "for_promotion() needs a report profiled by dataprof or loaded from the "
+                "JSON that save() and to_json() write; this one was loaded from a "
+                "flat to_dict() summary."
+            )
+        return ProfileReport(self._native_report.for_promotion(baseline._delta_input()))
+
     def check(
         self,
         *,
@@ -1085,6 +1104,7 @@ class ProfileReport:
         max_null_count_increase: _Mapping[str, int] | int | None = None,
         forbid_value_changes: _Sequence[str] | None = None,
         forbid_date_regression: _Sequence[str] | None = None,
+        max_date_lag_increase: _Mapping[str, int] | None = None,
         max_distinct_drop: _Mapping[str, float] | float | None = None,
         max_row_count_drop: float | None = None,
         max_row_count_growth: float | None = None,
@@ -1302,13 +1322,24 @@ class ProfileReport:
             forbid_date_regression: Literal date column names whose newest date
                 (``max_datetime``) must not move earlier than the baseline's.
                 Equal and later dates pass; an earlier date fails with the
-                negative calendar-day delta. Pair with a lag-aware
-                ``max_date_age`` ceiling to catch both frozen feeds and
-                backward rollbacks inside the lag window. Under
+                negative calendar-day delta. Pair with ``max_date_lag_increase``
+                or a lag-aware ``max_date_age`` ceiling to catch both frozen
+                feeds and backward rollbacks inside the lag window. Under
                 ``"full_source"``, a pass requires complete baseline evidence
                 and a settled current column (native date type or complete
                 scan, plus settled slash-date order), while a failure requires
                 complete current evidence and a settled baseline column.
+            max_date_lag_increase: Days a date column's lag behind the
+                timeliness reference date (``reference_date - max_datetime``)
+                may exceed the baseline's carried lag: ``{"updated_at": 2}``.
+                One ``max_date_lag_increase`` check per named column, in name
+                order; there is no ``"*"`` form. A source with a stable
+                publication lag passes without hand-tuning ``max_date_age``.
+                When promoted with :meth:`for_promotion` (or ``--promote``), a
+                stalled column carries its baseline lag forward so repeated
+                promoted runs fail once cumulative staleness exceeds the limit.
+                A baseline from before 0.16 without ``date_lag_days`` is
+                ``not_in_baseline``.
             require_columns: Columns this report must have; needs no baseline.
                 One check per name, in name order.
             forbid_removed_columns: Require every column the baseline profiled
@@ -1414,6 +1445,7 @@ class ProfileReport:
                 max_null_count_increase=max_null_count_increase,
                 forbid_value_changes=forbid_value_changes,
                 forbid_date_regression=forbid_date_regression,
+                max_date_lag_increase=max_date_lag_increase,
                 max_distinct_drop=max_distinct_drop,
                 max_row_count_drop=max_row_count_drop,
                 max_row_count_growth=max_row_count_growth,

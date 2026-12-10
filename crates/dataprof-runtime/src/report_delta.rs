@@ -1026,6 +1026,10 @@ pub(crate) struct DateColumnStats {
     pub(crate) slash_date_order: Option<SlashDateOrder>,
     /// Whether the column's date statistics saw every non-null value read.
     pub(crate) statistics_evidence: Evidence,
+    /// Carried lag in calendar days (`reference_date - max_datetime`) from
+    /// `ProfileReport::date_lag_days`, `None` when absent (0.15.x reports,
+    /// flat summaries, or reports without a timeliness clock).
+    pub(crate) carried_lag_days: Option<i64>,
 }
 
 /// What a comparison reads about one column.
@@ -1359,24 +1363,31 @@ fn date_stats_from_profile(
         return None;
     };
     let statistics_evidence = date_statistics_evidence(report, profile);
+    let carried_lag_days = report
+        .date_lag_days
+        .as_ref()
+        .and_then(|lags| lags.get(&profile.name).copied());
     match newest_date(profile) {
         NewestDate::Date { date, order } => Some(DateColumnStats {
             max_datetime: Some(date),
             malformed: false,
             slash_date_order: order,
             statistics_evidence,
+            carried_lag_days,
         }),
         NewestDate::Malformed => Some(DateColumnStats {
             max_datetime: None,
             malformed: true,
             slash_date_order: stats.slash_date_order,
             statistics_evidence,
+            carried_lag_days: None,
         }),
         NewestDate::Absent => Some(DateColumnStats {
             max_datetime: None,
             malformed: false,
             slash_date_order: stats.slash_date_order,
             statistics_evidence,
+            carried_lag_days: None,
         }),
     }
 }
@@ -2769,6 +2780,7 @@ mod tests {
                 malformed: false,
                 slash_date_order: Some(SlashDateOrder::DayFirst),
                 statistics_evidence: Evidence::Complete,
+                carried_lag_days: None,
             })
         );
         assert_eq!(
@@ -2778,6 +2790,7 @@ mod tests {
                 malformed: true,
                 slash_date_order: None,
                 statistics_evidence: Evidence::Complete,
+                carried_lag_days: None,
             })
         );
         assert_eq!(
@@ -2787,6 +2800,7 @@ mod tests {
                 malformed: false,
                 slash_date_order: None,
                 statistics_evidence: Evidence::Complete,
+                carried_lag_days: None,
             })
         );
 
