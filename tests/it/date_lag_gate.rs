@@ -417,3 +417,29 @@ fn partial_read_and_slash_date_ambiguity_follow_evidence_rules() {
         assert_eq!(res_base_fail.verdict, Verdict::Fail);
     }
 }
+
+/// A report rebuilt with a repeated column name takes the lag of the first
+/// profile of that name, as the gate reads the first profile too.
+#[test]
+fn repeated_column_name_takes_the_first_profiles_lag() {
+    let mut file = tempfile::Builder::new().suffix(".csv").tempfile().unwrap();
+    file.write_all(b"d,other\n2026-11-27,2026-11-21\n2026-11-28,2026-11-22\n")
+        .unwrap();
+    file.flush().unwrap();
+    let report = Profiler::new()
+        .reference_date(day("2026-12-01"))
+        .analyze_file(file.path())
+        .unwrap();
+    let mut columns = report.column_profiles.clone();
+    assert_eq!(columns.len(), 2);
+    columns[1].name = "d".to_string();
+    let rebuilt = ProfileReport::new(
+        report.data_source.clone(),
+        columns,
+        report.execution.clone(),
+        report.quality.clone(),
+    );
+    let lags = rebuilt.date_lag_days.expect("date lags recorded");
+    assert_eq!(lags.get("d"), Some(&3), "{lags:?}");
+    assert_eq!(lags.len(), 1, "{lags:?}");
+}

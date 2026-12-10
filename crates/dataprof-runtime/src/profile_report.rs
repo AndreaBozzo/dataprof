@@ -1731,7 +1731,13 @@ fn compute_date_lag_days(
 ) -> Option<BTreeMap<String, i64>> {
     let reference_date = quality?.metrics.timeliness.as_ref()?.clock?.reference_date;
     let mut lags = BTreeMap::new();
+    // A report rebuilt from a document can repeat a name; like the gate, read
+    // only the first profile of each name, even when its date is unusable.
+    let mut seen = std::collections::HashSet::new();
     for column in columns {
+        if !seen.insert(column.name.as_str()) {
+            continue;
+        }
         if let crate::quality_gate::NewestDate::Date { date, .. } =
             crate::quality_gate::newest_date(column)
         {
@@ -1817,7 +1823,11 @@ impl ProfileReport {
         let current_date_forms = self.metric_semantics.as_ref().and_then(|s| s.date_forms);
         let baseline_date_forms = baseline.date_forms();
 
+        let mut seen = std::collections::HashSet::new();
         for column in &self.column_profiles {
+            if !seen.insert(column.name.as_str()) {
+                continue;
+            }
             let Some(current_lag) = lags.get_mut(&column.name) else {
                 continue;
             };

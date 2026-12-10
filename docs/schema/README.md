@@ -1979,9 +1979,11 @@ already counted as null adds no evidence. Writers omit an empty list.
 
 An older Arrow-capable report without this definition is comparable on the
 shared columns outside this list. On affected columns, the null count and
-percentage increase rules, `max_distinct_drop`, `forbid_value_changes`,
-`forbid_date_regression` and `max_date_lag_increase` return
-`definition_not_comparable` with `definition: "struct_parent_nulls"`. The
+percentage increase rules, `max_distinct_drop`, `forbid_value_changes` and
+`forbid_date_regression` return `definition_not_comparable` with
+`definition: "struct_parent_nulls"`; `max_date_lag_increase` returns that
+reason only when both reports record a date lag, and `not_in_baseline` against
+an older report without `date_lag_days`. The
 same reason applies to every score drop rule, overall and per dimension,
 while any shared column is affected: a value the old import read under a
 null parent row moves duplicate rows, key uniqueness and every ratio over
