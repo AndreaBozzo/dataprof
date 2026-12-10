@@ -1247,8 +1247,10 @@ def _run_single(
 
     # Save the unconditional report first. A failure there must leave the
     # promotion target untouched. save() stages next to the target and replaces it.
+    # Only a promotion pays for the copy that carries the date lags forward.
+    promoting = promote is not None and result.passed
     promoted_report = (
-        report.for_promotion(baseline) if result.passed and baseline is not None else report
+        report.for_promotion(baseline) if promoting and baseline is not None else report
     )
     for label, path, target_report in (
         ("report", args.report, report),
