@@ -813,6 +813,12 @@ def profile(
     if hasattr(source, "scanner"):
         hint = " It is a lazy dataset: pass .scanner().to_reader() to stream it"
         hint += ", or .to_table()." if hasattr(source, "to_table") else "."
+    if source_module.startswith("narwhals") and type(source).__name__ == "LazyFrame":
+        hint = (
+            " It is a Narwhals lazy frame: pass .collect() to materialize it, "
+            "or .to_native() to access the underlying native object, "
+            "such as a DuckDB relation that dataprof can stream."
+        )
 
     raise TypeError(
         f"Unsupported source type: {type(source).__module__}.{type(source).__name__}. "

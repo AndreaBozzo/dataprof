@@ -172,6 +172,19 @@ class TestProfileFile:
             dataprof.infer_schema(str(bogus))
         assert "CSV" in str(excinfo.value)
 
+    def test_narwhals_lazy_frame_error_hint(self):
+        nw = pytest.importorskip("narwhals")
+        pl = pytest.importorskip("polars")
+
+        lazy_frame = nw.from_native(pl.DataFrame({"amount": [100, 200]}).lazy())
+
+        with pytest.raises(TypeError, match="Unsupported source type") as excinfo:
+            dataprof.profile(lazy_frame)
+
+        message = str(excinfo.value)
+        assert ".collect()" in message
+        assert ".to_native()" in message
+
 
 class TestProfileDataFrame:
     @staticmethod
