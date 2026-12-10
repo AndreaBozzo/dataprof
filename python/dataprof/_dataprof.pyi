@@ -241,6 +241,15 @@ class ColumnProfile:
     true_count: int | None
     false_count: int | None
     true_ratio: float | None
+    min_datetime: str | None
+    max_datetime: str | None
+    duration_days: float | None
+    year_distribution: dict[str, int] | None
+    month_distribution: dict[str, int] | None
+    day_of_week_distribution: dict[str, int] | None
+    hour_distribution: dict[str, int] | None
+    slash_date_order: str | None
+    largest_gap: dict[str, Any] | None
     #: Detected patterns, or ``None`` when no pattern evidence is available for
     #: this column -- detection did not run (no "patterns" metric pack), or the
     #: payload it was rebuilt from omitted the key. ``[]`` means detection ran

@@ -21,9 +21,21 @@ def _check_routes(
     routes = _routes(tmp_path, reference_date="2026-12-31")
     all_reports = [(route, run(name, values)) for route, run in routes.items()]
     all_reports.extend(reports(values))
+    expected_date_stats = None
     for route, report in all_reports:
         payload = report.to_dict()
         column = payload["columns"][0]
+        canonical_dt = json.loads(report.to_json())["column_profiles"][0]["stats"]["DateTime"]
+        if column.get("stats") != canonical_dt:
+            wrong.append(
+                f"[{route}] {name}: flat stats {column.get('stats')!r} != {canonical_dt!r}"
+            )
+        if expected_date_stats is None:
+            expected_date_stats = column.get("stats")
+        elif column.get("stats") != expected_date_stats:
+            wrong.append(
+                f"[{route}] {name}: flat stats {column.get('stats')!r} != {expected_date_stats!r}"
+            )
         quality = payload["quality"]
         consistency = quality["consistency"]
         counts = {

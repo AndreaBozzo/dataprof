@@ -182,6 +182,15 @@ class ColumnProfile(_View):
     true_count = _Field[int | None](section="stats")
     false_count = _Field[int | None](section="stats")
     true_ratio = _Field[float | None](section="stats")
+    min_datetime = _Field[str | None](section="stats")
+    max_datetime = _Field[str | None](section="stats")
+    duration_days = _Field[float | None](section="stats")
+    year_distribution = _Field[dict[str, int] | None](section="stats")
+    month_distribution = _Field[dict[str, int] | None](section="stats")
+    day_of_week_distribution = _Field[dict[str, int] | None](section="stats")
+    hour_distribution = _Field[dict[str, int] | None](section="stats")
+    slash_date_order = _Field[str | None](section="stats")
+    largest_gap = _Field[dict[str, Any] | None](section="stats")
 
     @property
     def patterns(self) -> list[Pattern] | None:

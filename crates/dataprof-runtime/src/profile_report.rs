@@ -1259,6 +1259,82 @@ struct PythonColumnStatsDocument {
     false_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     true_ratio: Option<f64>,
+    /// Earliest parsed date or datetime (`YYYY-MM-DD`), over every value read.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    #[schemars(with = "String")]
+    min_datetime: Option<String>,
+    /// Latest parsed date or datetime (`YYYY-MM-DD`), over every value read.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    #[schemars(with = "String")]
+    max_datetime: Option<String>,
+    /// Days between `min_datetime` and `max_datetime`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    #[schemars(with = "f64")]
+    duration_days: Option<f64>,
+    /// Value counts by calendar year.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    #[schemars(with = "BTreeMap<i32, usize>")]
+    year_distribution: Option<BTreeMap<i32, usize>>,
+    /// Value counts by calendar month (`1`..=`12`).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    #[schemars(with = "BTreeMap<u32, usize>")]
+    month_distribution: Option<BTreeMap<u32, usize>>,
+    /// Value counts by weekday name (`"Monday"`..=`"Sunday"`).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    #[schemars(with = "BTreeMap<String, usize>")]
+    day_of_week_distribution: Option<BTreeMap<String, usize>>,
+    /// Value counts by UTC hour (`0`..=`23`), present when any value carries a
+    /// time of day.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    #[schemars(with = "BTreeMap<u32, usize>")]
+    hour_distribution: Option<BTreeMap<u32, usize>>,
+    /// How the column's `NN/NN/YYYY` values were read (#811); absent when the
+    /// column holds no slash dates.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    #[schemars(with = "dataprof_core::SlashDateOrder")]
+    slash_date_order: Option<dataprof_core::SlashDateOrder>,
+    /// The longest stretch between two consecutive distinct days of the column
+    /// (#1300); absent when no value parsed as a date or dates span more than
+    /// 10,000 distinct years.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    #[schemars(with = "dataprof_core::DateGap")]
+    largest_gap: Option<dataprof_core::DateGap>,
 }
 
 fn deserialize_present_nullable_stat<'de, D>(
@@ -1415,6 +1491,7 @@ impl PythonProfileReportDocument {
                     ColumnStats::Text(stats) if column.total_count > 0 => {
                         Some(serde_json::to_value(stats)?)
                     }
+                    ColumnStats::DateTime(stats) => Some(serde_json::to_value(stats)?),
                     ColumnStats::Boolean(stats) => Some(serde_json::to_value(stats)?),
                     _ => None,
                 }

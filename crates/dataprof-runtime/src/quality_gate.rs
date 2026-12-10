@@ -6700,22 +6700,31 @@ pub(crate) fn date_statistics_evidence(
     report: &ProfileReport,
     profile: &ColumnProfile,
 ) -> Evidence {
-    let every_value = report
-        .metric_semantics
-        .as_ref()
-        .and_then(|semantics| semantics.date_statistics)
+    date_statistics_evidence_from(
+        report.metric_semantics.as_ref(),
+        Some((profile.total_count, profile.null_count)),
+        profile.type_homogeneity,
+    )
+}
+
+pub(crate) fn date_statistics_evidence_from(
+    semantics: Option<&MetricSemantics>,
+    counts: Option<(usize, usize)>,
+    forms: Option<dataprof_core::TypeHomogeneity>,
+) -> Evidence {
+    let every_value = semantics.and_then(|semantics| semantics.date_statistics)
         == Some(DateStatistics::EveryValue);
     if every_value {
         return Evidence::Complete;
     }
-    let non_null = profile.total_count.saturating_sub(profile.null_count);
-    let value_facts = report
-        .metric_semantics
-        .as_ref()
-        .and_then(|semantics| semantics.value_facts);
-    let classified = profile
-        .type_homogeneity
-        .map(|forms| forms.classified_count());
+    let Some((total, nulls)) = counts else {
+        return Evidence::Incomplete {
+            reason: EvidenceGap::CoverageUnrecorded,
+        };
+    };
+    let non_null = total.saturating_sub(nulls);
+    let value_facts = semantics.and_then(|semantics| semantics.value_facts);
+    let classified = forms.map(|forms| forms.classified_count());
     match retained_sample_left_values_out(value_facts, non_null, classified) {
         Some(false) => Evidence::Complete,
         Some(true) => Evidence::Incomplete {

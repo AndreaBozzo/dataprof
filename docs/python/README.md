@@ -568,6 +568,15 @@ Per-column profiling statistics.
 | `true_count` | `int \| None` | Number of `True` values (boolean columns) |
 | `false_count` | `int \| None` | Number of `False` values (boolean columns) |
 | `true_ratio` | `float \| None` | Ratio of `True` values (0.0--1.0) |
+| `min_datetime` | `str \| None` | Earliest parsed date (`YYYY-MM-DD`, date columns) |
+| `max_datetime` | `str \| None` | Latest parsed date (`YYYY-MM-DD`, date columns) |
+| `duration_days` | `float \| None` | Days between `min_datetime` and `max_datetime` |
+| `year_distribution` | `dict[str, int] \| None` | Value counts by calendar year (string keys, e.g. `"2026"`) |
+| `month_distribution` | `dict[str, int] \| None` | Value counts by calendar month (`"1"`--`"12"`) |
+| `day_of_week_distribution` | `dict[str, int] \| None` | Value counts by weekday name (`"Monday"`--`"Sunday"`) |
+| `hour_distribution` | `dict[str, int] \| None` | Value counts by UTC hour (`"0"`--`"23"`), when values carry a time of day |
+| `slash_date_order` | `str \| None` | Resolved `NN/NN/YYYY` order: `"day_first"`, `"month_first"`, `"assumed_day_first"`, or `"mixed"` |
+| `largest_gap` | `dict \| None` | Longest stretch between consecutive distinct days: `{"days": int, "from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}` |
 | `patterns` | `list[Pattern] \| None` | List of detected value patterns |
 
 **Changed in 0.12 (#667).** Numeric columns with no finite parsed values and
@@ -1732,8 +1741,9 @@ complete current evidence plus a settled baseline column; under
 `scope="observed"`, partial reads decide directly. A text-typed column (such
 as `YYYY-MM`) leaves the check not evaluated, with the reason `not_assessed`
 when the current run reads it as text, or `not_in_baseline` when only the
-baseline did (a migration from text to ISO dates); canonical `0.15.0`
-baselines work without re-baselining.
+baseline did (a migration from text to ISO dates) or when an older flat summary
+baseline carries no date statistics; canonical `0.15.0` baselines and current
+flat `to_dict()` summaries work without re-baselining.
 
 For lagged feeds, pair `max_date_age` with `forbid_date_regression`: size
 `max_date_age` to the source's normal publication lag plus its refresh cadence

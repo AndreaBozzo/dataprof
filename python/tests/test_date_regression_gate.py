@@ -118,6 +118,10 @@ def test_rust_and_python_serialized_checks_match_across_every_status(
     ym_text = dp.profile(_csv(["2026-05", "2026-06"]), format="csv")
     capped = dp.profile(_csv(["2026-06-12", "2026-06-01"]), format="csv", max_rows=1)
     flat_base = dp.ProfileReport.from_dict(base.to_dict())
+    legacy_flat_doc = base.to_dict()
+    for column in legacy_flat_doc["columns"]:
+        column.pop("stats", None)
+    legacy_flat_base = dp.ProfileReport.from_dict(legacy_flat_doc)
 
     scenarios: list[tuple[str, dp.ProfileReport, dict[str, Any], str, str]] = [
         (
@@ -156,9 +160,23 @@ def test_rust_and_python_serialized_checks_match_across_every_status(
             "not_in_baseline",
         ),
         (
-            "not_in_baseline (flat summary)",
+            "passed (flat summary)",
             later,
             {"baseline": flat_base, "forbid_date_regression": ["published_at"]},
+            "pass",
+            "passed",
+        ),
+        (
+            "failed (flat summary)",
+            earlier,
+            {"baseline": flat_base, "forbid_date_regression": ["published_at"]},
+            "fail",
+            "failed",
+        ),
+        (
+            "not_in_baseline (legacy flat summary)",
+            later,
+            {"baseline": legacy_flat_base, "forbid_date_regression": ["published_at"]},
             "inconclusive",
             "not_in_baseline",
         ),

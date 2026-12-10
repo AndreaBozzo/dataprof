@@ -4,14 +4,14 @@ use pyo3::types::{PyDict, PyList};
 
 use dataprof::{
     AccuracyComparison, AccuracyScoring, ColumnProfile, ColumnStats, CompletenessScoring,
-    ContributionCoverage, ContributionRuleValue, DataSource, DateForms, DateStatistics,
+    ContributionCoverage, ContributionRuleValue, DataSource, DateForms, DateGap, DateStatistics,
     DistinctRatioUnits, JsonNumberReading, KeyColumnSource, KeyUniquenessUnits, NullTokenSet,
     OutlierSpread, OutlierUnits, Pattern, PatternMatchCount, PrecisionScoring, ProfileReport,
     QualityAnalysisStatus, QualityAssessment, QualityContribution, QualityDimension,
     QualityMetrics, QualityPolicy, QualityScores, RangeRuleCount, SampledScoreEstimator,
-    ScoreInterval, SemanticHintKind, ShapeMomentEstimator, SlashDateConsistency, SourceIdentity,
-    StatisticRounding, StructParentNulls, TemporalPairOrder, TextLengthUnit, TimelinessStaleness,
-    TruncationReason, ValueFacts,
+    ScoreInterval, SemanticHintKind, ShapeMomentEstimator, SlashDateConsistency, SlashDateOrder,
+    SourceIdentity, StatisticRounding, StructParentNulls, TemporalPairOrder, TextLengthUnit,
+    TimelinessStaleness, TruncationReason, ValueFacts,
 };
 
 /// Python wrapper for Pattern metrics
@@ -165,6 +165,24 @@ pub struct PyColumnProfile {
     pub false_count: Option<usize>,
     #[pyo3(get)]
     pub true_ratio: Option<f64>,
+    // Date/datetime statistics (None for non-date columns)
+    #[pyo3(get)]
+    pub min_datetime: Option<String>,
+    #[pyo3(get)]
+    pub max_datetime: Option<String>,
+    #[pyo3(get)]
+    pub duration_days: Option<f64>,
+    #[pyo3(get)]
+    pub year_distribution: Option<std::collections::BTreeMap<String, usize>>,
+    #[pyo3(get)]
+    pub month_distribution: Option<std::collections::BTreeMap<String, usize>>,
+    #[pyo3(get)]
+    pub day_of_week_distribution: Option<std::collections::BTreeMap<String, usize>>,
+    #[pyo3(get)]
+    pub hour_distribution: Option<std::collections::BTreeMap<String, usize>>,
+    #[pyo3(get)]
+    pub slash_date_order: Option<String>,
+    largest_gap: Option<DateGap>,
     // Patterns. `None` = detection did not run; `Some([])` = ran, nothing matched.
     #[pyo3(get)]
     pub patterns: Option<Vec<PyPattern>>,
@@ -270,6 +288,56 @@ impl From<&ColumnProfile> for PyColumnProfile {
             _ => (None, None, None),
         };
 
+        let (
+            min_datetime,
+            max_datetime,
+            duration_days,
+            year_distribution,
+            month_distribution,
+            day_of_week_distribution,
+            hour_distribution,
+            slash_date_order,
+            largest_gap,
+        ) = match &profile.stats {
+            ColumnStats::DateTime(d) => (
+                Some(d.min_datetime.clone()),
+                Some(d.max_datetime.clone()),
+                Some(d.duration_days),
+                Some(
+                    d.year_distribution
+                        .iter()
+                        .map(|(k, v)| (k.to_string(), *v))
+                        .collect(),
+                ),
+                Some(
+                    d.month_distribution
+                        .iter()
+                        .map(|(k, v)| (k.to_string(), *v))
+                        .collect(),
+                ),
+                Some(
+                    d.day_of_week_distribution
+                        .iter()
+                        .map(|(k, v)| (k.clone(), *v))
+                        .collect(),
+                ),
+                d.hour_distribution
+                    .as_ref()
+                    .map(|h| h.iter().map(|(k, v)| (k.to_string(), *v)).collect()),
+                d.slash_date_order.map(|order| {
+                    match order {
+                        SlashDateOrder::DayFirst => "day_first",
+                        SlashDateOrder::MonthFirst => "month_first",
+                        SlashDateOrder::AssumedDayFirst => "assumed_day_first",
+                        SlashDateOrder::Mixed => "mixed",
+                    }
+                    .to_string()
+                }),
+                d.largest_gap.clone(),
+            ),
+            _ => (None, None, None, None, None, None, None, None, None),
+        };
+
         // Preserve the None/Some([]) distinction: `None` means detection never
         // ran, so redaction gates downstream cannot infer the column is safe.
         let patterns = profile
@@ -330,6 +398,15 @@ impl From<&ColumnProfile> for PyColumnProfile {
             true_count,
             false_count,
             true_ratio,
+            min_datetime,
+            max_datetime,
+            duration_days,
+            year_distribution,
+            month_distribution,
+            day_of_week_distribution,
+            hour_distribution,
+            slash_date_order,
+            largest_gap,
             patterns,
         }
     }
@@ -337,6 +414,18 @@ impl From<&ColumnProfile> for PyColumnProfile {
 
 #[pymethods]
 impl PyColumnProfile {
+    #[getter]
+    fn largest_gap<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+        let Some(gap) = &self.largest_gap else {
+            return Ok(None);
+        };
+        let dict = PyDict::new(py);
+        dict.set_item("days", gap.days)?;
+        dict.set_item("from", &gap.from)?;
+        dict.set_item("to", &gap.to)?;
+        Ok(Some(dict))
+    }
+
     fn __repr__(&self) -> String {
         let nulls = match self.null_percentage {
             Some(p) => format!("nulls={:.1}%", p),

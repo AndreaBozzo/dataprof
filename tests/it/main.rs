@@ -82,6 +82,7 @@ mod exact_type_counters;
 mod execution_controls;
 mod findings_parity;
 mod findings_unrecorded_facts;
+mod flat_date_stats;
 mod forbid_findings;
 mod gate_result_schema;
 mod json_array_fault_drain;

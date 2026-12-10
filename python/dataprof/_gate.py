@@ -1037,28 +1037,7 @@ def _derive_starter_policy(baseline: _Any) -> dict[str, _Any]:
         and execution.get("error_count") == 0
     )
 
-    # Read DateTime.max_datetime and metric_semantics from the full report
-    # document because the flat summary omits date statistics (#1526).
-    date_has_max: set[str] = set()
-    metric_semantics: dict[str, _Any] = {}
-    try:
-        full_doc = _json.loads(baseline.to_json())
-    except (ValueError, TypeError):
-        full_doc = {}
-    if isinstance(full_doc, dict):
-        raw_semantics = full_doc.get("metric_semantics")
-        if isinstance(raw_semantics, dict):
-            metric_semantics = raw_semantics
-        for raw_col in full_doc.get("column_profiles") or ():
-            if not isinstance(raw_col, dict):
-                continue
-            stats = raw_col.get("stats")
-            if isinstance(stats, dict):
-                dt = stats.get("DateTime")
-                if isinstance(dt, dict) and dt.get("max_datetime") is not None:
-                    name = raw_col.get("name")
-                    if isinstance(name, str):
-                        date_has_max.add(name)
+    metric_semantics: dict[str, _Any] = baseline.metric_semantics or {}
 
     policy: dict[str, _Any] = {}
     if baseline.rows >= 1:
@@ -1108,7 +1087,8 @@ def _derive_starter_policy(baseline: _Any) -> dict[str, _Any]:
             full_read
             and dtype == "date"
             and date_forms_recorded
-            and name in date_has_max
+            and isinstance(col.max_datetime, str)
+            and col.max_datetime != ""
             and _date_statistics_complete(metric_semantics, non_null, col.type_homogeneity)
         ):
             forbid_date_regression.append(name)

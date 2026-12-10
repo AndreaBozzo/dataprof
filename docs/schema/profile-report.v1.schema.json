@@ -2323,6 +2323,20 @@
             "null"
           ]
         },
+        "day_of_week_distribution": {
+          "additionalProperties": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "description": "Value counts by weekday name (`\"Monday\"`..=`\"Sunday\"`).",
+          "type": "object"
+        },
+        "duration_days": {
+          "description": "Days between `min_datetime` and `max_datetime`.",
+          "format": "double",
+          "type": "number"
+        },
         "exact": {
           "anyOf": [
             {
@@ -2341,6 +2355,17 @@
             "null"
           ]
         },
+        "hour_distribution": {
+          "description": "Value counts by UTC hour (`0`..=`23`), present when any value carries a\ntime of day.",
+          "patternProperties": {
+            "^\\d+$": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
         "is_approximate": {
           "type": [
             "boolean",
@@ -2354,12 +2379,20 @@
             "null"
           ]
         },
+        "largest_gap": {
+          "$ref": "#/$defs/DateGap",
+          "description": "The longest stretch between two consecutive distinct days of the column\n(#1300); absent when no value parsed as a date or dates span more than\n10,000 distinct years."
+        },
         "max": {
           "format": "double",
           "type": [
             "number",
             "null"
           ]
+        },
+        "max_datetime": {
+          "description": "Latest parsed date or datetime (`YYYY-MM-DD`), over every value read.",
+          "type": "string"
         },
         "max_length": {
           "description": "Longest value, in Unicode scalar values. See `min_length`.",
@@ -2391,6 +2424,10 @@
             "null"
           ]
         },
+        "min_datetime": {
+          "description": "Earliest parsed date or datetime (`YYYY-MM-DD`), over every value read.",
+          "type": "string"
+        },
         "min_length": {
           "description": "Shortest value, in Unicode scalar values. Not UTF-8 bytes and not\ngrapheme clusters: ASCII text is unaffected by that distinction, while a\ncombining sequence counts each scalar, so the decomposed and precomposed\nspellings of the same word report different lengths.",
           "format": "uint",
@@ -2406,6 +2443,17 @@
             "number",
             "null"
           ]
+        },
+        "month_distribution": {
+          "description": "Value counts by calendar month (`1`..=`12`).",
+          "patternProperties": {
+            "^\\d+$": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "type": "object"
         },
         "outlier_count": {
           "format": "uint",
@@ -2431,6 +2479,10 @@
             "number",
             "null"
           ]
+        },
+        "slash_date_order": {
+          "$ref": "#/$defs/SlashDateOrder",
+          "description": "How the column's `NN/NN/YYYY` values were read (#811); absent when the\ncolumn holds no slash dates."
         },
         "std_dev": {
           "format": "double",
@@ -2460,6 +2512,17 @@
             "number",
             "null"
           ]
+        },
+        "year_distribution": {
+          "description": "Value counts by calendar year.",
+          "patternProperties": {
+            "^-?\\d+$": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "type": "object"
         }
       },
       "type": "object"
