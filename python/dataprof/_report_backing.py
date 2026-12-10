@@ -173,8 +173,10 @@ _I32_MAX = 2**31 - 1
 _U32_MAX = 2**32 - 1
 _I64_MIN = -(2**63)
 _I64_MAX = 2**63 - 1
-_SIGNED_INT_KEY = re.compile(r"-?[0-9]+")
-_UNSIGNED_INT_KEY = re.compile(r"[0-9]+")
+# Integer keys in JSON number form, as the canonical reader parses them: no
+# leading zeros, so "1" and "01" cannot both name month 1.
+_SIGNED_INT_KEY = re.compile(r"0|-?[1-9][0-9]*")
+_UNSIGNED_INT_KEY = re.compile(r"0|[1-9][0-9]*")
 _SLASH_DATE_ORDERS = ("day_first", "month_first", "assumed_day_first", "mixed")
 
 

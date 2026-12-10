@@ -285,6 +285,9 @@ def test_legacy_flat_summary_without_date_stats_loads_and_reports_not_in_baselin
         ("month_distribution", None, True),
         ("month_distribution", {"-1": 1}, False),
         ("month_distribution", {"1": "two"}, True),
+        # A leading zero is not JSON number form, which the canonical reader needs.
+        ("month_distribution", {"01": 1}, False),
+        ("hour_distribution", {"007": 1}, False),
         ("day_of_week_distribution", None, True),
         ("day_of_week_distribution", ["Monday"], True),
         ("hour_distribution", None, True),
