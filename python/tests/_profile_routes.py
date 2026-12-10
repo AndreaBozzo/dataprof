@@ -80,6 +80,12 @@ def _routes(tmp_path: Path, **kwargs: Any) -> dict[str, Route]:
 
         return run_profile(pl.DataFrame({NAME: values}))
 
+    def narwhals(label: str, values: list[str]) -> Any:
+        import narwhals as nw
+        import polars as pl
+
+        return run_profile(nw.from_native(pl.DataFrame({NAME: values})))
+
     routes: dict[str, Route] = {
         "auto": csv_file("auto"),
         "incremental": csv_file("incremental"),
@@ -94,7 +100,11 @@ def _routes(tmp_path: Path, **kwargs: Any) -> dict[str, Route]:
     # would skip the whole test and every route it had not reached yet.
     optional = {"parquet": ("pyarrow", parquet_file), "arrow": ("pyarrow", arrow)}
     optional["arrow_stream"] = ("pyarrow", arrow_stream)
-    optional |= {"pandas": ("pandas", pandas), "polars": ("polars", polars)}
+    optional |= {
+        "pandas": ("pandas", pandas),
+        "polars": ("polars", polars),
+        "narwhals": ("narwhals", narwhals),
+    }
     for label, (module, route) in optional.items():
         if importlib.util.find_spec(module) is not None:
             routes[label] = route
