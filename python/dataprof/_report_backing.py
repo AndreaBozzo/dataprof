@@ -168,6 +168,60 @@ def _is_homogeneity_counts(value: Any) -> bool:
     return all(name in value and _is_count(value[name]) for name in _LEXICAL_CLASS_ORDER)
 
 
+_I32_MIN = -(2**31)
+_I32_MAX = 2**31 - 1
+_U32_MAX = 2**32 - 1
+_I64_MIN = -(2**63)
+_I64_MAX = 2**63 - 1
+# Integer keys in JSON number form, as the canonical reader parses them: no
+# leading zeros, so "1" and "01" cannot both name month 1.
+_SIGNED_INT_KEY = re.compile(r"0|-?[1-9][0-9]*")
+_UNSIGNED_INT_KEY = re.compile(r"0|[1-9][0-9]*")
+_SLASH_DATE_ORDERS = ("day_first", "month_first", "assumed_day_first", "mixed")
+
+
+def _is_int_distribution(value: Any, pattern: re.Pattern[str], low: int, high: int) -> bool:
+    if not isinstance(value, dict):
+        return False
+    for key, count in value.items():
+        if not isinstance(key, str) or not pattern.fullmatch(key):
+            return False
+        parsed = int(key)
+        if not (low <= parsed <= high):
+            return False
+        if not _is_count(count) or count > _USIZE_MAX:
+            return False
+    return True
+
+
+def _is_year_distribution(value: Any) -> bool:
+    return _is_int_distribution(value, _SIGNED_INT_KEY, _I32_MIN, _I32_MAX)
+
+
+def _is_u32_distribution(value: Any) -> bool:
+    return _is_int_distribution(value, _UNSIGNED_INT_KEY, 0, _U32_MAX)
+
+
+def _is_string_distribution(value: Any) -> bool:
+    return isinstance(value, dict) and all(
+        isinstance(key, str) and _is_count(count) and count <= _USIZE_MAX
+        for key, count in value.items()
+    )
+
+
+def _is_date_gap(value: Any) -> bool:
+    if not isinstance(value, dict):
+        return False
+    days = value.get("days")
+    return (
+        isinstance(days, int)
+        and not isinstance(days, bool)
+        and _I64_MIN <= days <= _I64_MAX
+        and isinstance(value.get("from"), str)
+        and isinstance(value.get("to"), str)
+    )
+
+
 def _is_native_type(value: Any) -> bool:
     return (
         isinstance(value, dict)
@@ -204,6 +258,68 @@ def _column_accessor(document: dict[str, Any], path: str) -> _MappingAccessor:
     for name, field in vars(ColumnProfile).items():
         if isinstance(field, _Field) and field._document_section == "stats":
             values[name] = stats.get(name) if stats is not None else None
+    if stats is not None:
+        for key in ("min_datetime", "max_datetime"):
+            values[key] = _read_field(
+                stats,
+                key,
+                f"{path}.stats.{key}",
+                "a string",
+                lambda value: isinstance(value, str),
+                None,
+            )
+        duration = _read_field(
+            stats,
+            "duration_days",
+            f"{path}.stats.duration_days",
+            "a finite number",
+            _is_finite_number,
+            None,
+        )
+        values["duration_days"] = float(duration) if duration is not None else None
+        for key, expected, predicate in (
+            (
+                "year_distribution",
+                "a mapping of year strings to counts",
+                _is_year_distribution,
+            ),
+            (
+                "month_distribution",
+                "a mapping of month strings to counts",
+                _is_u32_distribution,
+            ),
+            (
+                "day_of_week_distribution",
+                "a mapping of weekday names to counts",
+                _is_string_distribution,
+            ),
+            (
+                "hour_distribution",
+                "a mapping of hour strings to counts",
+                _is_u32_distribution,
+            ),
+        ):
+            dist = _read_field(stats, key, f"{path}.stats.{key}", expected, predicate, None)
+            values[key] = dict(dist) if dist is not None else None
+        values["slash_date_order"] = _read_field(
+            stats,
+            "slash_date_order",
+            f"{path}.stats.slash_date_order",
+            f"one of {', '.join(_SLASH_DATE_ORDERS)}",
+            lambda value: isinstance(value, str) and value in _SLASH_DATE_ORDERS,
+            None,
+        )
+        gap = _read_field(
+            stats,
+            "largest_gap",
+            f"{path}.stats.largest_gap",
+            "a mapping with integer 'days' and string 'from' and 'to'",
+            _is_date_gap,
+            None,
+        )
+        values["largest_gap"] = (
+            {"days": gap["days"], "from": gap["from"], "to": gap["to"]} if gap is not None else None
+        )
     homogeneity = _read_field(
         document,
         "type_homogeneity",

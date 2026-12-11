@@ -1420,8 +1420,9 @@ it shows, and the `max_date_gap` gate rule reads it.
 
 Absence means no value parsed as a date, the column's dates span more than
 10,000 distinct years (the profiler keeps one bitmap of days per year and stops
-past that), or the report predates 0.14. The flat summary carries no date
-statistics and so no gap. The field is additive and not `required`, so stored
+past that), or the report predates 0.14. Older flat summaries omitted date
+statistics and so carried no gap; current flat summaries carry `largest_gap`
+inside `columns[].stats`. The field is additive and not `required`, so stored
 v1 reports remain valid.
 
 ## v1 additive change: `duplicate_rows_exact_limit`
@@ -2025,3 +2026,17 @@ reads back with it unknown, and `compare()` reports
 is additive and not `required`, so stored v1 reports remain valid; an explicit
 `null` or unknown value for `distinct_ratio_units` is malformed, as for
 `text_length_unit`.
+
+## v1 additive change: date statistics in the flat summary
+
+`PythonColumnStatsDocument` (`columns[].stats` in the flat `to_dict()` summary)
+gains the optional date statistics fields from `DateTimeStats` (#1526):
+`min_datetime`, `max_datetime`, `duration_days`, `year_distribution`,
+`month_distribution`, `day_of_week_distribution`, `hour_distribution`,
+`slash_date_order`, and `largest_gap`, with the same values as the canonical
+report.
+
+The fields are additive and not `required`. Older flat summaries without them
+remain valid and read as not recorded (leaving baseline rules such as
+`forbid_date_regression` `not_in_baseline`). When present, each field requires
+a value of its type; an explicit JSON `null` is malformed.

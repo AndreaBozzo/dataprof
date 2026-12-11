@@ -97,8 +97,8 @@ use crate::profile_report::{
 };
 use crate::quality_gate::{
     Evidence, EvidenceGap, NewestDate, Provenance, count_change, date_statistics_evidence,
-    newest_date, normalize_zero, overall_left_open, sampled_component_evidence, scan_coverage,
-    scan_evidence, settled_rounded_4,
+    date_statistics_evidence_from, newest_date, normalize_zero, overall_left_open,
+    sampled_component_evidence, scan_coverage, scan_evidence, settled_rounded_4,
 };
 
 /// The same fact about each side of a comparison.
@@ -1013,7 +1013,7 @@ pub(crate) struct NumericColumnStats {
 }
 
 /// Date column extremes and coverage a comparison reads from a canonical
-/// report. Flat summaries do not carry `DateTime` statistics, so they leave
+/// report or flat summary. Older flat summaries without date statistics leave
 /// this `None`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DateColumnStats {
@@ -1061,7 +1061,8 @@ pub(crate) struct ColumnSide {
     /// recorded.
     pub(crate) numeric_stats: Option<NumericColumnStats>,
     /// Date statistics (`max_datetime`, slash-date order, and date-statistics
-    /// evidence), `None` when non-date or not recorded (such as a flat summary).
+    /// evidence), `None` when non-date or not recorded (such as an older flat
+    /// summary).
     pub(crate) date_stats: Option<DateColumnStats>,
     /// The column's exact recorded quartiles differ. False when they
     /// coincide, are estimates, or were not recorded.
@@ -2017,6 +2018,46 @@ impl ReportSide {
                 sample_evidence: sample_evidence(Provenance::Dimension(dimension)),
             })
             .collect();
+        let columns = summary
+            .columns
+            .into_iter()
+            .map(|column| {
+                let counts = column.total_count.zip(column.null_count);
+                let populated = counts.is_none_or(|(total, nulls)| nulls < total);
+                let forms = column.type_homogeneity.as_ref().and_then(summary_forms);
+                let date_stats = column
+                    .stats
+                    .as_ref()
+                    .map(|stats| {
+                        summary_date_stats(stats, summary.metric_semantics.as_ref(), counts, forms)
+                    })
+                    .transpose()?
+                    .flatten();
+                let mixed_slash_order = date_stats
+                    .as_ref()
+                    .is_some_and(|stats| stats.slash_date_order == Some(SlashDateOrder::Mixed));
+                Ok(ColumnSide {
+                    name: column.name,
+                    null_pct: at_precision(column.null_percentage),
+                    // A name this build does not know comes from a later release and
+                    // reads as unrecorded, since this build has no type to name it with.
+                    data_type: column.data_type.as_deref().and_then(DataType::from_name),
+                    counts,
+                    native_type: column.native_type,
+                    fingerprint: column.fingerprint,
+                    mixed_slash_order,
+                    unique_count: column.unique_count,
+                    unique_count_is_approximate: column.unique_count_is_approximate,
+                    numeric_stats: populated
+                        .then(|| column.stats.as_ref().and_then(summary_numeric_stats))
+                        .flatten(),
+                    date_stats,
+                    quartiles_differ: column.stats.as_ref().is_some_and(summary_quartiles_differ),
+                    max_text_length: column.stats.as_ref().and_then(summary_max_text_length),
+                    forms,
+                })
+            })
+            .collect::<serde_json::Result<Vec<_>>>()?;
         Ok(Self {
             reference: ReportReference {
                 id: None,
@@ -2032,32 +2073,7 @@ impl ReportSide {
             overall_sample_evidence: sample_evidence(Provenance::Overall),
             dimensions,
             score_bounds: quality.and_then(|quality| quality.score_bounds.clone()),
-            columns: first_of_each_name(summary.columns.into_iter().map(|column| {
-                let counts = column.total_count.zip(column.null_count);
-                let populated = counts.is_none_or(|(total, nulls)| nulls < total);
-                ColumnSide {
-                    name: column.name,
-                    null_pct: at_precision(column.null_percentage),
-                    // A name this build does not know comes from a later release and
-                    // reads as unrecorded, since this build has no type to name it with.
-                    data_type: column.data_type.as_deref().and_then(DataType::from_name),
-                    counts,
-                    native_type: column.native_type,
-                    fingerprint: column.fingerprint,
-                    // The flat summary keeps no date statistics, so it does
-                    // not record the slash-date order.
-                    mixed_slash_order: false,
-                    unique_count: column.unique_count,
-                    unique_count_is_approximate: column.unique_count_is_approximate,
-                    numeric_stats: populated
-                        .then(|| column.stats.as_ref().and_then(summary_numeric_stats))
-                        .flatten(),
-                    date_stats: None,
-                    quartiles_differ: column.stats.as_ref().is_some_and(summary_quartiles_differ),
-                    max_text_length: column.stats.as_ref().and_then(summary_max_text_length),
-                    forms: column.type_homogeneity.as_ref().and_then(summary_forms),
-                }
-            })),
+            columns: first_of_each_name(columns.into_iter()),
             unterminated_quote: execution.unterminated_quote == Some(true),
             // A 0.12 summary, the first to record `metric_semantics`, omitted
             // only default weights; earlier ones could drop custom weights too.
@@ -2425,6 +2441,77 @@ fn summary_max_text_length(stats: &serde_json::Value) -> Option<usize> {
         .get("max_length")?
         .as_u64()
         .and_then(|length| usize::try_from(length).ok())
+}
+
+fn parse_summary_date_field<T: serde::de::DeserializeOwned>(
+    object: &serde_json::Map<String, serde_json::Value>,
+    field: &str,
+) -> serde_json::Result<Option<T>> {
+    let Some(value) = object.get(field) else {
+        return Ok(None);
+    };
+    serde_json::from_value(value.clone())
+        .map(Some)
+        .map_err(|error| serde::de::Error::custom(format!("stats.{field}: {error}")))
+}
+
+/// Date statistics from a flat summary column's `stats` (#1526).
+///
+/// Absent keys mean an older summary or non-date column (`Ok(None)`). Present
+/// keys with an explicit JSON `null` or wrong type fail deserialization.
+fn summary_date_stats(
+    stats: &serde_json::Value,
+    semantics: Option<&MetricSemantics>,
+    counts: Option<(usize, usize)>,
+    forms: Option<TypeHomogeneity>,
+) -> serde_json::Result<Option<DateColumnStats>> {
+    let Some(object) = stats.as_object() else {
+        return Ok(None);
+    };
+    let min_datetime: Option<String> = parse_summary_date_field(object, "min_datetime")?;
+    let max_datetime: Option<String> = parse_summary_date_field(object, "max_datetime")?;
+    let duration_days: Option<f64> = parse_summary_date_field(object, "duration_days")?;
+    let year_distribution: Option<BTreeMap<i32, usize>> =
+        parse_summary_date_field(object, "year_distribution")?;
+    let month_distribution: Option<BTreeMap<u32, usize>> =
+        parse_summary_date_field(object, "month_distribution")?;
+    let day_of_week_distribution: Option<BTreeMap<String, usize>> =
+        parse_summary_date_field(object, "day_of_week_distribution")?;
+    let hour_distribution: Option<BTreeMap<u32, usize>> =
+        parse_summary_date_field(object, "hour_distribution")?;
+    let slash_date_order: Option<SlashDateOrder> =
+        parse_summary_date_field(object, "slash_date_order")?;
+    let largest_gap: Option<dataprof_core::DateGap> =
+        parse_summary_date_field(object, "largest_gap")?;
+
+    let has_any = min_datetime.is_some()
+        || max_datetime.is_some()
+        || duration_days.is_some()
+        || year_distribution.is_some()
+        || month_distribution.is_some()
+        || day_of_week_distribution.is_some()
+        || hour_distribution.is_some()
+        || slash_date_order.is_some()
+        || largest_gap.is_some();
+    if !has_any {
+        return Ok(None);
+    }
+
+    let (max_datetime, malformed) = match max_datetime.as_deref() {
+        Some(text) if !text.is_empty() => {
+            match chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d") {
+                Ok(date) => (Some(date), false),
+                Err(_) => (None, true),
+            }
+        }
+        _ => (None, false),
+    };
+    Ok(Some(DateColumnStats {
+        max_datetime,
+        malformed,
+        slash_date_order,
+        statistics_evidence: date_statistics_evidence_from(semantics, counts, forms),
+    }))
 }
 
 #[derive(serde::Deserialize)]
@@ -2828,11 +2915,27 @@ mod tests {
             }
         );
 
-        // Flat summary leaves date_stats as None.
+        // Current flat summary preserves valid, malformed, and empty date_stats alike.
         let summary_json = report.summary_json().unwrap();
         let summary_side = ReportSide::from_summary_json(&summary_json).unwrap();
+        let summary_cols: BTreeMap<_, _> = summary_side
+            .columns()
+            .iter()
+            .map(|c| (c.name.as_str(), c))
+            .collect();
+        assert_eq!(summary_cols["d"].date_stats, cols["d"].date_stats);
+        assert_eq!(summary_cols["bad"].date_stats, cols["bad"].date_stats);
+        assert_eq!(summary_cols["empty"].date_stats, cols["empty"].date_stats);
+
+        // An older flat summary without `stats` leaves date_stats as None.
+        let mut legacy_summary: serde_json::Value = serde_json::from_str(&summary_json).unwrap();
+        for column in legacy_summary["columns"].as_array_mut().unwrap() {
+            column.as_object_mut().unwrap().remove("stats");
+        }
+        let legacy_summary_side =
+            ReportSide::from_summary_json(&legacy_summary.to_string()).unwrap();
         assert!(
-            summary_side
+            legacy_summary_side
                 .columns()
                 .iter()
                 .all(|c| c.date_stats.is_none())
