@@ -1,8 +1,9 @@
 """Default null-vocabulary baseline across every route and Python ingestion presence (#846).
 
-Fixes the per-route reference table from `.agent/eval/baseline.csv` under the
-default ``common_markers`` vocabulary, and verifies that Python input adapters
-keep ``None`` and ``float('nan')`` distinct from explicit empty strings ``""``.
+Pins the per-route ``null_count`` table under the default ``common_markers``
+vocabulary, so the later #846 changes have a fixed reference, and verifies
+that Python input adapters keep ``None`` and ``float('nan')`` distinct from
+explicit empty strings ``""``.
 """
 
 from __future__ import annotations
