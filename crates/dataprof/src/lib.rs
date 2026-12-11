@@ -64,8 +64,8 @@ pub use dataprof_core::{
     validate_unique_column_names,
 };
 pub use dataprof_csv::{
-    CsvParserConfig, analyze_csv_file, analyze_csv_file_with_options, analyze_csv_from_reader,
-    analyze_csv_from_reader_with_options,
+    CsvEncoding, CsvParserConfig, analyze_csv_file, analyze_csv_file_with_options,
+    analyze_csv_from_reader, analyze_csv_from_reader_with_options,
 };
 pub use dataprof_json::{
     JsonErrorPolicy, JsonFormat, JsonParserConfig, analyze_json_file,

@@ -1,6 +1,116 @@
-//! Encoding diagnosis for text input that failed UTF-8 decoding.
+//! Explicit CSV decoding and diagnosis for text that failed UTF-8 decoding.
 
+use std::io::{self, Read};
 use std::path::Path;
+use std::str::FromStr;
+
+/// A caller-selected CSV encoding. UTF-8 also remains the implicit default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CsvEncoding {
+    #[default]
+    Utf8,
+    Latin1,
+    Windows1252,
+}
+
+impl FromStr for CsvEncoding {
+    type Err = String;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        match name.to_ascii_lowercase().as_str() {
+            "utf-8" => Ok(Self::Utf8),
+            "latin-1" => Ok(Self::Latin1),
+            "windows-1252" => Ok(Self::Windows1252),
+            _ => Err(format!(
+                "Unsupported CSV encoding {name:?}; choose utf-8, latin-1 or windows-1252."
+            )),
+        }
+    }
+}
+
+impl CsvEncoding {
+    /// Canonical name recorded in the source metadata.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Utf8 => "utf-8",
+            Self::Latin1 => "latin-1",
+            Self::Windows1252 => "windows-1252",
+        }
+    }
+
+    /// Is this encoding single-byte rather than UTF-8?
+    pub const fn is_legacy(self) -> bool {
+        !matches!(self, Self::Utf8)
+    }
+
+    fn decode_byte(self, byte: u8) -> char {
+        // Preserve the five unassigned Windows-1252 bytes as their C1
+        // controls, as in the web encoding standard.
+        const C1: [char; 32] = [
+            '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž',
+            '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ',
+            '\u{9d}', 'ž', 'Ÿ',
+        ];
+        if self == Self::Windows1252 && (0x80..=0x9f).contains(&byte) {
+            C1[usize::from(byte - 0x80)]
+        } else {
+            char::from(byte)
+        }
+    }
+}
+
+/// Normalize opted-in single-byte CSV to UTF-8 in bounded chunks.
+/// UTF-8 and unset only forward the original read, including its errors.
+pub struct CsvTextReader<R> {
+    inner: R,
+    legacy: Option<LegacyBuffer>,
+}
+
+struct LegacyBuffer {
+    encoding: CsvEncoding,
+    input: Box<[u8]>,
+    output: Vec<u8>,
+    start: usize,
+}
+
+impl<R> CsvTextReader<R> {
+    pub fn new(inner: R, encoding: Option<CsvEncoding>) -> Self {
+        let legacy = encoding
+            .filter(|value| value.is_legacy())
+            .map(|encoding| LegacyBuffer {
+                encoding,
+                input: vec![0; 8192].into_boxed_slice(),
+                output: Vec::with_capacity(3 * 8192),
+                start: 0,
+            });
+        Self { inner, legacy }
+    }
+}
+
+impl<R: Read> Read for CsvTextReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let Some(legacy) = &mut self.legacy else {
+            return self.inner.read(buf);
+        };
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if legacy.start == legacy.output.len() {
+            let n = self.inner.read(&mut legacy.input)?;
+            legacy.output.clear();
+            legacy.start = 0;
+            for &byte in &legacy.input[..n] {
+                let mut scratch = [0; 4];
+                let utf8 = legacy.encoding.decode_byte(byte).encode_utf8(&mut scratch);
+                legacy.output.extend_from_slice(utf8.as_bytes());
+            }
+        }
+        let count = buf.len().min(legacy.output.len() - legacy.start);
+        buf[..count].copy_from_slice(&legacy.output[legacy.start..legacy.start + count]);
+        legacy.start += count;
+        Ok(count)
+    }
+}
 
 /// What [`diagnose_non_utf8`] found about a file that failed UTF-8 decoding.
 #[derive(Debug, Clone, PartialEq, Eq)]

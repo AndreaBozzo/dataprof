@@ -28,7 +28,7 @@ mod quote_state;
 #[doc(hidden)]
 pub mod row_count;
 
-pub use encoding::{EncodingDiagnostic, diagnose_non_utf8};
+pub use encoding::{CsvEncoding, CsvTextReader, EncodingDiagnostic, diagnose_non_utf8};
 pub use memmap_reader::MemoryMappedCsvReader;
 pub use quote_state::{QuoteOutcome, QuoteTrackingReader, unterminated_quote_error};
 

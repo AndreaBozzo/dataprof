@@ -1,6 +1,7 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::Path;
 
 use dataprof::{Locale, Profiler, list_patterns as dataprof_list_patterns};
@@ -76,10 +77,24 @@ pub fn profile_parquet_bytes(
     Ok(PyProfileReport::new(report))
 }
 
+/// Decode an explicit encoding for the synchronous Python CSV bytes parser.
+#[pyfunction]
+#[pyo3(name = "_decode_csv_text")]
+pub fn decode_csv_text(data: &[u8], encoding: &str) -> PyResult<String> {
+    let encoding = encoding
+        .parse::<dataprof_csv::CsvEncoding>()
+        .map_err(PyValueError::new_err)?;
+    let mut decoded = String::new();
+    dataprof_csv::CsvTextReader::new(data, Some(encoding))
+        .read_to_string(&mut decoded)
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    Ok(decoded)
+}
+
 /// Detect the delimiter of CSV bytes with the detector every file and async
 /// route uses.
 ///
-/// Synchronous bytes are decoded in Python. Choosing the delimiter there with
+/// Synchronous bytes are parsed in Python. Choosing the delimiter there with
 /// `csv.Sniffer` let the same bytes read differently from a file, and a sample
 /// the sniffer could not resolve silently became comma (#1095).
 ///

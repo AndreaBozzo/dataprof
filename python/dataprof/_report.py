@@ -635,7 +635,8 @@ class ProfileReport:
         and, when the choice was not clear, ``runner_up`` (another candidate
         that read the sample as well) or ``unlisted_delimiter`` (a character
         outside the candidates that splits the header and every sampled
-        record alike). ``findings()`` warns about both.
+        record alike). ``findings()`` warns about both. ``encoding`` is present
+        for an explicitly selected CSV encoding.
 
         ``None`` for a source that is not CSV, and for a report loaded from a
         document written before dataprof recorded it.

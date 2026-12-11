@@ -365,7 +365,16 @@ pub fn profile_columns(
             name,
             format,
             size_bytes,
-            csv_metadata: csv_source.map(csv_source_metadata).transpose()?,
+            csv_metadata: csv_source
+                .map(csv_source_metadata)
+                .transpose()?
+                .map(|metadata| {
+                    metadata.with_encoding(
+                        config
+                            .and_then(|config| config.csv_encoding)
+                            .map(dataprof::CsvEncoding::name),
+                    )
+                }),
         }
     } else {
         DataSource::DataFrame {

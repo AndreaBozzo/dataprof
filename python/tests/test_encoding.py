@@ -11,6 +11,7 @@ Run after building the extension:
 
 from __future__ import annotations
 
+import json
 import sys
 
 import dataprof
@@ -67,3 +68,59 @@ def test_valid_utf8_csv_still_profiles(tmp_path):
     path.write_text("name,city\nJosé,Málaga\n", encoding="utf-8")
     report = dataprof.profile(str(path))
     assert report.rows == 1
+
+
+@pytest.mark.parametrize(
+    ("encoding", "legacy", "original"),
+    [
+        (
+            "latin-1",
+            b"ville;montant\nMontr\xe9al;10\nQu\xe9bec;12\n",
+            "ville;montant\nMontréal;10\nQuébec;12\n",
+        ),
+        (
+            "windows-1252",
+            b"produit;prix\x80\ncaf\xe9;10\nc\x9cur;12\n",
+            "produit;prix€\ncafé;10\ncœur;12\n",
+        ),
+    ],
+)
+@pytest.mark.parametrize("route", ["bytes", "auto", "incremental", "columnar"])
+def test_explicit_csv_encoding_matches_utf8(tmp_path, encoding, legacy, original, route):
+    reference_bytes = original.encode("utf-8")
+    if route == "bytes":
+        reference = dataprof.profile(reference_bytes, format="csv")
+        report = dataprof.profile(legacy, format="csv", encoding=encoding)
+    else:
+        reference_file = tmp_path / "utf8.csv"
+        legacy_file = tmp_path / "legacy.csv"
+        reference_file.write_bytes(reference_bytes)
+        legacy_file.write_bytes(legacy)
+        reference = dataprof.profile_file(reference_file, engine=route)
+        report = dataprof.profile_file(legacy_file, engine=route, encoding=encoding)
+
+    reference_doc = json.loads(reference.to_json())
+    document = json.loads(report.to_json())
+    assert document["column_profiles"] == reference_doc["column_profiles"]
+    assert document["quality"] == reference_doc["quality"]
+    assert document["data_source"]["size_bytes"] == len(legacy)
+    assert document["data_source"]["csv_metadata"]["encoding"] == encoding
+    assert "encoding" not in reference_doc["data_source"]["csv_metadata"]
+    assert report.to_dict()["csv_metadata"]["encoding"] == encoding
+
+
+def test_csv_bytes_require_explicit_legacy_encoding():
+    legacy = b"name,price\ncaf\xe9,10\n"
+    with pytest.raises(UnicodeDecodeError):
+        dataprof.profile(legacy, format="csv")
+    with pytest.raises(ValueError, match="encoding"):
+        dataprof.profile(legacy, format="csv", encoding="unsupported")
+
+
+def test_encoding_option_is_only_for_csv(tmp_path):
+    source = tmp_path / "rows.json"
+    source.write_text('[{"amount": 1}]', encoding="utf-8")
+    with pytest.raises(ValueError, match="encoding"):
+        dataprof.profile_file(source, encoding="latin-1")
+    with pytest.raises(ValueError, match="encoding"):
+        dataprof.profile(source.read_bytes(), format="json", encoding="latin-1")
