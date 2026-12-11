@@ -46,14 +46,14 @@ async-trait = "0.1"
 bytes = "1.10"
 chrono = { version = "0.4", features = ["serde"] }
 csv = "1.4"
-futures = "0.3.31"
+futures = { version = "0.3.31", default-features = false, features = ["std"] }
 log = "0.4"
 memchr = "2.7"
 memmap2 = "0.9"
 parquet = { version = "60.1.0", features = ["arrow"] }
 pyo3 = { version = "0.29", features = ["extension-module"] }
 pyo3-async-runtimes = { version = "0.29", features = ["tokio-runtime"] }
-rand = { version = "0.9.3", features = ["small_rng"] }
+rand = { version = "0.9.3", default-features = false, features = ["std", "small_rng"] }
 rand_chacha = "0.9"
 regex = "1.12"
 regex-syntax = "0.8"
@@ -67,7 +67,7 @@ sha2 = "0.11"
 # execution metadata, so resaving a canonical report cannot change its last bit.
 serde_json = { version = "1.0.149", features = ["preserve_order", "float_roundtrip"] }
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "macros", "chrono", "uuid"] }
-sysinfo = "0.40"
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 thiserror = "2.0"
 tokio = "1.49"
 tokio-util = { version = "0.7", features = ["io-util"] }
