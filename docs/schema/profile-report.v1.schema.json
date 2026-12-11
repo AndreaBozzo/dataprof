@@ -2099,6 +2099,14 @@
           "$ref": "#/$defs/DataSource",
           "description": "Data source metadata (file, query, etc.)"
         },
+        "date_lag_days": {
+          "additionalProperties": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "description": "Per-column carried lag in calendar days (`reference_date - max_datetime`)\nrecorded for baseline-relative freshness checks (#1533).\n\nPopulated for every date column with a valid `max_datetime` when the\nreport carries a timeliness clock. Across promoted baselines\n([`ProfileReport::for_promotion`]), a column whose `max_datetime` did\nnot advance keeps the smaller of the baseline's carried lag and the\ncurrent lag so a stalled feed cannot creep across repeated promotions.\n\n`None` on reports written before 0.16, when no timeliness clock was\nrecorded, or when no column has a valid newest date; an explicit JSON\n`null` is malformed. Additive field.",
+          "type": "object"
+        },
         "execution": {
           "$ref": "#/$defs/ExecutionMetadata",
           "description": "Execution metadata (timing, rows processed, truncation info, etc.)"

@@ -1176,6 +1176,7 @@ if not result.passed:
 | `max_null_count_increase` | `dict[str, int] \| int` | How many nulls a column may gain over the baseline's, decided on the exact `null_count` of both sides (0.14.1+). Same shape as `max_null_percentage_increase` |
 | `forbid_value_changes` | `list[str]` | Columns whose canonical values must match the baseline |
 | `forbid_date_regression` | `list[str]` | Date columns whose newest date (`max_datetime`) must not move earlier than the baseline's (0.15.1) |
+| `max_date_lag_increase` | `dict[str, int]` | How many calendar days a date column's lag (`reference_date - max_datetime`) may exceed the baseline's carried lag; no `"*"` form |
 | `max_distinct_drop` | `dict[str, float] \| float` | How far a column's distinct count may fall, in percent (0--100) of the baseline's count; fails only when its distinct share of non-null values fell as far (0.14+). Same shape as `max_null_percentage_increase` |
 | `max_row_count_drop` | `float` | How far the row count may fall, in percent (0--100) of the baseline's `rows_processed` (0.14+) |
 | `max_row_count_growth` | `float` | How far the row count may grow, in percent of the baseline's, 0 or more (0.14+) |
@@ -2221,6 +2222,7 @@ skipped).
 | `--forbid-added-columns` | `forbid_added_columns` |
 | `--forbid-value-change COLUMN` (repeatable) | `forbid_value_changes` |
 | `--forbid-date-regression COLUMN` (repeatable, 0.15.1) | `forbid_date_regression` |
+| `--max-date-lag-increase COLUMN=DAYS` (repeatable) | `max_date_lag_increase` |
 | `--timeliness-clock fixed\|rolling` | `timeliness_clock` |
 
 A rule about change without `--baseline` is a policy error (exit `3`). The

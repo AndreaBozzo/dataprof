@@ -1029,6 +1029,25 @@ pub struct ProfileReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "SourceIdentity")]
     pub source_identity: Option<SourceIdentity>,
+    /// Per-column carried lag in calendar days (`reference_date - max_datetime`)
+    /// recorded for baseline-relative freshness checks (#1533).
+    ///
+    /// Populated for every date column with a valid `max_datetime` when the
+    /// report carries a timeliness clock. Across promoted baselines
+    /// ([`ProfileReport::for_promotion`]), a column whose `max_datetime` did
+    /// not advance keeps the smaller of the baseline's carried lag and the
+    /// current lag so a stalled feed cannot creep across repeated promotions.
+    ///
+    /// `None` on reports written before 0.16, when no timeliness clock was
+    /// recorded, or when no column has a valid newest date; an explicit JSON
+    /// `null` is malformed. Additive field.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    #[schemars(with = "BTreeMap<String, i64>")]
+    pub date_lag_days: Option<BTreeMap<String, i64>>,
 }
 
 fn schema_version_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
@@ -1703,6 +1722,31 @@ fn allow_additive_properties(value: &mut serde_json::Value) {
     }
 }
 
+/// Compute per-column calendar-day lags (`reference_date - max_datetime`) from
+/// a report's column profiles and timeliness clock. Returns `None` when no
+/// timeliness clock was recorded or no column has a valid newest date.
+fn compute_date_lag_days(
+    columns: &[ColumnProfile],
+    quality: Option<&QualityAssessment>,
+) -> Option<BTreeMap<String, i64>> {
+    let reference_date = quality?.metrics.timeliness.as_ref()?.clock?.reference_date;
+    let mut lags = BTreeMap::new();
+    // A report rebuilt from a document can repeat a name; like the gate, read
+    // only the first profile of each name, even when its date is unusable.
+    let mut seen = std::collections::HashSet::new();
+    for column in columns {
+        if !seen.insert(column.name.as_str()) {
+            continue;
+        }
+        if let crate::quality_gate::NewestDate::Date { date, .. } =
+            crate::quality_gate::newest_date(column)
+        {
+            lags.insert(column.name.clone(), (reference_date - date).num_days());
+        }
+    }
+    (!lags.is_empty()).then_some(lags)
+}
+
 impl ProfileReport {
     /// Serialize the canonical persisted document with deterministic object-key
     /// order. Array order (columns, patterns, recovery events) is preserved.
@@ -1727,6 +1771,7 @@ impl ProfileReport {
         execution: ExecutionMetadata,
         quality: Option<QualityAssessment>,
     ) -> Self {
+        let date_lag_days = compute_date_lag_days(&column_profiles, quality.as_ref());
         Self {
             schema_version: REPORT_SCHEMA_VERSION,
             id: uuid::Uuid::new_v4().to_string(),
@@ -1751,7 +1796,76 @@ impl ProfileReport {
             composite_keys: None,
             generator: Some(ReportGenerator::current()),
             source_identity: None,
+            date_lag_days,
         }
+    }
+
+    /// Return a copy of this report prepared for promotion as the next baseline
+    /// after passing against `baseline` (#1533).
+    ///
+    /// For each date column with a recorded lag on both sides and comparable
+    /// date parsing, when this report's newest date (`max_datetime`) did not
+    /// advance past `baseline`'s, the promoted report carries the smaller of
+    /// `baseline`'s carried lag and this report's lag in [`Self::date_lag_days`].
+    /// When `max_datetime` moved later than `baseline`'s, the column refreshes
+    /// to this report's own lag.
+    pub fn for_promotion(&self, baseline: &crate::ReportSide) -> Self {
+        let mut promoted = self.clone();
+        let Some(lags) = promoted.date_lag_days.as_mut() else {
+            return promoted;
+        };
+        let baseline_columns: std::collections::HashMap<&str, &crate::report_delta::ColumnSide> =
+            baseline
+                .columns()
+                .iter()
+                .map(|column| (column.name.as_str(), column))
+                .collect();
+        let current_date_forms = self.metric_semantics.as_ref().and_then(|s| s.date_forms);
+        let baseline_date_forms = baseline.date_forms();
+
+        let mut seen = std::collections::HashSet::new();
+        for column in &self.column_profiles {
+            if !seen.insert(column.name.as_str()) {
+                continue;
+            }
+            let Some(current_lag) = lags.get_mut(&column.name) else {
+                continue;
+            };
+            let crate::quality_gate::NewestDate::Date {
+                date: current_max, ..
+            } = crate::quality_gate::newest_date(column)
+            else {
+                continue;
+            };
+            let Some(base_col) = baseline_columns.get(column.name.as_str()) else {
+                continue;
+            };
+            let Some(base_stats) = base_col.date_stats.as_ref() else {
+                continue;
+            };
+            let (Some(base_max), Some(base_lag)) =
+                (base_stats.max_datetime, base_stats.carried_lag_days)
+            else {
+                continue;
+            };
+            let both_native_date = base_col
+                .native_type
+                .as_ref()
+                .is_some_and(dataprof_core::NativeType::declares_date)
+                && column
+                    .native_type
+                    .as_ref()
+                    .is_some_and(dataprof_core::NativeType::declares_date);
+            if !both_native_date
+                && (baseline_date_forms.is_none() || baseline_date_forms != current_date_forms)
+            {
+                continue;
+            }
+            if current_max <= base_max {
+                *current_lag = (*current_lag).min(base_lag);
+            }
+        }
+        promoted
     }
 
     /// Record the analysis settings the report was profiled with.
@@ -1869,6 +1983,8 @@ struct ProfileReportFields {
     generator: Option<ReportGenerator>,
     #[serde(default)]
     source_identity: Option<SourceIdentity>,
+    #[serde(default)]
+    date_lag_days: Option<BTreeMap<String, i64>>,
 }
 
 impl From<ProfileReportFields> for ProfileReport {
@@ -1897,6 +2013,7 @@ impl From<ProfileReportFields> for ProfileReport {
             composite_keys: fields.composite_keys,
             generator: fields.generator,
             source_identity: fields.source_identity,
+            date_lag_days: fields.date_lag_days,
         }
     }
 }
@@ -1951,6 +2068,7 @@ impl<'de> serde::Deserialize<'de> for ProfileReport {
             "composite_keys",
             "generator",
             "source_identity",
+            "date_lag_days",
         ] {
             if value.get(key) == Some(&serde_json::Value::Null) {
                 return Err(D::Error::custom(format!(

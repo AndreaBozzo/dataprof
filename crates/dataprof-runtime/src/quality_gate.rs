@@ -629,6 +629,9 @@ pub enum CheckCode {
     ForbidValueChanges,
     /// A date column's newest date must not move earlier than the baseline's.
     ForbidDateRegression,
+    /// A date column's lag behind the timeliness reference date may exceed the
+    /// baseline's carried lag by at most the threshold's number of days.
+    MaxDateLagIncrease,
     /// A column's distinct count may fall at most the threshold's percentage
     /// of the baseline's, unless its distinct share of non-null values held.
     MaxDistinctDrop,
@@ -667,6 +670,7 @@ impl fmt::Display for CheckCode {
             Self::MaxNullCountIncrease => write!(f, "max_null_count_increase"),
             Self::ForbidValueChanges => write!(f, "forbid_value_changes"),
             Self::ForbidDateRegression => write!(f, "forbid_date_regression"),
+            Self::MaxDateLagIncrease => write!(f, "max_date_lag_increase"),
             Self::MaxDistinctDrop => write!(f, "max_distinct_drop"),
             Self::RequireColumn => write!(f, "require_column"),
             Self::ForbidRemovedColumn => write!(f, "forbid_removed_column"),
@@ -755,10 +759,12 @@ pub enum Expectation {
         /// The threshold, in points, or in days for `forbid_date_regression`.
         value: MetricValue,
     },
-    /// The change from the baseline must be at most `value` points.
+    /// The change from the baseline must be at most `value` points, nulls, or
+    /// days.
     #[non_exhaustive]
     ChangeAtMost {
-        /// The threshold, in points.
+        /// The threshold, in points, in nulls for `max_null_count_increase`,
+        /// or in days for `max_date_lag_increase`.
         value: MetricValue,
     },
     /// The change from the baseline as a percentage of the baseline's value,
@@ -1032,7 +1038,7 @@ pub struct BaselineReading {
     /// serialized precision: in points, or, for a rule on a relative change
     /// such as `max_distinct_drop` and the row count rules, in percent of the
     /// baseline's value, or, for `max_null_count_increase`, in nulls, or,
-    /// for `forbid_date_regression`, in days.
+    /// for `forbid_date_regression` and `max_date_lag_increase`, in days.
     /// `None` when either side has no value or the struct parent-null change
     /// makes the values incomparable.
     pub change: Option<MetricValue>,
@@ -1367,6 +1373,7 @@ pub struct QualityPolicy {
     max_null_count_increase_any: Option<usize>,
     forbid_value_changes: BTreeSet<String>,
     forbid_date_regression: BTreeSet<String>,
+    max_date_lag_increase: BTreeMap<String, u32>,
     max_distinct_drop: BTreeMap<String, f64>,
     max_distinct_drop_any: Option<f64>,
     max_row_count_drop: Option<f64>,
@@ -1817,6 +1824,23 @@ impl QualityPolicy {
         self
     }
 
+    /// Fail when a named date column's lag behind the timeliness reference date
+    /// (`reference_date - max_datetime`) exceeds the baseline's carried lag by
+    /// more than `max_days` calendar days (#1533). Needs
+    /// [`evaluate_against`](Self::evaluate_against).
+    ///
+    /// A source with a stable publication lag passes without hand-tuning a
+    /// fixed [`max_date_age`](Self::max_date_age). When promoted through
+    /// [`ProfileReport::for_promotion`], a column whose newest date did not
+    /// advance carries its baseline lag forward so a stalled feed fails once
+    /// its cumulative staleness exceeds `max_days`. A baseline written before
+    /// 0.16 without `date_lag_days` leaves the check
+    /// [`NotEvaluated::NotInBaseline`].
+    pub fn max_date_lag_increase(mut self, column: impl Into<String>, max_days: u32) -> Self {
+        self.max_date_lag_increase.insert(column.into(), max_days);
+        self
+    }
+
     /// Require every column the report profiled to be one the baseline
     /// profiled: a closed schema. Under [`PolicyScope::FullSource`], a report
     /// whose profiled columns may not be all of its source's also gets one
@@ -2006,6 +2030,7 @@ impl QualityPolicy {
             || self.max_null_count_increase_any.is_some()
             || !self.forbid_value_changes.is_empty()
             || !self.forbid_date_regression.is_empty()
+            || !self.max_date_lag_increase.is_empty()
             || !self.max_distinct_drop.is_empty()
             || self.max_distinct_drop_any.is_some()
             || self.max_row_count_drop.is_some()
@@ -2164,6 +2189,14 @@ impl QualityPolicy {
                 date_regression_expectation(),
             );
         }
+        for (column, days) in &self.max_date_lag_increase {
+            record(
+                CheckCode::MaxDateLagIncrease,
+                Some(column),
+                None,
+                date_lag_increase_expectation(*days),
+            );
+        }
         for (column, percent) in &self.max_distinct_drop {
             record(
                 CheckCode::MaxDistinctDrop,
@@ -2252,6 +2285,7 @@ impl QualityPolicy {
         checks.extend(self.null_count_increase_checks(&delta, baseline, &current));
         checks.extend(self.fingerprint_checks(&delta, &sides));
         checks.extend(self.date_regression_checks(&delta, &sides));
+        checks.extend(self.date_lag_increase_checks(report, &delta, &sides));
         checks.extend(self.distinct_drop_checks(&delta, baseline, &current));
         // Collected once, so a rule over every column does not rescan the
         // other side's columns for each one.
@@ -2631,6 +2665,275 @@ impl QualityPolicy {
                     (
                         CheckStatus::Failed,
                         "this column's newest date moved earlier than the baseline's",
+                    )
+                }
+            }
+        };
+        check.status = status;
+        check.message = message.to_string();
+        check
+    }
+
+    /// One check per named date column, in name order, limiting how many
+    /// calendar days its lag behind the timeliness reference date may grow
+    /// beyond the baseline's carried lag (#1533).
+    fn date_lag_increase_checks(
+        &self,
+        report: &ProfileReport,
+        delta: &ReportDelta,
+        sides: &Sides<&ReportSide>,
+    ) -> Vec<Check> {
+        if self.max_date_lag_increase.is_empty() {
+            return Vec::new();
+        }
+        let columns = Sides {
+            a: columns_by_name(sides.a),
+            b: columns_by_name(sides.b),
+        };
+        self.max_date_lag_increase
+            .iter()
+            .map(|(column, days)| {
+                self.date_lag_increase_check(report, delta, sides, &columns, column, *days)
+            })
+            .collect()
+    }
+
+    fn date_lag_increase_check(
+        &self,
+        report: &ProfileReport,
+        delta: &ReportDelta,
+        sides: &Sides<&ReportSide>,
+        columns: &Sides<HashMap<&str, &ColumnSide>>,
+        column: &str,
+        max_days: u32,
+    ) -> Check {
+        let (a, b) = (
+            columns.a.get(column).copied(),
+            columns.b.get(column).copied(),
+        );
+        let date_a = a.and_then(|side| side.date_stats.as_ref());
+        let date_b = b.and_then(|side| side.date_stats.as_ref());
+        let newest_a = date_a.and_then(|stats| stats.max_datetime);
+        let newest_b = date_b.and_then(|stats| stats.max_datetime);
+        let baseline_lag = date_a.and_then(|stats| stats.carried_lag_days);
+        let current_clock = report
+            .quality
+            .as_ref()
+            .and_then(|quality| quality.metrics.timeliness.as_ref())
+            .and_then(|timeliness| timeliness.clock);
+        let current_lag = newest_b
+            .zip(current_clock)
+            .map(|(newest, clock)| (clock.reference_date - newest).num_days());
+        let nulls_comparable = !delta.incomparable_struct_null_columns.contains(column);
+        let evidence = Sides {
+            a: match (newest_a, date_a) {
+                (Some(_), Some(stats)) => delta.reports.a.evidence.and(stats.statistics_evidence),
+                _ => delta.reports.a.evidence,
+            },
+            b: match (newest_b, date_b) {
+                (Some(_), Some(stats)) => delta.reports.b.evidence.and(stats.statistics_evidence),
+                _ => delta.reports.b.evidence,
+            },
+        };
+        let change = baseline_lag
+            .zip(current_lag)
+            .filter(|_| nulls_comparable)
+            .map(|(base, cur)| cur - base);
+        let mut check = Check {
+            code: CheckCode::MaxDateLagIncrease,
+            column: Some(column.to_string()),
+            dimension: None,
+            finding: None,
+            findings: Vec::new(),
+            key: None,
+            expected: date_lag_increase_expectation(max_days),
+            observed: current_lag.map(MetricValue::Days),
+            scope: self.scope,
+            evidence: evidence.b,
+            bounds: None,
+            baseline: Some(BaselineReading {
+                observed: baseline_lag.map(MetricValue::Days),
+                evidence: evidence.a,
+                change: change.map(MetricValue::Days),
+                bounds: None,
+            }),
+            status: CheckStatus::Passed,
+            message: String::new(),
+        };
+        let subject = "this column's date lag";
+        let Some(b) = b else {
+            return not_evaluated_change(check, NotEvaluated::ColumnNotProfiled, subject);
+        };
+        let Some(a) = a else {
+            return not_evaluated_change(check, NotEvaluated::NotInBaseline, subject);
+        };
+        if newest_b.is_none() {
+            check.status = CheckStatus::NotEvaluated(NotEvaluated::NotAssessed);
+            check.message = if date_b.is_some_and(|stats| stats.malformed) {
+                "the newest date recorded for this column is not a YYYY-MM-DD date"
+            } else if b.data_type == Some(DataType::Date) {
+                "no newest date was recorded for this column"
+            } else {
+                "this column is not typed as a date, so it has no newest date"
+            }
+            .to_string();
+            return check;
+        }
+        if report.quality.is_none() {
+            return unavailable_quality(check, report);
+        }
+        if current_clock.is_none() {
+            check.status = CheckStatus::NotEvaluated(NotEvaluated::SettingUnrecorded {
+                setting: "timeliness_clock".to_string(),
+            });
+            check.message =
+                "the report records no timeliness clock to measure the lag against".to_string();
+            return check;
+        }
+        if newest_a.is_none() {
+            check.status = CheckStatus::NotEvaluated(NotEvaluated::NotInBaseline);
+            check.message = if date_a.is_some_and(|stats| stats.malformed) {
+                "the baseline's newest date for this column is not a YYYY-MM-DD date"
+            } else {
+                "the baseline recorded no newest date for this column"
+            }
+            .to_string();
+            return check;
+        }
+        if baseline_lag.is_none() {
+            check.status = CheckStatus::NotEvaluated(NotEvaluated::NotInBaseline);
+            check.message = "the baseline recorded no date lag for this column".to_string();
+            return check;
+        }
+        if !nulls_comparable {
+            return not_evaluated_change(check, struct_parent_nulls_gap(), subject);
+        }
+        // Native date columns do not parse text grammars, so they compare
+        // across `date_forms` revisions; text-inferred columns need the same
+        // recorded grammar on both sides.
+        let both_native_date = a
+            .native_type
+            .as_ref()
+            .is_some_and(NativeType::declares_date)
+            && b.native_type
+                .as_ref()
+                .is_some_and(NativeType::declares_date);
+        if !both_native_date
+            && (sides.a.date_forms().is_none() || sides.a.date_forms() != sides.b.date_forms())
+        {
+            return not_evaluated_change(
+                check,
+                NotEvaluated::DefinitionNotComparable {
+                    definition: "date_forms".to_string(),
+                },
+                subject,
+            );
+        }
+        let (Some(d_a), Some(base_lag), Some(cur_lag), Some(date_a), Some(date_b)) =
+            (newest_a, baseline_lag, current_lag, date_a, date_b)
+        else {
+            unreachable!("a decided rule has a newest date and lag on both sides")
+        };
+        let satisfied = (cur_lag - base_lag) <= i64::from(max_days);
+        let type_settled_a = date_type_settled(
+            delta.reports.a.evidence,
+            delta.metric_semantics.a.as_ref(),
+            a,
+        );
+        let type_settled_b = date_type_settled(
+            delta.reports.b.evidence,
+            delta.metric_semantics.b.as_ref(),
+            b,
+        );
+        let order_settled_a = date_order_settled(date_a.slash_date_order);
+        let order_settled_b = date_order_settled(date_b.slash_date_order);
+        let (status, message) = match self.scope {
+            PolicyScope::Observed => {
+                if satisfied {
+                    (
+                        CheckStatus::Passed,
+                        "this column's date lag is within the allowed increase",
+                    )
+                } else {
+                    (
+                        CheckStatus::Failed,
+                        "this column's date lag exceeded the allowed increase",
+                    )
+                }
+            }
+            PolicyScope::FullSource => {
+                if satisfied {
+                    if let Some(gap) = evidence.a.gap() {
+                        (
+                            CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete { gap }),
+                            "this column's date lag is within the allowed increase, and the \
+                             values the baseline did not read may hold a newer date",
+                        )
+                    } else if let Some(gap) = evidence.b.gap()
+                        && !(type_settled_b && order_settled_b)
+                    {
+                        let message = if !order_settled_b {
+                            "this column's date lag is within the allowed increase, and the \
+                             values that were not read may change the day and month order its \
+                             slash dates are read in"
+                        } else {
+                            "this column's date lag is within the allowed increase, and the rows \
+                             that were not read may hold values that are not dates, which would \
+                             type the column as text"
+                        };
+                        (
+                            CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete { gap }),
+                            message,
+                        )
+                    } else {
+                        (
+                            CheckStatus::Passed,
+                            "this column's date lag is within the allowed increase",
+                        )
+                    }
+                } else if let Some(gap) = evidence.b.gap() {
+                    (
+                        CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete { gap }),
+                        "this column's date lag exceeded the allowed increase, and the values \
+                         that were not read may hold a newer date",
+                    )
+                } else if let Some(gap) = evidence.a.gap() {
+                    // When the baseline carried a lag strictly smaller than its
+                    // own raw lag, unread rows on the baseline could have
+                    // advanced its newest date and refreshed its carried lag
+                    // upward, so a failure is not settled.
+                    let baseline_lag_monotone =
+                        delta.configuration.timeliness_clock.a.is_some_and(|clock| {
+                            base_lag >= (clock.reference_date - d_a).num_days()
+                        });
+                    if !(type_settled_a && order_settled_a && baseline_lag_monotone) {
+                        let message = if !order_settled_a {
+                            "this column's date lag exceeded the allowed increase, and the \
+                             values the baseline did not read may change the day and month order \
+                             its slash dates are read in"
+                        } else if !type_settled_a {
+                            "this column's date lag exceeded the allowed increase, and the rows \
+                             the baseline did not read may hold values that are not dates, which \
+                             would type the column as text"
+                        } else {
+                            "this column's date lag exceeded the allowed increase, and the \
+                             values the baseline did not read may have advanced its newest date \
+                             and raised its carried lag"
+                        };
+                        (
+                            CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete { gap }),
+                            message,
+                        )
+                    } else {
+                        (
+                            CheckStatus::Failed,
+                            "this column's date lag exceeded the allowed increase",
+                        )
+                    }
+                } else {
+                    (
+                        CheckStatus::Failed,
+                        "this column's date lag exceeded the allowed increase",
                     )
                 }
             }
@@ -6651,6 +6954,12 @@ fn date_regression_expectation() -> Expectation {
     }
 }
 
+fn date_lag_increase_expectation(max_days: u32) -> Expectation {
+    Expectation::ChangeAtMost {
+        value: MetricValue::Days(i64::from(max_days)),
+    }
+}
+
 fn date_order_settled(order: Option<SlashDateOrder>) -> bool {
     order.and_then(SlashDateOrder::alternate_reading).is_none()
 }
@@ -7133,6 +7442,7 @@ mod tests {
             max_null_count_increase_any: _,
             forbid_value_changes: _,
             forbid_date_regression: _,
+            max_date_lag_increase: _,
             max_distinct_drop: _,
             max_distinct_drop_any: _,
             max_row_count_drop: _,
@@ -7170,6 +7480,7 @@ mod tests {
             new().max_null_count_increase_any(5),
             new().forbid_value_changes(["id"]),
             new().forbid_date_regression(["id"]),
+            new().max_date_lag_increase("id", 2),
             new().max_distinct_drop("id", 100.0),
             new().max_distinct_drop_any(100.0),
             new().max_row_count_drop(100.0),
@@ -7211,6 +7522,7 @@ mod tests {
             .max_null_count_increase_any(8)
             .forbid_value_changes(["id"])
             .forbid_date_regression(["id"])
+            .max_date_lag_increase("id", 2)
             .max_distinct_drop("id", 9.0)
             .max_distinct_drop_any(10.0)
             .forbid_removed_columns()
@@ -7246,6 +7558,7 @@ mod tests {
                 (CheckCode::MaxNullCountIncrease, None, None),
                 (CheckCode::ForbidValueChanges, Some("id"), None),
                 (CheckCode::ForbidDateRegression, Some("id"), None),
+                (CheckCode::MaxDateLagIncrease, Some("id"), None),
                 (CheckCode::MaxDistinctDrop, Some("id"), None),
                 (CheckCode::MaxDistinctDrop, None, None),
                 (CheckCode::ForbidRemovedColumn, None, None),

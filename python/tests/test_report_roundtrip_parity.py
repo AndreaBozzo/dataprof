@@ -48,6 +48,7 @@ _UNCOMPARABLE_REPORT_MEMBERS = frozenset(
         "save",
         "compare",
         "check",
+        "for_promotion",
         "to_dataframe",
         "to_polars",
         "to_arrow",

@@ -1981,6 +1981,7 @@ impl PyProfileReport {
         max_null_count_increase_any = None,
         forbid_value_changes = Vec::new(),
         forbid_date_regression = Vec::new(),
+        max_date_lag_increase = Vec::new(),
         max_distinct_drop = Vec::new(),
         max_distinct_drop_any = None,
         max_row_count_drop = None,
@@ -2022,6 +2023,7 @@ impl PyProfileReport {
         max_null_count_increase_any: Option<usize>,
         forbid_value_changes: Vec<String>,
         forbid_date_regression: Vec<String>,
+        max_date_lag_increase: Vec<(String, u32)>,
         max_distinct_drop: Vec<(String, f64)>,
         max_distinct_drop_any: Option<f64>,
         max_row_count_drop: Option<f64>,
@@ -2112,6 +2114,9 @@ impl PyProfileReport {
         }
         policy = policy.forbid_value_changes(forbid_value_changes);
         policy = policy.forbid_date_regression(forbid_date_regression);
+        for (column, days) in max_date_lag_increase {
+            policy = policy.max_date_lag_increase(column, days);
+        }
         for (column, percent) in max_distinct_drop {
             policy = policy.max_distinct_drop(column, percent);
         }
@@ -2151,6 +2156,13 @@ impl PyProfileReport {
         serde_json::to_string(&result).map_err(|e| {
             pyo3::exceptions::PyRuntimeError::new_err(format!("JSON serialization failed: {e}"))
         })
+    }
+
+    /// Return a copy of this report prepared for promotion as the next baseline
+    /// after passing against `baseline` (#1533).
+    fn for_promotion(&self, baseline: DeltaInput) -> PyResult<Self> {
+        let side = baseline.side("for_promotion()")?;
+        Ok(Self::new(self.inner.for_promotion(&side)))
     }
 
     /// The findings document under these thresholds, as JSON (#909).

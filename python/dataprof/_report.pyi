@@ -164,6 +164,7 @@ class ProfileReport:
         ...
     def _to_llm_context(self, *, source: str, max_tokens: int, include_samples: bool) -> str: ...
     def starter_policy(self) -> dict[str, Any]: ...
+    def for_promotion(self, baseline: ProfileReport) -> ProfileReport: ...
     def check(
         self,
         *,
@@ -189,6 +190,7 @@ class ProfileReport:
         max_null_count_increase: Mapping[str, int] | int | None = ...,
         forbid_value_changes: Sequence[str] | None = ...,
         forbid_date_regression: Sequence[str] | None = ...,
+        max_date_lag_increase: Mapping[str, int] | None = ...,
         max_distinct_drop: Mapping[str, float] | float | None = ...,
         max_row_count_drop: float | None = ...,
         max_row_count_growth: float | None = ...,

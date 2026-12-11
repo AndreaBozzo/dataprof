@@ -63,6 +63,7 @@ _POLICY_DEFAULTS: dict[str, Any] = {
     "max_null_count_increase": None,
     "forbid_value_changes": None,
     "forbid_date_regression": None,
+    "max_date_lag_increase": None,
     "max_distinct_drop": None,
     "max_row_count_drop": None,
     "max_row_count_growth": None,
@@ -700,6 +701,15 @@ def _parser(argv: list[str] | None = None) -> _CheckArgumentParser:
         help="fail when a date column's newest date moves earlier than the baseline's; repeatable",
     )
     parser.add_argument(
+        "--max-date-lag-increase",
+        dest="max_date_lag_increase",
+        type=_named_days,
+        action="append",
+        metavar="COLUMN=DAYS",
+        help="how many days a date column's lag behind the reference date may exceed the "
+        "baseline's carried lag; repeatable",
+    )
+    parser.add_argument(
         "--forbid-removed-columns",
         action="store_const",
         const=True,
@@ -799,6 +809,7 @@ def _policy(args: argparse.Namespace) -> dict[str, Any]:
                 "max_dimension_score_drops",
                 "max_null_percentage_increase",
                 "max_null_count_increase",
+                "max_date_lag_increase",
                 "max_distinct_drop",
             ):
                 if key == "column_types":
@@ -1236,11 +1247,19 @@ def _run_single(
 
     # Save the unconditional report first. A failure there must leave the
     # promotion target untouched. save() stages next to the target and replaces it.
-    for label, path in (("report", args.report), ("promotion", promote if result.passed else None)):
+    # Only a promotion pays for the copy that carries the date lags forward.
+    promoting = promote is not None and result.passed
+    promoted_report = (
+        report.for_promotion(baseline) if promoting and baseline is not None else report
+    )
+    for label, path, target_report in (
+        ("report", args.report, report),
+        ("promotion", promote if result.passed else None, promoted_report),
+    ):
         if path is None:
             continue
         try:
-            report.save(path)
+            target_report.save(path)
         except (OSError, ValueError, TypeError, RuntimeError, OverflowError) as exc:
             return _report_error(
                 "output",
