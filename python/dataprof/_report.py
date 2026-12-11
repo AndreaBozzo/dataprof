@@ -1087,6 +1087,7 @@ class ProfileReport:
         min_dimension_scores: _Mapping[str, float] | None = None,
         max_null_percentage: _Mapping[str, float] | float | None = None,
         max_null_count: _Mapping[str, int] | int | None = None,
+        max_invalid_percentage: _Mapping[str, float] | None = None,
         max_duplicate_rows: int | None = None,
         unique_columns: _UniqueColumns | None = None,
         max_date_age: _Mapping[str, int] | None = None,
@@ -1154,6 +1155,16 @@ class ProfileReport:
             max_null_count: Ceiling for a column's null count, decided on the
                 exact count. Same mapping shape as ``max_null_percentage``.
                 ``{"customer_id": 0}`` states "no nulls" at any row count.
+            max_invalid_percentage: Ceiling for the percentage (0-100) of a
+                column's non-null values that did not parse as its type, read
+                from ``invalid_count``: ``{"votes": 0}``. One
+                ``max_invalid_percentage`` check per named column, in
+                column-name order; there is no ``"*"`` form. A column whose
+                ``invalid_count`` is ``None`` (statistics skipped, or a string,
+                identifier, boolean, or nested column) or that has no non-null
+                values is ``not_assessed``, never a pass. ``0`` over at least
+                one non-null value passes. Decided at two decimal places, and
+                under ``"full_source"`` requires a complete scan.
             max_duplicate_rows: Ceiling for the exact duplicate-row count.
                 An estimate leaves this check ``approximate_count`` under either
                 scope. Profile again with ``duplicate_rows_exact_limit`` set
@@ -1220,24 +1231,28 @@ class ProfileReport:
                 in column-name order; there is no ``"*"`` form. An observed
                 minimum below the bound fails under either scope and on any
                 evidence; a minimum within the bound passes on a complete scan
-                or under ``"observed"`` scope, and is ``evidence_incomplete``
-                under ``"full_source"`` when the scan left rows out. Integer
-                and decimal columns with ``stats.exact`` compare their exact
-                minimum against the bound without rounding through ``f64``;
-                float columns compare at the 4-decimal precision the report
-                serializes (for example, ``-0.00001`` shows as ``0.0`` and
-                passes ``min_value=0``). Non-numeric columns (text, date,
-                boolean, nested) and columns with no numeric statistics are
-                ``not_assessed``; dates are out of scope here. The bound is
-                compared as its shortest decimal form, the way Python prints
-                the float, so ``0.1`` matches a decimal ``0.10``; a bound that
-                form does not spell is refused (``2**53 + 1``, ``2**60`` or
-                ``2.0**60``, a ``Decimal`` with more digits than a float
-                keeps).
+                or under ``"observed"`` scope only when ``invalid_count`` is
+                ``0``. When non-null values failed to parse and were excluded
+                from numeric statistics (or ``invalid_count`` was not
+                recorded), a bound within the parsed extremes is
+                ``not_assessed`` under either scope, naming the excluded count.
+                Otherwise it is ``evidence_incomplete`` under ``"full_source"``
+                when the scan left rows out. Integer and decimal columns with
+                ``stats.exact`` compare their exact minimum against the bound
+                without rounding through ``f64``; float columns compare at the
+                4-decimal precision the report serializes (for example,
+                ``-0.00001`` shows as ``0.0`` and passes ``min_value=0``).
+                Non-numeric columns (text, date, boolean, nested) and columns
+                with no numeric statistics are ``not_assessed``; dates are out
+                of scope here. The bound is compared as its shortest decimal
+                form, the way Python prints the float, so ``0.1`` matches a
+                decimal ``0.10``; a bound that form does not spell is refused
+                (``2**53 + 1``, ``2**60`` or ``2.0**60``, a ``Decimal`` with
+                more digits than a float keeps).
             max_value: Inclusive upper bound per numeric column:
                 ``{"amount": 1e6}``. Upper-bound counterpart to
-                ``min_value``, with the same precision, evidence, and
-                non-numeric rules. Rejects non-finite bounds and
+                ``min_value``, with the same precision, evidence, invalid-value,
+                and non-numeric rules. Rejects non-finite bounds and
                 ``min_value > max_value`` on the same column.
             column_types: Declared inferred type per named column:
                 ``{"id": "integer", "amount": "float"}``. One ``column_type``
@@ -1254,7 +1269,9 @@ class ProfileReport:
                 non-text type (such as Arrow ``int64`` or ``decimal128``)
                 decides on any scan, whereas a text-inferred column is
                 ``evidence_incomplete`` on a partial scan. Under
-                ``"observed"``, the rule decides on what was read.
+                ``"observed"``, the rule decides on what was read. When the
+                check fails on a column with ``invalid_count > 0``, the
+                message names the count of non-null values that did not parse.
             require_metrics: Metrics that must have been analyzed at all:
                 ``"quality"`` for the assessment as a whole, or a dimension
                 name. Without this, a report with no assessment leaves the
@@ -1428,6 +1445,7 @@ class ProfileReport:
                 min_dimension_scores=min_dimension_scores,
                 max_null_percentage=max_null_percentage,
                 max_null_count=max_null_count,
+                max_invalid_percentage=max_invalid_percentage,
                 max_duplicate_rows=max_duplicate_rows,
                 unique_columns=unique_columns,
                 max_date_age=max_date_age,

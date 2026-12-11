@@ -116,6 +116,7 @@ class _Policy:
         require_metrics: Sequence[str] | None,
         scope: str,
         max_null_count: Mapping[str, int] | int | None = ...,
+        max_invalid_percentage: Mapping[str, float] | None = ...,
         max_date_age: Mapping[str, int] | None = ...,
         max_date_gap: Mapping[str, int] | None = ...,
         min_value: Mapping[str, float] | None = ...,

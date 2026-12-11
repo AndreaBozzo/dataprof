@@ -163,14 +163,29 @@
 //! numeric column's reported minimum and maximum (#908). Bounds are inclusive.
 //! A value read outside the bound fails under either scope and on any
 //! evidence: unread rows cannot undo a value already witnessed. A value within
-//! the bound passes on a complete scan or under [`PolicyScope::Observed`], and
-//! is [`NotEvaluated::EvidenceIncomplete`] under [`PolicyScope::FullSource`]
+//! the bound passes on a complete scan or under [`PolicyScope::Observed`] only
+//! when `invalid_count` is `Some(0)`: if non-null values failed to parse as
+//! numbers and were excluded from the numeric statistics (or the report did
+//! not record `invalid_count`), a bound within the parsed extremes is
+//! [`NotEvaluated::NotAssessed`] under either scope (#1514). Otherwise it is
+//! [`NotEvaluated::EvidenceIncomplete`] under [`PolicyScope::FullSource`]
 //! when the scan left rows out. Integer and decimal columns carrying exact
 //! order statistics compare their exact string against the bound without
 //! rounding through `f64`; float columns compare at the 4-decimal precision
 //! the report serializes (`round_4`), so live and saved-and-loaded reports
 //! agree. Dates are out of scope here (`max_date_age` and `max_date_gap` cover
 //! date columns).
+//!
+//! # Invalid values
+//!
+//! [`QualityPolicy::max_invalid_percentage`] bounds the share (0..=100%) of a
+//! column's non-null values that did not parse as its type, read from
+//! `invalid_count` (#1514). A column whose `invalid_count` is `None` (not
+//! analyzed: statistics skipped, or a non-numeric/non-date column) is
+//! [`NotEvaluated::NotAssessed`], never a pass; `Some(0)` over non-null values
+//! passes. Like [`QualityPolicy::max_null_percentage`], the share is compared
+//! at 2-decimal precision and under [`PolicyScope::FullSource`] requires a
+//! complete scan.
 //!
 //! # Column types
 //!
@@ -587,6 +602,9 @@ pub enum CheckCode {
     MaxNullPercentage,
     /// A column's null count must be at most the threshold.
     MaxNullCount,
+    /// A column's invalid-value percentage (of non-null values) must be at
+    /// most the threshold.
+    MaxInvalidPercentage,
     /// The duplicate-row count must be at most the threshold.
     MaxDuplicateRows,
     /// No non-null value of a column may occur more than once.
@@ -653,6 +671,7 @@ impl fmt::Display for CheckCode {
             Self::MinDimensionScore => write!(f, "min_dimension_score"),
             Self::MaxNullPercentage => write!(f, "max_null_percentage"),
             Self::MaxNullCount => write!(f, "max_null_count"),
+            Self::MaxInvalidPercentage => write!(f, "max_invalid_percentage"),
             Self::MaxDuplicateRows => write!(f, "max_duplicate_rows"),
             Self::UniqueColumn => write!(f, "unique_column"),
             Self::UniqueKey => write!(f, "unique_key"),
@@ -1356,6 +1375,7 @@ pub struct QualityPolicy {
     max_null_percentage_any: Option<f64>,
     max_null_count: BTreeMap<String, usize>,
     max_null_count_any: Option<usize>,
+    max_invalid_percentage: BTreeMap<String, f64>,
     max_duplicate_rows: Option<usize>,
     unique_columns: BTreeSet<String>,
     unique_keys: BTreeSet<Vec<String>>,
@@ -1442,6 +1462,24 @@ impl QualityPolicy {
     /// Require every other profiled column to hold at most `max` nulls.
     pub fn max_null_count_any(mut self, max: usize) -> Self {
         self.max_null_count_any = Some(max);
+        self
+    }
+
+    /// Require the named column's invalid-value percentage (share of non-null
+    /// values that did not parse as the column's type, read from
+    /// `invalid_count`) to be at most `max` (0..=100) (#1514).
+    ///
+    /// A column whose `invalid_count` is `None` (not analyzed, such as when
+    /// statistics were skipped or on string, identifier, boolean, and nested
+    /// columns) or that holds no non-null values is
+    /// [`NotEvaluated::NotAssessed`], never a pass. `Some(0)` over at least
+    /// one non-null value passes. Like
+    /// [`max_null_percentage`](Self::max_null_percentage), the percentage and
+    /// `max` are compared at the two decimals shown in the result, and under
+    /// [`PolicyScope::FullSource`] an incomplete scan is
+    /// [`NotEvaluated::EvidenceIncomplete`].
+    pub fn max_invalid_percentage(mut self, column: impl Into<String>, max: f64) -> Self {
+        self.max_invalid_percentage.insert(column.into(), max);
         self
     }
 
@@ -1568,10 +1606,15 @@ impl QualityPolicy {
     /// (inclusive) (#908).
     ///
     /// A value witnessed below `min` fails under either scope and on any
-    /// evidence: unread rows cannot undo a value that was already read. A
+    /// evidence: unread rows cannot undo a value that was already read, and
+    /// excluded invalid values cannot make a witnessed violation pass. A
     /// minimum at or above `min` passes on a complete scan or under
-    /// [`PolicyScope::Observed`], and is [`NotEvaluated::EvidenceIncomplete`]
-    /// under [`PolicyScope::FullSource`] when the scan left rows out.
+    /// [`PolicyScope::Observed`] only when `invalid_count` is `Some(0)`: if
+    /// non-null values failed to parse and were excluded from the numeric
+    /// statistics (or `invalid_count` was not recorded), the check is
+    /// [`NotEvaluated::NotAssessed`] under either scope (#1514). Otherwise it
+    /// is [`NotEvaluated::EvidenceIncomplete`] under
+    /// [`PolicyScope::FullSource`] when the scan left rows out.
     ///
     /// Integer and decimal columns carrying exact statistics (`stats.exact`)
     /// compare their exact minimum string against `min` without rounding
@@ -1600,7 +1643,8 @@ impl QualityPolicy {
     ///
     /// The upper-bound counterpart to [`min_value`](Self::min_value): a value
     /// witnessed above `max` fails on any evidence, while a maximum at or
-    /// below `max` needs a complete scan under [`PolicyScope::FullSource`].
+    /// below `max` needs `invalid_count == Some(0)` under either scope (#1514)
+    /// and a complete scan under [`PolicyScope::FullSource`].
     /// Integer and decimal columns compare `stats.exact.max` exactly; float
     /// columns compare at the 4-decimal precision the report serializes
     /// (`round_4`). Dates are out of scope here.
@@ -1625,7 +1669,9 @@ impl QualityPolicy {
     /// any scan; a text-inferred column decides only when every row was read
     /// and classified without sampling, and is
     /// [`NotEvaluated::EvidenceIncomplete`] otherwise. Under
-    /// [`PolicyScope::Observed`], the rule decides on what was read.
+    /// [`PolicyScope::Observed`], the rule decides on what was read. When the
+    /// check fails on a column with `invalid_count > 0`, its message names the
+    /// count of non-null values that did not parse (#1514).
     pub fn column_type(mut self, column: impl Into<String>, expected: DataType) -> Self {
         self.column_types.insert(column.into(), expected);
         self
@@ -1911,6 +1957,9 @@ impl QualityPolicy {
         if let Some(max) = self.max_null_percentage_any {
             check_percentage(CheckCode::MaxNullPercentage, None, max)?;
         }
+        for (column, max) in &self.max_invalid_percentage {
+            check_percentage(CheckCode::MaxInvalidPercentage, Some(column.clone()), *max)?;
+        }
         if let Some(points) = self.max_quality_score_drop {
             check_percentage(CheckCode::MaxQualityScoreDrop, None, points)?;
         }
@@ -2006,6 +2055,7 @@ impl QualityPolicy {
             && self.max_null_percentage_any.is_none()
             && self.max_null_count.is_empty()
             && self.max_null_count_any.is_none()
+            && self.max_invalid_percentage.is_empty()
             && self.max_duplicate_rows.is_none()
             && self.unique_columns.is_empty()
             && self.unique_keys.is_empty()
@@ -2971,6 +3021,7 @@ impl QualityPolicy {
         }
         checks.extend(self.null_percentage_checks(report, scan));
         checks.extend(self.null_count_checks(report, scan));
+        checks.extend(self.invalid_percentage_checks(report, scan));
         if let Some(max) = self.max_duplicate_rows {
             checks.push(self.duplicate_rows_check(report, scan, max));
         }
@@ -3616,6 +3667,101 @@ impl QualityPolicy {
         check
     }
 
+    /// One check per named column, in column-name order (#1514).
+    fn invalid_percentage_checks(&self, report: &ProfileReport, scan: Evidence) -> Vec<Check> {
+        let mut checks = Vec::new();
+        for (column, max) in &self.max_invalid_percentage {
+            let profile = report
+                .column_profiles
+                .iter()
+                .find(|candidate| &candidate.name == column);
+            checks.push(self.invalid_percentage_check(column, profile, scan, *max));
+        }
+        checks
+    }
+
+    /// Bound the percentage of non-null values in a column that did not parse
+    /// as its type, read from `invalid_count` (#1514).
+    ///
+    /// `invalid_count` of `None` means the check did not run (for example,
+    /// statistics were skipped, or the column is typed as string, identifier,
+    /// boolean, or nested) and is [`NotEvaluated::NotAssessed`], never a pass.
+    /// `Some(0)` over at least one non-null value passes. Like
+    /// [`null_percentage_check`](Self::null_percentage_check), the share is
+    /// compared at the two decimals shown in the result, and under
+    /// [`PolicyScope::FullSource`] an incomplete scan leaves it
+    /// [`NotEvaluated::EvidenceIncomplete`].
+    fn invalid_percentage_check(
+        &self,
+        column: &str,
+        profile: Option<&ColumnProfile>,
+        scan: Evidence,
+        max: f64,
+    ) -> Check {
+        let mut check = Check {
+            code: CheckCode::MaxInvalidPercentage,
+            column: Some(column.to_string()),
+            dimension: None,
+            finding: None,
+            findings: Vec::new(),
+            key: None,
+            expected: Expectation::AtMost {
+                value: MetricValue::Percentage(max),
+            },
+            observed: None,
+            scope: self.scope,
+            evidence: scan,
+            bounds: None,
+            baseline: None,
+            status: CheckStatus::Passed,
+            message: String::new(),
+        };
+        let Some(profile) = profile else {
+            check.status = CheckStatus::NotEvaluated(NotEvaluated::ColumnNotProfiled);
+            check.message = "this column has no profile in the report".to_string();
+            return check;
+        };
+        let Some(invalid) = profile.invalid_count else {
+            check.status = CheckStatus::NotEvaluated(NotEvaluated::NotAssessed);
+            check.message = match profile.data_type {
+                DataType::Integer | DataType::Float | DataType::Date => {
+                    "no invalid-value count was recorded for this column"
+                }
+                DataType::Boolean => {
+                    "this column is typed as boolean, so it has no invalid-value count"
+                }
+                DataType::Nested => "this column is nested, so it has no invalid-value count",
+                DataType::String | DataType::Identifier => {
+                    "this column is not typed as numeric or date, so it has no invalid-value count"
+                }
+            }
+            .to_string();
+            return check;
+        };
+        let non_null = profile.total_count.saturating_sub(profile.null_count);
+        if non_null == 0 {
+            check.status = CheckStatus::NotEvaluated(NotEvaluated::NotAssessed);
+            check.message = "no non-null values were read for this column".to_string();
+            return check;
+        }
+        let percentage = (invalid as f64 / non_null as f64 * PERCENTAGE_MAX).min(PERCENTAGE_MAX);
+        check.observed = Some(MetricValue::Percentage(percentage));
+        // At the precision `observed` is shown at, as for null_percentage (#1085).
+        check.status =
+            self.decide_aggregate(check.evidence, rounded_2(percentage) <= rounded_2(max));
+        check.message = match check.status {
+            CheckStatus::NotApplicable => NO_BASELINE,
+            CheckStatus::Passed => "this column's invalid-value percentage is within the allowance",
+            CheckStatus::Failed => "this column's invalid-value percentage is above the allowance",
+            CheckStatus::NotEvaluated(_) => {
+                "the scan does not cover the whole source, and an invalid-value percentage over \
+                 part of it bounds nothing about the rest"
+            }
+        }
+        .to_string();
+        check
+    }
+
     /// A duplicate count, like a null count, is a requirement that an incomplete scan
     /// can still settle in one direction: rows already witnessed as duplicates
     /// do not stop being duplicates when more rows are read, so an exact count
@@ -4189,39 +4335,73 @@ impl QualityPolicy {
             (violated, Some(MetricValue::Value(shown)))
         };
 
+        let invalid = profile.invalid_count;
         check.observed = observed;
-        check.status = match (self.scope, scan.gap()) {
-            (PolicyScope::FullSource, Some(_)) if violated => CheckStatus::Failed,
-            (PolicyScope::FullSource, Some(gap)) => {
-                CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete { gap })
+        check.status = if violated {
+            CheckStatus::Failed
+        } else if invalid != Some(0) {
+            CheckStatus::NotEvaluated(NotEvaluated::NotAssessed)
+        } else {
+            match (self.scope, scan.gap()) {
+                (PolicyScope::FullSource, Some(gap)) => {
+                    CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete { gap })
+                }
+                _ => CheckStatus::Passed,
             }
-            _ if violated => CheckStatus::Failed,
-            _ => CheckStatus::Passed,
         };
         check.message = match (kind, &check.status) {
-            (_, CheckStatus::NotApplicable) => NO_BASELINE,
+            (_, CheckStatus::NotApplicable) => NO_BASELINE.to_string(),
             (ValueBoundKind::Min, CheckStatus::Passed) => {
-                "this column's minimum value is within the lower bound"
+                "this column's minimum value is within the lower bound".to_string()
             }
             (ValueBoundKind::Min, CheckStatus::Failed) => {
-                "a value below the lower bound was observed in this column"
+                "a value below the lower bound was observed in this column".to_string()
+            }
+            (ValueBoundKind::Min, CheckStatus::NotEvaluated(NotEvaluated::NotAssessed)) => {
+                match invalid {
+                    Some(1) => "no value below the lower bound was observed among parsed values, \
+                                but 1 non-null value did not parse as a number and was excluded"
+                        .to_string(),
+                    Some(count) => format!(
+                        "no value below the lower bound was observed among parsed values, \
+                         but {count} non-null values did not parse as numbers and were excluded"
+                    ),
+                    None => "the report did not record an invalid-value count for this column, so \
+                             values excluded from the numeric statistics cannot be ruled out"
+                        .to_string(),
+                }
             }
             (ValueBoundKind::Min, CheckStatus::NotEvaluated(_)) => {
                 "no value below the lower bound was observed in this column, and the rows that \
                  were not read may hold one"
+                    .to_string()
             }
             (ValueBoundKind::Max, CheckStatus::Passed) => {
-                "this column's maximum value is within the upper bound"
+                "this column's maximum value is within the upper bound".to_string()
             }
             (ValueBoundKind::Max, CheckStatus::Failed) => {
-                "a value above the upper bound was observed in this column"
+                "a value above the upper bound was observed in this column".to_string()
+            }
+            (ValueBoundKind::Max, CheckStatus::NotEvaluated(NotEvaluated::NotAssessed)) => {
+                match invalid {
+                    Some(1) => "no value above the upper bound was observed among parsed values, \
+                                but 1 non-null value did not parse as a number and was excluded"
+                        .to_string(),
+                    Some(count) => format!(
+                        "no value above the upper bound was observed among parsed values, \
+                         but {count} non-null values did not parse as numbers and were excluded"
+                    ),
+                    None => "the report did not record an invalid-value count for this column, so \
+                             values excluded from the numeric statistics cannot be ruled out"
+                        .to_string(),
+                }
             }
             (ValueBoundKind::Max, CheckStatus::NotEvaluated(_)) => {
                 "no value above the upper bound was observed in this column, and the rows that \
                  were not read may hold one"
+                    .to_string()
             }
-        }
-        .to_string();
+        };
         if let Some(exact) = exact_note {
             let extreme = match kind {
                 ValueBoundKind::Min => "minimum",
@@ -4362,9 +4542,28 @@ impl QualityPolicy {
                 "this column is {reading}, expected {expected_name}. Declare identifier to match \
                  the reported type, or drop the hint to infer the type from the source"
             ),
-            CheckStatus::Failed => {
-                format!("this column is {reading}, expected {expected_name}")
-            }
+            CheckStatus::Failed => match profile.invalid_count {
+                Some(invalid) if invalid > 0 => {
+                    let detail = match (&profile.data_type, invalid) {
+                        (DataType::Integer | DataType::Float, 1) => {
+                            "1 non-null value did not parse as a number".to_string()
+                        }
+                        (DataType::Integer | DataType::Float, count) => {
+                            format!("{count} non-null values did not parse as numbers")
+                        }
+                        (DataType::Date, 1) => {
+                            "1 non-null value did not parse as a date".to_string()
+                        }
+                        (DataType::Date, count) => {
+                            format!("{count} non-null values did not parse as dates")
+                        }
+                        (_, 1) => "1 non-null value did not parse".to_string(),
+                        (_, count) => format!("{count} non-null values did not parse"),
+                    };
+                    format!("this column is {reading}, expected {expected_name} ({detail})")
+                }
+                _ => format!("this column is {reading}, expected {expected_name}"),
+            },
             CheckStatus::NotEvaluated(_) if identifier_hint => format!(
                 "this column is {reading}. The report has insufficient evidence to decide this \
                  check for the full source"
@@ -7434,6 +7633,7 @@ mod tests {
             max_null_percentage_any: _,
             max_null_count: _,
             max_null_count_any: _,
+            max_invalid_percentage: _,
             max_duplicate_rows: _,
             unique_columns: _,
             unique_keys: _,
@@ -7472,6 +7672,7 @@ mod tests {
             new().max_null_percentage_any(100.0),
             new().max_null_count("id", 5),
             new().max_null_count_any(5),
+            new().max_invalid_percentage("id", 100.0),
             new().max_duplicate_rows(5),
             new().unique_columns(["id"]),
             new().unique_keys([["id", "note"]]),

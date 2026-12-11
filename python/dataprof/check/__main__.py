@@ -47,6 +47,7 @@ _POLICY_DEFAULTS: dict[str, Any] = {
     "min_dimension_scores": None,
     "max_null_percentage": None,
     "max_null_count": None,
+    "max_invalid_percentage": None,
     "max_duplicate_rows": None,
     "unique_columns": None,
     "max_date_age": None,
@@ -430,6 +431,15 @@ def _parser(argv: list[str] | None = None) -> _CheckArgumentParser:
         help="maximum null count, decided on the exact count (COLUMN=0 means no nulls); "
         "use *=COUNT for all columns; repeatable",
     )
+    parser.add_argument(
+        "--max-invalid-percentage",
+        dest="max_invalid_percentage",
+        type=_named_percentage,
+        action="append",
+        metavar="COLUMN=PERCENT",
+        help="maximum percentage (0-100) of non-null values that did not parse as the "
+        "column's type; repeatable",
+    )
     parser.add_argument("--max-duplicate-rows", type=int, help="maximum duplicate-row count")
     parser.add_argument(
         "--max-date-age",
@@ -801,6 +811,7 @@ def _policy(args: argparse.Namespace) -> dict[str, Any]:
                 "min_dimension_scores",
                 "max_null_percentage",
                 "max_null_count",
+                "max_invalid_percentage",
                 "max_date_age",
                 "max_date_gap",
                 "min_value",

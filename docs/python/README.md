@@ -1168,6 +1168,7 @@ if not result.passed:
 | `min_dimension_scores` | `dict[str, float]` | Floor per ISO 25012 dimension, 0--100. When a dimension fails, `check.message` names up to its three worst failing scored contributions |
 | `max_null_percentage` | `dict[str, float] \| float` | Ceiling for a column's null percentage, 0--100. `"*"` sets the limit for every column without its own entry; a bare number means the same as `{"*": number}`. On a report without columns a `"*"` limit leaves one check with no column, `not_evaluated` (0.15+) |
 | `max_null_count` | `dict[str, int] \| int` | Ceiling for a column's null count, decided on the exact count (0.13.1+). Same shape as `max_null_percentage`; `{"customer_id": 0}` means no nulls at any row count |
+| `max_invalid_percentage` | `dict[str, float]` | Ceiling for the percentage (0--100) of a column's non-null values that did not parse as its type, read from `invalid_count`: `{"votes": 0}`. Names its columns; there is no `"*"` form |
 | `max_duplicate_rows` | `int` | Ceiling for the exact duplicate-row count |
 | `unique_columns` | `Sequence[str \| Sequence[str]]` | Columns whose non-null values must not repeat, such as a business key; whole-row duplicates miss a reused key whenever another column differs (0.14+). An ordered group such as `["country", "year"]` checks a key over several columns, profiled with `unique_keys` (0.15+) |
 | `max_date_age` | `dict[str, int]` | Days a column's newest date may lie before the timeliness reference date the report recorded, so a feed that stopped moving fails: `{"published_at": 3}`. Names its columns; there is no `"*"` form (0.14+) |
@@ -1283,28 +1284,41 @@ stops tracking days) is `not_assessed`. The rule needs no quality assessment.
 `min_value` and `max_value` bound a numeric column's reported minimum and
 maximum. Bounds are inclusive: a column whose minimum equals `min_value`
 passes. A value witnessed outside the bound fails under either scope and on any
-evidence, because unread rows cannot retract a value already read. A value
-within the bound passes on a complete scan or under `"observed"` scope, and is
-`evidence_incomplete` under `"full_source"` when the scan left rows out
-(sampling, truncation, or skipped records). Integer and decimal columns that
-carry exact order statistics (`stats.exact`) compare their exact string against
-the bound without rounding through `f64`, so `9007199254740993` fails
-`max_value={"id": 9007199254740992}`. Float columns compare at the 4 decimals
-the report shows, so a live report and one loaded
-from JSON agree (for example, `-0.00001` shows as `0.0` and passes
-`min_value={"x": 0}`). Non-numeric columns (text, date, boolean, nested) and
-columns with no numeric statistics (all null, zero rows, statistics skipped)
-are `not_assessed`; dates are out of scope here (`max_date_age` and
-`max_date_gap` cover date columns). The bound is compared as its shortest decimal
-form, the way Python prints the float, so `0.1` matches a decimal `0.10`. A
-bound that form does not spell (`2**53 + 1`, `2**60` or `2.0**60`, a `Decimal`
-with more digits than a float keeps), a non-finite bound, or
-`min_value > max_value` on the same column raises `ValueError`; so do
-`min_value` and `max_value` keys of a policy file, whose decimals are read
-exactly. Values the profiler does not read as numbers are not in the
-minimum and maximum: a `-999,99` written with a decimal comma passes
-`min_value={"x": 0}`, so add `forbid_findings=["locale_numbers"]` when a
-feed may write one. The rule needs no quality assessment.
+evidence, because unread rows cannot retract a value already read and excluded
+invalid values cannot make a witnessed violation pass. A value within the bound
+passes on a complete scan or under `"observed"` scope only when `invalid_count`
+is `0`. If non-null values failed to parse as numbers and were excluded from
+the numeric statistics (for example, a locale-formatted `47.385.107` or
+`-999,99` in a numeric column), or the report did not record `invalid_count`,
+the check is `not_assessed` under either scope and names the excluded count.
+Otherwise it is `evidence_incomplete` under `"full_source"` when the scan left
+rows out (sampling, truncation, or skipped records). Integer and decimal
+columns that carry exact order statistics (`stats.exact`) compare their exact
+string against the bound without rounding through `f64`, so `9007199254740993`
+fails `max_value={"id": 9007199254740992}`. Float columns compare at the 4
+decimals the report shows, so a live report and one loaded from JSON agree (for
+example, `-0.00001` shows as `0.0` and passes `min_value={"x": 0}`).
+Non-numeric columns (text, date, boolean, nested) and columns with no numeric
+statistics (all null, zero rows, statistics skipped) are `not_assessed`; dates
+are out of scope here (`max_date_age` and `max_date_gap` cover date columns).
+The bound is compared as its shortest decimal form, the way Python prints the
+float, so `0.1` matches a decimal `0.10`. A bound that form does not spell
+(`2**53 + 1`, `2**60` or `2.0**60`, a `Decimal` with more digits than a float
+keeps), a non-finite bound, or `min_value > max_value` on the same column
+raises `ValueError`; so do `min_value` and `max_value` keys of a policy file,
+whose decimals are read exactly. Add `max_invalid_percentage` or
+`forbid_findings=["locale_numbers"]` to fail explicitly when unparsed values
+appear. The rule needs no quality assessment.
+
+`max_invalid_percentage` bounds the percentage (0--100) of a column's non-null
+values that did not parse as its type, read from `invalid_count`. A numeric
+column with more than 80% numbers is typed `float` and counts its text
+placeholders (such as `x` or `N/A`) in `invalid_count`; `max_invalid_percentage={"votes": 0}`
+fails it. When `invalid_count` is `None` (statistics skipped, or a string,
+identifier, boolean, or nested column) or the column has no non-null values,
+the check is `not_assessed`, never a pass; `0` over non-null values passes. The
+percentage and limit are compared at two decimals, and under `"full_source"` a
+partial scan is `evidence_incomplete`. The rule needs no quality assessment.
 
 `column_types` checks each named column's reported type against a declared type
 contract, needing no baseline. Valid type names are `"string"`, `"identifier"`,
@@ -1318,6 +1332,8 @@ all-null or zero-row column is `not_assessed` because it establishes no type.
 For a type set by a recorded identifier hint, the message names
 `identifier_columns`. For an inferred type it names the column's `native_type`
 when recorded (for example, `"inferred as float from arrow decimal128(12, 2)"`).
+When the check fails on a column with `invalid_count > 0`, the message also
+names the count of non-null values that did not parse.
 Under `"full_source"`, a column whose source declared a fixed non-text type
 (such as Arrow `int64`, `decimal128`, or `timestamp`, or pandas `int64`,
 `Int64`, or `datetime64`) decides on any scan, because unread rows cannot
@@ -2016,7 +2032,7 @@ Thresholds are JSON numbers; a quoted one such as `"90"` is a policy error
 Flags replace the corresponding policy-file key in full. For example,
 `--max-null '*=10'` replaces the entire `max_null_percentage` mapping, including
 any column-specific entries. Repeat `--max-null COLUMN=PERCENT`,
-`--max-null-count COLUMN=COUNT` (0.13.1+), `--min-dimension NAME=PERCENT`,
+`--max-null-count COLUMN=COUNT` (0.13.1+), `--max-invalid-percentage COLUMN=PERCENT`, `--min-dimension NAME=PERCENT`,
 `--require-metric NAME`, `--require-column NAME`, `--unique-column NAME` (0.14+),
 or `--forbid-finding CODE` (0.14+) to supply multiple entries; the last occurrence of a repeated mapping key wins.
 `--unique-key country,year` is repeatable and requests a group from each

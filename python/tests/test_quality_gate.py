@@ -310,6 +310,7 @@ def test_check_is_evaluated_by_the_runtime_gate(report):
             "max_null_percentage_any": 20.0,
             "max_null_count": [],
             "max_null_count_any": None,
+            "max_invalid_percentage": [],
             "max_duplicate_rows": None,
             "unique_columns": [],
             "unique_keys": [],

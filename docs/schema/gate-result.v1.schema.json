@@ -250,6 +250,11 @@
           "type": "string"
         },
         {
+          "const": "max_invalid_percentage",
+          "description": "A column's invalid-value percentage (of non-null values) must be at\nmost the threshold.",
+          "type": "string"
+        },
+        {
           "const": "max_duplicate_rows",
           "description": "The duplicate-row count must be at most the threshold.",
           "type": "string"

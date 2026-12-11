@@ -86,6 +86,7 @@ mod findings_unrecorded_facts;
 mod flat_date_stats;
 mod forbid_findings;
 mod gate_result_schema;
+mod invalid_percentage_gate;
 mod json_array_fault_drain;
 mod json_fieldless_rows;
 mod json_float_digits;
