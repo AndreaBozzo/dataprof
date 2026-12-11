@@ -1307,24 +1307,24 @@ float, so `0.1` matches a decimal `0.10`. A bound that form does not spell
 (`2**53 + 1`, `2**60` or `2.0**60`, a `Decimal` with more digits than a float
 keeps), a non-finite bound, or `min_value > max_value` on the same column
 raises `ValueError`; so do `min_value` and `max_value` keys of a policy file,
-whose decimals are read exactly. Add `max_invalid_count` or
-`forbid_findings=["locale_numbers"]` to fail explicitly when unparsed values
-appear. The rule needs no quality assessment.
+whose decimals are read exactly. Add `max_invalid_count={"x": 0}` to fail
+explicitly when unparsed values appear. The rule needs no quality assessment.
 
 `max_invalid_percentage` bounds the percentage (0--100) of a column's non-null
 values that did not parse as its type, read from `invalid_count`. A numeric
 column with more than 80% numbers is typed `float` and counts its text
-placeholders (such as `x` or `N/A`) in `invalid_count`; `max_invalid_percentage={"votes": 0}`
-fails it. When `invalid_count` is `None` (statistics skipped, or a string,
+placeholders (such as `x`) in `invalid_count`; `max_invalid_percentage={"votes": 0}`
+fails it. Null markers such as `N/A` count as nulls, not invalid values, so
+bound them with `max_null_count`. When `invalid_count` is `None` (statistics skipped, or a string,
 identifier, boolean, or nested column) or the column has no non-null values,
 the check is `not_assessed`, never a pass; `0` over non-null values passes. The
 percentage and limit are compared at two decimals, and under `"full_source"` a
 partial scan is `evidence_incomplete`. The rule needs no quality assessment.
 Above 20,000 values a zero percentage lets one through, so for "every value
-parsed" use `max_invalid_count={"votes": 0}`, decided on the exact count. Like
-`max_null_count`, invalid values the scan saw above the limit fail even when it
-left rows out, and a count within the limit needs a complete scan under
-`"full_source"`. `None` is `not_assessed` here too.
+parsed" use `max_invalid_count={"votes": 0}`, decided on the exact count. More
+rows can change a column's type and so its invalid-value count, so under
+`"full_source"` a partial scan is `evidence_incomplete` either way. `None` is
+`not_assessed` here too.
 
 `column_types` checks each named column's reported type against a declared type
 contract, needing no baseline. Valid type names are `"string"`, `"identifier"`,

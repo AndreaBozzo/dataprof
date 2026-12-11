@@ -95,13 +95,6 @@ fn routes_for_string_column(header: &str, values: &[String]) -> Vec<(String, Pro
                 .unwrap(),
         ),
         (
-            "csv columnar".to_string(),
-            Profiler::new()
-                .engine(EngineType::Columnar)
-                .analyze_file(csv.path())
-                .unwrap(),
-        ),
-        (
             "json".to_string(),
             Profiler::new().analyze_file(json_file.path()).unwrap(),
         ),
@@ -110,6 +103,15 @@ fn routes_for_string_column(header: &str, values: &[String]) -> Vec<(String, Pro
             Profiler::new().analyze_file(jsonl_file.path()).unwrap(),
         ),
     ];
+
+    #[cfg(feature = "arrow")]
+    routes.push((
+        "csv columnar".to_string(),
+        Profiler::new()
+            .engine(EngineType::Columnar)
+            .analyze_file(csv.path())
+            .unwrap(),
+    ));
 
     #[cfg(feature = "async-streaming")]
     {
@@ -611,7 +613,7 @@ fn invalid_count_decides_on_the_exact_count_across_routes() {
 }
 
 #[test]
-fn invalid_count_without_a_count_is_inconclusive_and_witnessed_values_fail_a_partial_scan() {
+fn invalid_count_without_a_count_is_inconclusive_and_a_partial_scan_waits() {
     // Statistics skipped, and a text column: no count, never a pass.
     let csv = temp_file(".csv", "votes,label\n1,a\n2,b\n3,c\n");
     let no_stats = Profiler::new()
@@ -637,7 +639,8 @@ fn invalid_count_without_a_count_is_inconclusive_and_witnessed_values_fail_a_par
         assert_eq!(check.observed, None, "{label}");
     }
 
-    // Placeholders first: a truncated scan witnesses them.
+    // Placeholders first: a truncated scan sees them, but the unread rows can
+    // retype the column, so a full-source rule waits for the whole source.
     let mut early = String::from("votes\n");
     for _ in 0..6 {
         early.push_str("x\n");
@@ -650,35 +653,88 @@ fn invalid_count_without_a_count_is_inconclusive_and_witnessed_values_fail_a_par
         .stop_when(StopCondition::MaxRows(50))
         .analyze_file(early.path())
         .unwrap();
-    let full = QualityPolicy::new()
-        .scope(PolicyScope::FullSource)
-        .max_invalid_count("votes", 0)
-        .evaluate(&truncated)
+    for max in [0, 10] {
+        let full = QualityPolicy::new()
+            .scope(PolicyScope::FullSource)
+            .max_invalid_count("votes", max)
+            .evaluate(&truncated)
+            .unwrap();
+        assert!(
+            matches!(
+                check_for(&full, CheckCode::MaxInvalidCount, "votes").status,
+                CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete {
+                    gap: EvidenceGap::Truncated,
+                    ..
+                })
+            ),
+            "max={max}: {full:?}"
+        );
+    }
+    // Observed decides on what was read.
+    for (max, status) in [(0, CheckStatus::Failed), (10, CheckStatus::Passed)] {
+        let observed = QualityPolicy::new()
+            .scope(PolicyScope::Observed)
+            .max_invalid_count("votes", max)
+            .evaluate(&truncated)
+            .unwrap();
+        assert_eq!(
+            check_for(&observed, CheckCode::MaxInvalidCount, "votes").status,
+            status,
+            "max={max}"
+        );
+    }
+}
+
+/// The percentage divides by non-null values: nine numbers, one `x` and ten
+/// `N/A` null markers is 10%, not 5%.
+#[test]
+fn invalid_percentage_divides_by_non_null_values() {
+    let mut values: Vec<String> = (1..=9).map(|i| i.to_string()).collect();
+    values.push("x".to_string());
+    values.extend(std::iter::repeat_n("N/A".to_string(), 10));
+    let mut wrong = Vec::new();
+    for (route, report) in routes_for_string_column("votes", &values) {
+        let result = QualityPolicy::new()
+            .max_invalid_percentage("votes", 7.5)
+            .evaluate(&report)
+            .unwrap();
+        let check = check_for(&result, CheckCode::MaxInvalidPercentage, "votes");
+        if check.status != CheckStatus::Failed
+            || check.observed != Some(MetricValue::Percentage(10.0))
+        {
+            wrong.push(format!("{route}: {:?} {:?}", check.status, check.observed));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A loaded report whose `invalid_count` exceeds the non-null values is
+/// inconsistent: neither rule decides on it.
+#[test]
+fn invalid_count_above_the_non_null_values_is_not_assessed() {
+    let csv = temp_file(".csv", "votes\n1\n2\nx\n");
+    let report = Profiler::new().analyze_file(csv.path()).unwrap();
+    let mut doc: Value = serde_json::to_value(&report).unwrap();
+    let column = doc["column_profiles"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|c| c["name"] == "votes")
         .unwrap();
-    assert_eq!(
-        check_for(&full, CheckCode::MaxInvalidCount, "votes").status,
-        CheckStatus::Failed
-    );
-    // Within the allowance on a truncated scan: the unread rows may hold more.
-    let within = QualityPolicy::new()
-        .scope(PolicyScope::FullSource)
+    column["invalid_count"] = json!(4);
+    let loaded: ProfileReport = serde_json::from_value(doc).unwrap();
+    let result = QualityPolicy::new()
+        .max_invalid_percentage("votes", 100.0)
         .max_invalid_count("votes", 10)
-        .evaluate(&truncated)
+        .evaluate(&loaded)
         .unwrap();
-    assert!(matches!(
-        check_for(&within, CheckCode::MaxInvalidCount, "votes").status,
-        CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete {
-            gap: EvidenceGap::Truncated,
-            ..
-        })
-    ));
-    let observed = QualityPolicy::new()
-        .scope(PolicyScope::Observed)
-        .max_invalid_count("votes", 10)
-        .evaluate(&truncated)
-        .unwrap();
-    assert_eq!(
-        check_for(&observed, CheckCode::MaxInvalidCount, "votes").status,
-        CheckStatus::Passed
-    );
+    for code in [CheckCode::MaxInvalidPercentage, CheckCode::MaxInvalidCount] {
+        let check = check_for(&result, code, "votes");
+        assert_eq!(
+            check.status,
+            CheckStatus::NotEvaluated(NotEvaluated::NotAssessed),
+            "{code}"
+        );
+        assert_eq!(check.observed, None, "{code}");
+    }
 }

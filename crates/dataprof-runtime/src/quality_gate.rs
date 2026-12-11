@@ -187,8 +187,11 @@
 //! at 2-decimal precision and under [`PolicyScope::FullSource`] requires a
 //! complete scan. [`QualityPolicy::max_invalid_count`] bounds the exact count
 //! instead, so `max_invalid_count(column, 0)` states "every value parsed" at
-//! any row count; like [`QualityPolicy::max_null_count`], invalid values the
-//! scan witnessed above the allowance fail even when it left rows out.
+//! any row count. Unlike a null count, an invalid-value count depends on the
+//! type inferred from the rows read, and more rows can change that type, so
+//! under [`PolicyScope::FullSource`] an incomplete scan leaves both rules
+//! [`NotEvaluated::EvidenceIncomplete`]. A recorded count above the column's
+//! non-null values is inconsistent and [`NotEvaluated::NotAssessed`].
 //!
 //! # Column types
 //!
@@ -1498,12 +1501,11 @@ impl QualityPolicy {
     /// [`max_invalid_percentage`](Self::max_invalid_percentage) is decided at
     /// the two decimals it is shown at.
     ///
-    /// A column whose `invalid_count` is `None` is
-    /// [`NotEvaluated::NotAssessed`], never a pass. Like
-    /// [`max_null_count`](Self::max_null_count), invalid values the scan
-    /// witnessed above the allowance fail under either scope, and a count
-    /// within it passes under [`PolicyScope::FullSource`] only on a complete
-    /// scan.
+    /// A column whose `invalid_count` is `None`, or larger than its non-null
+    /// values, is [`NotEvaluated::NotAssessed`], never a pass. The count
+    /// depends on the type inferred from the rows read, so under
+    /// [`PolicyScope::FullSource`] an incomplete scan is
+    /// [`NotEvaluated::EvidenceIncomplete`] whatever it counted.
     pub fn max_invalid_count(mut self, column: impl Into<String>, max: usize) -> Self {
         self.max_invalid_count.insert(column.into(), max);
         self
@@ -3760,7 +3762,12 @@ impl QualityPolicy {
             check.message = "no non-null values were read for this column".to_string();
             return check;
         }
-        let percentage = (invalid as f64 / non_null as f64 * PERCENTAGE_MAX).min(PERCENTAGE_MAX);
+        if invalid > non_null {
+            check.status = CheckStatus::NotEvaluated(NotEvaluated::NotAssessed);
+            check.message = INCONSISTENT_INVALID_COUNT.to_string();
+            return check;
+        }
+        let percentage = invalid as f64 / non_null as f64 * PERCENTAGE_MAX;
         check.observed = Some(MetricValue::Percentage(percentage));
         // At the precision `observed` is shown at, as for null_percentage (#1085).
         check.status =
@@ -3791,12 +3798,13 @@ impl QualityPolicy {
         checks
     }
 
-    /// An invalid-value count, like a null count, only grows as more rows are
-    /// read: invalid values the scan witnessed above the allowance fail a
-    /// full-source rule whatever the scan missed, and a count within it passes
-    /// only when the scan covered the source. The count is exact, so nothing
-    /// is rounded. `invalid_count` of `None` is
-    /// [`NotEvaluated::NotAssessed`], never a pass (#1514).
+    /// Unlike a null count, an invalid-value count does not only grow as more
+    /// rows are read: it counts the values that did not parse as the type
+    /// inferred from the rows read, and more rows can change that type. So a
+    /// full-source rule decides only on a complete scan, either way. The count
+    /// is exact, so nothing is rounded. `invalid_count` of `None`, or above
+    /// the non-null values, is [`NotEvaluated::NotAssessed`], never a pass
+    /// (#1514).
     fn invalid_count_check(
         &self,
         column: &str,
@@ -3832,10 +3840,14 @@ impl QualityPolicy {
             check.message = no_invalid_count_message(&profile.data_type).to_string();
             return check;
         };
+        if invalid > profile.total_count.saturating_sub(profile.null_count) {
+            check.status = CheckStatus::NotEvaluated(NotEvaluated::NotAssessed);
+            check.message = INCONSISTENT_INVALID_COUNT.to_string();
+            return check;
+        }
         let exceeded = invalid > max;
         check.observed = Some(MetricValue::Count(invalid));
         check.status = match (self.scope, scan.gap()) {
-            (PolicyScope::FullSource, Some(_)) if exceeded => CheckStatus::Failed,
             (PolicyScope::FullSource, Some(gap)) => {
                 CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete { gap })
             }
@@ -3849,8 +3861,8 @@ impl QualityPolicy {
                 "values that did not parse as this column's type were observed above the allowance"
             }
             CheckStatus::NotEvaluated(_) => {
-                "no invalid values above the allowance were observed in this column, and the \
-                 rows that were not read may hold more"
+                "the scan does not cover the whole source, and the rows that were not read can \
+                 change both the column's type and its invalid-value count"
             }
         }
         .to_string();
@@ -7561,6 +7573,10 @@ pub(crate) fn sampled_component_evidence(
 /// ```
 #[cfg(doctest)]
 struct NonExhaustiveGuards;
+
+/// A recorded `invalid_count` above the column's non-null values (#1514).
+const INCONSISTENT_INVALID_COUNT: &str = "this column's recorded invalid-value count is larger \
+     than its non-null values, so the report is inconsistent";
 
 /// Why a column has no `invalid_count` to bound (#1514).
 fn no_invalid_count_message(data_type: &DataType) -> &'static str {

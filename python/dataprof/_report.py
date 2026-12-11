@@ -1172,8 +1172,9 @@ class ProfileReport:
                 non-null values that did not parse as its type:
                 ``{"votes": 0}`` states "every value parsed" at any row count.
                 Named columns only, like ``max_invalid_percentage``, and
-                ``not_assessed`` where ``invalid_count`` is ``None``. Invalid
-                values seen above the limit fail even on a partial scan.
+                ``not_assessed`` where ``invalid_count`` is ``None``. Under
+                ``"full_source"`` a partial scan is ``evidence_incomplete``
+                either way, because more rows can change the column's type.
             max_duplicate_rows: Ceiling for the exact duplicate-row count.
                 An estimate leaves this check ``approximate_count`` under either
                 scope. Profile again with ``duplicate_rows_exact_limit`` set
