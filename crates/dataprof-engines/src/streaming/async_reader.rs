@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+use dataprof_core::ingested::{CellTag, IngestedCell};
 use dataprof_core::{
     AnalysisOptions, ChunkSize, CsvSourceMetadata, DataProfilerError, DataSource,
     ExecutionMetadata, FileFormat, JsonErrorPolicy, Locale, MetricPack, ProgressSink,
@@ -13,7 +14,7 @@ use dataprof_runtime::{
 };
 
 use dataprof_json::record::{
-    JsonRecord, drain_to_end, json_document_error, json_value_kind, json_value_text,
+    JsonRecord, drain_to_end, json_document_error, json_value_cell, json_value_kind,
     malformed_array_error, malformed_jsonl_record_error, non_object_record_error, object_record,
     read_json_record, read_jsonl_line, rest_is_white_space, skip_leading_white_space,
     wide_integer_record_error,
@@ -26,10 +27,11 @@ use crate::progress_tracker::ProgressTracker;
 struct ParsedChunk {
     /// Rows of field values (each inner Vec is one row).
     records: Vec<Vec<String>>,
-    /// Per row of `records`, the positions of the fields that were a JSON
-    /// object or array (#637). Empty for a header chunk and for CSV, which has
-    /// no containers; otherwise one entry per row.
-    containers: Vec<Vec<usize>>,
+    /// Per row of `records`, compact 1-byte source presence and kind tags for
+    /// JSON rows (carrying `Null`, `Absent`, `Container`, and scalar kinds).
+    /// Empty for header chunks and for CSV, where every parsed element of a
+    /// row is present text and any trailing field up to header width is absent.
+    cell_tags: Vec<Vec<CellTag>>,
     /// Source bytes read since the previous chunk, up to the end of this one's
     /// last record or past it to the end of the source. The chunks sum to
     /// `bytes_consumed` and feed progress and the byte budget.
@@ -192,23 +194,42 @@ fn fold_row(
     registered: &mut usize,
     folded_rows: usize,
     values: Vec<String>,
-    containers: &[usize],
+    cell_tags: &[CellTag],
 ) {
     let width = values.len().min(headers.len()).max(*registered);
     column_stats.init_columns_with_missing(&headers[*registered..width], folded_rows);
     *registered = width;
     let covered = &headers[..width];
-    count_containers(covered, containers, container_counts);
-    column_stats.process_record_with_containers(covered, values, containers);
+    count_containers(covered, cell_tags, container_counts);
+    if cell_tags.is_empty() {
+        column_stats.process_ingested_record(
+            covered,
+            values
+                .iter()
+                .take(width)
+                .map(|value| IngestedCell::present_text(value)),
+        );
+    } else {
+        column_stats.process_ingested_record(
+            covered,
+            values
+                .iter()
+                .zip(cell_tags)
+                .take(width)
+                .map(|(value, &tag)| tag.cell(value)),
+        );
+    }
 }
 
 /// Add one row's container fields to the per-column tally.
 ///
-/// Positions index `headers`, the columns the row covers: a JSON row is never
-/// wider than the schema known when it was read.
-fn count_containers(headers: &[String], positions: &[usize], counts: &mut HashMap<String, usize>) {
-    for &position in positions {
-        *counts.entry(headers[position].clone()).or_default() += 1;
+/// Tag positions index `headers`, the columns the row covers: a JSON row is
+/// never wider than the schema known when it was read.
+fn count_containers(headers: &[String], tags: &[CellTag], counts: &mut HashMap<String, usize>) {
+    for (position, tag) in tags.iter().enumerate() {
+        if tag.is_container() {
+            *counts.entry(headers[position].clone()).or_default() += 1;
+        }
     }
 }
 
@@ -811,7 +832,7 @@ impl AsyncStreamingProfiler {
             at_end: false,
             faults: Vec::new(),
             records: vec![header_fields],
-            containers: Vec::new(),
+            cell_tags: Vec::new(),
             bytes_read: byte_offset,
         };
         let mut outcome = ReaderOutcome {
@@ -884,7 +905,7 @@ impl AsyncStreamingProfiler {
                     at_end: false,
                     faults: Vec::new(),
                     records: std::mem::take(&mut current_chunk),
-                    containers: Vec::new(),
+                    cell_tags: Vec::new(),
                     bytes_read: bytes_in_chunk,
                 };
                 sent += bytes_in_chunk;
@@ -905,7 +926,7 @@ impl AsyncStreamingProfiler {
                 at_end: read_to_end,
                 faults,
                 records: current_chunk,
-                containers: Vec::new(),
+                cell_tags: Vec::new(),
                 bytes_read: bytes_in_chunk,
             };
             let _ = tx.blocking_send(chunk);
@@ -957,9 +978,9 @@ impl AsyncStreamingProfiler {
         // which the processor would take for the end of the source.
         let mut record_end: u64;
         let mut known_columns: Vec<String> = Vec::new();
-        // Each row with the positions of its container fields; see
-        // `ParsedChunk::containers`.
-        let mut current_chunk: Vec<(Vec<String>, Vec<usize>)> = Vec::new();
+        // Each row with its per-cell presence/kind tags; see
+        // `ParsedChunk::cell_tags`.
+        let mut current_chunk: Vec<(Vec<String>, Vec<CellTag>)> = Vec::new();
         let mut known_columns_set: std::collections::HashSet<String> =
             std::collections::HashSet::new();
         let mut headers_sent = false;
@@ -985,30 +1006,31 @@ impl AsyncStreamingProfiler {
         let process_object = |obj: &serde_json::Map<String, Value>,
                               known_cols: &mut Vec<String>,
                               known_cols_set: &mut std::collections::HashSet<String>|
-         -> (Vec<String>, Vec<usize>) {
+         -> (Vec<String>, Vec<CellTag>) {
             for key in obj.keys() {
                 if known_cols_set.insert(key.clone()) {
                     known_cols.push(key.clone());
                 }
             }
-            // Build row aligned to known_cols
-            let containers = known_cols
-                .iter()
-                .enumerate()
-                .filter(|(_, col)| {
-                    matches!(obj.get(*col), Some(Value::Array(_) | Value::Object(_)))
-                })
-                .map(|(position, _)| position)
-                .collect();
-            let row = known_cols
-                .iter()
-                .map(|col| {
-                    // decode-audit: no-data — a key absent from this object is
-                    // a missing field, and "" is the profiler's textual null.
-                    obj.get(col).map(json_value_text).unwrap_or_default()
-                })
-                .collect();
-            (row, containers)
+            // Build row aligned to known_cols with per-cell presence/kind tags.
+            let mut row = Vec::with_capacity(known_cols.len());
+            let mut tags = Vec::with_capacity(known_cols.len());
+            for col in known_cols.iter() {
+                match obj.get(col) {
+                    Some(value) => {
+                        let (text, tag) = json_value_cell(value);
+                        // decode-audit: no-data — `tags` carries `CellTag::Null`
+                        // alongside the placeholder string in `row`.
+                        row.push(text.unwrap_or_default());
+                        tags.push(tag);
+                    }
+                    None => {
+                        row.push(String::new());
+                        tags.push(CellTag::Absent);
+                    }
+                }
+            }
+            (row, tags)
         };
 
         // Helper closure: send headers (first chunk) and flush accumulated rows.
@@ -1019,7 +1041,7 @@ impl AsyncStreamingProfiler {
         // exhausted (`final_flush`) when no record has a field. Until then the
         // fieldless rows stay buffered rather than being emitted ahead of the
         // headers, where the receiver would read them *as* the headers.
-        let send_chunk = |chunk: &mut Vec<(Vec<String>, Vec<usize>)>,
+        let send_chunk = |chunk: &mut Vec<(Vec<String>, Vec<CellTag>)>,
                           faults: &mut FaultBuffer,
                           position: u64,
                           sent: &mut u64,
@@ -1037,7 +1059,7 @@ impl AsyncStreamingProfiler {
                     at_end: false,
                     faults: Vec::new(),
                     records: vec![cols.to_vec()],
-                    containers: Vec::new(),
+                    cell_tags: Vec::new(),
                     bytes_read: 0,
                 };
                 if tx.blocking_send(header_chunk).is_err() {
@@ -1048,14 +1070,14 @@ impl AsyncStreamingProfiler {
             }
 
             if *headers_sent && (!chunk.is_empty() || !faults.is_empty() || position > *sent) {
-                let (records, containers) = std::mem::take(chunk).into_iter().unzip();
+                let (records, cell_tags) = std::mem::take(chunk).into_iter().unzip();
                 let data_chunk = ParsedChunk {
                     new_columns: cols[*sent_columns..].to_vec(),
                     past_cap: false,
                     at_end,
                     faults: faults.take(),
                     records,
-                    containers,
+                    cell_tags,
                     bytes_read: position.saturating_sub(*sent),
                 };
                 *sent = position;
@@ -1560,7 +1582,7 @@ impl AsyncStreamingProfiler {
         if past_cap {
             let _ = tx.blocking_send(ParsedChunk {
                 records: Vec::new(),
-                containers: Vec::new(),
+                cell_tags: Vec::new(),
                 bytes_read: 0,
                 new_columns: Vec::new(),
                 past_cap: true,
@@ -1629,9 +1651,9 @@ impl AsyncStreamingProfiler {
         // Built before any row is read: an unusable strategy must fail before
         // the source is consumed, not after a partial profile exists.
         //
-        // A buffered sample holds each row with its container positions, so
-        // the containers are counted over exactly the rows that are folded in.
-        let mut sampler: RowSampler<(Vec<String>, Vec<usize>)> =
+        // A buffered sample holds each row with its per-cell tags, so presence
+        // and container counts cover exactly the rows that are folded in.
+        let mut sampler: RowSampler<(Vec<String>, Vec<CellTag>)> =
             RowSampler::for_rows(&self.sampling_strategy)?;
         let mut container_counts: HashMap<String, usize> = HashMap::new();
         let mut schema_tracker = SchemaStabilityTracker::from_condition(&self.stop_condition);
@@ -1702,14 +1724,15 @@ impl AsyncStreamingProfiler {
             let mut rows_consumed = chunk_rows;
             let mut hit_row_limit = false;
             headers.extend(chunk.new_columns);
-            let mut chunk_containers = chunk.containers.into_iter();
+            let mut chunk_tags = chunk.cell_tags.into_iter();
             let faults = chunk.faults;
 
             for (row_idx, values) in chunk.records.into_iter().enumerate() {
-                // decode-audit: no-data — CSV chunks carry no container list,
-                // so their rows have no containers. A JSON chunk's list is
-                // unzipped from its rows and holds exactly one entry per row.
-                let containers = chunk_containers.next().unwrap_or_default();
+                // decode-audit: no-data — CSV chunks carry no tag list, so
+                // every parsed field is present text and trailing columns are
+                // absent. A JSON chunk's list is unzipped from its rows and
+                // holds exactly one entry per row.
+                let cell_tags = chunk_tags.next().unwrap_or_default();
                 // A cap of zero rows is met before any row is read. The check
                 // below runs after a row is processed, which is right for every
                 // positive cap but would let `max_rows(0)` return one row — a
@@ -1740,7 +1763,7 @@ impl AsyncStreamingProfiler {
                     // Held rather than folded in: a fixed-size sample is not
                     // final until the stream ends, and statistics cannot be
                     // retracted for a row that is later evicted.
-                    sampler.offer((values, containers));
+                    sampler.offer((values, cell_tags));
                 } else {
                     fold_row(
                         &mut column_stats,
@@ -1749,7 +1772,7 @@ impl AsyncStreamingProfiler {
                         &mut registered,
                         sampled_rows,
                         values,
-                        &containers,
+                        &cell_tags,
                     );
                     sampled_rows += 1;
                 }
@@ -1912,7 +1935,7 @@ impl AsyncStreamingProfiler {
 
         // A fixed-size sample is only final once reading stops, so it is folded
         // in here rather than row by row.
-        for (values, containers) in sampler.take_sample() {
+        for (values, cell_tags) in sampler.take_sample() {
             fold_row(
                 &mut column_stats,
                 &mut container_counts,
@@ -1920,7 +1943,7 @@ impl AsyncStreamingProfiler {
                 &mut registered,
                 sampled_rows,
                 values,
-                &containers,
+                &cell_tags,
             );
             sampled_rows += 1;
         }
@@ -2778,5 +2801,98 @@ mod tests {
         let message = err.to_string().to_lowercase();
         assert!(message.contains("malformed json record"));
         assert!(message.contains("line 2"), "got: {message}");
+    }
+
+    #[tokio::test]
+    async fn async_json_keeps_null_and_absent_distinct_from_empty_and_null_text() {
+        let cases = [
+            (
+                "jsonl",
+                FileFormat::Jsonl,
+                b"{\"a\":1,\"v\":null}\n{\"a\":2,\"v\":\"null\"}\n{\"a\":3,\"v\":\"\"}\n{\"a\":4}\n{\"a\":5,\"v\":\"ok\",\"late\":\"\"}\n"
+                    .as_slice(),
+            ),
+            (
+                "json",
+                FileFormat::Json,
+                b"[{\"a\":1,\"v\":null},{\"a\":2,\"v\":\"null\"},{\"a\":3,\"v\":\"\"},{\"a\":4},{\"a\":5,\"v\":\"ok\",\"late\":\"\"}]"
+                    .as_slice(),
+            ),
+        ];
+
+        for (label, format, payload) in cases {
+            for (mode, sampling) in [
+                ("streaming", SamplingStrategy::None),
+                ("buffered", SamplingStrategy::Reservoir { size: 10 }),
+            ] {
+                let profiler = AsyncStreamingProfiler::new()
+                    .chunk_size(ChunkSize::Fixed(16))
+                    .sampling(sampling);
+                let (tx, rx) = mpsc::channel::<ParsedChunk>(4);
+                let reader: std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send + Unpin>> =
+                    Box::pin(std::io::Cursor::new(payload.to_vec()));
+                let sync_reader = tokio_util::io::SyncIoBridge::new(reader);
+                let reader_format = format.clone();
+                let handle = tokio::task::spawn_blocking(move || {
+                    AsyncStreamingProfiler::json_reader_task(
+                        sync_reader,
+                        tx,
+                        16,
+                        reader_format,
+                        JsonErrorPolicy::Skip,
+                        None,
+                        false,
+                    )
+                });
+                let (_, stats, ..) = profiler
+                    .process_chunks(rx, format.clone(), Some(payload.len() as u64), None)
+                    .await
+                    .unwrap();
+                handle.await.unwrap().unwrap();
+
+                let v = stats.get_column_stats("v").expect("column v");
+                assert_eq!(v.count, 5, "{label}/{mode}");
+                // Row 1 (`null`) and row 4 (missing key) are missing; `"null"`,
+                // `""`, and `"ok"` are present.
+                assert_eq!(v.missing_count(), 2, "{label}/{mode}");
+                assert_eq!(v.present_count(), 3, "{label}/{mode}");
+                assert_eq!(v.null_count, 4, "{label}/{mode}: default unchanged");
+
+                let late = stats.get_column_stats("late").expect("late column");
+                assert_eq!(late.count, 5, "{label}/{mode}");
+                // Rows 1..=4 predated `late`; row 5 supplied explicit `""`.
+                assert_eq!(late.missing_count(), 4, "{label}/{mode}");
+                assert_eq!(late.present_count(), 1, "{label}/{mode}");
+                assert_eq!(late.null_count, 5, "{label}/{mode}: default unchanged");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn async_csv_keeps_explicit_blank_distinct_from_short_row() {
+        let payload = b"a,b\n1,\n2\n3,ok\n";
+        let profiler = AsyncStreamingProfiler::new().chunk_size(ChunkSize::Fixed(8));
+        let (tx, rx) = mpsc::channel::<ParsedChunk>(4);
+        let reader: std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send + Unpin>> =
+            Box::pin(std::io::Cursor::new(payload.to_vec()));
+        let sync_reader = tokio_util::io::SyncIoBridge::new(reader);
+        let handle = tokio::task::spawn_blocking(move || {
+            AsyncStreamingProfiler::reader_task(sync_reader, tx, 8, None, true, Some(b','), false)
+        });
+        let (_, stats, ..) = profiler
+            .process_chunks(rx, FileFormat::Csv, Some(payload.len() as u64), None)
+            .await
+            .unwrap();
+        handle.await.unwrap().unwrap();
+
+        let b = stats.get_column_stats("b").expect("column b");
+        assert_eq!(b.count, 3);
+        assert_eq!(b.missing_count(), 1, "only short row is missing");
+        assert_eq!(b.present_count(), 2, "explicit blank and 'ok' are present");
+        assert_eq!(b.null_count, 2, "default null_count unchanged");
+        let typed = stats
+            .typed_row_completeness_summary()
+            .expect("typed completeness");
+        assert_eq!((typed.complete_rows, typed.rows_checked), (2, 3));
     }
 }

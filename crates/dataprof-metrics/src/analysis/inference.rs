@@ -493,6 +493,28 @@ impl LexicalTally {
         tally
     }
 
+    /// The tally of every present cell in `column`, skipping source-missing
+    /// cells before checking the default text null vocabulary.
+    #[doc(hidden)]
+    pub fn from_ingested_column(column: dataprof_core::ingested::IngestedColumn<'_>) -> Self {
+        let mut tally = Self::new();
+        for cell in column.iter() {
+            tally.record_cell(cell);
+        }
+        tally
+    }
+
+    /// Count one ingested cell, returning its class when it survives the
+    /// default null check.
+    #[doc(hidden)]
+    pub fn record_cell(
+        &mut self,
+        cell: dataprof_core::ingested::IngestedCell<'_>,
+    ) -> Option<LexicalClass> {
+        let value = cell.as_present()?;
+        self.record(value)
+    }
+
     /// Count one value. Surrounding whitespace is ignored, and a null-like
     /// value is not counted: it is absence, not a lexical form.
     ///

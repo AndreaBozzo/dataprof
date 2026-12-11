@@ -17,6 +17,8 @@ pub mod serde_helpers;
 pub mod stats;
 pub mod types;
 
+#[doc(hidden)]
+pub use analysis::analyze_declared_ingested_column;
 pub use analysis::{
     LexicalTally, MetricsCalculator, PairOrderCounts, PatternMetadata, TemporalPairTracker,
     TimelinessTallies, analyze_column, analyze_column_fast, analyze_column_with_analysis_options,

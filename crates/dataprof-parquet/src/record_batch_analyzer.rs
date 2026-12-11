@@ -7,6 +7,7 @@ use arrow::buffer::NullBuffer;
 use arrow::error::ArrowError;
 use arrow::record_batch::RecordBatch;
 use arrow::util::display::ArrayFormatter;
+use dataprof_core::ingested::{CellKind, IngestedCell};
 use dataprof_core::{
     AnalysisOptions, ColumnProfile, DataType, IsoQualityConfig, LexicalClass, Locale, NativeType,
     SemanticHintBinding, SemanticHints, char_len,
@@ -351,6 +352,8 @@ pub fn sampling_can_decide_type(arrow_type: &arrow::datatypes::DataType) -> bool
 pub(crate) struct BatchRowTracker {
     tracker: RowUniquenessTracker,
     completeness: RowCompletenessTracker,
+    /// Rows with no Arrow/struct/NaN typed null (before text null-token matching).
+    typed_completeness: RowCompletenessTracker,
     disabled: bool,
 }
 
@@ -379,6 +382,7 @@ impl BatchRowTracker {
         if observe_batch_rows(
             &mut self.tracker,
             &mut self.completeness,
+            &mut self.typed_completeness,
             batch,
             container_markers,
         )
@@ -427,6 +431,13 @@ impl BatchRowTracker {
             return None;
         }
         self.completeness.summary()
+    }
+
+    pub(crate) fn typed_completeness_summary(&self) -> Option<RowCompletenessSummary> {
+        if self.disabled {
+            return None;
+        }
+        self.typed_completeness.summary()
     }
 }
 
@@ -532,6 +543,7 @@ fn sort_map_entries(data: ArrayData) -> std::result::Result<ArrayData, arrow::er
 fn observe_batch_rows(
     tracker: &mut RowUniquenessTracker,
     completeness: &mut RowCompletenessTracker,
+    typed_completeness: &mut RowCompletenessTracker,
     batch: &RecordBatch,
     container_markers: &[Option<&[bool]>],
 ) -> Result<()> {
@@ -540,11 +552,39 @@ fn observe_batch_rows(
 
     use arrow::row::{RowConverter, Rows, SortField};
 
+    /// Typed floating-point view for direct `NaN` detection without relying on
+    /// text matching.
+    enum FloatValues {
+        None,
+        F32(ArrayRef),
+        F64(ArrayRef),
+    }
+
+    impl FloatValues {
+        fn is_nan(&self, row: usize) -> bool {
+            match self {
+                Self::None => false,
+                Self::F32(array) => array
+                    .as_any()
+                    .downcast_ref::<Float32Array>()
+                    .is_some_and(|a| !a.is_null(row) && a.value(row).is_nan()),
+                Self::F64(array) => array
+                    .as_any()
+                    .downcast_ref::<Float64Array>()
+                    .is_some_and(|a| !a.is_null(row) && a.value(row).is_nan()),
+            }
+        }
+    }
+
     /// How one column's values enter the row signature.
     enum FieldText<'a> {
         /// A NullArray has no validity buffer; every slot is null.
         Null,
-        Display(ArrayFormatter<'a>),
+        Display {
+            formatter: ArrayFormatter<'a>,
+            kind: CellKind,
+            floats: FloatValues,
+        },
         /// A nested value in the Arrow row format, written as hex. Its
         /// display string cannot stand in for it: `["p, q"]` and `["p", "q"]`
         /// both display as `[p, q]`, and a list holding one null displays as
@@ -555,37 +595,100 @@ fn observe_batch_rows(
         Rows(Rows),
     }
 
+    fn cell_kind_for_arrow(data_type: &ArrowDataType) -> CellKind {
+        match logical_arrow_type(data_type) {
+            ArrowDataType::Utf8 | ArrowDataType::LargeUtf8 | ArrowDataType::Utf8View => {
+                CellKind::Text
+            }
+            ArrowDataType::Int8
+            | ArrowDataType::Int16
+            | ArrowDataType::Int32
+            | ArrowDataType::Int64
+            | ArrowDataType::UInt8
+            | ArrowDataType::UInt16
+            | ArrowDataType::UInt32
+            | ArrowDataType::UInt64 => CellKind::Integer,
+            ArrowDataType::Float32 => CellKind::Float32,
+            ArrowDataType::Float64 | ArrowDataType::Float16 => CellKind::Float64,
+            ArrowDataType::Decimal32(_, _)
+            | ArrowDataType::Decimal64(_, _)
+            | ArrowDataType::Decimal128(_, _)
+            | ArrowDataType::Decimal256(_, _) => CellKind::Decimal,
+            ArrowDataType::Boolean => CellKind::Boolean,
+            ArrowDataType::Date32
+            | ArrowDataType::Date64
+            | ArrowDataType::Time32(_)
+            | ArrowDataType::Time64(_)
+            | ArrowDataType::Timestamp(_, _)
+            | ArrowDataType::Duration(_) => CellKind::Temporal,
+            other if other.is_nested() => CellKind::Container,
+            _ => CellKind::OtherScalar,
+        }
+    }
+
     // Null must render as an empty field, matching the incremental engine —
     // the default formatter would render a visible placeholder.
     let options = FormatOptions::default().with_null("");
     let fields: Vec<FieldText> = batch
         .columns()
         .iter()
-        .map(|column| match column.data_type() {
-            ArrowDataType::Null => Ok(FieldText::Null),
-            data_type if data_type.is_nested() => {
-                // The row format takes a dictionary only of flat values, so a
-                // dictionary of nested values is encoded through its values.
-                let values = match data_type {
-                    ArrowDataType::Dictionary(_, values) => arrow::compute::cast(column, values),
-                    _ => Ok(column.clone()),
-                };
-                values
-                    .and_then(|values| sort_map_entries(values.to_data()).map(make_array))
-                    .and_then(|values| {
-                        RowConverter::new(vec![SortField::new(values.data_type().clone())])?
-                            .convert_columns(&[values])
+        .map(|column| {
+            let logical = logical_arrow_type(column.data_type());
+            match &logical {
+                ArrowDataType::Null => Ok(FieldText::Null),
+                data_type if data_type.is_nested() => {
+                    // The row format takes a dictionary only of flat values, so a
+                    // dictionary of nested values is encoded through its values.
+                    let values = match column.data_type() {
+                        ArrowDataType::Dictionary(_, values) => {
+                            arrow::compute::cast(column, values)
+                        }
+                        _ => Ok(column.clone()),
+                    };
+                    values
+                        .and_then(|values| sort_map_entries(values.to_data()).map(make_array))
+                        .and_then(|values| {
+                            RowConverter::new(vec![SortField::new(values.data_type().clone())])?
+                                .convert_columns(&[values])
+                        })
+                        .map(FieldText::Rows)
+                }
+                _ => {
+                    let floats = match &logical {
+                        ArrowDataType::Float32 => {
+                            let arr = if column.data_type() == &ArrowDataType::Float32 {
+                                column.clone()
+                            } else {
+                                arrow::compute::cast(column, &ArrowDataType::Float32)?
+                            };
+                            FloatValues::F32(arr)
+                        }
+                        ArrowDataType::Float64 => {
+                            let arr = if column.data_type() == &ArrowDataType::Float64 {
+                                column.clone()
+                            } else {
+                                arrow::compute::cast(column, &ArrowDataType::Float64)?
+                            };
+                            FloatValues::F64(arr)
+                        }
+                        _ => FloatValues::None,
+                    };
+                    ArrayFormatter::try_new(column.as_ref(), &options).map(|formatter| {
+                        FieldText::Display {
+                            formatter,
+                            kind: cell_kind_for_arrow(&logical),
+                            floats,
+                        }
                     })
-                    .map(FieldText::Rows)
+                }
             }
-            _ => ArrayFormatter::try_new(column.as_ref(), &options).map(FieldText::Display),
         })
         .collect::<std::result::Result<_, _>>()
         .map_err(|error| anyhow::anyhow!("row signature formatting failed: {error}"))?;
 
     // Logical nulls, not the validity buffer: a dictionary key that points at
-    // a null value is null too, and must render empty like a null key rather
-    // than as the row encoding of a null.
+    // a null value is null too, and must stay a typed null rather than being
+    // rendered into text before checking missingness.
     let nulls: Vec<_> = batch
         .columns()
         .iter()
@@ -596,45 +699,56 @@ fn observe_batch_rows(
     for row_index in 0..batch.num_rows() {
         let mut row_signature = RowSignature::default();
         let mut row_has_null = false;
+        let mut row_has_missing = false;
         for (column_index, (field, nulls)) in fields.iter().zip(&nulls).enumerate() {
             value_buffer.clear();
-            let is_null = nulls.as_ref().is_some_and(|nulls| nulls.is_null(row_index));
-            if !is_null {
-                match field {
-                    FieldText::Null => {}
-                    FieldText::Display(formatter) => {
-                        write!(value_buffer, "{}", formatter.value(row_index)).map_err(
-                            |error| anyhow::anyhow!("row signature formatting failed: {error}"),
-                        )?;
+            let is_null = matches!(field, FieldText::Null)
+                || nulls.as_ref().is_some_and(|nulls| nulls.is_null(row_index));
+            if is_null {
+                row_signature.push_missing_field();
+                row_has_missing = true;
+                row_has_null = true;
+                continue;
+            }
+            match field {
+                FieldText::Null => unreachable!("handled by is_null above"),
+                FieldText::Rows(rows) => {
+                    push_hex(&mut value_buffer, rows.row(row_index));
+                    row_signature.push_field(&value_buffer);
+                    // A non-null nested value is never null-like.
+                }
+                FieldText::Display {
+                    formatter,
+                    kind,
+                    floats,
+                } => {
+                    write!(value_buffer, "{}", formatter.value(row_index)).map_err(|error| {
+                        anyhow::anyhow!("row signature formatting failed: {error}")
+                    })?;
+                    let is_container = container_markers
+                        .get(column_index)
+                        .and_then(|markers| *markers)
+                        .is_some_and(|markers| markers[row_index]);
+                    let cell = if floats.is_nan(row_index) {
+                        IngestedCell::nan()
+                    } else if is_container {
+                        IngestedCell::container(&value_buffer)
+                    } else {
+                        IngestedCell::present(&value_buffer, *kind)
+                    };
+                    if is_container {
+                        row_signature.push_container_field(&value_buffer);
+                    } else {
+                        row_signature.push_field(&value_buffer);
                     }
-                    FieldText::Rows(rows) => push_hex(&mut value_buffer, rows.row(row_index)),
+                    row_has_missing |= cell.is_missing();
+                    row_has_null |= cell.is_default_null();
                 }
             }
-            // A mixed pandas column may have needed text fallback for a
-            // container beside a scalar. Preserve that distinction using the
-            // same tag as the record path, without changing any Arrow value
-            // or adding a synthetic report column.
-            if !is_null
-                && container_markers
-                    .get(column_index)
-                    .and_then(|markers| *markers)
-                    .is_some_and(|markers| markers[row_index])
-            {
-                row_signature.push_container_field(&value_buffer);
-            } else {
-                row_signature.push_field(&value_buffer);
-            }
-            // Arrow nulls already render empty here, and the null-like tokens
-            // are the same ones the column analyzers count, so the record
-            // count and the cell counts describe one definition of null. A
-            // nested value is never null-like: only its own null slot counts.
-            row_has_null |= match field {
-                FieldText::Rows(_) => value_buffer.is_empty(),
-                _ => is_null_like_token(&value_buffer),
-            };
         }
         tracker.observe(row_signature.finish());
         completeness.observe(row_has_null);
+        typed_completeness.observe(row_has_missing);
     }
 
     Ok(())
@@ -1167,6 +1281,30 @@ impl RecordBatchAnalyzer {
         self.row_tracker.completeness_summary()
     }
 
+    /// Full-stream complete-record counts based on Arrow/struct/NaN typed
+    /// validity alone (before text null-vocabulary matching).
+    #[doc(hidden)]
+    pub fn typed_row_completeness_summary(&self) -> Option<RowCompletenessSummary> {
+        self.row_tracker.typed_completeness_summary()
+    }
+
+    /// Typed-null count (Arrow logical nulls, struct parent nulls, and float
+    /// `NaN`) for `column`, before text null-vocabulary matching.
+    #[doc(hidden)]
+    pub fn column_missing_count(&self, column: &str) -> Option<usize> {
+        self.column_analyzers
+            .get(column)
+            .map(|analyzer| analyzer.missing_count)
+    }
+
+    /// Present-cell count for `column` before text null-vocabulary matching.
+    #[doc(hidden)]
+    pub fn column_present_count(&self, column: &str) -> Option<usize> {
+        self.column_analyzers
+            .get(column)
+            .map(|analyzer| analyzer.total_count.saturating_sub(analyzer.missing_count))
+    }
+
     pub fn to_profiles(
         &self,
         skip_statistics: bool,
@@ -1274,6 +1412,9 @@ pub struct ColumnAnalyzer {
     native_type: Option<NativeType>,
     total_count: usize,
     null_count: usize,
+    /// Typed nulls (Arrow logical nulls, struct parent nulls, and float `NaN`),
+    /// distinct from text null-vocabulary matches.
+    missing_count: usize,
     fingerprint: dataprof_metrics::stats::canonical_value::ColumnFingerprint,
     cardinality: CardinalityEstimator,
     numeric: NumericAccumulator,
@@ -1322,6 +1463,7 @@ impl ColumnAnalyzer {
             native_type: None,
             total_count: 0,
             null_count: 0,
+            missing_count: 0,
             fingerprint,
             cardinality: CardinalityEstimator::with_exact_limit(exact_limit),
             numeric: NumericAccumulator::new(),
@@ -1392,7 +1534,9 @@ impl ColumnAnalyzer {
         self.total_count += array.len();
         // logical_null_count, not null_count: a NullArray has no validity
         // buffer, so the physical count reports 0 nulls for an all-null array.
-        self.null_count += array.logical_null_count();
+        let logical_nulls = array.logical_null_count();
+        self.null_count += logical_nulls;
+        self.missing_count += logical_nulls;
 
         use arrow::datatypes::DataType as ArrowDataType;
         // Text needs column-wide slash order. Float32 uses the same lossless
@@ -1586,6 +1730,7 @@ impl ColumnAnalyzer {
                 // as plausible zero variance with a missing mean.
                 if value.is_nan() {
                     self.null_count += 1;
+                    self.missing_count += 1;
                     continue;
                 }
                 if value.is_finite() {
@@ -1610,6 +1755,7 @@ impl ColumnAnalyzer {
                 let value_f64 = value as f64;
                 if value_f64.is_nan() {
                     self.null_count += 1;
+                    self.missing_count += 1;
                     continue;
                 }
                 if value_f64.is_finite() {
@@ -2328,6 +2474,7 @@ mod tests {
         tracker.observe(signature.finish());
         observe_batch_rows(
             &mut tracker,
+            &mut RowCompletenessTracker::default(),
             &mut RowCompletenessTracker::default(),
             &batch,
             &[None, Some(&markers)],

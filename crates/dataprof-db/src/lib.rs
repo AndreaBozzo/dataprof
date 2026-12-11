@@ -10,13 +10,16 @@
 #![doc = include_str!("../README.md")]
 
 pub(crate) use dataprof_core::DataProfilerError;
+#[doc(hidden)]
+pub use dataprof_core::ingested::CellTag;
+use dataprof_core::ingested::{CellKind, IngestedCell, IngestedColumn, MissingReason};
 use dataprof_core::{
     AnalysisOptions, DataSource, ExecutionMetadata, IsoQualityConfig, MetricPack, NativeType,
     QualityDimension, QueryEngine,
 };
 use dataprof_metrics::{
     DateTimeAccumulator, LexicalTally, TemporalPairTracker, TimelinessTallies, TimelinessWindow,
-    analyze_declared_column,
+    analyze_declared_ingested_column,
 };
 use dataprof_runtime::{
     ProfileReport, ReportAssembler, RowCompletenessTracker, RowSignature, RowUniquenessTracker,
@@ -263,7 +266,7 @@ pub async fn analyze_database_with_options(
             },
             exec,
         )
-        .with_quality_data(columns.into_map())
+        .with_quality_data(columns.into_present_map())
         .with_analysis_options(options)
         .build();
         validate_semantic_hints(options, &report)?;
@@ -301,14 +304,15 @@ pub async fn analyze_database_with_options(
     // same data (#766).
     let column_profiles = mark_container_columns(
         columns
-            .iter()
+            .iter_cells()
             .zip(columns.type_names())
             .map(|((name, data), type_name)| {
                 // A declared decimal is read as one, as an Arrow decimal is (#1268).
                 let native_type = type_system
                     .zip(type_name)
                     .map(|(system, type_name)| NativeType::new(system, type_name));
-                let mut profile = analyze_declared_column(name, data, options, native_type);
+                let mut profile =
+                    analyze_declared_ingested_column(name, data, options, native_type);
                 // Binary cells arrive as null placeholders (#645). A
                 // declared PostgreSQL array also has no scalar encoding,
                 // even if every row is SQL NULL.
@@ -327,8 +331,8 @@ pub async fn analyze_database_with_options(
     // The query result is row-aligned and holds every value, so complete
     // records can be counted directly rather than bounded from null totals.
     let mut completeness = RowCompletenessTracker::default();
-    let aligned: Vec<&[String]> = columns.values().map(|data| data.as_slice()).collect();
-    completeness.observe_aligned_columns(&aligned, actual_rows_processed);
+    let aligned: Vec<IngestedColumn<'_>> = columns.iter_cells().map(|(_, data)| data).collect();
+    completeness.observe_aligned_ingested_columns(&aligned, actual_rows_processed);
     let row_completeness = completeness.summary();
 
     // Duplicate rows over whole rows, through the signature the file engines
@@ -355,32 +359,69 @@ pub async fn analyze_database_with_options(
         .map(|type_name| is_declared_decimal_column(type_system, type_name))
         .collect();
     if !aligned.is_empty() {
-        let container_rows: Vec<&[usize]> = columns.container_rows().collect();
         let names: Vec<_> = columns.names().collect();
         for row_index in 0..actual_rows_processed {
             let mut signature = RowSignature::default();
-            for (index, (cells, containers)) in aligned.iter().zip(&container_rows).enumerate() {
+            for (index, cells) in aligned.iter().enumerate() {
                 let name = names[index];
-                let value = &cells[row_index];
-                // Ascending by construction: rows are pushed in order.
-                if containers.binary_search(&row_index).is_ok() {
-                    signature.push_container_field(value);
-                    key_tracker.unsupported_field(name);
-                    if temporal_pairs.is_enabled() {
-                        temporal_pairs.record_text(name, None);
+                let cell = cells.get(row_index).unwrap_or_else(IngestedCell::absent);
+                match cell {
+                    IngestedCell::Present {
+                        value,
+                        kind: CellKind::Container,
+                    } => {
+                        signature.push_container_field(value);
+                        key_tracker.unsupported_field(name);
+                        if temporal_pairs.is_enabled() {
+                            temporal_pairs.record_text(name, None);
+                        }
                     }
-                } else {
-                    signature.push_field(value);
-                    if key_tracker.is_enabled() {
-                        record_database_key_cell(
-                            &mut key_tracker,
-                            name,
-                            value,
-                            declared_decimals[index],
-                        );
+                    IngestedCell::Present { value, .. } => {
+                        signature.push_field(value);
+                        if key_tracker.is_enabled() {
+                            record_database_key_cell(
+                                &mut key_tracker,
+                                name,
+                                Some(value),
+                                declared_decimals[index],
+                            );
+                        }
+                        if temporal_pairs.is_enabled() {
+                            temporal_pairs.record_text(name, Some(value));
+                        }
                     }
-                    if temporal_pairs.is_enabled() {
-                        temporal_pairs.record_text(name, Some(value));
+                    IngestedCell::Missing(MissingReason::Nan) => {
+                        let raw = cells
+                            .raw_values()
+                            .get(row_index)
+                            .map(String::as_str)
+                            .unwrap_or("NaN");
+                        signature.push_field(raw);
+                        if key_tracker.is_enabled() {
+                            record_database_key_cell(
+                                &mut key_tracker,
+                                name,
+                                None,
+                                declared_decimals[index],
+                            );
+                        }
+                        if temporal_pairs.is_enabled() {
+                            temporal_pairs.record_text(name, None);
+                        }
+                    }
+                    IngestedCell::Missing(_) => {
+                        signature.push_missing_field();
+                        if key_tracker.is_enabled() {
+                            record_database_key_cell(
+                                &mut key_tracker,
+                                name,
+                                None,
+                                declared_decimals[index],
+                            );
+                        }
+                        if temporal_pairs.is_enabled() {
+                            temporal_pairs.record_text(name, None);
+                        }
                     }
                 }
             }
@@ -397,15 +438,15 @@ pub async fn analyze_database_with_options(
         .with_engine(query_engine.to_string());
 
     let lexical_tallies = columns
-        .iter()
-        .map(|(name, data)| (name.to_string(), LexicalTally::from_values(data)))
+        .iter_cells()
+        .map(|(name, data)| (name.to_string(), LexicalTally::from_ingested_column(data)))
         .collect();
     let date_accumulators = columns
-        .iter()
+        .iter_cells()
         .map(|(name, data)| {
             let mut acc = DateTimeAccumulator::with_timeliness_window(timeliness_window);
-            for value in data {
-                acc.update(value);
+            for cell in data.iter() {
+                acc.update_cell(cell);
             }
             (name.to_string(), acc)
         })
@@ -428,8 +469,9 @@ pub async fn analyze_database_with_options(
     )
     .columns(column_profiles)
     // Quality metrics look every column up by name and never iterate for
-    // presentation, so dropping the order here costs nothing.
-    .with_quality_data(columns.into_map())
+    // presentation, so dropping the order here costs nothing. Retain only
+    // present values so SQL NULL never crosses as `""`.
+    .with_quality_data(columns.into_present_map())
     .with_lexical_tallies(lexical_tallies)
     .with_timeliness_tallies(timeliness_tallies)
     .with_row_completeness(row_completeness)
@@ -453,13 +495,13 @@ fn is_declared_decimal_column(type_system: Option<&str>, type_name: Option<&str>
 fn record_database_key_cell(
     key_tracker: &mut dataprof_runtime::CompositeKeyTracker,
     name: &str,
-    value: &str,
+    value: Option<&str>,
     declared_decimal: bool,
 ) {
     if declared_decimal {
-        key_tracker.decimal_text_field(name, Some(value));
+        key_tracker.decimal_text_field(name, value);
     } else {
-        key_tracker.text_field(name, Some(value));
+        key_tracker.text_field(name, value);
     }
 }
 
@@ -564,8 +606,8 @@ mod tests {
             let declared = is_declared_decimal_column(system, type_name);
             let mut tracker = dataprof_runtime::CompositeKeyTracker::new(&options);
             for (v, k) in [("0.1", "x"), ("0.10000000000000001", "x")] {
-                record_database_key_cell(&mut tracker, "v", v, declared);
-                record_database_key_cell(&mut tracker, "k", k, false);
+                record_database_key_cell(&mut tracker, "v", Some(v), declared);
+                record_database_key_cell(&mut tracker, "k", Some(k), false);
                 tracker.finish_row();
             }
             let summary = &tracker.summaries().unwrap()[0];

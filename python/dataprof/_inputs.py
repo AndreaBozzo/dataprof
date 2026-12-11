@@ -429,13 +429,14 @@ def _columns_from_csv_bytes(
 def _parse_csv_bytes(
     buffer: _io.BytesIO, delimiter: str | None, max_rows: int | None = None
 ) -> tuple[list[_Column], _CsvSource]:
-    """Parse CSV bytes into columns, treating an empty field as null.
+    """Parse CSV bytes into columns, preserving explicit empty fields as ``""``.
 
     Returns the columns with the delimiter they were split on, and what
     detection saw when it chose it.
 
-    This follows the file-based CSV engine, where an empty field is missing data
-    rather than an empty string.
+    Explicit empty CSV fields stay present strings (``""``) so downstream
+    classification can distinguish them from typed nulls while applying the
+    active null vocabulary.
 
     ``max_rows`` bounds the rows read: a record past the cap is not part of the
     profile, so it is never parsed, and a ragged row or an unclosed quote there
@@ -523,7 +524,7 @@ def _parse_csv_bytes(
                 f"the flexible CSV engine (csv_flexible=True)."
             )
         for i, field in enumerate(row):
-            cells[i].append(field if field != "" else None)
+            cells[i].append(field)
         rows_read += 1
     else:
         # The cap stopped the read. A record left past it is marked by one
