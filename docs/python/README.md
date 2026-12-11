@@ -1168,7 +1168,8 @@ if not result.passed:
 | `min_dimension_scores` | `dict[str, float]` | Floor per ISO 25012 dimension, 0--100. When a dimension fails, `check.message` names up to its three worst failing scored contributions |
 | `max_null_percentage` | `dict[str, float] \| float` | Ceiling for a column's null percentage, 0--100. `"*"` sets the limit for every column without its own entry; a bare number means the same as `{"*": number}`. On a report without columns a `"*"` limit leaves one check with no column, `not_evaluated` (0.15+) |
 | `max_null_count` | `dict[str, int] \| int` | Ceiling for a column's null count, decided on the exact count (0.13.1+). Same shape as `max_null_percentage`; `{"customer_id": 0}` means no nulls at any row count |
-| `max_invalid_percentage` | `dict[str, float]` | Ceiling for the percentage (0--100) of a column's non-null values that did not parse as its type, read from `invalid_count`: `{"votes": 0}`. Names its columns; there is no `"*"` form |
+| `max_invalid_percentage` | `dict[str, float]` | Ceiling for the percentage (0--100) of a column's non-null values that did not parse as its type, read from `invalid_count`: `{"votes": 5}`. Names its columns; there is no `"*"` form |
+| `max_invalid_count` | `dict[str, int]` | Ceiling for the exact count of a column's non-null values that did not parse as its type: `{"votes": 0}` means every value parsed, at any row count. Names its columns; there is no `"*"` form |
 | `max_duplicate_rows` | `int` | Ceiling for the exact duplicate-row count |
 | `unique_columns` | `Sequence[str \| Sequence[str]]` | Columns whose non-null values must not repeat, such as a business key; whole-row duplicates miss a reused key whenever another column differs (0.14+). An ordered group such as `["country", "year"]` checks a key over several columns, profiled with `unique_keys` (0.15+) |
 | `max_date_age` | `dict[str, int]` | Days a column's newest date may lie before the timeliness reference date the report recorded, so a feed that stopped moving fails: `{"published_at": 3}`. Names its columns; there is no `"*"` form (0.14+) |
@@ -1306,7 +1307,7 @@ float, so `0.1` matches a decimal `0.10`. A bound that form does not spell
 (`2**53 + 1`, `2**60` or `2.0**60`, a `Decimal` with more digits than a float
 keeps), a non-finite bound, or `min_value > max_value` on the same column
 raises `ValueError`; so do `min_value` and `max_value` keys of a policy file,
-whose decimals are read exactly. Add `max_invalid_percentage` or
+whose decimals are read exactly. Add `max_invalid_count` or
 `forbid_findings=["locale_numbers"]` to fail explicitly when unparsed values
 appear. The rule needs no quality assessment.
 
@@ -1319,6 +1320,11 @@ identifier, boolean, or nested column) or the column has no non-null values,
 the check is `not_assessed`, never a pass; `0` over non-null values passes. The
 percentage and limit are compared at two decimals, and under `"full_source"` a
 partial scan is `evidence_incomplete`. The rule needs no quality assessment.
+Above 20,000 values a zero percentage lets one through, so for "every value
+parsed" use `max_invalid_count={"votes": 0}`, decided on the exact count. Like
+`max_null_count`, invalid values the scan saw above the limit fail even when it
+left rows out, and a count within the limit needs a complete scan under
+`"full_source"`. `None` is `not_assessed` here too.
 
 `column_types` checks each named column's reported type against a declared type
 contract, needing no baseline. Valid type names are `"string"`, `"identifier"`,

@@ -536,11 +536,11 @@ and names the excluded count. Integer and decimal columns compare their exact
 extremes (`stats.exact`); float columns compare at the 4-decimal precision the
 report serializes (so `-0.00001` shows as `0.0` and passes
 `min_value={"value": 0}`). Dates are out of scope here (`max_date_age` and
-`max_date_gap` cover date columns). Pair with `max_invalid_percentage` (or
+`max_date_gap` cover date columns). Pair with `max_invalid_count` (or
 `forbid_findings=["locale_numbers"]`) to fail explicitly on unparsed values. On
 the command line, pass `--min-value value=0 --max-value value=1000` and
-`--max-invalid-percentage value=0` (or `min_value` / `max_value` /
-`max_invalid_percentage` in a policy file).
+`--max-invalid-count value=0` (or `min_value` / `max_value` /
+`max_invalid_count` in a policy file).
 
 ### Column type contracts
 

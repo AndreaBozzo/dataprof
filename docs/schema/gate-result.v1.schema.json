@@ -255,6 +255,11 @@
           "type": "string"
         },
         {
+          "const": "max_invalid_count",
+          "description": "A column's invalid-value count (non-null values that did not parse as\nits type) must be at most the threshold.",
+          "type": "string"
+        },
+        {
           "const": "max_duplicate_rows",
           "description": "The duplicate-row count must be at most the threshold.",
           "type": "string"

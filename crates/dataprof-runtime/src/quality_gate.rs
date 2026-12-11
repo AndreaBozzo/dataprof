@@ -185,7 +185,10 @@
 //! [`NotEvaluated::NotAssessed`], never a pass; `Some(0)` over non-null values
 //! passes. Like [`QualityPolicy::max_null_percentage`], the share is compared
 //! at 2-decimal precision and under [`PolicyScope::FullSource`] requires a
-//! complete scan.
+//! complete scan. [`QualityPolicy::max_invalid_count`] bounds the exact count
+//! instead, so `max_invalid_count(column, 0)` states "every value parsed" at
+//! any row count; like [`QualityPolicy::max_null_count`], invalid values the
+//! scan witnessed above the allowance fail even when it left rows out.
 //!
 //! # Column types
 //!
@@ -605,6 +608,9 @@ pub enum CheckCode {
     /// A column's invalid-value percentage (of non-null values) must be at
     /// most the threshold.
     MaxInvalidPercentage,
+    /// A column's invalid-value count (non-null values that did not parse as
+    /// its type) must be at most the threshold.
+    MaxInvalidCount,
     /// The duplicate-row count must be at most the threshold.
     MaxDuplicateRows,
     /// No non-null value of a column may occur more than once.
@@ -672,6 +678,7 @@ impl fmt::Display for CheckCode {
             Self::MaxNullPercentage => write!(f, "max_null_percentage"),
             Self::MaxNullCount => write!(f, "max_null_count"),
             Self::MaxInvalidPercentage => write!(f, "max_invalid_percentage"),
+            Self::MaxInvalidCount => write!(f, "max_invalid_count"),
             Self::MaxDuplicateRows => write!(f, "max_duplicate_rows"),
             Self::UniqueColumn => write!(f, "unique_column"),
             Self::UniqueKey => write!(f, "unique_key"),
@@ -1376,6 +1383,7 @@ pub struct QualityPolicy {
     max_null_count: BTreeMap<String, usize>,
     max_null_count_any: Option<usize>,
     max_invalid_percentage: BTreeMap<String, f64>,
+    max_invalid_count: BTreeMap<String, usize>,
     max_duplicate_rows: Option<usize>,
     unique_columns: BTreeSet<String>,
     unique_keys: BTreeSet<Vec<String>>,
@@ -1480,6 +1488,24 @@ impl QualityPolicy {
     /// [`NotEvaluated::EvidenceIncomplete`].
     pub fn max_invalid_percentage(mut self, column: impl Into<String>, max: f64) -> Self {
         self.max_invalid_percentage.insert(column.into(), max);
+        self
+    }
+
+    /// Require the named column to hold at most `max` non-null values that
+    /// did not parse as its type, decided on the exact `invalid_count`
+    /// (#1514). `max_invalid_count(column, 0)` states "every value parsed" at
+    /// any row count, where a zero
+    /// [`max_invalid_percentage`](Self::max_invalid_percentage) is decided at
+    /// the two decimals it is shown at.
+    ///
+    /// A column whose `invalid_count` is `None` is
+    /// [`NotEvaluated::NotAssessed`], never a pass. Like
+    /// [`max_null_count`](Self::max_null_count), invalid values the scan
+    /// witnessed above the allowance fail under either scope, and a count
+    /// within it passes under [`PolicyScope::FullSource`] only on a complete
+    /// scan.
+    pub fn max_invalid_count(mut self, column: impl Into<String>, max: usize) -> Self {
+        self.max_invalid_count.insert(column.into(), max);
         self
     }
 
@@ -2056,6 +2082,7 @@ impl QualityPolicy {
             && self.max_null_count.is_empty()
             && self.max_null_count_any.is_none()
             && self.max_invalid_percentage.is_empty()
+            && self.max_invalid_count.is_empty()
             && self.max_duplicate_rows.is_none()
             && self.unique_columns.is_empty()
             && self.unique_keys.is_empty()
@@ -3022,6 +3049,7 @@ impl QualityPolicy {
         checks.extend(self.null_percentage_checks(report, scan));
         checks.extend(self.null_count_checks(report, scan));
         checks.extend(self.invalid_percentage_checks(report, scan));
+        checks.extend(self.invalid_count_checks(report, scan));
         if let Some(max) = self.max_duplicate_rows {
             checks.push(self.duplicate_rows_check(report, scan, max));
         }
@@ -3723,19 +3751,7 @@ impl QualityPolicy {
         };
         let Some(invalid) = profile.invalid_count else {
             check.status = CheckStatus::NotEvaluated(NotEvaluated::NotAssessed);
-            check.message = match profile.data_type {
-                DataType::Integer | DataType::Float | DataType::Date => {
-                    "no invalid-value count was recorded for this column"
-                }
-                DataType::Boolean => {
-                    "this column is typed as boolean, so it has no invalid-value count"
-                }
-                DataType::Nested => "this column is nested, so it has no invalid-value count",
-                DataType::String | DataType::Identifier => {
-                    "this column is not typed as numeric or date, so it has no invalid-value count"
-                }
-            }
-            .to_string();
+            check.message = no_invalid_count_message(&profile.data_type).to_string();
             return check;
         };
         let non_null = profile.total_count.saturating_sub(profile.null_count);
@@ -3756,6 +3772,85 @@ impl QualityPolicy {
             CheckStatus::NotEvaluated(_) => {
                 "the scan does not cover the whole source, and an invalid-value percentage over \
                  part of it bounds nothing about the rest"
+            }
+        }
+        .to_string();
+        check
+    }
+
+    /// One check per named column, in column-name order (#1514).
+    fn invalid_count_checks(&self, report: &ProfileReport, scan: Evidence) -> Vec<Check> {
+        let mut checks = Vec::new();
+        for (column, max) in &self.max_invalid_count {
+            let profile = report
+                .column_profiles
+                .iter()
+                .find(|candidate| &candidate.name == column);
+            checks.push(self.invalid_count_check(column, profile, scan, *max));
+        }
+        checks
+    }
+
+    /// An invalid-value count, like a null count, only grows as more rows are
+    /// read: invalid values the scan witnessed above the allowance fail a
+    /// full-source rule whatever the scan missed, and a count within it passes
+    /// only when the scan covered the source. The count is exact, so nothing
+    /// is rounded. `invalid_count` of `None` is
+    /// [`NotEvaluated::NotAssessed`], never a pass (#1514).
+    fn invalid_count_check(
+        &self,
+        column: &str,
+        profile: Option<&ColumnProfile>,
+        scan: Evidence,
+        max: usize,
+    ) -> Check {
+        let mut check = Check {
+            code: CheckCode::MaxInvalidCount,
+            column: Some(column.to_string()),
+            dimension: None,
+            finding: None,
+            findings: Vec::new(),
+            key: None,
+            expected: Expectation::AtMost {
+                value: MetricValue::Count(max),
+            },
+            observed: None,
+            scope: self.scope,
+            evidence: scan,
+            bounds: None,
+            baseline: None,
+            status: CheckStatus::Passed,
+            message: String::new(),
+        };
+        let Some(profile) = profile else {
+            check.status = CheckStatus::NotEvaluated(NotEvaluated::ColumnNotProfiled);
+            check.message = "this column has no profile in the report".to_string();
+            return check;
+        };
+        let Some(invalid) = profile.invalid_count else {
+            check.status = CheckStatus::NotEvaluated(NotEvaluated::NotAssessed);
+            check.message = no_invalid_count_message(&profile.data_type).to_string();
+            return check;
+        };
+        let exceeded = invalid > max;
+        check.observed = Some(MetricValue::Count(invalid));
+        check.status = match (self.scope, scan.gap()) {
+            (PolicyScope::FullSource, Some(_)) if exceeded => CheckStatus::Failed,
+            (PolicyScope::FullSource, Some(gap)) => {
+                CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete { gap })
+            }
+            _ if exceeded => CheckStatus::Failed,
+            _ => CheckStatus::Passed,
+        };
+        check.message = match check.status {
+            CheckStatus::NotApplicable => NO_BASELINE,
+            CheckStatus::Passed => "this column's invalid-value count is within the allowance",
+            CheckStatus::Failed => {
+                "values that did not parse as this column's type were observed above the allowance"
+            }
+            CheckStatus::NotEvaluated(_) => {
+                "no invalid values above the allowance were observed in this column, and the \
+                 rows that were not read may hold more"
             }
         }
         .to_string();
@@ -7467,6 +7562,20 @@ pub(crate) fn sampled_component_evidence(
 #[cfg(doctest)]
 struct NonExhaustiveGuards;
 
+/// Why a column has no `invalid_count` to bound (#1514).
+fn no_invalid_count_message(data_type: &DataType) -> &'static str {
+    match data_type {
+        DataType::Integer | DataType::Float | DataType::Date => {
+            "no invalid-value count was recorded for this column"
+        }
+        DataType::Boolean => "this column is typed as boolean, so it has no invalid-value count",
+        DataType::Nested => "this column is nested, so it has no invalid-value count",
+        DataType::String | DataType::Identifier => {
+            "this column is not typed as numeric or date, so it has no invalid-value count"
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -7634,6 +7743,7 @@ mod tests {
             max_null_count: _,
             max_null_count_any: _,
             max_invalid_percentage: _,
+            max_invalid_count: _,
             max_duplicate_rows: _,
             unique_columns: _,
             unique_keys: _,
@@ -7673,6 +7783,7 @@ mod tests {
             new().max_null_count("id", 5),
             new().max_null_count_any(5),
             new().max_invalid_percentage("id", 100.0),
+            new().max_invalid_count("id", 5),
             new().max_duplicate_rows(5),
             new().unique_columns(["id"]),
             new().unique_keys([["id", "note"]]),

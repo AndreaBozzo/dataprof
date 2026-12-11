@@ -560,3 +560,125 @@ fn partial_scan_respects_scope_and_validation_rejects_bad_thresholds() {
         CheckStatus::Failed
     );
 }
+
+/// `max_invalid_count` decides on the exact count: one `x` in 30,001 values
+/// rounds to 0.00% and passes a zero `max_invalid_percentage`, and fails a
+/// zero `max_invalid_count` on every route.
+#[test]
+fn invalid_count_decides_on_the_exact_count_across_routes() {
+    let mut dirty: Vec<String> = (1..=30_000).map(|i| i.to_string()).collect();
+    dirty.push("x".to_string());
+    let clean: Vec<String> = (1..=30_000).map(|i| i.to_string()).collect();
+
+    let policy = QualityPolicy::new()
+        .max_invalid_percentage("votes", 0.0)
+        .max_invalid_count("votes", 0);
+    let mut wrong = Vec::new();
+    for (route, report) in routes_for_string_column("votes", &dirty) {
+        for (form, report) in [
+            ("canonical", report.clone()),
+            ("round trip", round_trip(&report)),
+        ] {
+            let result = policy.evaluate(&report).unwrap();
+            let percentage = check_for(&result, CheckCode::MaxInvalidPercentage, "votes");
+            let count = check_for(&result, CheckCode::MaxInvalidCount, "votes");
+            if percentage.status != CheckStatus::Passed
+                || count.status != CheckStatus::Failed
+                || count.observed != Some(MetricValue::Count(1))
+                || !matches!(
+                    count.expected,
+                    Expectation::AtMost {
+                        value: MetricValue::Count(0),
+                        ..
+                    }
+                )
+            {
+                wrong.push(format!(
+                    "dirty {route} {form}: percentage {:?}, count {:?} observed {:?}",
+                    percentage.status, count.status, count.observed
+                ));
+            }
+        }
+    }
+    for (route, report) in routes_for_string_column("votes", &clean) {
+        let result = policy.evaluate(&report).unwrap();
+        let count = check_for(&result, CheckCode::MaxInvalidCount, "votes");
+        if count.status != CheckStatus::Passed {
+            wrong.push(format!("clean {route}: count {:?}", count.status));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn invalid_count_without_a_count_is_inconclusive_and_witnessed_values_fail_a_partial_scan() {
+    // Statistics skipped, and a text column: no count, never a pass.
+    let csv = temp_file(".csv", "votes,label\n1,a\n2,b\n3,c\n");
+    let no_stats = Profiler::new()
+        .metric_packs(vec![MetricPack::Schema])
+        .analyze_file(csv.path())
+        .unwrap();
+    let with_stats = Profiler::new().analyze_file(csv.path()).unwrap();
+    for (label, report, column) in [
+        ("statistics skipped", &no_stats, "votes"),
+        ("text column", &with_stats, "label"),
+    ] {
+        let result = QualityPolicy::new()
+            .max_invalid_count(column, 100)
+            .evaluate(report)
+            .unwrap();
+        assert_eq!(result.verdict, Verdict::Inconclusive, "{label}");
+        let check = check_for(&result, CheckCode::MaxInvalidCount, column);
+        assert_eq!(
+            check.status,
+            CheckStatus::NotEvaluated(NotEvaluated::NotAssessed),
+            "{label}"
+        );
+        assert_eq!(check.observed, None, "{label}");
+    }
+
+    // Placeholders first: a truncated scan witnesses them.
+    let mut early = String::from("votes\n");
+    for _ in 0..6 {
+        early.push_str("x\n");
+    }
+    for i in 1..=194 {
+        early.push_str(&format!("{i}\n"));
+    }
+    let early = temp_file(".csv", &early);
+    let truncated = Profiler::new()
+        .stop_when(StopCondition::MaxRows(50))
+        .analyze_file(early.path())
+        .unwrap();
+    let full = QualityPolicy::new()
+        .scope(PolicyScope::FullSource)
+        .max_invalid_count("votes", 0)
+        .evaluate(&truncated)
+        .unwrap();
+    assert_eq!(
+        check_for(&full, CheckCode::MaxInvalidCount, "votes").status,
+        CheckStatus::Failed
+    );
+    // Within the allowance on a truncated scan: the unread rows may hold more.
+    let within = QualityPolicy::new()
+        .scope(PolicyScope::FullSource)
+        .max_invalid_count("votes", 10)
+        .evaluate(&truncated)
+        .unwrap();
+    assert!(matches!(
+        check_for(&within, CheckCode::MaxInvalidCount, "votes").status,
+        CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete {
+            gap: EvidenceGap::Truncated,
+            ..
+        })
+    ));
+    let observed = QualityPolicy::new()
+        .scope(PolicyScope::Observed)
+        .max_invalid_count("votes", 10)
+        .evaluate(&truncated)
+        .unwrap();
+    assert_eq!(
+        check_for(&observed, CheckCode::MaxInvalidCount, "votes").status,
+        CheckStatus::Passed
+    );
+}

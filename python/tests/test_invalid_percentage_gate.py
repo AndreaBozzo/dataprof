@@ -294,3 +294,99 @@ def test_cli_flags_and_policy_file(tmp_path: Path, capsys: pytest.CaptureFixture
     assert rc == 3
     err_doc = json.loads(capsys.readouterr().out)
     assert err_doc["error"]["kind"] == "policy"
+
+
+def test_invalid_count_decides_on_the_exact_count_on_every_route(tmp_path: Path) -> None:
+    # One `x` in 30,001 values rounds to 0.00%: the zero percentage passes,
+    # the zero count fails.
+    dirty_values = [str(i) for i in range(1, 30_001)] + ["x"]
+    clean_values = [str(i) for i in range(1, 30_001)]
+    rules: dict[str, Any] = {
+        "max_invalid_percentage": {NAME: 0},
+        "max_invalid_count": {NAME: 0},
+    }
+
+    wrong: list[str] = []
+    for label, run in _routes(tmp_path).items():
+        dirty = run("votes-one-x", dirty_values)
+        for form, report in (
+            ("live", dirty),
+            ("reloaded", dp.ProfileReport.from_json(dirty.to_json())),
+        ):
+            res = report.check(**rules)
+            pct = _check(res, "max_invalid_percentage", NAME)
+            count = _check(res, "max_invalid_count", NAME)
+            if (pct.status, count.status, count.observed) != ("passed", "failed", 1):
+                wrong.append(
+                    f"{label} {form}: percentage {pct.status}, count {count.status} "
+                    f"observed {count.observed!r}"
+                )
+        clean = run("votes-clean", clean_values).check(**rules)
+        if _check(clean, "max_invalid_count", NAME).status != "passed":
+            wrong.append(f"{label} clean: {clean.to_dict()}")
+    assert not wrong, wrong
+
+
+def test_invalid_count_without_a_count_is_inconclusive() -> None:
+    report = dp.profile({"label": ["a", "b", "c"]})
+    res = report.check(max_invalid_count={"label": 100})
+    assert res.verdict == "inconclusive"
+    assert _check(res, "max_invalid_count", "label").reason == {"reason": "not_assessed"}
+
+    no_stats = dp.profile({"votes": [1, 2, 3]}, metrics=["schema"])
+    skipped = no_stats.check(max_invalid_count={"votes": 100})
+    assert skipped.verdict == "inconclusive"
+    assert _check(skipped, "max_invalid_count", "votes").observed is None
+
+
+def test_invalid_count_policy_validation_errors() -> None:
+    report = dp.profile({"votes": [1, 2, 3]})
+    bad_args: tuple[Any, ...] = (
+        {"*": 0},
+        {"votes": -1},
+        {"votes": 1.5},
+        {"votes": True},
+        {"votes": "0"},
+        {1: 0},
+        0,
+        ["votes"],
+    )
+    for bad_arg in bad_args:
+        with pytest.raises(ValueError, match="max_invalid_count"):
+            report.check(max_invalid_count=bad_arg)
+
+
+def test_invalid_count_cli_flag_and_policy_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dirty_csv = tmp_path / "votes_dirty.csv"
+    dirty_csv.write_text("votes\n" + "\n".join(_election_values(with_invalid=True)) + "\n")
+    clean_csv = tmp_path / "votes_clean.csv"
+    clean_csv.write_text("votes\n" + "\n".join(_election_values(with_invalid=False)) + "\n")
+    schema = json.loads(
+        (REPO_ROOT / "docs/schema/gate-result.v1.schema.json").read_text(encoding="utf-8")
+    )
+    validator = jsonschema.Draft202012Validator(schema)
+
+    policy_path = tmp_path / "policy.json"
+    policy_path.write_text(json.dumps({"max_invalid_count": {"votes": 0}}), encoding="utf-8")
+    assert entrypoint.main([str(dirty_csv), "--policy", str(policy_path), "--json"]) == 1
+    doc = json.loads(capsys.readouterr().out)
+    validator.validate(doc)
+    check = next(c for c in doc["checks"] if c["code"] == "max_invalid_count")
+    assert (check["status"], check["observed"]) == ("failed", 60)
+
+    assert entrypoint.main([str(clean_csv), "--policy", str(policy_path), "--json"]) == 0
+    capsys.readouterr()
+
+    # The flag overrides the policy file.
+    rc = entrypoint.main(
+        [str(dirty_csv), "--policy", str(policy_path), "--max-invalid-count", "votes=60", "--json"]
+    )
+    assert rc == 0
+    capsys.readouterr()
+
+    bad_policy = tmp_path / "bad_policy.json"
+    bad_policy.write_text(json.dumps({"max_invalid_count": {"*": 0}}), encoding="utf-8")
+    assert entrypoint.main([str(clean_csv), "--policy", str(bad_policy), "--json"]) == 3
+    assert json.loads(capsys.readouterr().out)["error"]["kind"] == "policy"

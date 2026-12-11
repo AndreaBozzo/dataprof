@@ -1088,6 +1088,7 @@ class ProfileReport:
         max_null_percentage: _Mapping[str, float] | float | None = None,
         max_null_count: _Mapping[str, int] | int | None = None,
         max_invalid_percentage: _Mapping[str, float] | None = None,
+        max_invalid_count: _Mapping[str, int] | None = None,
         max_duplicate_rows: int | None = None,
         unique_columns: _UniqueColumns | None = None,
         max_date_age: _Mapping[str, int] | None = None,
@@ -1164,7 +1165,15 @@ class ProfileReport:
                 identifier, boolean, or nested column) or that has no non-null
                 values is ``not_assessed``, never a pass. ``0`` over at least
                 one non-null value passes. Decided at two decimal places, and
-                under ``"full_source"`` requires a complete scan.
+                under ``"full_source"`` requires a complete scan, so above
+                20,000 values a zero limit lets one through; use
+                ``max_invalid_count`` for "every value parsed".
+            max_invalid_count: Ceiling for the exact count of a column's
+                non-null values that did not parse as its type:
+                ``{"votes": 0}`` states "every value parsed" at any row count.
+                Named columns only, like ``max_invalid_percentage``, and
+                ``not_assessed`` where ``invalid_count`` is ``None``. Invalid
+                values seen above the limit fail even on a partial scan.
             max_duplicate_rows: Ceiling for the exact duplicate-row count.
                 An estimate leaves this check ``approximate_count`` under either
                 scope. Profile again with ``duplicate_rows_exact_limit`` set
@@ -1446,6 +1455,7 @@ class ProfileReport:
                 max_null_percentage=max_null_percentage,
                 max_null_count=max_null_count,
                 max_invalid_percentage=max_invalid_percentage,
+                max_invalid_count=max_invalid_count,
                 max_duplicate_rows=max_duplicate_rows,
                 unique_columns=unique_columns,
                 max_date_age=max_date_age,

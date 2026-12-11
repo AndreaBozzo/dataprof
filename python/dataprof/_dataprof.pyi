@@ -489,6 +489,7 @@ class ProfileReport:
         max_null_count: list[tuple[str, int]] = ...,
         max_null_count_any: int | None = ...,
         max_invalid_percentage: list[tuple[str, float]] = ...,
+        max_invalid_count: list[tuple[str, int]] = ...,
         max_duplicate_rows: int | None = ...,
         unique_columns: list[str] = ...,
         unique_keys: list[list[str]] = ...,

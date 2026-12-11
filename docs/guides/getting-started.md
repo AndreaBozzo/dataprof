@@ -212,8 +212,9 @@ between consecutive distinct days; it catches a missing period even when the
 newest date is fresh. In 0.15, `min_value={"amount": 0}` and `max_value={"amount": 1e6}`
 bound numeric column extremes (for example, catching `-999.99` sentinel values,
 and returning `not_assessed` rather than passing when unparsed values were
-excluded from numeric statistics), `max_invalid_percentage={"votes": 0}` bounds
-the percentage of non-null values that did not parse as a column's type,
+excluded from numeric statistics), `max_invalid_count={"votes": 0}` fails a
+column holding any non-null value that did not parse as its type
+(`max_invalid_percentage` bounds the same values as a share),
 and `column_types={"id": "integer", "amount": "float"}` checks each named
 column's inferred type against a declared contract.
 See the [cookbook](examples.md#freshness-and-missing-days).

@@ -516,6 +516,29 @@ def _invalid_percentages(value: _Any) -> dict[str, float]:
     return result
 
 
+def _invalid_counts(value: _Any) -> dict[str, int]:
+    """Accept a mapping of column names to whole-number invalid-value counts."""
+    if value is not None and not isinstance(value, _Mapping):
+        raise _PolicyFieldError(
+            "max_invalid_count",
+            f"max_invalid_count must map column names to counts, got {value!r}",
+        )
+    if "*" in (value or {}):
+        raise _PolicyFieldError(
+            "max_invalid_count",
+            "max_invalid_count names columns; it has no '*' form",
+        )
+    result: dict[str, int] = {}
+    for column, limit in (value or {}).items():
+        if not isinstance(column, str):
+            raise _PolicyFieldError(
+                "max_invalid_count",
+                f"max_invalid_count column names must be strings, got {column!r}",
+            )
+        result[column] = _count("max_invalid_count", limit, column)
+    return result
+
+
 def _column_types(value: _Any) -> dict[str, str]:
     """Accept a mapping of column names to DataType::name() spellings."""
     if value is not None and not isinstance(value, _Mapping):
@@ -627,6 +650,7 @@ class _Policy:
         scope: str,
         max_null_count: _Mapping[str, int] | int | None = None,
         max_invalid_percentage: _Mapping[str, float] | None = None,
+        max_invalid_count: _Mapping[str, int] | None = None,
         max_date_age: _Mapping[str, int] | None = None,
         max_date_gap: _Mapping[str, int] | None = None,
         min_value: _Mapping[str, float] | None = None,
@@ -712,6 +736,7 @@ class _Policy:
             self.max_null_count_any = _count("max_null_count", max_null_count)
 
         self.max_invalid_percentage = _invalid_percentages(max_invalid_percentage)
+        self.max_invalid_count = _invalid_counts(max_invalid_count)
 
         self.max_duplicate_rows = (
             None if max_duplicate_rows is None else _count("max_duplicate_rows", max_duplicate_rows)
@@ -875,6 +900,7 @@ class _Policy:
             or self.max_null_count
             or self.max_null_count_any is not None
             or self.max_invalid_percentage
+            or self.max_invalid_count
             or self.max_duplicate_rows is not None
             or self.unique_columns
             or self.unique_keys
@@ -935,6 +961,7 @@ class _Policy:
                 max_null_count=list(self.max_null_count.items()),
                 max_null_count_any=self.max_null_count_any,
                 max_invalid_percentage=list(self.max_invalid_percentage.items()),
+                max_invalid_count=list(self.max_invalid_count.items()),
                 max_duplicate_rows=self.max_duplicate_rows,
                 unique_columns=self.unique_columns,
                 unique_keys=self.unique_keys,
