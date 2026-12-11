@@ -2511,6 +2511,8 @@ fn summary_date_stats(
         malformed,
         slash_date_order,
         statistics_evidence: date_statistics_evidence_from(semantics, counts, forms),
+        // The flat summary does not carry `date_lag_days`.
+        carried_lag_days: None,
     }))
 }
 
