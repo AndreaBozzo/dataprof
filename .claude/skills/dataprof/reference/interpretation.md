@@ -154,7 +154,11 @@ When at least half of a column's text values are such numbers, the
 Say that the column holds numbers the profile did not read, not that it is
 text. The count does not say which convention applies (`1,234` is a thousand
 in the US and a fraction in Italy), so do not state a converted value. `None`
-means the count did not run, as for `type_homogeneity`.
+means the count did not run, as for `type_homogeneity`. In `check()`,
+`max_invalid_count` and `max_invalid_percentage` bound unparsed values via
+`invalid_count` (`None` is inconclusive, never a pass; use the count for
+"none at all", since the percentage rounds to two decimals), and `min_value`/`max_value` return
+`not_assessed` rather than passing when `invalid_count > 0`.
 
 ## Declared types
 

@@ -35,6 +35,8 @@ def _results() -> dict[str, dp.QualityGateResult]:
         "max_null_count_increase": 0,
         "forbid_removed_columns": True,
         "unique_columns": ["id", ["id", "amount"]],
+        "max_invalid_percentage": {"amount": 0},
+        "max_invalid_count": {"amount": 0},
         "column_types": {"amount": "integer"},
     }
     return {

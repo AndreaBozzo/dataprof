@@ -154,6 +154,7 @@ and inspect both `violations` and `unevaluated`:
 result = report.check(
     min_rows=1,
     max_null_count={"customer_id": 0},
+    max_invalid_count={"amount": 0},
     unique_columns=["order_id"],
     baseline=before,
     max_row_count_drop=5,
@@ -164,7 +165,11 @@ assert result.passed, result
 ```
 
 In CI, `python -m dataprof.check` runs the same rules with exit codes `0`
-(pass), `1` (fail), `2` (inconclusive), and `3` (error).
+(pass), `1` (fail), `2` (inconclusive), and `3` (error). Use
+`max_invalid_count` (exact) or `max_invalid_percentage` (two decimals) to fail
+numeric or date columns carrying unparsed placeholders (counted in
+`invalid_count`); `min_value`/`max_value` are
+inconclusive (`not_assessed`) rather than passing when `invalid_count > 0`.
 
 ## Reading the output honestly
 

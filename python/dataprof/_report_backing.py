@@ -244,6 +244,14 @@ def _column_accessor(document: dict[str, Any], path: str) -> _MappingAccessor:
         ),
         None,
     )
+    values["invalid_count"] = _read_field(
+        document,
+        "invalid_count",
+        f"{path}.invalid_count",
+        "a non-negative integer or null",
+        lambda value: value is None or (_is_count(value) and value <= _USIZE_MAX),
+        None,
+    )
     # `null` is the schema's "not analyzed", the same answer as a missing key.
     stats = _read_field(
         document,

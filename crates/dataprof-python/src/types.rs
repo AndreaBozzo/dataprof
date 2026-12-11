@@ -2049,6 +2049,8 @@ impl PyProfileReport {
         max_null_percentage_any = None,
         max_null_count = Vec::new(),
         max_null_count_any = None,
+        max_invalid_percentage = Vec::new(),
+        max_invalid_count = Vec::new(),
         max_duplicate_rows = None,
         unique_columns = Vec::new(),
         unique_keys = Vec::new(),
@@ -2091,6 +2093,8 @@ impl PyProfileReport {
         max_null_percentage_any: Option<f64>,
         max_null_count: Vec<(String, usize)>,
         max_null_count_any: Option<usize>,
+        max_invalid_percentage: Vec<(String, f64)>,
+        max_invalid_count: Vec<(String, usize)>,
         max_duplicate_rows: Option<usize>,
         unique_columns: Vec<String>,
         unique_keys: Vec<Vec<String>>,
@@ -2148,6 +2152,12 @@ impl PyProfileReport {
         }
         if let Some(max) = max_null_count_any {
             policy = policy.max_null_count_any(max);
+        }
+        for (column, max) in max_invalid_percentage {
+            policy = policy.max_invalid_percentage(column, max);
+        }
+        for (column, max) in max_invalid_count {
+            policy = policy.max_invalid_count(column, max);
         }
         if let Some(max) = max_duplicate_rows {
             policy = policy.max_duplicate_rows(max);
