@@ -190,6 +190,8 @@ def _typed_scalar_case(case: str) -> tuple[list[Any], Any, int]:
         return cells, ["1900-01-01 00:00:00"], 0
     if case == "decimal nan":
         return [decimal.Decimal("NaN"), decimal.Decimal("1.5")], dp.NullValues.replace([]), 1
+    if case == "infinity":
+        return [float("inf"), float("-inf"), decimal.Decimal("Infinity"), 1.5], ["inf", "-inf"], 0
     np = pytest.importorskip("numpy")
     if case == "numpy bool":
         return [np.True_, np.False_], ["True"], 0
@@ -201,7 +203,15 @@ def _typed_scalar_case(case: str) -> tuple[list[Any], Any, int]:
 @pytest.mark.parametrize("route", ["dict", "rows"])
 @pytest.mark.parametrize(
     "case",
-    ["date", "datetime", "decimal nan", "numpy bool", "numpy datetime64", "numpy float nan"],
+    [
+        "date",
+        "datetime",
+        "decimal nan",
+        "infinity",
+        "numpy bool",
+        "numpy datetime64",
+        "numpy float nan",
+    ],
 )
 def test_typed_python_scalars_follow_the_arrow_paths(route, case):
     """A text marker leaves typed scalars present, and a typed NaN is missing (#1559)."""
@@ -209,6 +219,25 @@ def test_typed_python_scalars_follow_the_arrow_paths(route, case):
     source: Any = {"a": cells} if route == "dict" else [{"a": cell} for cell in cells]
     report = dp.profile(source, null_values=vocabulary)
     assert report.to_dict()["columns"][0]["null_count"] == expected
+
+
+@pytest.mark.parametrize("route", ["dict", "rows", "pandas"])
+def test_a_mixed_column_keeps_typed_scalars_and_matches_their_spellings(route):
+    """Typed cells stay present beside strings that spell them (#1559 review).
+
+    The pandas frame takes the text fallback, since Arrow cannot type the column.
+    """
+    import datetime
+
+    cells = [True, "true", datetime.date(1900, 1, 1), "1900-01-01", float("inf"), "inf", "x"]
+    if route == "pandas":
+        pd = pytest.importorskip("pandas")
+        pytest.importorskip("pyarrow")
+        source: Any = pd.DataFrame({"a": pd.Series(cells, dtype=object)})
+    else:
+        source = {"a": cells} if route == "dict" else [{"a": cell} for cell in cells]
+    report = dp.profile(source, null_values=["true", "1900-01-01", "inf"])
+    assert report.to_dict()["columns"][0]["null_count"] == 3
 
 
 @pytest.mark.parametrize("route", ["dict", "rows"])

@@ -13,6 +13,7 @@ pub(crate) fn classify_batch(
     batch: &RecordBatch,
     values: &NullValues,
     containers: &[Option<&[bool]>],
+    scalars: &[Option<&[bool]>],
 ) -> Result<(Vec<ArrayRef>, Vec<usize>), ArrowError> {
     batch
         .schema()
@@ -25,6 +26,7 @@ pub(crate) fn classify_batch(
                 array,
                 values.for_column(field.name()),
                 containers.get(i).copied().flatten(),
+                scalars.get(i).copied().flatten(),
             )
         })
         .collect()
@@ -36,6 +38,7 @@ pub(super) fn classify(
     array: &ArrayRef,
     matcher: &ColumnNullMatcher,
     containers: Option<&[bool]>,
+    scalars: Option<&[bool]>,
 ) -> Result<(ArrayRef, usize), ArrowError> {
     let logical = logical_arrow_type(array.data_type());
     let array = if &logical == array.data_type() {
@@ -77,8 +80,12 @@ pub(super) fn classify(
             )
         };
     }
-    let text_null =
-        |i: usize, value: &str| !containers.is_some_and(|c| c[i]) && matcher.is_text_null(value);
+    // A container or typed scalar that crossed as text keeps its kind here.
+    let text_null = |i: usize, value: &str| {
+        !containers.is_some_and(|c| c[i])
+            && !scalars.is_some_and(|s| s[i])
+            && matcher.is_text_null(value)
+    };
     match logical {
         DataType::Utf8 => {
             for (i, value) in array.as_string::<i32>().iter().enumerate() {

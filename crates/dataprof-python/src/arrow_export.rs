@@ -400,7 +400,8 @@ pub fn profile_dataframe(
     // and peak at roughly twice the input.
     let ImportedDataFrame {
         batches,
-        mut container_markers,
+        container_markers,
+        scalar_markers,
         native_types,
     } = convert_dataframe_to_batches(py, &df, &source_library)?;
 
@@ -412,33 +413,20 @@ pub fn profile_dataframe(
         .iter()
         .map(|field| field.name().clone())
         .collect::<Vec<_>>();
-    let mut column_markers = if container_markers.is_empty() {
-        Vec::new()
-    } else {
-        (0..available_columns.len())
-            .map(|index| container_markers.remove(&index))
-            .collect::<Vec<_>>()
-    };
-    let batches = match options
+    let indices = options
         .column_indices(&available_columns)
-        .map_err(|error| PyValueError::new_err(error.to_string()))?
-    {
-        Some(indices) => {
-            if !column_markers.is_empty() {
-                column_markers = indices
-                    .iter()
-                    .map(|&index| column_markers[index].take())
-                    .collect();
-            }
-            batches
-                .into_iter()
-                .map(|batch| {
-                    batch.project(&indices).map_err(|error| {
-                        PyRuntimeError::new_err(format!("Arrow projection failed: {error}"))
-                    })
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    let column_markers = ordered_markers(container_markers, available_columns.len(), &indices);
+    let column_scalars = ordered_markers(scalar_markers, available_columns.len(), &indices);
+    let batches = match indices {
+        Some(indices) => batches
+            .into_iter()
+            .map(|batch| {
+                batch.project(&indices).map_err(|error| {
+                    PyRuntimeError::new_err(format!("Arrow projection failed: {error}"))
                 })
-                .collect::<PyResult<Vec<_>>>()?
-        }
+            })
+            .collect::<PyResult<Vec<_>>>()?,
         None => batches,
     };
 
@@ -454,11 +442,15 @@ pub fn profile_dataframe(
     let mut row_offset = 0;
     for (index, batch) in batches.iter().enumerate() {
         let end = row_offset + batch.num_rows();
-        let batch_markers = column_markers
-            .iter()
-            .map(|markers| markers.as_ref().map(|markers| &markers[row_offset..end]))
-            .collect::<Vec<_>>();
-        analyze_imported_batch(&mut analyzer, batch, &batch_markers, index == 0)?;
+        let batch_markers = slice_markers(&column_markers, row_offset..end);
+        let batch_scalars = slice_markers(&column_scalars, row_offset..end);
+        analyze_imported_batch(
+            &mut analyzer,
+            batch,
+            &batch_markers,
+            &batch_scalars,
+            index == 0,
+        )?;
         row_offset = end;
     }
     // Matched by the names the frame had before the column selection; a
@@ -624,7 +616,7 @@ pub fn profile_arrow(
     // Process using existing RecordBatchAnalyzer
     let mut analyzer = RecordBatchAnalyzer::new().with_analysis_options(&options);
     for (index, batch) in batches.iter().enumerate() {
-        analyze_imported_batch(&mut analyzer, batch, &[], index == 0)?;
+        analyze_imported_batch(&mut analyzer, batch, &[], &[], index == 0)?;
     }
 
     let locale = options.locale();
@@ -1071,6 +1063,9 @@ struct ImportedDataFrame {
     /// Original column positions and full-frame row flags, before limits or
     /// projection. Only pandas columns that needed text fallback have entries.
     container_markers: HashMap<usize, Vec<bool>>,
+    /// The same layout for cells that were typed scalars (see
+    /// `_is_typed_scalar` in `dataprof._inputs`).
+    scalar_markers: HashMap<usize, Vec<bool>>,
     /// Per Arrow column, in schema order, the type the frame declared when
     /// it is not the Arrow type (#906). `None` keeps the Arrow schema as the
     /// declaration, which it is for every library but pandas.
@@ -1113,6 +1108,7 @@ fn convert_dataframe_to_batches(
     Ok(ImportedDataFrame {
         batches,
         container_markers: HashMap::new(),
+        scalar_markers: HashMap::new(),
         native_types: None,
     })
 }
@@ -1132,7 +1128,8 @@ fn convert_pandas_to_batches(py: Python<'_>, df: &Bound<'_, PyAny>) -> PyResult<
     let inputs_mod = py.import("dataprof._inputs")?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("container_markers", true)?;
-    let (pa_table, container_markers): (Py<PyAny>, HashMap<usize, Vec<bool>>) = inputs_mod
+    type Markers = HashMap<usize, Vec<bool>>;
+    let (pa_table, container_markers, scalar_markers): (Py<PyAny>, Markers, Markers) = inputs_mod
         .getattr("_pandas_to_pyarrow_table")?
         .call((df, &pyarrow), Some(&kwargs))?
         .extract()?;
@@ -1148,21 +1145,27 @@ fn convert_pandas_to_batches(py: Python<'_>, df: &Bound<'_, PyAny>) -> PyResult<
     let batches = import_batches_from_pyarrow(py, pa_table.bind(py))?;
     let num_columns = batches[0].num_columns();
     let num_rows: usize = batches.iter().map(|batch| batch.num_rows()).sum();
-    for (&column_index, markers) in &container_markers {
-        if column_index >= num_columns {
-            return Err(PyValueError::new_err(format!(
-                "container marker column {column_index} is outside the Arrow table schema"
-            )));
-        }
-        if markers.len() != num_rows {
-            return Err(PyValueError::new_err(format!(
-                "container markers for column {column_index} must match the Arrow table's row count"
-            )));
+    for (label, layout) in [
+        ("container", &container_markers),
+        ("scalar", &scalar_markers),
+    ] {
+        for (&column_index, markers) in layout {
+            if column_index >= num_columns {
+                return Err(PyValueError::new_err(format!(
+                    "{label} marker column {column_index} is outside the Arrow table schema"
+                )));
+            }
+            if markers.len() != num_rows {
+                return Err(PyValueError::new_err(format!(
+                    "{label} markers for column {column_index} must match the Arrow table's row count"
+                )));
+            }
         }
     }
     Ok(ImportedDataFrame {
         batches,
         container_markers,
+        scalar_markers,
         native_types: Some(native_types),
     })
 }
@@ -1459,6 +1462,7 @@ fn analyze_imported_batch(
     analyzer: &mut RecordBatchAnalyzer,
     batch: &ImportedBatch,
     container_markers: &[Option<&[bool]>],
+    scalar_markers: &[Option<&[bool]>],
     initialize_schema: bool,
 ) -> PyResult<()> {
     for column in batch.batch.columns() {
@@ -1484,8 +1488,37 @@ fn analyze_imported_batch(
         }
     }
     analyzer
-        .process_batch_with_container_markers(&masked, container_markers)
+        .process_batch_with_markers(&masked, container_markers, scalar_markers)
         .map_err(crate::errors::analyzer_error_to_py)
+}
+
+/// One batch's rows of each column's markers.
+fn slice_markers(
+    markers: &[Option<Vec<bool>>],
+    rows: std::ops::Range<usize>,
+) -> Vec<Option<&[bool]>> {
+    markers
+        .iter()
+        .map(|markers| markers.as_ref().map(|markers| &markers[rows.clone()]))
+        .collect()
+}
+
+/// Markers by original column position, reordered to the analyzed columns:
+/// one entry per column, or none when no column has markers.
+fn ordered_markers(
+    mut markers: HashMap<usize, Vec<bool>>,
+    num_columns: usize,
+    indices: &Option<Vec<usize>>,
+) -> Vec<Option<Vec<bool>>> {
+    if markers.is_empty() {
+        return Vec::new();
+    }
+    match indices {
+        Some(indices) => indices.iter().map(|index| markers.remove(index)).collect(),
+        None => (0..num_columns)
+            .map(|index| markers.remove(&index))
+            .collect(),
+    }
 }
 
 /// Reject data that does not satisfy the Arrow columnar spec.

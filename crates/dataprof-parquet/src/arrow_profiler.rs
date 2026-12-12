@@ -511,8 +511,8 @@ impl ArrowProfiler {
             })?;
 
             total_rows += batch.num_rows();
-            let (classified, _) =
-                classify_batch(&batch, self.options.null_values(), &[]).map_err(|error| {
+            let (classified, _) = classify_batch(&batch, self.options.null_values(), &[], &[])
+                .map_err(|error| {
                     CsvDecodeFailure::Other(DataProfilerError::arrow_error(&error.to_string()))
                 })?;
             row_tracker.observe_batch(&batch, &classified, &[]);
