@@ -516,13 +516,14 @@ class ProfileReport:
         )
 
     @property
-    def metric_semantics(self) -> dict[str, str] | None:
+    def metric_semantics(self) -> dict[str, str | dict[str, _Any]] | None:
         """How this report's measurements were defined.
 
         A dict of named definitions, such as
         ``{"text_length_unit": "unicode_scalar", "null_tokens": "common_markers",
         "accuracy_comparison": "exact_values"}``; the Python API reference
-        lists every key.
+        lists every key. ``null_tokens`` is either ``"common_markers"`` or a
+        fresh dict describing a version-1 null vocabulary definition.
         ``schema_version`` says whether a document validates, not whether two
         reports measured the same way: text lengths counted UTF-8 bytes through
         0.11; through 0.12 only empty, ``null`` and ``nan`` were nulls, pattern
@@ -534,7 +535,7 @@ class ProfileReport:
         ones. A stored report keeps the value it was written with.
         """
         semantics = self._report.metric_semantics
-        return None if semantics is None else dict(semantics)
+        return None if semantics is None else _copy.deepcopy(semantics)
 
     @property
     def analysis_settings(self) -> dict[str, _Any] | None:

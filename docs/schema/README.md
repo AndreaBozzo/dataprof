@@ -722,7 +722,7 @@ Every engine and input path reports the same count for the same values.
 
 | field | values | meaning |
 | --- | --- | --- |
-| `null_tokens` | `"common_markers"` | the text values counted as null |
+| `null_tokens` | `"common_markers"` or version-1 object | the text and numeric values counted as null |
 
 Under `common_markers` a value is null when it is empty or whitespace, `null`
 or `nan` in any case, or exactly one of `NA`, `N/A`, `n/a`, `#N/A`, `\N` and
@@ -2040,3 +2040,110 @@ The fields are additive and not `required`. Older flat summaries without them
 remain valid and read as not recorded (leaving baseline rules such as
 `forbid_date_regression` `not_in_baseline`). When present, each field requires
 a value of its type; an explicit JSON `null` is malformed.
+
+## v1 additive change: structured `metric_semantics.null_tokens`
+
+`metric_semantics.null_tokens` remains optional and non-nullable in both v1
+dialects. Its value is either the string `"common_markers"` (the frozen default
+from #813) or a version-1 object recording a custom vocabulary and optional
+per-column overrides (#846):
+
+```json
+{
+  "null_tokens": "common_markers"
+}
+```
+
+```json
+{
+  "null_tokens": {
+    "version": 1,
+    "typed": "source_null_missing_or_nan",
+    "trim": "rust_whitespace",
+    "exact": ["", "#N/A", "N/A", "NA", "ND", "None", "\\N", "n/a"],
+    "ascii_insensitive": ["nan", "null"],
+    "numeric_rule": "decimal_value_v1",
+    "numbers": ["-2e2"],
+    "columns": {
+      "sensor": {
+        "typed": "source_null_missing_or_nan",
+        "trim": "rust_whitespace",
+        "exact": [""],
+        "ascii_insensitive": [],
+        "numeric_rule": "decimal_value_v1",
+        "numbers": ["-2e2", "-999"]
+      }
+    }
+  }
+}
+```
+
+### Structure and semantics
+
+- Top-level members (`version`, `typed`, `trim`, `exact`, `ascii_insensitive`,
+  `numeric_rule`, `numbers`) are required and describe the default rule for
+  every column.
+- `columns` is optional and maps a column name to a full rule object (the six
+  rule members without `version` and `columns`) for columns whose effective
+  vocabulary differs from the default. Writers omit `columns` when empty.
+- `"common_markers"` stands for `version: 1`, `typed: "source_null_missing_or_nan"`,
+  `trim: "rust_whitespace"`, `exact: ["", "#N/A", "N/A", "NA", "None", "\\N", "n/a"]`,
+  `ascii_insensitive: ["nan", "null"]`, `numeric_rule: "decimal_value_v1"`,
+  `numbers: []`, and no `columns` overrides. A version-1 object with that exact
+  effective vocabulary for every column compares equal to `"common_markers"`.
+- **Typed nulls, NaN and CSV blanks.** `source_null_missing_or_nan` counts
+  source-declared nulls, structural missing slots and floating-point NaN as
+  missing even when all three token arrays are empty (`exact: []`,
+  `ascii_insensitive: []`, `numbers: []`). Explicit empty or whitespace-only
+  text cells (including present empty CSV fields) match as null only when
+  `exact` contains `""`.
+- **Numeric scope.** `decimal_value_v1` uses the anchored locale-independent
+  decimal grammar `[+-]?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?` and
+  matches by exact normalized decimal value across text and typed numeric
+  values. Canonical keys strip sign `+`, leading zeros, trailing fractional or
+  integer zeros into a base-10 exponent (`"-2e2"` for `-200` and `-200.0`,
+  `"15e-1"` for `1.5`, `"-999"` for `-999`, `"0"` for any signed zero).
+  Zero-padded codes such as `"001"`, localized numbers, hex literals, infinities
+  and literal `"NaN"` stay on the text path.
+- **Canonical order.** `exact`, `ascii_insensitive`, `numbers` and `columns`
+  keys serialize in UTF-8 byte order.
+
+### Validation beyond JSON Schema
+
+Both v1 dialects keep JSON Schema objects open to additive fields, so the
+Rust and Python readers enforce stricter checks on `null_tokens` than JSON
+Schema alone:
+
+- Reject unknown members on the top-level definition object and on each
+  `columns` entry (including `version` or nested `columns` inside a column
+  override).
+- Reject an empty `columns` object or any `columns` entry whose effective rule
+  equals the default rule.
+- Reject untrimmed tokens in `exact` or `ascii_insensitive`, non-lowercase or
+  non-letter tokens in `ascii_insensitive`, `exact` tokens subsumed by
+  `ascii_insensitive`, and duplicate tokens in any array.
+- Reject numeric literals in `exact` or `ascii_insensitive`, and reject
+  non-decimal or unnormalized tokens (such as `"-200"`, `"-200.0"`, `"-0"`,
+  `"+1"`, `"1.5"`, `"-2E2"`) in `numbers`.
+
+### Comparability and reader migration
+
+Vocabulary comparison is three-way (`equal`, `unequal`, `unknown`) per column:
+
+- Two columns compare only when both sides record `null_tokens` and their
+  effective rules for that column agree. Report-level deltas and score-drop
+  rules require every compared column to agree.
+- A known mismatch sets `metric_semantics.comparable` to `false` even when an
+  unrelated semantics field is absent, keeps raw side values, column presence,
+  native types and row counts usable, and suppresses vocabulary-dependent
+  deltas, inferred-type/all-null drift diagnostics, fingerprints and carried
+  date lags. Dependent baseline gate rules return `not_evaluated` with
+  `definition_not_comparable` naming `null_tokens` unless an absolute violation
+  fails the gate.
+- An absent `null_tokens` on either side stays unknown (`comparable: null`),
+  never inferred as `"common_markers"`, and withholds the same dependent deltas
+  and change rules.
+- Older strict readers cannot decode the version-1 object in this known field.
+  Readers ship before writers so deployments can upgrade readers before custom
+  reports are written; live default reports continue writing
+  `"common_markers"` unchanged.

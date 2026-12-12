@@ -1145,6 +1145,7 @@ def _derive_starter_policy(baseline: _Any) -> dict[str, _Any]:
         if (
             full_read
             and dtype == "date"
+            and null_tokens_recorded
             and date_forms_recorded
             and isinstance(col.max_datetime, str)
             and col.max_datetime != ""

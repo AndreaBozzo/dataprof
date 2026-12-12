@@ -361,7 +361,7 @@ class _ReportView(_View):
     sampled_row_ranges = _Field[list[list[int]] | None]()
     recovery_events = _Field[list[dict[str, str]] | None]()
     semantic_hint_bindings = _Field[list[dict[str, Any]]]()
-    metric_semantics = _Field[dict[str, str] | None]()
+    metric_semantics = _Field[dict[str, str | dict[str, Any]] | None]()
     struct_parent_null_columns = _Field[list[str]]()
     analysis_settings = _Field[dict[str, Any] | None]()
     composite_keys = _Field[list[dict[str, Any]] | None]()
