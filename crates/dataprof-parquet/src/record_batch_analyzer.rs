@@ -941,11 +941,12 @@ impl RecordBatchAnalyzer {
         self.initialize_projected_schema(schema)
     }
 
-    // Parquet has already validated named overrides against its full schema.
-    pub(crate) fn initialize_projected_schema(
-        &mut self,
-        schema: &arrow::datatypes::Schema,
-    ) -> Result<()> {
+    /// Seeds the analyzer from a projected schema without checking named
+    /// null rules against it: the caller has already validated them against
+    /// the full source schema, where an override may name a column the
+    /// projection leaves out.
+    #[doc(hidden)]
+    pub fn initialize_projected_schema(&mut self, schema: &arrow::datatypes::Schema) -> Result<()> {
         let names: Vec<String> = schema
             .fields()
             .iter()

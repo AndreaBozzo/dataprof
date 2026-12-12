@@ -153,6 +153,35 @@ def test_frames_and_streams(case, route):
     assert _metrics(dp.profile(source, null_values=options)) == expected
 
 
+@pytest.mark.parametrize("projection", [["a"], []])
+@pytest.mark.parametrize("route", ["arrow", "pandas", "polars", "stream", "parquet", "csv", "dict"])
+def test_projection_keeps_a_rule_for_a_dropped_column(route, projection, tmp_path):
+    """A rule may name a source column the projection leaves out (#1559 review)."""
+    data = {"a": ["x", "ND"], "b": ["ND", "y"]}
+    if route == "dict":
+        source: Any = data
+    elif route == "csv":
+        source = tmp_path / "t.csv"
+        source.write_text("a,b\nx,ND\nND,y\n", encoding="utf-8")
+    elif route == "polars":
+        source = pytest.importorskip("polars").DataFrame(data)
+    else:
+        pa = pytest.importorskip("pyarrow")
+        source = pa.table(data)
+        if route == "pandas":
+            source = pytest.importorskip("pandas").DataFrame(data)
+        elif route == "stream":
+            source = source.to_reader()
+        elif route == "parquet":
+            pq = pytest.importorskip("pyarrow.parquet")
+            pq.write_table(source, tmp_path / "t.parquet")
+            source = tmp_path / "t.parquet"
+    report = dp.profile(source, columns=projection, null_values={"b": ["ND"]})
+    assert [col["name"] for col in report.to_dict()["columns"]] == projection
+    with pytest.raises(ValueError, match="absent from the source"):
+        dp.profile(data, columns=projection, null_values={"zz": ["ND"]})
+
+
 @pytest.mark.parametrize("driver", ["builtin", "adbc"])
 def test_sqlite(case, driver, tmp_path):
     options, expected = case

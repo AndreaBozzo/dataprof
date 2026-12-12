@@ -338,7 +338,9 @@ pub(crate) fn profile_stream(
     );
     let mut analyzer = RecordBatchAnalyzer::new().with_analysis_options(&options);
     analyzer
-        .initialize_schema(&relaxed_schema)
+        // Null rules were validated against the source schema by
+        // `column_indices`; a rule may name a column the projection drops.
+        .initialize_projected_schema(&relaxed_schema)
         .map_err(analyzer_error_to_py)?;
     for field in schema.fields() {
         analyzer.set_native_type(

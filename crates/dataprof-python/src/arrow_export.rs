@@ -1469,7 +1469,9 @@ fn analyze_imported_batch(
     let masked = batch.masked(analyzer)?;
     if initialize_schema {
         analyzer
-            .initialize_schema(masked.schema().as_ref())
+            // Null rules were validated against the source schema by
+            // `column_indices`; a rule may name a column the projection drops.
+            .initialize_projected_schema(masked.schema().as_ref())
             .map_err(crate::errors::analyzer_error_to_py)?;
         for field in batch.declared_schema().fields() {
             analyzer.set_native_type(
