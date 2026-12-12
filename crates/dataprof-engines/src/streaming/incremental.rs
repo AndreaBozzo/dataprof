@@ -286,6 +286,9 @@ impl IncrementalProfiler {
                     // init_columns keys on name, so a repeat would otherwise merge
                     // two source columns into one profile with an inflated count.
                     dataprof_core::validate_unique_column_names(&names, "CSV header")?;
+                    // The header fixes the schema, so a per-column null rule
+                    // for an absent column fails before any row is profiled.
+                    self.options.validate_null_values(&names)?;
                     column_stats.init_columns(&names);
                     progress_tracker.emit_schema(&names);
                 }

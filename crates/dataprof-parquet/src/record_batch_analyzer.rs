@@ -826,6 +826,9 @@ fn push_hex(out: &mut String, bytes: impl AsRef<[u8]>) {
 pub struct RecordBatchAnalyzer {
     column_analyzers: HashMap<String, ColumnAnalyzer>,
     column_order: Vec<String>,
+    /// Whether a schema has been initialized, which an empty projection does
+    /// without adding any column.
+    schema_initialized: bool,
     struct_parent_null_columns: BTreeSet<String>,
     total_rows: usize,
     row_tracker: BatchRowTracker,
@@ -866,6 +869,7 @@ impl RecordBatchAnalyzer {
         Self {
             column_analyzers: HashMap::new(),
             column_order: Vec::new(),
+            schema_initialized: false,
             struct_parent_null_columns: BTreeSet::new(),
             total_rows: 0,
             row_tracker: BatchRowTracker::default(),
@@ -979,6 +983,7 @@ impl RecordBatchAnalyzer {
         }
         self.temporal_pairs.register_columns(&self.column_order);
         self.key_tracker.summaries()?;
+        self.schema_initialized = true;
         Ok(())
     }
 
@@ -1053,7 +1058,7 @@ impl RecordBatchAnalyzer {
                 );
             }
         }
-        if self.column_order.is_empty() {
+        if !self.schema_initialized {
             self.initialize_schema(batch.schema().as_ref())?;
         }
         let (classified, missing) =
@@ -1082,7 +1087,14 @@ impl RecordBatchAnalyzer {
             }) {
                 analyzer.fingerprint.withhold();
             }
-            analyzer.process_decoded_array(column.as_ref(), missing[column_index])?;
+            // A later batch may carry a column in another type; profile it in
+            // the type the first batch fixed, as `process_array` does.
+            if column.data_type() != &analyzer.data_type {
+                let decoded = arrow::compute::cast(column.as_ref(), &analyzer.data_type)?;
+                analyzer.process_decoded_array(decoded.as_ref(), missing[column_index])?;
+            } else {
+                analyzer.process_decoded_array(column.as_ref(), missing[column_index])?;
+            }
         }
 
         let held: usize = self

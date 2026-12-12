@@ -752,3 +752,157 @@ async fn aligned_quality_fallback_skips_configured_dates_and_sql_nulls() {
     assert_eq!(t["temporal_violations"], 1);
     assert_eq!(t["date_values_checked"], 5);
 }
+
+#[test]
+fn retained_nan_text_keeps_its_key() {
+    let f = file(".csv", "v\nNaN\nNaN\nok\n");
+    let r = Profiler::new()
+        .null_values(NullValues::typed_only())
+        .unique_keys(vec![vec!["v".into()]])
+        .analyze_file(f.path())
+        .unwrap();
+    assert_eq!(r.column_profiles[0].null_count, 0);
+    let keys = serde_json::to_value(&r).unwrap()["composite_keys"][0].clone();
+    assert_eq!(keys["rows_skipped_all_null"], 0, "{keys}");
+    assert_eq!(keys["repeated_rows"], 1, "{keys}");
+}
+
+/// The default vocabulary keeps the default decision for every scalar kind,
+/// and a configured one still treats a NaN spelling of a typed number, such
+/// as a PostgreSQL NUMERIC NaN, as missing.
+#[test]
+fn typed_cells_keep_the_default_decision_and_typed_nan() {
+    use dataprof_core::ingested::{CellKind, IngestedCell};
+    for (value, kind) in [
+        ("NaN", CellKind::Decimal),
+        ("", CellKind::OtherScalar),
+        ("NA", CellKind::OtherScalar),
+    ] {
+        let cell = IngestedCell::Present { value, kind };
+        assert_eq!(cell.as_default_present(), None);
+        assert_eq!(
+            NullValues::default().for_column("v").as_present(cell),
+            None,
+            "{value:?} {kind:?}"
+        );
+    }
+    let nan = IngestedCell::Present {
+        value: "NaN",
+        kind: CellKind::Decimal,
+    };
+    assert_eq!(
+        NullValues::add(["ND"]).for_column("v").as_present(nan),
+        None
+    );
+}
+
+#[test]
+fn a_column_named_star_takes_its_own_rule() {
+    let literal = csv(
+        "*,b\nND,ND\n",
+        NullValues::default().with_column("*", NullValues::replace(["ND"])),
+    );
+    assert_eq!(literal.column_profiles[0].null_count, 1);
+    assert_eq!(literal.column_profiles[1].null_count, 0);
+    let fallback = csv(
+        "*,b\nND,ND\n",
+        NullValues::from_columns([("*", NullValues::add(["ND"]))]),
+    );
+    assert_eq!(fallback.column_profiles[1].null_count, 1);
+}
+
+fn absent_override() -> NullValues {
+    NullValues::default().with_column("unknown", NullValues::add(["ND"]))
+}
+
+/// Progress events seen before the error. The header fixes a CSV schema, so
+/// a rule for an absent column fails before the schema is announced or any
+/// row is profiled.
+fn progress_events() -> (
+    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    impl Fn(dataprof::ProgressEvent) + Send + Sync + 'static,
+) {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    (seen, move |event: dataprof::ProgressEvent| {
+        let name = format!("{event:?}");
+        let name = name.split([' ', '{', '(']).next().unwrap_or_default();
+        sink.lock().unwrap().push(name.to_owned());
+    })
+}
+
+fn assert_rejected_before_rows(
+    error: dataprof::DataProfilerError,
+    seen: &std::sync::Mutex<Vec<String>>,
+) {
+    assert!(
+        error.to_string().contains("absent from the source"),
+        "{error}"
+    );
+    let seen = seen.lock().unwrap();
+    assert!(
+        !seen
+            .iter()
+            .any(|event| event == "SchemaDetected" || event == "ChunkProcessed"),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn incremental_csv_rejects_an_absent_override_at_the_header() {
+    let f = file(".csv", "v\nok\n");
+    let (seen, callback) = progress_events();
+    let error = Profiler::new()
+        .engine(EngineType::Incremental)
+        .on_progress(callback)
+        .null_values(absent_override())
+        .analyze_file(f.path())
+        .unwrap_err();
+    assert_rejected_before_rows(error, &seen);
+}
+
+#[cfg(feature = "async-streaming")]
+#[tokio::test]
+async fn async_csv_rejects_an_absent_override_at_the_header() {
+    use dataprof::{AsyncSourceInfo, BytesSource, FileFormat};
+    let source = BytesSource::new(
+        b"v\nok\n".to_vec().into(),
+        AsyncSourceInfo::new("bytes", FileFormat::Csv),
+    );
+    let (seen, callback) = progress_events();
+    let error = Profiler::new()
+        .on_progress(callback)
+        .null_values(absent_override())
+        .profile_stream(source)
+        .await
+        .unwrap_err();
+    assert_rejected_before_rows(error, &seen);
+}
+
+#[cfg(feature = "arrow")]
+#[test]
+fn a_later_batch_in_another_type_is_profiled_in_the_first_type() {
+    use arrow::array::{BooleanArray, StringArray};
+    use dataprof_parquet::RecordBatchAnalyzer;
+    let mut analyzer = RecordBatchAnalyzer::new();
+    analyzer
+        .process_batch(&batch(BooleanArray::from(vec![true, false])))
+        .unwrap();
+    analyzer
+        .process_batch(&batch(StringArray::from(vec!["true", "true"])))
+        .unwrap();
+    let profile = analyzer.to_profiles(false, false, None).remove(0);
+    let doc = column(&profile);
+    assert_eq!(doc["stats"]["Boolean"]["true_count"], 3, "{doc}");
+}
+
+#[cfg(feature = "parquet")]
+#[test]
+fn an_empty_projection_keeps_a_valid_override() {
+    let f = file(".parquet", parquet_bytes(typed(None)));
+    let report = Profiler::new()
+        .columns(vec![])
+        .null_values(NullValues::default().with_column("v", NullValues::add(["-200"])))
+        .analyze_file(f.path());
+    assert!(report.is_ok(), "{report:?}");
+}

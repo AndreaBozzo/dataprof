@@ -509,11 +509,19 @@ impl ReportAssembler {
         ) {
             (Some(lexical), Some(timeliness)) => MetricsCalculator::new(lexical, timeliness)
                 .with_classified_samples(self.validity.clone()),
-            (lexical, timeliness) => MetricsCalculator::for_retained_values(
-                dataprof_core::IsoQualityConfig::default(),
-                lexical,
-                timeliness,
-            ),
+            (lexical, timeliness) => {
+                let calculator = MetricsCalculator::for_retained_values(
+                    dataprof_core::IsoQualityConfig::default(),
+                    lexical,
+                    timeliness,
+                );
+                // Aligned masks classify the retained values themselves, so
+                // they apply without scan tallies too.
+                match &self.validity {
+                    Some(validity) => calculator.with_classified_samples(Some(validity.clone())),
+                    None => calculator,
+                }
+            }
         };
         calculator
             .with_row_completeness(self.row_completeness)
@@ -1301,5 +1309,31 @@ mod tests {
         .with_semantic_hints(SemanticHints::new(vec!["mixed_amount".to_string()], vec![]))
         .build();
         assert!(!truncated.semantic_hint_bindings[0].exact);
+    }
+
+    /// An aligned mask classifies the retained values, so a masked row stays
+    /// out of the quality checks even without scan tallies.
+    #[test]
+    fn aligned_validity_applies_without_scan_tallies() {
+        let options = AnalysisOptions::default()
+            .with_reference_date(chrono::NaiveDate::from_ymd_opt(2026, 6, 15));
+        let values = vec!["2099-01-01".to_string(), "2024-01-01".to_string()];
+        let profile = dataprof_metrics::analysis::column::analyze_column_with_analysis_options(
+            "d",
+            &values[1..],
+            &options,
+        );
+        let report = ReportAssembler::new(test_source(), ExecutionMetadata::new(2, 1, 10))
+            .columns(vec![profile])
+            .with_aligned_quality_data(
+                HashMap::from([("d".to_string(), values)]),
+                HashMap::from([("d".to_string(), vec![false, true])]),
+            )
+            .with_analysis_options(&options)
+            .build();
+        let quality = serde_json::to_value(report.quality.unwrap()).unwrap();
+        let timeliness = &quality["metrics"]["timeliness"];
+        assert_eq!(timeliness["date_values_checked"], 1, "{timeliness}");
+        assert_eq!(timeliness["future_dates_count"], 0, "{timeliness}");
     }
 }

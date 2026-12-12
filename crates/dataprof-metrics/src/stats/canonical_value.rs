@@ -82,7 +82,11 @@ fn encode_classified_text_in_order(
 ) {
     let value = raw.trim();
     match class {
-        LexicalClass::Numeric if !is_digit_code_token(value) => encode_number(value, output),
+        // A NaN spelling that survived null classification is a present
+        // value, so it keeps its text; typed floating-point NaN stays null.
+        LexicalClass::Numeric if !is_digit_code_token(value) && !is_nan_spelling(value) => {
+            encode_number(value, output)
+        }
         LexicalClass::Boolean => {
             let boolean = parse_strict_boolean_token(value).expect("classified as boolean");
             output.extend_from_slice(&[BOOLEAN, u8::from(boolean)]);
@@ -357,6 +361,13 @@ fn encode_float(value: f64, display: fmt::Arguments<'_>, output: &mut Vec<u8>) {
             tagged(FLOAT, &value.to_bits().to_be_bytes(), output);
         }
     }
+}
+
+fn is_nan_spelling(value: &str) -> bool {
+    value
+        .strip_prefix(['+', '-'])
+        .unwrap_or(value)
+        .eq_ignore_ascii_case("nan")
 }
 
 fn encode_number(value: &str, output: &mut Vec<u8>) {

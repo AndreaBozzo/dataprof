@@ -74,7 +74,8 @@ impl NullValues {
     }
 
     /// Named entries are complete rules. "*" sets the fallback for other
-    /// columns, which otherwise use the common markers.
+    /// columns, which otherwise use the common markers. A column literally
+    /// named "*" takes its rule from [`Self::with_column`].
     pub fn from_columns(entries: impl IntoIterator<Item = (impl Into<String>, Self)>) -> Self {
         let mut result = Self::default();
         let mut seen = HashSet::new();
@@ -84,12 +85,26 @@ impl NullValues {
                 result.validation_error = Some(format!("duplicate column {name:?} in null_values"));
                 break;
             }
-            result = result.with_column(name, values);
+            if name == "*" {
+                if result.validation_error.is_none() {
+                    if values.validation_error.is_some() {
+                        result.validation_error = values.validation_error;
+                    } else if !values.columns.is_empty() {
+                        result.validation_error =
+                            Some("null_values requires a single rule for \"*\"".to_owned());
+                    } else {
+                        result.default = values.default;
+                    }
+                }
+            } else {
+                result = result.with_column(name, values);
+            }
         }
         result
     }
 
-    /// Override a single column's vocabulary.
+    /// Override one column's vocabulary. The name is literal, "*" included;
+    /// the rule `self` was built with covers every other column.
     pub fn with_column(mut self, name: impl Into<String>, values: Self) -> Self {
         let name = name.into();
         if self.validation_error.is_none() {
@@ -99,8 +114,6 @@ impl NullValues {
                 self.validation_error = Some(format!(
                     "null_values requires nonempty names and a single rule for {name:?}"
                 ));
-            } else if name == "*" {
-                self.default = values.default;
             } else {
                 Arc::make_mut(&mut self.columns).insert(name, values.default);
             }
@@ -123,8 +136,12 @@ impl NullValues {
     /// discovered source schema.
     pub fn validate_columns(&self, available: &[String]) -> Result<(), DataProfilerError> {
         self.validate()?;
+        if self.columns.is_empty() {
+            return Ok(());
+        }
+        let available: HashSet<&str> = available.iter().map(String::as_str).collect();
         for name in self.columns.keys() {
-            if !available.contains(name) {
+            if !available.contains(name.as_str()) {
                 return Err(DataProfilerError::invalid_config(
                     &format!("null_values names column {name:?} absent from the source"),
                     "Choose column names from the source schema.",
@@ -223,15 +240,24 @@ impl ColumnNullMatcher {
             || self.matches_numeric_text(text)
     }
 
+    /// The cell's text when it survives this vocabulary. The default
+    /// vocabulary is the default decision
+    /// ([`IngestedCell::as_default_present`]), so default runs keep their
+    /// numbers. A configured vocabulary applies text tokens to text only and
+    /// numeric tokens to numbers; a NaN spelling of a typed number is missing,
+    /// as typed NaN always is.
     #[inline]
     pub fn as_present<'a>(&self, cell: IngestedCell<'a>) -> Option<&'a str> {
+        if self.0.is_none() {
+            return cell.as_default_present();
+        }
         let IngestedCell::Present { value, kind } = cell else {
             return None;
         };
         let missing = match kind {
             CellKind::Text => self.is_text_null(value),
             CellKind::Integer | CellKind::Float32 | CellKind::Float64 | CellKind::Decimal => {
-                self.matches_numeric_text(value)
+                is_nan_spelling(value.trim()) || self.matches_numeric_text(value)
             }
             CellKind::Boolean
             | CellKind::Temporal
@@ -283,6 +309,13 @@ impl ColumnNullMatcher {
         }
         numbers.fixed.contains(&(v, exp))
     }
+}
+
+fn is_nan_spelling(value: &str) -> bool {
+    value
+        .strip_prefix(['+', '-'])
+        .unwrap_or(value)
+        .eq_ignore_ascii_case("nan")
 }
 
 #[derive(Debug, Default)]

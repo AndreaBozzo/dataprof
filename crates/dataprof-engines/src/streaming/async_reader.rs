@@ -1700,6 +1700,9 @@ impl AsyncStreamingProfiler {
         // unread. Register those keys only when a consumed row covers them, as
         // fold_row already does for keys announced by later chunks.
         let mut registered = if format == FileFormat::Csv {
+            // The header fixes a CSV schema, so a per-column null rule for an
+            // absent column fails before any row is folded.
+            self.options.validate_null_values(&headers)?;
             column_stats.init_columns(&headers);
             headers.len()
         } else {

@@ -98,6 +98,10 @@ pub fn analyze_column_fast(name: &str, data: &[String]) -> ColumnProfile {
 /// streaming paths honour. Distinct-value counting is schema-level information
 /// rather than a pack, so it always runs here; use [`analyze_column_fast`] to
 /// skip it.
+///
+/// This helper cannot fail, so it does not validate `options`: the part of a
+/// null vocabulary that failed to build is not applied. Call
+/// `options.null_values().validate()` first, as every reader does.
 pub fn analyze_column_with_analysis_options(
     name: &str,
     data: &[String],
