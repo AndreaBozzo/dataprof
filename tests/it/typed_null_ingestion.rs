@@ -107,7 +107,8 @@ fn arrow_batches_preserve_typed_validity_across_strings_dictionaries_nulls_float
     use std::sync::Arc;
 
     use arrow::array::{
-        Array, DictionaryArray, Float64Array, Int32Array, NullArray, StringArray, StructArray,
+        Array, DictionaryArray, Float64Array, Int32Array, NullArray, RunArray, StringArray,
+        StructArray,
     };
     use arrow::buffer::NullBuffer;
     use arrow::datatypes::{DataType, Field, Fields, Int32Type, Schema};
@@ -204,6 +205,46 @@ fn arrow_batches_preserve_typed_validity_across_strings_dictionaries_nulls_float
         (float_typed.complete_rows, float_typed.rows_checked),
         (1, 3)
     );
+
+    // 4b. NaN read through a dictionary and a run-end encoding, without a
+    // dense copy of either column.
+    let encoded: [(&str, Arc<dyn Array>); 2] = [
+        (
+            "dict_f",
+            Arc::new(
+                DictionaryArray::<Int32Type>::try_new(
+                    Int32Array::from(vec![1, 0, 1]),
+                    Arc::new(Float64Array::from(vec![f64::NAN, 1.5])),
+                )
+                .unwrap(),
+            ),
+        ),
+        (
+            "ree_f",
+            Arc::new(
+                RunArray::<Int32Type>::try_new(
+                    &Int32Array::from(vec![2, 3]),
+                    &Float64Array::from(vec![1.5, f64::NAN]),
+                )
+                .unwrap(),
+            ),
+        ),
+    ];
+    for (name, column) in encoded {
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            name,
+            column.data_type().clone(),
+            true,
+        )]));
+        let batch = RecordBatch::try_new(schema.clone(), vec![column]).unwrap();
+        let mut analyzer = RecordBatchAnalyzer::new();
+        analyzer.initialize_schema(&schema).unwrap();
+        analyzer.process_batch(&batch).unwrap();
+        let typed = analyzer
+            .typed_row_completeness_summary()
+            .expect("encoded typed completeness");
+        assert_eq!((typed.complete_rows, typed.rows_checked), (2, 3), "{name}");
+    }
 
     // 5. Struct parent null over non-null child "" and "ok".
     let struct_fields = Fields::from(vec![Field::new("s", DataType::Utf8, false)]);
@@ -309,10 +350,10 @@ async fn sqlite_connector_preserves_sql_null_across_decoding_projection_and_batc
             Some(MissingReason::Null),
             "{label}"
         );
-        for row in 1..8 {
+        for (row, value) in values.iter().enumerate().skip(1) {
             assert_eq!(
                 v.get(row).and_then(|c| c.as_present_with_kind()),
-                Some((values[row].unwrap(), CellKind::Text)),
+                Some((value.unwrap(), CellKind::Text)),
                 "{label} row {row}"
             );
         }
@@ -379,4 +420,107 @@ async fn sqlite_connector_preserves_sql_null_across_decoding_projection_and_batc
         report.metric_semantics.and_then(|s| s.null_tokens),
         Some(NullTokenSet::CommonMarkers)
     );
+}
+
+/// The temporal-pair fallback, reached when the row tracker drops a pair past
+/// its cap, compares two columns only while their quality values line up row
+/// by row. SQL NULL must keep its row there, or a pair with a NULL on either
+/// side goes unchecked.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_temporal_pair_fallback_keeps_rows_with_sql_null() {
+    use dataprof_core::AnalysisOptions;
+    use dataprof_db::{DatabaseConfig, analyze_database_with_options};
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    // 17 start and 17 end names with no shared stem cross the tracker's
+    // 256-pair cap, so the one date pair falls back to the quality values.
+    let fillers: Vec<String> = (1..=16)
+        .flat_map(|i| [format!("s{i:02}_start"), format!("e{i:02}_end")])
+        .collect();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pair_fallback.sqlite");
+    let url = format!("sqlite://{}?mode=rwc", path.display());
+    let setup = SqlitePoolOptions::new().connect(&url).await.unwrap();
+    let filler_decl: String = fillers.iter().map(|f| format!(", {f} TEXT")).collect();
+    sqlx::query(::sqlx::AssertSqlSafe(format!(
+        "CREATE TABLE spans (id INTEGER, alpha_start TEXT, beta_end TEXT{filler_decl})"
+    )))
+    .execute(&setup)
+    .await
+    .unwrap();
+    let filler_values = ", 'x'".repeat(fillers.len());
+    for (id, start, end) in [
+        (0, "'2030-01-01'", "'2020-01-01'"),
+        (1, "NULL", "'2021-01-01'"),
+        (2, "'2031-01-01'", "NULL"),
+    ] {
+        sqlx::query(::sqlx::AssertSqlSafe(format!(
+            "INSERT INTO spans VALUES ({id}, {start}, {end}{filler_values})"
+        )))
+        .execute(&setup)
+        .await
+        .unwrap();
+    }
+    setup.close().await;
+
+    let report = analyze_database_with_options(
+        DatabaseConfig {
+            connection_string: url,
+            load_credentials_from_env: false,
+            ..Default::default()
+        },
+        "SELECT * FROM spans ORDER BY id",
+        &AnalysisOptions::default(),
+    )
+    .await
+    .unwrap();
+    let timeliness = report
+        .quality
+        .as_ref()
+        .and_then(|q| q.metrics.timeliness.as_ref())
+        .expect("timeliness");
+    assert_eq!(timeliness.temporal_pairs_checked, 1);
+    assert_eq!(timeliness.temporal_violations, 1);
+}
+
+/// An all-NULL query still analyzes every row: the quality input keeps one
+/// value per row, so the sample is not judged too small to score.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_all_null_query_keeps_its_rows_as_the_quality_sample() {
+    use dataprof_core::AnalysisOptions;
+    use dataprof_db::{DatabaseConfig, analyze_database_with_options};
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("all_null.sqlite");
+    let url = format!("sqlite://{}?mode=rwc", path.display());
+    let setup = SqlitePoolOptions::new().connect(&url).await.unwrap();
+    sqlx::query("CREATE TABLE gaps (v TEXT)")
+        .execute(&setup)
+        .await
+        .unwrap();
+    for _ in 0..12 {
+        sqlx::query("INSERT INTO gaps (v) VALUES (NULL)")
+            .execute(&setup)
+            .await
+            .unwrap();
+    }
+    setup.close().await;
+
+    let report = analyze_database_with_options(
+        DatabaseConfig {
+            connection_string: url,
+            load_credentials_from_env: false,
+            ..Default::default()
+        },
+        "SELECT v FROM gaps",
+        &AnalysisOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.column_profiles[0].null_count, 12);
+    let quality = report.quality.as_ref().expect("quality");
+    assert!(!quality.metrics.low_sample_warning);
 }

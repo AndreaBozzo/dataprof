@@ -290,6 +290,13 @@ impl<'a> IngestedCell<'a> {
 ///
 /// When `tags` is `None`, every cell is treated as present [`CellKind::Text`]
 /// (the adapter for raw `&[String]` callers).
+///
+/// Tags can go stale when a caller edits the raw strings after decoding,
+/// through a public mutable view. Tags of another length than the values no
+/// longer line up with them (a value was inserted or removed), so every cell
+/// then reads as present text. A missing cell's raw string is `""`, or the
+/// float's text for a NaN, so a missing tag over other text (a value replaced
+/// in place) reads as present text too.
 #[derive(Debug, Clone, Copy)]
 pub struct IngestedColumn<'a> {
     values: &'a [String],
@@ -325,37 +332,38 @@ impl<'a> IngestedColumn<'a> {
         self.values
     }
 
+    /// The tag for `row`'s `value`, or present text when there is none or it
+    /// no longer matches the value (see the type's docs).
+    #[inline]
+    fn effective_tag(&self, row: usize, value: &str) -> CellTag {
+        let aligned = self.tags.filter(|tags| tags.len() == self.values.len());
+        match aligned.and_then(|tags| tags.get(row).copied()) {
+            Some(CellTag::Nan) if value != "NaN" => CellTag::Text,
+            Some(tag) if tag.is_missing() && tag != CellTag::Nan && !value.is_empty() => {
+                CellTag::Text
+            }
+            Some(tag) => tag,
+            None => CellTag::Text,
+        }
+    }
+
     #[inline]
     pub fn tag(&self, row: usize) -> Option<CellTag> {
-        if row >= self.values.len() {
-            return None;
-        }
-        Some(
-            self.tags
-                .and_then(|tags| tags.get(row).copied())
-                .unwrap_or(CellTag::Text),
-        )
+        let value = self.values.get(row)?;
+        Some(self.effective_tag(row, value))
     }
 
     #[inline]
     pub fn get(&self, row: usize) -> Option<IngestedCell<'a>> {
         let value = self.values.get(row)?;
-        let tag = self
-            .tags
-            .and_then(|tags| tags.get(row).copied())
-            .unwrap_or(CellTag::Text);
-        Some(tag.cell(value))
+        Some(self.effective_tag(row, value).cell(value))
     }
 
     #[inline]
     pub fn iter(&self) -> impl ExactSizeIterator<Item = IngestedCell<'a>> + '_ {
         (0..self.values.len()).map(move |row| {
             let value = &self.values[row];
-            let tag = self
-                .tags
-                .and_then(|tags| tags.get(row).copied())
-                .unwrap_or(CellTag::Text);
-            tag.cell(value)
+            self.effective_tag(row, value).cell(value)
         })
     }
 
@@ -392,5 +400,46 @@ mod tests {
         assert!(declared_null.is_missing());
         assert!(declared_null.is_default_null());
         assert_eq!(declared_null.missing_reason(), Some(MissingReason::Null));
+    }
+
+    #[test]
+    fn a_missing_tag_over_replaced_text_reads_as_present() {
+        let values = vec![
+            String::new(),
+            "ok".to_string(),
+            "NaN".to_string(),
+            "1.5".to_string(),
+            String::new(),
+        ];
+        let tags = [
+            CellTag::Null,
+            CellTag::Null,
+            CellTag::Nan,
+            CellTag::Nan,
+            CellTag::Text,
+        ];
+        let column = IngestedColumn::new(&values, &tags);
+        let read: Vec<_> = column.iter().map(IngestedCell::tag).collect();
+        assert_eq!(
+            read,
+            [
+                CellTag::Null,
+                CellTag::Text,
+                CellTag::Nan,
+                CellTag::Text,
+                CellTag::Text
+            ]
+        );
+        assert_eq!(column.get(1).and_then(IngestedCell::as_present), Some("ok"));
+        assert_eq!(column.tag(3), Some(CellTag::Text));
+        assert_eq!(column.missing_count(), 2);
+
+        // Removing "a" from ["a", NULL, ""] leaves the explicit "" under the
+        // NULL tag; the tags are one longer, so none of them line up.
+        let shifted = vec![String::new(), String::new()];
+        let tags = [CellTag::Text, CellTag::Null, CellTag::Text];
+        let column = IngestedColumn::new(&shifted, &tags);
+        assert_eq!(column.tag(1), Some(CellTag::Text));
+        assert_eq!(column.missing_count(), 0);
     }
 }

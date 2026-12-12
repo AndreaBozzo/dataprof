@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from _profile_routes import NAME, _routes
 
 try:
     import dataprof as dp
@@ -23,6 +22,9 @@ except ImportError:
         "dataprof native extension not built. Run: maturin develop",
         allow_module_level=True,
     )
+
+# The route helper imports dataprof itself, so it comes after the skip guard.
+from _profile_routes import NAME, _routes
 
 VALUES: list[Any] = ["NA", "ND", "-", "", None, "-200"]
 EXPECTED_TOTAL_NULLS = 3

@@ -345,6 +345,18 @@ fn analyze_python_columns(
                 let is_container = containers.binary_search(&row_index).is_ok();
                 let cell = python_cell(cells[row_index].as_deref(), is_container);
                 match cell {
+                    // The binding accepts a container marker on `None`; it
+                    // has always signed and keyed as an empty container, so
+                    // it still does, while counting as missing.
+                    IngestedCell::Missing(_) if is_container => {
+                        row_signature.push_container_field("");
+                        key_tracker.unsupported_field(name);
+                        if temporal_pairs.is_enabled() {
+                            temporal_pairs.record_text(name, None);
+                        }
+                        row_has_missing = true;
+                        row_has_null = true;
+                    }
                     IngestedCell::Missing(_) => {
                         row_signature.push_missing_field();
                         if key_tracker.is_enabled() {
@@ -545,5 +557,24 @@ mod tests {
         let keys = analyzed.composite_keys.expect("composite keys");
         assert_eq!(keys[0].rows_counted, 1);
         assert_eq!(keys[0].rows_skipped_all_null, 5);
+    }
+
+    #[test]
+    fn marked_none_still_signs_as_an_empty_container() {
+        // A container marker on `None` signed like a marked `""` before typed
+        // nulls, so these two rows were duplicates; they still are.
+        let columns: Vec<PyColumn> = vec![
+            ("v".to_string(), vec![None, Some(String::new())], vec![0, 1]),
+            (
+                "id".to_string(),
+                vec![Some("x".to_string()), Some("x".to_string())],
+                vec![],
+            ),
+        ];
+        let analyzed = analyze_python_columns(&columns, 2, &AnalysisOptions::default());
+
+        let duplicates = analyzed.row_duplicates.expect("duplicates tracked");
+        assert_eq!(duplicates.duplicate_rows, 1);
+        assert_eq!(analyzed.column_missing_counts.get("v"), Some(&1));
     }
 }

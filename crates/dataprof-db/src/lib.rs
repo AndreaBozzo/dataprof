@@ -266,7 +266,7 @@ pub async fn analyze_database_with_options(
             },
             exec,
         )
-        .with_quality_data(columns.into_present_map())
+        .with_quality_data(columns.into_map())
         .with_analysis_options(options)
         .build();
         validate_semantic_hints(options, &report)?;
@@ -469,9 +469,11 @@ pub async fn analyze_database_with_options(
     )
     .columns(column_profiles)
     // Quality metrics look every column up by name and never iterate for
-    // presentation, so dropping the order here costs nothing. Retain only
-    // present values so SQL NULL never crosses as `""`.
-    .with_quality_data(columns.into_present_map())
+    // presentation, so dropping the order here costs nothing. Every row
+    // stays, SQL NULL as `""`: the temporal-pair fallback compares two
+    // columns only while their values line up row by row (#846 step 3
+    // replaces this with the typed cells).
+    .with_quality_data(columns.into_map())
     .with_lexical_tallies(lexical_tallies)
     .with_timeliness_tallies(timeliness_tallies)
     .with_row_completeness(row_completeness)

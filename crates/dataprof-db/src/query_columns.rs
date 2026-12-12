@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::ops::Index;
 
 use dataprof_core::DataProfilerError;
-use dataprof_core::ingested::{CellTag, IngestedCell, IngestedColumn};
+use dataprof_core::ingested::{CellTag, IngestedColumn};
 
 /// A query result as columns, in the order the query selected them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -231,6 +231,10 @@ impl QueryColumns {
     }
 
     /// Mutable column data, in query order.
+    ///
+    /// A missing cell is held as `""` (a NaN as its text), so a cell given
+    /// other text here reads as present text from then on; see
+    /// [`IngestedColumn`].
     pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Vec<String>> {
         self.columns.iter_mut().map(|(_, data)| data)
     }
@@ -270,29 +274,6 @@ impl QueryColumns {
     /// by name and never iterate for presentation.
     pub fn into_map(self) -> HashMap<String, Vec<String>> {
         self.columns.into_iter().collect()
-    }
-
-    /// Drop the order and retain only cells that survive the default null
-    /// check (never flattening source-missing cells into `""`), matching the
-    /// quality input shape produced by the streaming, Arrow, and Python paths.
-    #[doc(hidden)]
-    pub fn into_present_map(self) -> HashMap<String, Vec<String>> {
-        self.columns
-            .into_iter()
-            .zip(self.cell_tags)
-            .map(|((name, values), tags)| {
-                let present = values
-                    .into_iter()
-                    .enumerate()
-                    .filter(|(row, value)| {
-                        let tag = tags.get(*row).copied().unwrap_or(CellTag::Text);
-                        !IngestedCell::is_default_null(tag.cell(value))
-                    })
-                    .map(|(_, value)| value)
-                    .collect();
-                (name, present)
-            })
-            .collect()
     }
 }
 

@@ -552,18 +552,23 @@ fn observe_batch_rows(
 
     use arrow::row::{RowConverter, Rows, SortField};
 
-    /// Typed floating-point view for direct `NaN` detection without relying on
-    /// text matching.
+    /// How a column's floating-point `NaN` cells are found.
     enum FloatValues {
         None,
         F32(ArrayRef),
         F64(ArrayRef),
+        /// A dictionary, run-end-encoded or half-precision float column. Its
+        /// formatter already reads each row's value at its physical index, and
+        /// a float renders as `NaN` only when it is one, so the rendered text
+        /// decides without decoding the column into a dense copy.
+        Rendered,
     }
 
     impl FloatValues {
-        fn is_nan(&self, row: usize) -> bool {
+        fn is_nan(&self, row: usize, rendered: &str) -> bool {
             match self {
                 Self::None => false,
+                Self::Rendered => rendered == "NaN",
                 Self::F32(array) => array
                     .as_any()
                     .downcast_ref::<Float32Array>()
@@ -654,22 +659,11 @@ fn observe_batch_rows(
                         .map(FieldText::Rows)
                 }
                 _ => {
-                    let floats = match &logical {
-                        ArrowDataType::Float32 => {
-                            let arr = if column.data_type() == &ArrowDataType::Float32 {
-                                column.clone()
-                            } else {
-                                arrow::compute::cast(column, &ArrowDataType::Float32)?
-                            };
-                            FloatValues::F32(arr)
-                        }
-                        ArrowDataType::Float64 => {
-                            let arr = if column.data_type() == &ArrowDataType::Float64 {
-                                column.clone()
-                            } else {
-                                arrow::compute::cast(column, &ArrowDataType::Float64)?
-                            };
-                            FloatValues::F64(arr)
+                    let floats = match (&logical, column.data_type()) {
+                        (_, ArrowDataType::Float32) => FloatValues::F32(column.clone()),
+                        (_, ArrowDataType::Float64) => FloatValues::F64(column.clone()),
+                        (ArrowDataType::Float32 | ArrowDataType::Float64, _) => {
+                            FloatValues::Rendered
                         }
                         _ => FloatValues::None,
                     };
@@ -729,7 +723,7 @@ fn observe_batch_rows(
                         .get(column_index)
                         .and_then(|markers| *markers)
                         .is_some_and(|markers| markers[row_index]);
-                    let cell = if floats.is_nan(row_index) {
+                    let cell = if floats.is_nan(row_index, &value_buffer) {
                         IngestedCell::nan()
                     } else if is_container {
                         IngestedCell::container(&value_buffer)
