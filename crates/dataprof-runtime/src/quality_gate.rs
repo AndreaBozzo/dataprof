@@ -2861,6 +2861,17 @@ impl QualityPolicy {
         let Some(a) = a else {
             return not_evaluated_change(check, NotEvaluated::NotInBaseline, subject);
         };
+        // A baseline that carries a lag compares only under the same null
+        // definitions; that decides before a current column with no newest
+        // date, which another vocabulary may be what emptied.
+        if newest_a.is_some() && baseline_lag.is_some() {
+            if !struct_ok {
+                return not_evaluated_change(check, struct_parent_nulls_gap(), subject);
+            }
+            if !tokens_ok {
+                return not_evaluated_change(check, null_tokens_gap(), subject);
+            }
+        }
         if newest_b.is_none() {
             check.status = CheckStatus::NotEvaluated(NotEvaluated::NotAssessed);
             check.message = if date_b.is_some_and(|stats| stats.malformed) {

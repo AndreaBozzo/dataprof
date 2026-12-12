@@ -933,3 +933,65 @@ fn for_promotion_does_not_carry_lag_across_differing_or_unknown_null_tokens() {
         "overridden d2 must not carry lag across definitions"
     );
 }
+
+#[test]
+fn rule_identifiers_must_be_strings() {
+    // The derived enum decoder also takes the externally tagged map form, which
+    // the schema forbids; a resave would quietly turn it into a string.
+    let mut wrong = Vec::new();
+    for field in ["typed", "trim", "numeric_rule"] {
+        let mut top = replace_empty_object();
+        let name = top[field].as_str().unwrap().to_string();
+        top[field] = json!({ name.clone(): null });
+        if serde_json::from_value::<NullTokenSet>(top).is_ok() {
+            wrong.push(format!("top-level {field}"));
+        }
+
+        let mut rule = override_rule_add_sentinel();
+        rule[field] = json!({ name: null });
+        let mut nested = replace_empty_object();
+        nested["columns"] = json!({ "v": rule });
+        if serde_json::from_value::<NullTokenSet>(nested).is_ok() {
+            wrong.push(format!("column {field}"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "map-form rule identifiers accepted: {wrong:?}"
+    );
+    // The string form of the same fixture still reads.
+    serde_json::from_value::<NullTokenSet>(replace_empty_object()).unwrap();
+}
+
+#[test]
+fn lag_against_an_emptied_column_names_the_vocabulary_first() {
+    // The baseline carries a lag on `d`; under another vocabulary the current
+    // `d` has no newest date. The rule must say the definitions differ, not
+    // that nothing was assessed, as the date regression rule already does.
+    let day1 = NaiveDate::from_ymd_opt(2026, 6, 10).unwrap();
+    let day2 = NaiveDate::from_ymd_opt(2026, 6, 12).unwrap();
+    let baseline_raw = profile_csv_on("v,d\n1,2026-06-09\n2,2026-06-10\n", day1);
+    let baseline = with_null_tokens_canonical(&baseline_raw, Some(replace_empty_object()));
+    let current = profile_csv_on("v,d\n1,\n2,\n", day2);
+
+    let result = QualityPolicy::new()
+        .forbid_date_regression(["d"])
+        .max_date_lag_increase("d", 0)
+        .evaluate_against(&current, &ReportSide::from_report(&baseline))
+        .unwrap();
+    for code in [
+        CheckCode::ForbidDateRegression,
+        CheckCode::MaxDateLagIncrease,
+    ] {
+        let check = result.checks.iter().find(|c| c.code == code).unwrap();
+        assert!(
+            matches!(
+                check.not_evaluated(),
+                Some(NotEvaluated::DefinitionNotComparable { definition, .. })
+                    if definition == "null_tokens"
+            ),
+            "{code:?}: got {:?}",
+            check.status
+        );
+    }
+}

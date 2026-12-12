@@ -565,13 +565,13 @@ impl<'de> Visitor<'de> for NullTokenSetVisitor {
                     if typed.is_some() {
                         return Err(de::Error::duplicate_field("typed"));
                     }
-                    typed = Some(map.next_value()?);
+                    typed = Some(rule_from_string(map.next_value()?)?);
                 }
                 "trim" => {
                     if trim.is_some() {
                         return Err(de::Error::duplicate_field("trim"));
                     }
-                    trim = Some(map.next_value()?);
+                    trim = Some(rule_from_string(map.next_value()?)?);
                 }
                 "exact" => {
                     if exact.is_some() {
@@ -589,7 +589,7 @@ impl<'de> Visitor<'de> for NullTokenSetVisitor {
                     if numeric_rule.is_some() {
                         return Err(de::Error::duplicate_field("numeric_rule"));
                     }
-                    numeric_rule = Some(map.next_value()?);
+                    numeric_rule = Some(rule_from_string(map.next_value()?)?);
                 }
                 "numbers" => {
                     if numbers.is_some() {
@@ -663,6 +663,18 @@ impl<'de> Visitor<'de> for NullTokenSetVisitor {
     }
 }
 
+/// Resolve a rule identifier (`typed`, `trim`, `numeric_rule`) from a JSON
+/// string only. The derived enum decoder would also take the externally
+/// tagged map form, `{"rust_whitespace": null}`, which the schema forbids and
+/// a resave would silently turn into a string.
+fn rule_from_string<T: de::DeserializeOwned, E: de::Error>(value: String) -> Result<T, E> {
+    use serde::de::IntoDeserializer;
+    T::deserialize(IntoDeserializer::<de::value::Error>::into_deserializer(
+        value,
+    ))
+    .map_err(E::custom)
+}
+
 struct RawColumns(BTreeMap<String, NullTokenRule>);
 
 impl<'de> serde::Deserialize<'de> for RawColumns {
@@ -721,13 +733,13 @@ impl<'de> serde::Deserialize<'de> for RawNullTokenRule {
                             if typed.is_some() {
                                 return Err(de::Error::duplicate_field("typed"));
                             }
-                            typed = Some(map.next_value()?);
+                            typed = Some(rule_from_string(map.next_value()?)?);
                         }
                         "trim" => {
                             if trim.is_some() {
                                 return Err(de::Error::duplicate_field("trim"));
                             }
-                            trim = Some(map.next_value()?);
+                            trim = Some(rule_from_string(map.next_value()?)?);
                         }
                         "exact" => {
                             if exact.is_some() {
@@ -745,7 +757,7 @@ impl<'de> serde::Deserialize<'de> for RawNullTokenRule {
                             if numeric_rule.is_some() {
                                 return Err(de::Error::duplicate_field("numeric_rule"));
                             }
-                            numeric_rule = Some(map.next_value()?);
+                            numeric_rule = Some(rule_from_string(map.next_value()?)?);
                         }
                         "numbers" => {
                             if numbers.is_some() {
