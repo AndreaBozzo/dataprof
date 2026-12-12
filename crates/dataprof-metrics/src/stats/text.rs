@@ -14,6 +14,26 @@ pub fn calculate_text_stats_from_refs(data: &[&String]) -> ColumnStats {
     ColumnStats::Text(compute_text_stats_from_refs(data))
 }
 
+/// Compute text length stats over values that have already survived null
+/// classification (including an explicit `""` or whitespace string under a
+/// replaced vocabulary that treats blanks as data).
+pub fn calculate_text_stats_from_present_strs<S: AsRef<str>>(data: &[S]) -> ColumnStats {
+    if data.is_empty() {
+        return ColumnStats::Text(TextStats::empty());
+    }
+    let mut min_length = usize::MAX;
+    let mut max_length = 0usize;
+    let mut total_length = 0usize;
+    for value in data {
+        let len = char_len(value.as_ref());
+        min_length = min_length.min(len);
+        max_length = max_length.max(len);
+        total_length += len;
+    }
+    let avg_length = total_length as f64 / data.len() as f64;
+    ColumnStats::Text(TextStats::from_lengths(min_length, max_length, avg_length))
+}
+
 /// Compute text length stats and return the inner struct directly.
 ///
 /// Frequencies remain unassessed, matching streaming and columnar profiles.

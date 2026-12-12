@@ -8,10 +8,11 @@ use dataprof_core::{AnalysisOptions, DataProfilerError, is_null_like_token};
 use twox_hash::XxHash3_128;
 
 use super::canonical_value::{
-    NULL_TAG, encode_text, encode_text_month_first, normalize_padded_float_encoding, sample_value,
+    NULL_TAG, encode_present_text, encode_text_month_first, normalize_padded_float_encoding,
+    sample_value,
 };
 #[cfg(feature = "arrow")]
-use super::canonical_value::{arrow_text, encode_arrow};
+use super::canonical_value::{arrow_text, encode_arrow, encode_present_arrow};
 use super::datetime::{SlashReading, SlashTally, reads_month_first, slash_reading};
 
 const SAMPLE_LIMIT: usize = 5;
@@ -89,9 +90,6 @@ impl Cell {
 
     fn read_text(&mut self, text: &str) {
         let trimmed = text.trim();
-        if is_null_like_token(trimmed) {
-            return;
-        }
         let reading = slash_reading(trimmed);
         self.reading = Some(reading);
         if reading == SlashReading::Ambiguous {
@@ -191,17 +189,30 @@ impl CompositeKeyTracker {
         self.encode_text_field(name, value, true);
     }
 
-    fn encode_text_field(&mut self, name: &str, value: Option<&str>, declared_decimal: bool) {
+    /// Record a text cell that has already been classified as present (`Some`)
+    /// or null (`None`) by the caller's shared null matcher.
+    #[doc(hidden)]
+    pub fn present_text_field(&mut self, name: &str, value: Option<&str>, declared_decimal: bool) {
         if let Some(&index) = self.fields.get(name) {
             let cell = &mut self.values[index];
             cell.clear();
-            encode_text(value, &mut cell.day_first);
-            if let Some(text) = value
-                && (declared_decimal || !normalize_padded_float_encoding(text, &mut cell.day_first))
-            {
+            let Some(text) = value else {
+                cell.day_first.push(NULL_TAG);
+                return;
+            };
+            encode_present_text(text, &mut cell.day_first);
+            if declared_decimal || !normalize_padded_float_encoding(text, &mut cell.day_first) {
                 cell.read_text(text);
             }
         }
+    }
+
+    fn encode_text_field(&mut self, name: &str, value: Option<&str>, declared_decimal: bool) {
+        self.present_text_field(
+            name,
+            value.filter(|v| !is_null_like_token(v)),
+            declared_decimal,
+        );
     }
 
     #[cfg(feature = "arrow")]
@@ -212,16 +223,45 @@ impl CompositeKeyTracker {
         array: &dyn Array,
         row: usize,
     ) -> Result<(), DataProfilerError> {
+        self.encode_arrow_field(name, array, row, false)
+    }
+
+    #[cfg(feature = "arrow")]
+    #[doc(hidden)]
+    pub fn present_arrow_field(
+        &mut self,
+        name: &str,
+        array: &dyn Array,
+        row: usize,
+    ) -> Result<(), DataProfilerError> {
+        self.encode_arrow_field(name, array, row, true)
+    }
+
+    #[cfg(feature = "arrow")]
+    fn encode_arrow_field(
+        &mut self,
+        name: &str,
+        array: &dyn Array,
+        row: usize,
+        classified: bool,
+    ) -> Result<(), DataProfilerError> {
+        let encode = if classified {
+            encode_present_arrow
+        } else {
+            encode_arrow
+        };
+
         if let Some(&index) = self.fields.get(name) {
             let cell = &mut self.values[index];
             cell.clear();
-            encode_arrow(array, row, &mut cell.day_first).map_err(|error| {
+            encode(array, row, &mut cell.day_first).map_err(|error| {
                 DataProfilerError::invalid_config(
                     &format!("unique_keys cannot read column {name:?}: {error}"),
                     "Choose scalar key columns.",
                 )
             })?;
-            if let Some(text) = arrow_text(array, row)
+            if cell.day_first.as_slice() != [NULL_TAG]
+                && let Some(text) = arrow_text(array, row)
                 && !normalize_padded_float_encoding(text, &mut cell.day_first)
             {
                 cell.read_text(text);

@@ -96,6 +96,7 @@ use std::collections::HashMap;
 
 /// Engine for calculating comprehensive data quality metrics.
 pub struct MetricsCalculator {
+    validity: SampleValidity,
     /// Configurable quality thresholds and score weights.
     pub thresholds: IsoQualityConfig,
     /// Exact full-stream complete-record count, when the engine tracked one.
@@ -108,6 +109,26 @@ pub struct MetricsCalculator {
     reference_date: Option<chrono::NaiveDate>,
     pattern_locale: Option<Locale>,
     use_scan_patterns: bool,
+}
+
+/// Retained samples are already filtered. A materialized query instead
+/// keeps every row for temporal pairs and uses its original validity mask.
+#[derive(Clone, Debug, Default)]
+enum SampleValidity {
+    #[default]
+    Raw,
+    Present,
+    Aligned(std::sync::Arc<HashMap<String, Vec<bool>>>),
+}
+
+impl SampleValidity {
+    fn present(&self, name: &str, index: usize, value: &str) -> bool {
+        match self {
+            Self::Raw => !dataprof_core::ColumnNullMatcher::default().is_text_null(value),
+            Self::Present => true,
+            Self::Aligned(columns) => columns[name][index],
+        }
+    }
 }
 
 impl MetricsCalculator {
@@ -185,6 +206,7 @@ impl MetricsCalculator {
             timeliness_tallies,
             reference_date: None,
             pattern_locale: None,
+            validity: SampleValidity::Raw,
             use_scan_patterns: false,
         }
     }
@@ -199,6 +221,16 @@ impl MetricsCalculator {
     /// Select the locale used to rank the scan's validated pattern counts.
     pub fn with_pattern_locale(mut self, locale: Option<Locale>) -> Self {
         self.pattern_locale = locale;
+        self
+    }
+
+    /// Mark engine samples as classified, with aligned masks for a query.
+    #[doc(hidden)]
+    pub fn with_classified_samples(
+        mut self,
+        validity: Option<std::sync::Arc<HashMap<String, Vec<bool>>>>,
+    ) -> Self {
+        self.validity = validity.map_or(SampleValidity::Present, SampleValidity::Aligned);
         self
     }
 
@@ -221,9 +253,11 @@ impl MetricsCalculator {
                 &self.thresholds,
                 tallies.window.reference_date,
                 mode,
-            );
+            )
+            .with_validity(&self.validity);
         }
         TimelinessCalculator::new(&self.thresholds, self.reference_date)
+            .with_validity(&self.validity)
     }
 
     /// Supply the engine's exact complete-record count over the full stream.
@@ -397,7 +431,8 @@ impl MetricsCalculator {
 
         // Accuracy dimension
         let accuracy = if Self::is_requested(requested, QualityDimension::Accuracy) {
-            let accuracy_calculator = AccuracyCalculator::new(&self.thresholds);
+            let accuracy_calculator =
+                AccuracyCalculator::new(&self.thresholds).with_validity(&self.validity);
             let a = if let Some(tallies) = self.lexical_tallies.as_ref() {
                 accuracy_calculator.calculate_with_tallies(
                     data,
@@ -802,7 +837,8 @@ impl MetricsCalculator {
         };
 
         let accuracy = if Self::is_requested(requested, QualityDimension::Accuracy) {
-            let accuracy_calculator = AccuracyCalculator::new(&self.thresholds);
+            let accuracy_calculator =
+                AccuracyCalculator::new(&self.thresholds).with_validity(&self.validity);
             let a = if let Some(tallies) = self.lexical_tallies.as_ref() {
                 accuracy_calculator.calculate_with_tallies(
                     data,

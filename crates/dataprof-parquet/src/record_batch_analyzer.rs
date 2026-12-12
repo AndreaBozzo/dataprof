@@ -12,7 +12,7 @@ use dataprof_core::{
     AnalysisOptions, ColumnProfile, DataType, IsoQualityConfig, LexicalClass, Locale, NativeType,
     SemanticHintBinding, SemanticHints, char_len,
 };
-use dataprof_metrics::analysis::inference::is_null_like_token;
+mod nulls;
 use dataprof_metrics::{
     CardinalityEstimator, DateTimeAccumulator, LexicalTally, NumericAccumulator, ParsedNumber,
     TemporalPairTracker, TimelinessClockMode, TimelinessTallies, TimelinessWindow,
@@ -23,6 +23,7 @@ use dataprof_runtime::{
     ColumnProfileInput, ExactNumericAggregates, RowCompletenessTracker, RowSignature,
     RowUniquenessTracker, StreamReservoirSampler, TextLengths, build_column_profile,
 };
+pub(crate) use nulls::classify_batch;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
@@ -367,13 +368,10 @@ impl BatchRowTracker {
         }
     }
 
-    pub(crate) fn observe_batch(&mut self, batch: &RecordBatch) {
-        self.observe_batch_with_container_markers(batch, &[]);
-    }
-
-    fn observe_batch_with_container_markers(
+    pub(crate) fn observe_batch(
         &mut self,
         batch: &RecordBatch,
+        classified: &[ArrayRef],
         container_markers: &[Option<&[bool]>],
     ) {
         if self.disabled {
@@ -384,6 +382,7 @@ impl BatchRowTracker {
             &mut self.completeness,
             &mut self.typed_completeness,
             batch,
+            classified,
             container_markers,
         )
         .is_err()
@@ -545,6 +544,7 @@ fn observe_batch_rows(
     completeness: &mut RowCompletenessTracker,
     typed_completeness: &mut RowCompletenessTracker,
     batch: &RecordBatch,
+    classified: &[ArrayRef],
     container_markers: &[Option<&[bool]>],
 ) -> Result<()> {
     use arrow::datatypes::DataType as ArrowDataType;
@@ -730,13 +730,15 @@ fn observe_batch_rows(
                     } else {
                         IngestedCell::present(&value_buffer, *kind)
                     };
-                    if is_container {
-                        row_signature.push_container_field(&value_buffer);
-                    } else {
+                    let present = classified[column_index].is_valid(row_index);
+                    // Preserve the formatter's original NaN spelling, too.
+                    if cell.is_missing() {
                         row_signature.push_field(&value_buffer);
+                    } else {
+                        row_signature.push_cell(cell, present);
                     }
                     row_has_missing |= cell.is_missing();
-                    row_has_null |= cell.is_default_null();
+                    row_has_null |= !present;
                 }
             }
         }
@@ -824,6 +826,9 @@ fn push_hex(out: &mut String, bytes: impl AsRef<[u8]>) {
 pub struct RecordBatchAnalyzer {
     column_analyzers: HashMap<String, ColumnAnalyzer>,
     column_order: Vec<String>,
+    /// Whether a schema has been initialized, which an empty projection does
+    /// without adding any column.
+    schema_initialized: bool,
     struct_parent_null_columns: BTreeSet<String>,
     total_rows: usize,
     row_tracker: BatchRowTracker,
@@ -848,43 +853,13 @@ pub(crate) const DEFAULT_EXACT_SETS_BUDGET: usize = 512 * 1024 * 1024 * 80 / 100
 fn masks_counted_value(
     child: &ArrayRef,
     row_nulls: &NullBuffer,
+    matcher: &dataprof_core::ColumnNullMatcher,
 ) -> std::result::Result<bool, ArrowError> {
-    use arrow::datatypes::{DataType, Float32Type, Float64Type};
-
-    let data_type = logical_arrow_type(child.data_type());
-    if !matches!(
-        data_type,
-        DataType::Utf8 | DataType::LargeUtf8 | DataType::Float32 | DataType::Float64
-    ) {
-        return Ok(true);
-    }
-
-    let child = arrow::compute::cast(child.as_ref(), &data_type)?;
-    let masked_values = || {
-        row_nulls
-            .iter()
-            .enumerate()
-            .filter_map(|(row, valid)| (!valid && child.is_valid(row)).then_some(row))
-    };
-    Ok(match data_type {
-        DataType::Utf8 => {
-            let values = child.as_string::<i32>();
-            masked_values().any(|row| !is_null_like_token(values.value(row)))
-        }
-        DataType::LargeUtf8 => {
-            let values = child.as_string::<i64>();
-            masked_values().any(|row| !is_null_like_token(values.value(row)))
-        }
-        DataType::Float32 => {
-            let values = child.as_primitive::<Float32Type>();
-            masked_values().any(|row| !values.value(row).is_nan())
-        }
-        DataType::Float64 => {
-            let values = child.as_primitive::<Float64Type>();
-            masked_values().any(|row| !values.value(row).is_nan())
-        }
-        _ => unreachable!("only types with additional null markers need decoding"),
-    })
+    let (values, _) = nulls::classify(child, matcher, None)?;
+    Ok(row_nulls
+        .iter()
+        .enumerate()
+        .any(|(i, valid)| !valid && values.is_valid(i)))
 }
 
 impl RecordBatchAnalyzer {
@@ -894,6 +869,7 @@ impl RecordBatchAnalyzer {
         Self {
             column_analyzers: HashMap::new(),
             column_order: Vec::new(),
+            schema_initialized: false,
             struct_parent_null_columns: BTreeSet::new(),
             total_rows: 0,
             row_tracker: BatchRowTracker::default(),
@@ -904,6 +880,12 @@ impl RecordBatchAnalyzer {
             options: AnalysisOptions::default(),
             exact_sets_budget: DEFAULT_EXACT_SETS_BUDGET,
         }
+    }
+
+    /// Set the null vocabulary before initializing the schema.
+    pub fn null_values(mut self, values: dataprof_core::NullValues) -> Self {
+        self.options = self.options.with_null_values(values);
+        self
     }
 
     pub fn with_semantic_hints(mut self, hints: &SemanticHints) -> Self {
@@ -949,6 +931,21 @@ impl RecordBatchAnalyzer {
     /// from metadata preserves that file's columns with zero counts instead of
     /// collapsing a schema-bearing dataset into a zero-column report.
     pub fn initialize_schema(&mut self, schema: &arrow::datatypes::Schema) -> Result<()> {
+        self.options.validate_null_values(
+            &schema
+                .fields()
+                .iter()
+                .map(|f| f.name().clone())
+                .collect::<Vec<_>>(),
+        )?;
+        self.initialize_projected_schema(schema)
+    }
+
+    // Parquet has already validated named overrides against its full schema.
+    pub(crate) fn initialize_projected_schema(
+        &mut self,
+        schema: &arrow::datatypes::Schema,
+    ) -> Result<()> {
         let names: Vec<String> = schema
             .fields()
             .iter()
@@ -986,6 +983,7 @@ impl RecordBatchAnalyzer {
         }
         self.temporal_pairs.register_columns(&self.column_order);
         self.key_tracker.summaries()?;
+        self.schema_initialized = true;
         Ok(())
     }
 
@@ -1013,7 +1011,11 @@ impl RecordBatchAnalyzer {
         {
             if !self.struct_parent_null_columns.contains(field.name())
                 && masked_child.logical_null_count() > child.logical_null_count()
-                && masks_counted_value(child, row_nulls)?
+                && masks_counted_value(
+                    child,
+                    row_nulls,
+                    self.options.null_values().for_column(field.name()),
+                )?
             {
                 self.struct_parent_null_columns.insert(field.name().clone());
             }
@@ -1056,20 +1058,22 @@ impl RecordBatchAnalyzer {
                 );
             }
         }
-        if self.column_order.is_empty() {
+        if !self.schema_initialized {
             self.initialize_schema(batch.schema().as_ref())?;
         }
+        let (classified, missing) =
+            classify_batch(batch, self.options.null_values(), container_markers)?;
         if self.key_tracker.is_enabled() {
-            self.observe_key_batch(batch, container_markers)?;
+            self.observe_key_batch(batch, &classified, container_markers)?;
         }
         if self.temporal_pairs.is_enabled() {
-            self.observe_temporal_pairs_batch(batch, container_markers)?;
+            self.observe_temporal_pairs_batch(batch, &classified, container_markers)?;
         }
         self.total_rows += batch.num_rows();
         self.row_tracker
-            .observe_batch_with_container_markers(batch, container_markers);
+            .observe_batch(batch, &classified, container_markers);
 
-        for (column_index, column) in batch.columns().iter().enumerate() {
+        for (column_index, column) in classified.iter().enumerate() {
             let schema = batch.schema();
             let field = schema.field(column_index);
             let column_name = field.name().to_string();
@@ -1083,7 +1087,14 @@ impl RecordBatchAnalyzer {
             }) {
                 analyzer.fingerprint.withhold();
             }
-            analyzer.process_array(column)?;
+            // A later batch may carry a column in another type; profile it in
+            // the type the first batch fixed, as `process_array` does.
+            if column.data_type() != &analyzer.data_type {
+                let decoded = arrow::compute::cast(column.as_ref(), &analyzer.data_type)?;
+                analyzer.process_decoded_array(decoded.as_ref(), missing[column_index])?;
+            } else {
+                analyzer.process_decoded_array(column.as_ref(), missing[column_index])?;
+            }
         }
 
         let held: usize = self
@@ -1110,10 +1121,9 @@ impl RecordBatchAnalyzer {
     fn observe_key_batch(
         &mut self,
         batch: &RecordBatch,
+        classified: &[ArrayRef],
         container_markers: &[Option<&[bool]>],
     ) -> Result<()> {
-        use arrow::datatypes::DataType as ArrowDataType;
-
         let schema = batch.schema();
         let mut fields = Vec::new();
         for (index, field) in schema.fields().iter().enumerate() {
@@ -1125,20 +1135,13 @@ impl RecordBatchAnalyzer {
             }) {
                 self.key_tracker.unsupported_field(field.name());
             }
-            let array = batch.column(index);
-            let values = if matches!(
-                array.data_type(),
-                ArrowDataType::Dictionary(..) | ArrowDataType::RunEndEncoded(..)
-            ) {
-                arrow::compute::cast(array, &logical_arrow_type(array.data_type()))?
-            } else {
-                array.clone()
-            };
+            let values = classified[index].clone();
             fields.push((field.name(), values));
         }
         for row in 0..batch.num_rows() {
             for (name, values) in &fields {
-                self.key_tracker.arrow_field(name, values.as_ref(), row)?;
+                self.key_tracker
+                    .present_arrow_field(name, values.as_ref(), row)?;
             }
             self.key_tracker.finish_row();
         }
@@ -1148,6 +1151,7 @@ impl RecordBatchAnalyzer {
     fn observe_temporal_pairs_batch(
         &mut self,
         batch: &RecordBatch,
+        classified: &[ArrayRef],
         container_markers: &[Option<&[bool]>],
     ) -> Result<()> {
         use arrow::datatypes::DataType as ArrowDataType;
@@ -1181,7 +1185,7 @@ impl RecordBatchAnalyzer {
                 ArrowDataType::Date64 => ArrowDataType::Date32,
                 other => other,
             };
-            let array = batch.column(index);
+            let array = &classified[index];
             let decoded = if array.data_type() != &logical {
                 arrow::compute::cast(array, &logical)?
             } else {
@@ -1226,25 +1230,25 @@ impl RecordBatchAnalyzer {
                     .and_then(|markers| *markers)
                     .is_some_and(|markers| markers[row]);
                 if is_container {
-                    self.temporal_pairs.record_text(name, None);
+                    self.temporal_pairs.record_present_text(name, None);
                     continue;
                 }
                 match field {
                     TemporalField::Utf8(array) => {
                         let value = (!array.is_null(row)).then(|| array.value(row));
-                        self.temporal_pairs.record_text(name, value);
+                        self.temporal_pairs.record_present_text(name, value);
                     }
                     TemporalField::LargeUtf8(array) => {
                         let value = (!array.is_null(row)).then(|| array.value(row));
-                        self.temporal_pairs.record_text(name, value);
+                        self.temporal_pairs.record_present_text(name, value);
                     }
                     TemporalField::Formatted(formatter, array) => {
                         if array.is_null(row) {
-                            self.temporal_pairs.record_text(name, None);
+                            self.temporal_pairs.record_present_text(name, None);
                         } else {
                             buffer.clear();
                             write!(buffer, "{}", formatter.value(row))?;
-                            self.temporal_pairs.record_text(name, Some(&buffer));
+                            self.temporal_pairs.record_present_text(name, Some(&buffer));
                         }
                     }
                 }
@@ -1400,6 +1404,7 @@ impl Default for RecordBatchAnalyzer {
 }
 
 pub struct ColumnAnalyzer {
+    matcher: dataprof_core::ColumnNullMatcher,
     data_type: arrow::datatypes::DataType,
     /// The type the source declared, when the schema the analyzer was seeded
     /// from is a declaration. `None` for an analyzer built on its own.
@@ -1437,6 +1442,23 @@ impl ColumnAnalyzer {
         )
     }
 
+    /// Analyze standalone arrays as one named column, resolving the null
+    /// vocabulary before the first array is read.
+    pub fn new_with_options(
+        name: &str,
+        data_type: &arrow::datatypes::DataType,
+        options: &AnalysisOptions,
+    ) -> Result<Self> {
+        options.validate_null_values(&[name.to_owned()])?;
+        let mut analyzer = Self::with_exact_limit_and_timeliness(
+            data_type,
+            options.unique_count_exact_limit(name),
+            TimelinessWindow::from_config(&IsoQualityConfig::default(), options.reference_date()).0,
+        );
+        analyzer.matcher = options.null_values().for_column(name).clone();
+        Ok(analyzer)
+    }
+
     fn with_exact_limit_and_timeliness(
         data_type: &arrow::datatypes::DataType,
         exact_limit: Option<usize>,
@@ -1454,6 +1476,7 @@ impl ColumnAnalyzer {
             // The physical encoding is stripped once, here, so nothing
             // downstream has to know about dictionaries or view layouts.
             data_type,
+            matcher: Default::default(),
             native_type: None,
             total_count: 0,
             null_count: 0,
@@ -1477,8 +1500,8 @@ impl ColumnAnalyzer {
     fn offer_sample(&mut self, value: &str) -> Option<LexicalClass> {
         // Every rendering the sample is offered, so the tally classifies the
         // values the sample would hold if it held them all.
-        let class = self.lexical.record(value);
-        self.dates.update(value);
+        let class = Some(self.lexical.record_present(value));
+        self.dates.update_present(value);
         self.sample_values.offer(value);
         class
     }
@@ -1505,32 +1528,22 @@ impl ColumnAnalyzer {
     }
 
     pub fn process_array(&mut self, array: &dyn Array) -> Result<()> {
-        // Decode the physical encoding before anything measures the values, so
-        // a dictionary-encoded or view-typed column takes the same arm as the
-        // plain array holding the same values. `self.data_type` is already the
-        // logical type; the cast is a no-op for every column that arrived
-        // unencoded.
-        if array.data_type() != &self.data_type {
-            let decoded =
-                arrow::compute::kernels::cast::cast(array, &self.data_type).map_err(|error| {
-                    anyhow::anyhow!(
-                        "failed to decode {} column as {}: {error}",
-                        array.data_type(),
-                        self.data_type
-                    )
-                })?;
-            return self.process_decoded_array(decoded.as_ref());
-        }
-        self.process_decoded_array(array)
+        let decoded = if array.data_type() == &self.data_type {
+            make_array(array.to_data())
+        } else {
+            arrow::compute::cast(array, &self.data_type)?
+        };
+        let (classified, missing) = nulls::classify(&decoded, &self.matcher, None)?;
+        self.process_decoded_array(classified.as_ref(), missing)
     }
 
-    fn process_decoded_array(&mut self, array: &dyn Array) -> Result<()> {
+    fn process_decoded_array(&mut self, array: &dyn Array, missing: usize) -> Result<()> {
         self.total_count += array.len();
         // logical_null_count, not null_count: a NullArray has no validity
         // buffer, so the physical count reports 0 nulls for an all-null array.
         let logical_nulls = array.logical_null_count();
         self.null_count += logical_nulls;
-        self.missing_count += logical_nulls;
+        self.missing_count += missing;
 
         use arrow::datatypes::DataType as ArrowDataType;
         // Text needs column-wide slash order. Float32 uses the same lossless
@@ -1717,16 +1730,7 @@ impl ColumnAnalyzer {
         for index in 0..array.len() {
             if !array.is_null(index) {
                 let value = array.value(index);
-                // Match the textual/ad-hoc paths: NaN is a null-like value,
-                // while infinities are present but invalid numeric values.
-                // Neither may enter the exact accumulators — one non-finite
-                // value would otherwise poison the running sum and serialize
-                // as plausible zero variance with a missing mean.
-                if value.is_nan() {
-                    self.null_count += 1;
-                    self.missing_count += 1;
-                    continue;
-                }
+                // NaN is already masked. Infinity remains present but invalid.
                 if value.is_finite() {
                     self.update_numeric_stats(value);
                 }
@@ -1747,11 +1751,6 @@ impl ColumnAnalyzer {
             if !array.is_null(index) {
                 let value = array.value(index);
                 let value_f64 = value as f64;
-                if value_f64.is_nan() {
-                    self.null_count += 1;
-                    self.missing_count += 1;
-                    continue;
-                }
                 if value_f64.is_finite() {
                     self.update_numeric_stats(value_f64);
                 }
@@ -1874,10 +1873,6 @@ impl ColumnAnalyzer {
         for index in 0..array.len() {
             if !array.is_null(index) {
                 let value = array.value(index);
-                if is_null_like_token(value) {
-                    self.null_count += 1;
-                    continue;
-                }
                 self.update_text_stats(value);
                 // Utf8 columns often carry numeric content (the Arrow CSV
                 // reader may deliver strings): keep the exact accumulators
@@ -1899,10 +1894,6 @@ impl ColumnAnalyzer {
         for index in 0..array.len() {
             if !array.is_null(index) {
                 let value = array.value(index);
-                if is_null_like_token(value) {
-                    self.null_count += 1;
-                    continue;
-                }
                 self.update_text_stats(value);
                 // decode-audit: no-data — a cell that does not parse is a
                 // non-numeric value, excluded from numeric stats by design.
@@ -2471,6 +2462,7 @@ mod tests {
             &mut RowCompletenessTracker::default(),
             &mut RowCompletenessTracker::default(),
             &batch,
+            batch.columns(),
             &[None, Some(&markers)],
         )
         .unwrap();

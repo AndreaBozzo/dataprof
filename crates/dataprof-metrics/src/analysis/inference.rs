@@ -497,9 +497,23 @@ impl LexicalTally {
     /// cells before checking the default text null vocabulary.
     #[doc(hidden)]
     pub fn from_ingested_column(column: dataprof_core::ingested::IngestedColumn<'_>) -> Self {
+        Self::from_ingested_column_with_matcher(
+            column,
+            &dataprof_core::ColumnNullMatcher::default(),
+        )
+    }
+
+    /// The tally of every cell in `column` surviving `matcher`.
+    #[doc(hidden)]
+    pub fn from_ingested_column_with_matcher(
+        column: dataprof_core::ingested::IngestedColumn<'_>,
+        matcher: &dataprof_core::ColumnNullMatcher,
+    ) -> Self {
         let mut tally = Self::new();
         for cell in column.iter() {
-            tally.record_cell(cell);
+            if let Some(value) = matcher.as_present(cell) {
+                tally.record_present(value);
+            }
         }
         tally
     }
@@ -522,10 +536,16 @@ impl LexicalTally {
     /// that also fingerprints the value does not classify it a second time
     /// ([`ColumnFingerprint::update_classified_text`](crate::stats::canonical_value::ColumnFingerprint::update_classified_text)).
     pub fn record(&mut self, value: &str) -> Option<LexicalClass> {
-        let trimmed = value.trim();
-        if is_null_like_token(trimmed) {
+        if is_null_like_token(value.trim()) {
             return None;
         }
+        Some(self.record_present(value))
+    }
+
+    /// Count one value that has already survived null classification.
+    #[doc(hidden)]
+    pub fn record_present(&mut self, value: &str) -> LexicalClass {
+        let trimmed = value.trim();
         let Classified {
             class,
             numeric_token,
@@ -619,7 +639,7 @@ impl LexicalTally {
                 }
             }
         }
-        Some(class)
+        class
     }
 
     /// Add the counts of a part of the same column read separately.
@@ -1076,11 +1096,21 @@ fn may_be_locale_number(value: &str) -> bool {
 /// with no inferred type and the `type_homogeneity` a profile reports, so the
 /// two can never disagree about what a column holds.
 pub fn classify_lexical_forms<S: AsRef<str>>(values: &[S]) -> TypeHomogeneity {
+    classify_lexical_forms_with_matcher(values, &dataprof_core::ColumnNullMatcher::default())
+}
+
+/// Distribute `values` across the lexical classes, skipping values matched as
+/// null by `matcher`.
+#[doc(hidden)]
+pub fn classify_lexical_forms_with_matcher<S: AsRef<str>>(
+    values: &[S],
+    matcher: &dataprof_core::ColumnNullMatcher,
+) -> TypeHomogeneity {
     let mut homogeneity = TypeHomogeneity::default();
     for value in values {
-        let trimmed = value.as_ref().trim();
-        if !is_null_like_token(trimmed) {
-            homogeneity.record(lexical_class(trimmed));
+        let text = value.as_ref();
+        if !matcher.is_text_null(text) {
+            homogeneity.record(lexical_class(text.trim()));
         }
     }
     homogeneity
@@ -1108,10 +1138,19 @@ pub fn is_locale_number_token(value: &str) -> bool {
 /// Classified over the same values as [`classify_lexical_forms`], so the count
 /// is a subset of that result's `text` count.
 pub fn count_locale_numbers<S: AsRef<str>>(values: &[S]) -> usize {
+    count_locale_numbers_with_matcher(values, &dataprof_core::ColumnNullMatcher::default())
+}
+
+/// [`count_locale_numbers`] honouring `matcher`.
+#[doc(hidden)]
+pub fn count_locale_numbers_with_matcher<S: AsRef<str>>(
+    values: &[S],
+    matcher: &dataprof_core::ColumnNullMatcher,
+) -> usize {
     values
         .iter()
-        .map(|value| value.as_ref().trim())
-        .filter(|trimmed| !is_null_like_token(trimmed) && is_locale_number_token(trimmed))
+        .map(AsRef::as_ref)
+        .filter(|value| !matcher.is_text_null(value) && is_locale_number_token(value.trim()))
         .count()
 }
 

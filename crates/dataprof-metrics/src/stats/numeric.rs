@@ -28,9 +28,21 @@ pub fn compute_numeric_stats_with_parsed_count(data: &[String]) -> (NumericStats
     compute_parsed_stats(data, ParsedNumber::parse, false)
 }
 
+/// [`compute_numeric_stats_with_parsed_count`] over already-filtered `&str`
+/// values (avoiding string clones after null classification).
+pub fn compute_numeric_stats_from_strs(data: &[&str]) -> (NumericStats, usize) {
+    compute_parsed_stats(data, ParsedNumber::parse, false)
+}
+
 /// [`compute_numeric_stats_with_parsed_count`] for an integer column, which
 /// also reports its order statistics exactly in `exact` (#1038).
 pub fn compute_integer_stats_with_parsed_count(data: &[String]) -> (NumericStats, usize) {
+    compute_parsed_stats(data, ParsedNumber::parse, true)
+}
+
+/// [`compute_integer_stats_with_parsed_count`] over already-filtered `&str`
+/// values.
+pub fn compute_integer_stats_from_strs(data: &[&str]) -> (NumericStats, usize) {
     compute_parsed_stats(data, ParsedNumber::parse, true)
 }
 
@@ -41,16 +53,22 @@ pub fn compute_decimal_stats_with_parsed_count(data: &[String]) -> (NumericStats
     compute_parsed_stats(data, ParsedNumber::parse_decimal, true)
 }
 
+/// [`compute_decimal_stats_with_parsed_count`] over already-filtered `&str`
+/// values.
+pub fn compute_decimal_stats_from_strs(data: &[&str]) -> (NumericStats, usize) {
+    compute_parsed_stats(data, ParsedNumber::parse_decimal, true)
+}
+
 /// `exact`: the column is of a kind held exactly, an integer or a decimal one,
 /// and reports [`ExactNumericStats`].
-fn compute_parsed_stats(
-    data: &[String],
+fn compute_parsed_stats<S: AsRef<str>>(
+    data: &[S],
     parse: fn(&str) -> Option<ParsedNumber>,
     exact: bool,
 ) -> (NumericStats, usize) {
     // Cells that do not parse are non-numeric values (nulls, tokens like
     // "N/A"), excluded from numeric stats by design.
-    let parsed: Vec<ParsedNumber> = data.iter().filter_map(|s| parse(s)).collect();
+    let parsed: Vec<ParsedNumber> = data.iter().filter_map(|s| parse(s.as_ref())).collect();
     let numbers: Vec<f64> = parsed.iter().map(|number| number.to_f64()).collect();
     let parsed_count = numbers.len();
 

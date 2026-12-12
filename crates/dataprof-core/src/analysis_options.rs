@@ -14,6 +14,7 @@ use chrono::NaiveDate;
 
 use crate::errors::DataProfilerError;
 use crate::locale::Locale;
+use crate::null_tokens::NullValues;
 use crate::quality::{MetricPack, QualityDimension};
 use crate::semantic::SemanticHints;
 
@@ -33,6 +34,7 @@ pub struct AnalysisOptions {
     unique_count_exact_limits: BTreeMap<String, usize>,
     unique_keys: Vec<Vec<String>>,
     unique_keys_exact_limit: Option<usize>,
+    null_values: NullValues,
 }
 
 impl AnalysisOptions {
@@ -247,6 +249,26 @@ impl AnalysisOptions {
         self.quality_dimensions.as_deref()
     }
 
+    /// Set the null vocabulary for this profiling run (#846).
+    ///
+    /// Defaults to [`NullValues::default`] (the frozen `common_markers`
+    /// vocabulary).
+    pub fn with_null_values(mut self, null_values: NullValues) -> Self {
+        self.null_values = null_values;
+        self
+    }
+
+    /// The configured null vocabulary for this run.
+    pub fn null_values(&self) -> &NullValues {
+        &self.null_values
+    }
+
+    /// Validate per-column null vocabulary overrides against the discovered
+    /// source schema.
+    pub fn validate_null_values(&self, available: &[String]) -> Result<(), DataProfilerError> {
+        self.null_values.validate_columns(available)
+    }
+
     /// The user's semantic hints.
     pub fn semantic_hints(&self) -> &SemanticHints {
         &self.semantic_hints
@@ -307,6 +329,7 @@ impl AnalysisOptions {
         &self,
         available: &[String],
     ) -> Result<Option<Vec<usize>>, DataProfilerError> {
+        self.validate_null_values(available)?;
         self.validate_unique_count_exact_limits(available)?;
         self.validate_unique_keys(available)?;
         let Some(requested) = &self.columns else {

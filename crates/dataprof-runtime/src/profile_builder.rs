@@ -15,7 +15,7 @@ use dataprof_metrics::{
     DateTimeAccumulator, LexicalTally, ParsedNumber,
     analysis::column::stats_over_values,
     analysis::inference::parse_strict_boolean_token,
-    calculate_datetime_stats, calculate_text_stats,
+    calculate_datetime_stats,
     stats::numeric::{
         calculate_coefficient_of_variation, compute_decimal_stats_with_parsed_count,
         compute_integer_stats_with_parsed_count, compute_numeric_stats_with_parsed_count,
@@ -262,7 +262,9 @@ pub fn build_column_profile(input: ColumnProfileInput<'_>) -> ColumnProfile {
                         tl.avg_length,
                     ))
                 } else {
-                    calculate_text_stats(input.sample_values)
+                    dataprof_metrics::stats::text::calculate_text_stats_from_present_strs(
+                        input.sample_values,
+                    )
                 }
             }
             DataType::Nested => unreachable!("nested columns return above"),
