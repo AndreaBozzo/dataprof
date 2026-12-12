@@ -561,3 +561,14 @@ def test_per_column_override_and_gate_rules_and_lag_promotion():
     lags_equiv = json.loads(promoted_equiv.to_json())["date_lag_days"]
     assert lags_equiv["d1"] == 1
     assert lags_equiv["d2"] == 1
+
+
+def test_a_flat_summary_reads_back_with_its_semantics_in_writer_order() -> None:
+    """A flat summary read back keeps `metric_semantics` as written, with
+    `null_tokens` in the slot the writer gave it."""
+    flat = dp.profile({"a": [1, 2, None], "b": ["x", "NA", "y"]}).to_dict()
+    for null_tokens in ("common_markers", _common_markers_object()):
+        flat["metric_semantics"]["null_tokens"] = null_tokens
+        written = json.dumps(flat["metric_semantics"])
+        again = dp.ProfileReport.from_dict(json.loads(json.dumps(flat))).to_dict()
+        assert json.dumps(again["metric_semantics"]) == written

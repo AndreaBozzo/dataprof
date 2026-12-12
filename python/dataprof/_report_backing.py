@@ -611,11 +611,13 @@ def _read_score_weights(document: dict[str, Any]) -> dict[str, float]:
     return read
 
 
-# Each named string metric definition and the values a document may record for
-# it. `null_tokens` accepts either `"common_markers"` or a version-1 object and
-# is validated through the Rust decoder below.
-_METRIC_SEMANTICS = {
+# Each named metric definition and the values a document may record for it, in
+# the order the Rust writer emits them. `null_tokens` (None here) accepts either
+# `"common_markers"` or a version-1 object and is validated through the Rust
+# decoder below.
+_METRIC_SEMANTICS: dict[str, tuple[str, ...] | None] = {
     "text_length_unit": ("unicode_scalar",),
+    "null_tokens": None,
     "struct_parent_nulls": ("propagated",),
     "pattern_match_count": ("validated",),
     "shape_moments": ("adjusted_sample",),
@@ -943,12 +945,13 @@ def _read_metric_semantics(document: dict[str, Any]) -> dict[str, str | dict[str
     if not isinstance(semantics, dict):
         raise ValueError(f"from_dict(): 'metric_semantics' must be a mapping, got {semantics!r}.")
     read: dict[str, str | dict[str, Any]] = {}
-    if "null_tokens" in semantics:
-        read["null_tokens"] = _read_null_tokens(semantics["null_tokens"])
     for name, allowed in _METRIC_SEMANTICS.items():
         if name not in semantics:
             continue
         value = semantics[name]
+        if allowed is None:
+            read[name] = _read_null_tokens(value)
+            continue
         if value not in allowed:
             raise ValueError(
                 f"from_dict(): 'metric_semantics.{name}' must be one of "
