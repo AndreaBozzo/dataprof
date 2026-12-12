@@ -15,7 +15,7 @@ use dataprof::{
     DelimiterDetection, ExecutionMetadata, FileFormat, IsoQualityConfig, MetricPack,
     TruncationReason,
 };
-use dataprof_core::ingested::{CellKind, IngestedCell};
+use dataprof_core::ingested::IngestedCell;
 use dataprof_metrics::stats::canonical_value::ColumnFingerprint;
 use dataprof_metrics::{DateTimeAccumulator, RowCompletenessSummary, RowDuplicateSummary};
 use dataprof_runtime::{
@@ -162,7 +162,7 @@ pub fn profile_columns(
     let num_cols = columns.len();
 
     // Analysis is pure Rust over owned data, so the GIL buys us nothing here.
-    let analyzed = py.detach(|| analyze_python_columns(&columns, num_rows, &options));
+    let analyzed = py.detach(|| analyze_python_columns(columns, num_rows, &options));
     let AnalyzedColumns {
         profiles: column_profiles,
         samples: sample_columns,
@@ -303,7 +303,7 @@ struct AnalyzedColumns {
 }
 
 fn analyze_python_columns(
-    columns: &[PyColumn],
+    mut columns: Vec<PyColumn>,
     num_rows: usize,
     options: &AnalysisOptions,
 ) -> AnalyzedColumns {
@@ -335,60 +335,41 @@ fn analyze_python_columns(
     let mut temporal_pairs = TemporalPairTracker::new(&semantic_hints.temporal_pairs);
     let projected_names: Vec<String> = columns.iter().map(|(n, _, _)| n.clone()).collect();
     temporal_pairs.register_columns(&projected_names);
+    let mut missing_counts = vec![0; num_cols];
+    let matchers: Vec<_> = projected_names
+        .iter()
+        .map(|name| options.null_values().for_column(name))
+        .collect();
     if num_cols > 0 {
         for row_index in 0..num_rows {
             let mut row_signature = RowSignature::default();
             let mut row_has_null = false;
             let mut row_has_missing = false;
-            for (name, cells, containers) in columns {
+            for (i, (name, cells, containers)) in columns.iter_mut().enumerate() {
                 // Validated above as ascending, so a binary search holds.
                 let is_container = containers.binary_search(&row_index).is_ok();
                 let cell = python_cell(cells[row_index].as_deref(), is_container);
-                match cell {
-                    // The binding accepts a container marker on `None`; it
-                    // has always signed and keyed as an empty container, so
-                    // it still does, while counting as missing.
-                    IngestedCell::Missing(_) if is_container => {
-                        row_signature.push_container_field("");
-                        key_tracker.unsupported_field(name);
-                        if temporal_pairs.is_enabled() {
-                            temporal_pairs.record_text(name, None);
-                        }
-                        row_has_missing = true;
-                        row_has_null = true;
+                let present = matchers[i].as_present(cell);
+                row_has_missing |= cell.is_missing();
+                row_has_null |= present.is_none();
+                missing_counts[i] += usize::from(cell.is_missing());
+                if is_container {
+                    // A marker on None historically signs as an empty container.
+                    row_signature.push_container_field(cell.as_present().unwrap_or(""));
+                    key_tracker.unsupported_field(name);
+                } else {
+                    row_signature.push_cell(cell, present.is_some());
+                    if key_tracker.is_enabled() {
+                        key_tracker.present_text_field(name, present, false);
                     }
-                    IngestedCell::Missing(_) => {
-                        row_signature.push_missing_field();
-                        if key_tracker.is_enabled() {
-                            key_tracker.text_field(name, None);
-                        }
-                        if temporal_pairs.is_enabled() {
-                            temporal_pairs.record_text(name, None);
-                        }
-                        row_has_missing = true;
-                        row_has_null = true;
-                    }
-                    IngestedCell::Present {
-                        value,
-                        kind: CellKind::Container,
-                    } => {
-                        row_signature.push_container_field(value);
-                        key_tracker.unsupported_field(name);
-                        if temporal_pairs.is_enabled() {
-                            temporal_pairs.record_text(name, None);
-                        }
-                        row_has_null |= cell.is_default_null();
-                    }
-                    IngestedCell::Present { value, .. } => {
-                        row_signature.push_field(value);
-                        if key_tracker.is_enabled() {
-                            key_tracker.text_field(name, Some(value));
-                        }
-                        if temporal_pairs.is_enabled() {
-                            temporal_pairs.record_text(name, Some(value));
-                        }
-                        row_has_null |= cell.is_default_null();
-                    }
+                }
+                if temporal_pairs.is_enabled() {
+                    temporal_pairs.record_present_text(name, present.filter(|_| !is_container));
+                }
+                // Sign the original cell first, then reuse the owned strings
+                // for the column calculations and quality sample.
+                if present.is_none() {
+                    cells[row_index] = None;
                 }
             }
             row_tracker.observe(row_signature.finish());
@@ -399,32 +380,20 @@ fn analyze_python_columns(
         }
     }
 
-    for (col_name, cells, containers) in columns {
-        let mut missing_count = 0usize;
-        let mut present = Vec::new();
-        for raw in &cells[..num_rows] {
-            let cell = python_cell(raw.as_deref(), false);
-            if cell.is_missing() {
-                missing_count += 1;
-            }
-            if let Some(value) = cell.as_default_present() {
-                present.push(value.to_string());
-            }
-        }
+    for ((ref col_name, cells, containers), missing_count) in
+        columns.into_iter().zip(missing_counts)
+    {
         column_missing_counts.insert(col_name.clone(), missing_count);
-        let null_count = num_rows - present.len();
 
         // Counted against the same null rule as `present`, so a container
         // index on a null cell cannot make a column look fully nested.
         let analyzed_containers = containers
             .iter()
             .take_while(|&&row| row < num_rows)
-            .filter(|&&row| {
-                python_cell(cells[row].as_deref(), true)
-                    .as_default_present()
-                    .is_some()
-            })
+            .filter(|&&row| cells[row].is_some())
             .count();
+        let present: Vec<_> = cells.into_iter().take(num_rows).flatten().collect();
+        let null_count = num_rows - present.len();
         if analyzed_containers > 0 && analyzed_containers == present.len() {
             profiles.push(nested_column_profile(
                 col_name.clone(),
@@ -449,8 +418,8 @@ fn analyze_python_columns(
         let mut date_acc = DateTimeAccumulator::with_timeliness_window(timeliness_window);
         let mut fingerprint = ColumnFingerprint::default();
         for value in &present {
-            let class = lexical.record(value);
-            date_acc.update(value);
+            let class = Some(lexical.record_present(value));
+            date_acc.update_present(value);
             if analyzed_containers == 0 {
                 fingerprint.update_classified_text(value, class);
             }
@@ -535,7 +504,7 @@ mod tests {
             vec![],
         )];
         let options = AnalysisOptions::default().with_unique_keys(vec![vec!["v".into()]]);
-        let analyzed = analyze_python_columns(&columns, 6, &options);
+        let analyzed = analyze_python_columns(columns.clone(), 6, &options);
 
         // Only the Python `None` (or float NaN mapped to `None`) is missing at
         // ingestion; explicit `""`, `" "`, `"NA"`, `"null"`, and `"ok"` are all
@@ -557,6 +526,15 @@ mod tests {
         let keys = analyzed.composite_keys.expect("composite keys");
         assert_eq!(keys[0].rows_counted, 1);
         assert_eq!(keys[0].rows_skipped_all_null, 5);
+
+        let options = options.with_null_values(dataprof::NullValues::typed_only());
+        let retained = analyze_python_columns(columns, 6, &options);
+        assert_eq!(retained.profiles[0].null_count, 1);
+        assert_eq!(retained.row_completeness.unwrap().complete_rows, 5);
+        assert_eq!(retained.composite_keys.unwrap()[0].rows_counted, 5);
+        assert_eq!(retained.row_duplicates.unwrap().duplicate_rows, 0);
+        assert_eq!(retained.tallies["v"].values_checked(), 5);
+        assert_eq!(retained.samples["v"], ["", " ", "NA", "null", "ok"]);
     }
 
     #[test]
@@ -571,7 +549,7 @@ mod tests {
                 vec![],
             ),
         ];
-        let analyzed = analyze_python_columns(&columns, 2, &AnalysisOptions::default());
+        let analyzed = analyze_python_columns(columns, 2, &AnalysisOptions::default());
 
         let duplicates = analyzed.row_duplicates.expect("duplicates tracked");
         assert_eq!(duplicates.duplicate_rows, 1);

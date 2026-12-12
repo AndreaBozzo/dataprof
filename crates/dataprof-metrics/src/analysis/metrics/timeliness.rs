@@ -4,6 +4,7 @@
 //! Key metrics: future dates, stale data ratio, temporal violations.
 
 use super::utils::{extract_date, identifier_words};
+#[cfg(test)]
 use crate::analysis::inference::is_null_like_token;
 use crate::core::config::IsoQualityConfig;
 use crate::core::errors::DataProfilerError;
@@ -11,6 +12,7 @@ use crate::quality::{
     ContributionCoverage, ContributionRuleValue, QualityContribution, TimelinessClock,
     TimelinessClockMode,
 };
+use crate::stats::datetime::parse_dual_date_present;
 use crate::stats::datetime::{
     DateTimeAccumulator, DualDate, TimelinessWindow, parse_dual_date, reads_month_first,
     resolve_slash_order,
@@ -334,6 +336,14 @@ impl TemporalPairTracker {
         }
     }
 
+    /// Record text from a column whose validity is already resolved.
+    #[doc(hidden)]
+    pub fn record_present_text(&mut self, column: &str, value: Option<&str>) {
+        if let Some(&slot) = self.tracked_slots.get(column) {
+            self.current_row[slot] = value.and_then(parse_dual_date_present);
+        }
+    }
+
     /// Commit the current row to every candidate pair whose endpoints both
     /// parsed as calendar dates, then reset the row buffer.
     ///
@@ -632,6 +642,7 @@ struct DateContributionCounts {
 
 /// Calculator for timeliness dimension metrics
 pub(crate) struct TimelinessCalculator<'a> {
+    validity: &'a super::SampleValidity,
     thresholds: &'a IsoQualityConfig,
     /// "Now" for every comparison this calculator makes.
     ///
@@ -643,6 +654,11 @@ pub(crate) struct TimelinessCalculator<'a> {
 }
 
 impl<'a> TimelinessCalculator<'a> {
+    pub(super) fn with_validity(mut self, validity: &'a super::SampleValidity) -> Self {
+        self.validity = validity;
+        self
+    }
+
     /// Measure against `reference_date`, or against today's UTC date when it
     /// is `None` (#903).
     pub fn new(thresholds: &'a IsoQualityConfig, reference_date: Option<NaiveDate>) -> Self {
@@ -651,6 +667,7 @@ impl<'a> TimelinessCalculator<'a> {
             None => Self {
                 thresholds,
                 reference_date: Utc::now().date_naive(),
+                validity: &super::SampleValidity::Raw,
                 mode: TimelinessClockMode::Rolling,
             },
         }
@@ -674,6 +691,7 @@ impl<'a> TimelinessCalculator<'a> {
         mode: TimelinessClockMode,
     ) -> Self {
         Self {
+            validity: &super::SampleValidity::Raw,
             thresholds,
             reference_date,
             mode,
@@ -1007,7 +1025,7 @@ impl<'a> TimelinessCalculator<'a> {
             column_profiles,
             sampled,
         );
-        let ordering = Self::count_temporal_violations(
+        let ordering = self.count_temporal_violations(
             data,
             temporal_columns,
             declared_pairs,
@@ -1022,6 +1040,23 @@ impl<'a> TimelinessCalculator<'a> {
             future_witness,
             ordering.witness_survives_slash_order,
         ))
+    }
+
+    fn slash_order(
+        &self,
+        name: &str,
+        values: &[String],
+        profiles: &[ColumnProfile],
+    ) -> Option<SlashDateOrder> {
+        if let super::SampleValidity::Aligned(masks) = self.validity {
+            let present: Vec<_> = values
+                .iter()
+                .zip(&masks[name])
+                .filter_map(|(value, &keep)| keep.then_some(value))
+                .collect();
+            return resolve_slash_order(&present);
+        }
+        slash_order(name, values, profiles)
     }
 
     /// Assess every non-null value in the selected temporal columns.
@@ -1053,10 +1088,10 @@ impl<'a> TimelinessCalculator<'a> {
             let mut checked = 0usize;
             let mut invalid_dates = 0usize;
             // Read the column's slash dates in the order its statistics record.
-            let order = slash_order(column_name, column_data, column_profiles);
+            let order = self.slash_order(column_name, column_data, column_profiles);
             let alternate = order.and_then(SlashDateOrder::alternate_reading);
-            for value in column_data {
-                if is_null_like_token(value.trim()) {
+            for (i, value) in column_data.iter().enumerate() {
+                if !self.validity.present(column_name, i, value) {
                     continue;
                 }
                 checked += 1;
@@ -1253,6 +1288,7 @@ impl<'a> TimelinessCalculator<'a> {
     /// compared. Comparing the others would pair a start date from one row
     /// with an end date from another and count violations nobody made.
     fn count_temporal_violations(
+        &self,
         data: &HashMap<String, Vec<String>>,
         temporal_columns: &[String],
         declared_pairs: &[(String, String)],
@@ -1284,20 +1320,24 @@ impl<'a> TimelinessCalculator<'a> {
             compared.push((start_name.to_string(), end_name.to_string()));
             // Each column in its own order: a US start column paired with a
             // European end column is read correctly on both sides.
-            let start_order = slash_order(start_name, start_values, column_profiles);
-            let end_order = slash_order(end_name, end_values, column_profiles);
+            let start_order = self.slash_order(start_name, start_values, column_profiles);
+            let end_order = self.slash_order(end_name, end_values, column_profiles);
 
             let mut counts = PairOrderCounts::default();
-            for (start_val, end_val) in start_values.iter().zip(end_values.iter()) {
-                if is_null_like_token(start_val.trim()) || is_null_like_token(end_val.trim()) {
+            for (i, (start_val, end_val)) in start_values.iter().zip(end_values.iter()).enumerate()
+            {
+                if !self.validity.present(start_name, i, start_val)
+                    || !self.validity.present(end_name, i, end_val)
+                {
                     continue;
                 }
 
                 // Invalid calendar values are already reported by
                 // `invalid_date_values` and cannot form a meaningful pair.
-                let (Some(start_date), Some(end_date)) =
-                    (parse_dual_date(start_val), parse_dual_date(end_val))
-                else {
+                let (Some(start_date), Some(end_date)) = (
+                    parse_dual_date_present(start_val),
+                    parse_dual_date_present(end_val),
+                ) else {
                     continue;
                 };
                 counts.observe(start_date, end_date);

@@ -139,7 +139,10 @@ impl<'a> CompletenessCalculator<'a> {
             if values.is_empty() {
                 continue;
             }
-            let nulls = values.iter().filter(|s| s.is_empty()).count();
+            let nulls = values
+                .iter()
+                .filter(|s| dataprof_core::ColumnNullMatcher::default().is_text_null(s))
+                .count();
             contributions.push(QualityContribution {
                 column: Some(name.clone()),
                 component: "null_cells".to_string(),
@@ -153,9 +156,11 @@ impl<'a> CompletenessCalculator<'a> {
         if total_rows > 0 {
             let mut complete_rows = 0;
             for row_idx in 0..total_rows {
-                let is_complete = data
-                    .values()
-                    .all(|column| column.get(row_idx).is_some_and(|v| !v.is_empty()));
+                let is_complete = data.values().all(|column| {
+                    column.get(row_idx).is_some_and(|v| {
+                        !dataprof_core::ColumnNullMatcher::default().is_text_null(v)
+                    })
+                });
                 if is_complete {
                     complete_rows += 1;
                 }

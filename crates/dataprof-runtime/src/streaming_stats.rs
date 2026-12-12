@@ -256,6 +256,7 @@ impl Default for TextLengthStats {
 
 #[derive(Debug, Clone)]
 pub struct StreamingStatistics {
+    matcher: dataprof_core::ColumnNullMatcher,
     pub count: usize,
     pub null_count: usize,
     /// Cells that arrived missing at ingestion (source-declared null, absent
@@ -297,6 +298,7 @@ impl StreamingStatistics {
         Self {
             count: 0,
             null_count: 0,
+            matcher: Default::default(),
             missing_count: 0,
             fingerprint: Default::default(),
             min: f64::INFINITY,
@@ -339,29 +341,28 @@ impl StreamingStatistics {
         &mut self,
         cell: IngestedCell<'_>,
     ) -> Option<DualDate> {
+        self.update_classified(cell, self.matcher.as_present(cell))
+    }
+
+    fn update_classified(
+        &mut self,
+        cell: IngestedCell<'_>,
+        present: Option<&str>,
+    ) -> Option<DualDate> {
         self.count += 1;
-
-        let value = match cell {
-            IngestedCell::Missing(_) => {
-                self.missing_count += 1;
-                self.null_count += 1;
-                return None;
-            }
-            IngestedCell::Present { value, .. } => value,
-        };
-
-        if is_null_like_token(value) {
+        let Some(value) = present else {
+            self.missing_count += usize::from(cell.is_missing());
             self.null_count += 1;
             return None;
-        }
+        };
 
         self.distinct.insert(value);
         self.sampler.offer(value);
         // Unicode scalar values, not UTF-8 bytes: see `dataprof_core::text_units`.
         self.text_length_tracker.update(char_len(value));
-        let parsed_date = self.dates.update_returning_date(value);
+        let parsed_date = self.dates.update_present_returning_date(value);
         // The tally classifies the value once; the fingerprint reuses it.
-        let class = self.lexical.record(value);
+        let class = Some(self.lexical.record_present(value));
         self.fingerprint.update_classified_text(value, class);
 
         if let Some(number) = ParsedNumber::parse(value) {
@@ -387,6 +388,10 @@ impl StreamingStatistics {
     }
 
     pub fn merge(&mut self, other: &StreamingStatistics) {
+        assert_eq!(
+            self.matcher, other.matcher,
+            "cannot merge different null vocabularies"
+        );
         self.count += other.count;
         self.null_count += other.null_count;
         self.missing_count += other.missing_count;
@@ -586,6 +591,24 @@ impl RowSignature {
     /// inventing a duplicate.
     pub fn push_field(&mut self, value: &str) {
         self.push_tagged(value, ':');
+    }
+
+    /// Keep marker spellings in duplicate signatures. An empty field
+    /// that survives classification also occupies a position at row end.
+    #[doc(hidden)]
+    pub fn push_cell(&mut self, cell: IngestedCell<'_>, present: bool) {
+        match cell {
+            IngestedCell::Missing(_) => self.push_missing_field(),
+            IngestedCell::Present {
+                value,
+                kind: CellKind::Container,
+            } => self.push_container_field(value),
+            IngestedCell::Present { value: "", .. } if present => {
+                self.buffer.push_str("0!");
+                self.len_through_last_present = self.buffer.len();
+            }
+            IngestedCell::Present { value, .. } => self.push_field(value),
+        }
     }
 
     /// Append a source-missing field (SQL NULL, JSON null, Python None, Arrow
@@ -858,6 +881,7 @@ impl RowCompletenessTracker {
 }
 
 pub struct StreamingColumnCollection {
+    null_values: dataprof_core::NullValues,
     columns: HashMap<String, StreamingStatistics>,
     ordered_names: Vec<String>,
     memory_limit_bytes: usize,
@@ -882,6 +906,7 @@ impl StreamingColumnCollection {
             TimelinessWindow::from_config(&IsoQualityConfig::default(), None);
         Self {
             columns: HashMap::new(),
+            null_values: Default::default(),
             ordered_names: Vec::new(),
             memory_limit_bytes: 100 * 1024 * 1024,
             row_tracker: RowUniquenessTracker::default(),
@@ -901,6 +926,7 @@ impl StreamingColumnCollection {
             TimelinessWindow::from_config(&IsoQualityConfig::default(), None);
         Self {
             columns: HashMap::new(),
+            null_values: Default::default(),
             ordered_names: Vec::new(),
             memory_limit_bytes: limit_mb * 1024 * 1024,
             row_tracker: RowUniquenessTracker::default(),
@@ -925,6 +951,12 @@ impl StreamingColumnCollection {
     /// Configure exact distinct sets before any columns are initialized.
     pub fn with_unique_count_exact_limits(mut self, limits: &BTreeMap<String, usize>) -> Self {
         self.unique_count_exact_limits = limits.clone();
+        self
+    }
+
+    /// Configure null matching before any columns are initialized.
+    pub fn with_null_values(mut self, values: dataprof_core::NullValues) -> Self {
+        self.null_values = values;
         self
     }
 
@@ -953,10 +985,12 @@ impl StreamingColumnCollection {
     }
 
     fn new_column(&self, name: &str) -> StreamingStatistics {
-        StreamingStatistics::with_exact_limit_and_timeliness(
+        let mut stats = StreamingStatistics::with_exact_limit_and_timeliness(
             self.unique_count_exact_limits.get(name).copied(),
             Some(self.timeliness_window),
-        )
+        );
+        stats.matcher = self.null_values.for_column(name).clone();
+        stats
     }
 
     pub fn init_columns(&mut self, headers: &[String]) {
@@ -1128,45 +1162,29 @@ impl StreamingColumnCollection {
         row_has_missing: &mut bool,
         introduced_column: &mut bool,
     ) {
-        let is_container = cell.is_container();
-        match cell {
-            IngestedCell::Missing(_) => {
-                row_signature.push_missing_field();
-                if self.composite_keys.is_enabled() {
-                    self.composite_keys.text_field(header, None);
-                }
-                *row_has_missing = true;
-                *row_has_null = true;
-            }
-            IngestedCell::Present {
-                value,
-                kind: CellKind::Container,
-            } => {
-                row_signature.push_container_field(value);
-                self.composite_keys.unsupported_field(header);
-                *row_has_null |= is_null_like_token(value);
-            }
-            IngestedCell::Present { value, .. } => {
-                row_signature.push_field(value);
-                if self.composite_keys.is_enabled() {
-                    self.composite_keys.text_field(header, Some(value));
-                }
-                *row_has_null |= is_null_like_token(value);
-            }
-        }
-
-        let parsed_date = if let Some(stats) = self.columns.get_mut(header) {
-            stats.update_cell_returning_date(cell)
+        let stats = if let Some(stats) = self.columns.get_mut(header) {
+            stats
         } else {
             self.ordered_names.push(header.clone());
-            let mut stats = self.new_column(header);
-            let parsed = stats.update_cell_returning_date(cell);
-            self.columns.insert(header.clone(), stats);
             self.temporal_pairs.register_column(header);
             *introduced_column = true;
-            parsed
+            let stats = self.new_column(header);
+            self.columns.entry(header.clone()).or_insert(stats)
         };
-        let parsed_date = (!is_container).then_some(parsed_date).flatten();
+        let present = stats.matcher.as_present(cell);
+        *row_has_missing |= cell.is_missing();
+        *row_has_null |= present.is_none();
+        row_signature.push_cell(cell, present.is_some());
+        if self.composite_keys.is_enabled() {
+            if cell.is_container() {
+                self.composite_keys.unsupported_field(header);
+            } else {
+                self.composite_keys
+                    .present_text_field(header, present, false);
+            }
+        }
+        let parsed_date = stats.update_classified(cell, present);
+        let parsed_date = (!cell.is_container()).then_some(parsed_date).flatten();
         self.row_dates.push(parsed_date);
         if track_pairs || self.temporal_pairs.is_enabled() {
             self.temporal_pairs.record_date(header, parsed_date);
@@ -1396,7 +1414,12 @@ impl StreamingColumnCollection {
         let self_rows = self.row_tracker.rows_seen();
         let other_rows = other.row_tracker.rows_seen();
 
+        assert_eq!(
+            self.null_values, other.null_values,
+            "cannot merge different null vocabularies"
+        );
         let StreamingColumnCollection {
+            null_values: _,
             columns,
             ordered_names,
             memory_limit_bytes: _,

@@ -41,6 +41,7 @@ mod profiler;
 
 pub use profiler::{
     EngineType, Profiler, ProfilerConfig, quick_quality_check, quick_quality_check_source,
+    quick_quality_check_source_with_options, quick_quality_check_with_options,
 };
 
 /// The date type [`Profiler::reference_date`] takes, re-exported so a caller
@@ -54,7 +55,7 @@ pub use dataprof_core::{
     ExactNumericStats, ExecutionMetadata, FileFormat, FrequencyItem, IsoQualityConfig,
     JsonNumberReading, KeyColumnSource, KeyUniquenessUnits, LexicalClass, Locale, MetricPack,
     NULL_MARKERS, NativeType, NullTokenDefinition, NullTokenRule, NullTokenSet,
-    NullTokensComparison, NumericNullRule, NumericStats, OutlierSpread, OutlierUnits,
+    NullTokensComparison, NullValues, NumericNullRule, NumericStats, OutlierSpread, OutlierUnits,
     ParquetMetadata, Pattern, PatternCategory, PatternMatchCount, PrecisionScoring, ProgressEvent,
     ProgressSink, QualityDimension, QualityScoreWeights, Quartiles, QueryEngine, RangeRuleCount,
     RecoveryEvent, RecoveryKind, RowCountEstimate, SampledScoreEstimator, SamplingStrategy,
@@ -85,7 +86,9 @@ pub use dataprof_metrics::{
     lexical_class, list_patterns,
 };
 #[cfg(feature = "parquet-async")]
-pub use dataprof_parquet::{HttpParquetReader, analyze_parquet_async_http};
+pub use dataprof_parquet::{
+    HttpParquetReader, analyze_parquet_async_http, analyze_parquet_async_http_with_options,
+};
 #[cfg(feature = "parquet")]
 pub use dataprof_parquet::{
     ParquetConfig, analyze_parquet_bytes, analyze_parquet_bytes_with_options,

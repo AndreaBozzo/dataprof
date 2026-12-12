@@ -1,6 +1,6 @@
-//! The text values every input path counts as null.
+//! Default null markers and per-source overrides via [`NullValues`].
 //!
-//! A cell is null when it is empty or whitespace, `null` or `nan` in any case,
+//! By default a cell is null when it is empty or whitespace, `null` or `nan` in any case,
 //! or one of [`NULL_MARKERS`] exactly: `NA`, `N/A`, `n/a`, `#N/A`, `\N` and
 //! `None`. Typed nulls (an Arrow null, a SQL `NULL`, Python `None`, a float
 //! NaN) are null before any text is involved.
@@ -913,44 +913,62 @@ fn parse_decimal_parts(s: &str) -> Option<DecimalParts<'_>> {
 /// optional lowercase `e<exp>` when the base-10 exponent is non-zero (`"0"` for
 /// any zero, `"-2e2"` for `-200`, `"15e-1"` for `1.5`, `"-999"` for `-999`).
 fn canonical_decimal(s: &str) -> Option<String> {
+    let key = decimal_key(s)?;
+    let sign = if key.negative { "-" } else { "" };
+    let mut out = format!("{sign}{}{}", key.first, key.second);
+    if key.exp != 0 {
+        use std::fmt::Write;
+        write!(out, "e{}", key.exp).unwrap();
+    }
+    Some(out)
+}
+
+// The two significant slices straddle the original decimal point. Keeping
+// them borrowed avoids a scratch allocation even for very long identifiers.
+struct DecimalKey<'a> {
+    negative: bool,
+    first: &'a str,
+    second: &'a str,
+    exp: i128,
+}
+
+fn decimal_key(s: &str) -> Option<DecimalKey<'_>> {
     let parts = parse_decimal_parts(s)?;
-
-    let mut digits = String::with_capacity(parts.int_part.len() + parts.frac_part.len());
-    digits.push_str(parts.int_part);
-    digits.push_str(parts.frac_part);
-
-    let trimmed_leading = digits.trim_start_matches('0');
-    if trimmed_leading.is_empty() {
-        return Some("0".to_string());
-    }
-
-    let trimmed = trimmed_leading.trim_end_matches('0');
-    let trailing_zeros = (trimmed_leading.len() - trimmed.len()) as i128;
-    let frac_len = parts.frac_part.len() as i128;
-
-    let raw_exp: i128 = if parts.exp_digits.is_empty() {
-        0
-    } else {
-        let stripped = parts.exp_digits.trim_start_matches('0');
-        if stripped.is_empty() {
-            0
-        } else {
-            let magnitude = stripped.parse::<i128>().ok()?;
-            if parts.exp_negative {
-                magnitude.checked_neg()?
-            } else {
-                magnitude
-            }
+    let mut first = parts.int_part.trim_start_matches('0');
+    let mut second = parts.frac_part;
+    if first.is_empty() {
+        second = second.trim_start_matches('0');
+        if second.is_empty() {
+            return Some(DecimalKey {
+                negative: false,
+                first: "0",
+                second: "",
+                exp: 0,
+            });
         }
-    };
-
-    let exp = raw_exp.checked_sub(frac_len)?.checked_add(trailing_zeros)?;
-    let sign = if parts.negative { "-" } else { "" };
-    if exp == 0 {
-        Some(format!("{sign}{trimmed}"))
-    } else {
-        Some(format!("{sign}{trimmed}e{exp}"))
     }
+    let before = first.len() + second.len();
+    second = second.trim_end_matches('0');
+    if second.is_empty() {
+        first = first.trim_end_matches('0');
+    }
+    let trailing = before - first.len() - second.len();
+    let mut exp = 0i128;
+    for digit in parts.exp_digits.bytes() {
+        exp = exp.checked_mul(10)?.checked_add(i128::from(digit - b'0'))?;
+    }
+    if parts.exp_negative {
+        exp = -exp;
+    }
+    let exp = exp.checked_add(trailing as i128 - parts.frac_part.len() as i128)?;
+    // The v1 reader requires a representable magnitude on round trip.
+    exp.checked_abs()?;
+    Some(DecimalKey {
+        negative: parts.negative,
+        first,
+        second,
+        exp,
+    })
 }
 
 /// Whether a text value is null under [`NullTokenSet::CommonMarkers`].
@@ -966,11 +984,15 @@ pub fn is_null_like_token(value: &str) -> bool {
         || NULL_MARKERS.contains(&trimmed)
 }
 
+mod values;
+pub use values::{ColumnNullMatcher, NullValues};
+
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::ingested::{CellKind, IngestedCell};
 
     fn base_object() -> Value {
         json!({
@@ -1251,5 +1273,162 @@ mod tests {
                 "expected {label} to be rejected: {value}"
             );
         }
+    }
+
+    #[test]
+    fn null_values_add_replace_and_per_column_canonicalize_and_round_trip() {
+        // Default and redundant additions collapse to CommonMarkers.
+        assert_eq!(
+            NullValues::default().to_null_token_set(),
+            NullTokenSet::CommonMarkers
+        );
+        assert_eq!(
+            NullValues::add(std::iter::empty::<&str>()).to_null_token_set(),
+            NullTokenSet::CommonMarkers
+        );
+        assert_eq!(
+            NullValues::add([" NA ", "NULL", "NaN", "   ", "n/a"]).to_null_token_set(),
+            NullTokenSet::CommonMarkers
+        );
+
+        // Adding custom markers + numeric sentinel produces a valid version-1 object.
+        let added = NullValues::add(["ND", "-", "-200", " -200.0 ", "-2e2", "ND"]);
+        let token_set = added.to_null_token_set();
+        assert_ne!(token_set, NullTokenSet::CommonMarkers);
+        let serialized = serde_json::to_string(&token_set).unwrap();
+        let parsed: NullTokenSet = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(parsed, token_set);
+        assert_eq!(parsed.default_rule().numbers(), &["-2e2"]);
+        assert!(parsed.default_rule().exact().contains(&"ND".to_string()));
+        assert!(parsed.default_rule().exact().contains(&"-".to_string()));
+        assert_eq!(parsed.default_rule().ascii_insensitive(), &["nan", "null"]);
+
+        // Replacement is case-sensitive.
+        let rep = NullValues::replace(["null"]);
+        let col = rep.for_column("a");
+        assert!(col.is_text_null("null"));
+        assert!(col.is_text_null(" null "));
+        assert!(!col.is_text_null("NULL"));
+        assert!(!col.is_text_null("NA"));
+        assert!(!col.is_text_null(""));
+
+        // Replace with [""] or ["  "] matches all trimmed blanks.
+        let rep_blank = NullValues::replace(["  "]);
+        let blank_col = rep_blank.for_column("a");
+        assert!(blank_col.is_text_null(""));
+        assert!(blank_col.is_text_null("\t \n"));
+        assert!(!blank_col.is_text_null("NA"));
+
+        // Typed only matches only Missing cells.
+        let typed = NullValues::typed_only();
+        let typed_col = typed.for_column("a");
+
+        assert!(typed_col.as_present(IngestedCell::null()).is_none());
+        assert!(typed_col.as_present(IngestedCell::absent()).is_none());
+        assert!(typed_col.as_present(IngestedCell::nan()).is_none());
+        assert!(
+            typed_col
+                .as_present(IngestedCell::present_text(""))
+                .is_some()
+        );
+        assert!(
+            typed_col
+                .as_present(IngestedCell::present_text("NA"))
+                .is_some()
+        );
+
+        // Per-column form: "*" + named column; equal column override is pruned in NullTokenSet
+        // but still validated against available columns.
+        let per_col = NullValues::from_columns([
+            ("*", NullValues::add(["ND"])),
+            ("sensor", NullValues::add(["ND", "-200"])),
+            ("same_as_star", NullValues::add(["ND"])),
+        ]);
+        let set = per_col.to_null_token_set();
+        assert_eq!(set.column_overrides().len(), 1);
+        assert!(set.column_overrides().contains_key("sensor"));
+        let encoded = serde_json::to_string(&set).unwrap();
+        let decoded: NullTokenSet = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, set);
+
+        // Unknown column name is rejected.
+        assert!(
+            per_col
+                .validate_columns(&["sensor".to_string(), "other".to_string()])
+                .is_err()
+        );
+        assert!(
+            per_col
+                .validate_columns(&[
+                    "sensor".to_string(),
+                    "same_as_star".to_string(),
+                    "other".to_string()
+                ])
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn numeric_sentinel_matcher_is_exact_across_text_and_typed_numbers() {
+        let nv = NullValues::add(["-200", "-0.0", "9007199254740993", "0.1", "001"]);
+        let col = nv.for_column("v");
+
+        // Decimal equivalence for -200
+        for spelling in ["-200", "-200.0", " -200.00 ", "-2e2", "-2E+02"] {
+            assert!(col.is_text_null(spelling), "{spelling:?}");
+        }
+        assert!(col.matches_decimal128(-200, 0));
+        assert!(col.matches_f64(-200.0));
+        assert!(col.matches_f32(-200.0));
+        assert!(col.matches_decimal128(-20000, 2));
+        assert!(!col.matches_decimal128(-201, 0));
+
+        // Signed zero collapses to 0
+        for zero in ["0", "-0", "+0", "0.0", "-0.00", "0e5"] {
+            assert!(col.is_text_null(zero), "{zero:?}");
+        }
+        assert!(col.matches_decimal128(0, 0));
+        assert!(col.matches_f64(0.0));
+        assert!(col.matches_f64(-0.0));
+        assert!(col.matches_f32(0.0));
+        assert!(col.matches_f32(-0.0));
+        assert!(col.matches_decimal128(0, 4));
+
+        // Neighbors that collapse to the same f64 remain distinct.
+        assert!(col.is_text_null("9007199254740993"));
+        assert!(!col.is_text_null("9007199254740992"));
+        assert!(col.matches_decimal128(9007199254740993, 0));
+        assert!(!col.matches_decimal128(9007199254740992, 0));
+        assert!(!col.matches_f64(9007199254740992.0));
+
+        // 0.1 matches f64(0.1) and f32(0.1) at their source widths
+        assert!(col.matches_f64(0.1));
+        assert!(col.matches_f32(0.1));
+        assert!(col.matches_decimal128(1, 1));
+
+        // Padded code "001" stays text-only, never matches integer 1
+        assert!(col.is_text_null("001"));
+        assert!(!col.is_text_null("1"));
+        assert!(!col.matches_decimal128(1, 0));
+
+        // Text tokens never erase typed non-text scalars (e.g. boolean/temporal/container)
+        let bool_nv = NullValues::add(["true", "2025-01-01", "[]"]);
+        let bool_col = bool_nv.for_column("v");
+        assert!(
+            bool_col
+                .as_present(IngestedCell::present_text("true"))
+                .is_none()
+        );
+        assert!(
+            bool_col
+                .as_present(IngestedCell::present("true", CellKind::Boolean))
+                .is_some()
+        );
+        assert!(
+            bool_col
+                .as_present(IngestedCell::present("2025-01-01", CellKind::Temporal))
+                .is_some()
+        );
+        assert!(bool_col.as_present(IngestedCell::container("[]")).is_some());
     }
 }

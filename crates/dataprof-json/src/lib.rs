@@ -848,6 +848,7 @@ pub fn analyze_json_from_reader_with_options<R: BufRead>(
     ),
     DataProfilerError,
 > {
+    options.null_values().validate()?;
     let (profiles, stats, rows_read, malformed_lines, format, _truncated, _unread) =
         analyze_json_from_reader_full(reader, config, options)?;
     Ok((profiles, stats, rows_read, malformed_lines, format))
@@ -877,6 +878,7 @@ fn analyze_json_from_reader_full<R: BufRead>(
     let semantic_hints = options.semantic_hints();
     let mut column_stats = StreamingColumnCollection::new()
         .with_duplicate_rows_exact_limit(options.duplicate_rows_exact_limit())
+        .with_null_values(options.null_values().clone())
         .with_unique_count_exact_limits(options.unique_count_exact_limits())
         .with_unique_keys(options)
         .with_timeliness(options);
@@ -974,6 +976,7 @@ pub fn analyze_json_file_with_options(
     config: &JsonParserConfig,
     options: &AnalysisOptions,
 ) -> Result<ProfileReport, DataProfilerError> {
+    options.null_values().validate()?;
     // An explicit grammar wins; otherwise the file name gets a say before
     // content sniffing, which cannot tell a JSON object from a JSONL stream.
     let mut config = config.clone();

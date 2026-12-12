@@ -147,6 +147,11 @@ impl IncrementalProfiler {
         self.update_options(|options| options.with_duplicate_rows_exact_limit(Some(limit)))
     }
 
+    /// Configure the null vocabulary before scanning.
+    pub fn null_values(self, values: dataprof_core::NullValues) -> Self {
+        self.update_options(|options| options.with_null_values(values))
+    }
+
     pub fn semantic_hints(self, hints: SemanticHints) -> Self {
         self.update_options(|options| options.with_semantic_hints(hints))
     }
@@ -160,6 +165,7 @@ impl IncrementalProfiler {
         &self,
         file_path: &Path,
     ) -> Result<(ProfileReport, StreamingColumnCollection), DataProfilerError> {
+        self.options.null_values().validate()?;
         let start = std::time::Instant::now();
         let reader = MemoryMappedCsvReader::new(file_path)?;
 
@@ -190,6 +196,7 @@ impl IncrementalProfiler {
         // Initialize streaming statistics collection
         let mut column_stats = StreamingColumnCollection::memory_limit(self.memory.limit_mb)
             .with_duplicate_rows_exact_limit(self.options.duplicate_rows_exact_limit())
+            .with_null_values(self.options.null_values().clone())
             .with_unique_count_exact_limits(self.options.unique_count_exact_limits())
             .with_unique_keys(&self.options)
             .with_timeliness(&self.options);

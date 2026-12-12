@@ -536,6 +536,7 @@ pub fn analyze_csv_from_reader_with_options<R: Read>(
     ),
     DataProfilerError,
 > {
+    options.null_values().validate()?;
     let scan = scan_csv(reader, config, options)?;
     let profiles = profile_builder::profiles_from_streaming_with_hints(
         &scan.column_stats,
@@ -630,6 +631,7 @@ fn scan_csv<R: Read>(
     let selected = options.column_indices(&header_names)?;
     let mut column_stats = StreamingColumnCollection::new()
         .with_duplicate_rows_exact_limit(options.duplicate_rows_exact_limit())
+        .with_null_values(options.null_values().clone())
         .with_unique_count_exact_limits(options.unique_count_exact_limits())
         .with_unique_keys(options)
         .with_timeliness(options);
@@ -716,6 +718,7 @@ pub fn analyze_csv_file_with_options(
     config: &CsvParserConfig,
     options: &AnalysisOptions,
 ) -> Result<ProfileReport, DataProfilerError> {
+    options.null_values().validate()?;
     dataprof_core::binary_input::reject_binary_input(file_path)?;
     let start = std::time::Instant::now();
 

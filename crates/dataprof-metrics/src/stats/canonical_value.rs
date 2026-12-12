@@ -56,6 +56,12 @@ pub fn encode_text(value: Option<&str>, output: &mut Vec<u8>) {
     encode_classified_text(raw, lexical_class(raw.trim()), output);
 }
 
+/// Append a text cell that has already survived null classification, without
+/// re-checking [`is_null_like_token`].
+pub(crate) fn encode_present_text(raw: &str, output: &mut Vec<u8>) {
+    encode_classified_text(raw, lexical_class(raw.trim()), output);
+}
+
 /// [`encode_text`] for a non-null value whose [`LexicalClass`] the caller
 /// already has, from `lexical_class(raw.trim())` or `LexicalTally::record`.
 /// Skips classifying the value a second time on routes that tally it.
@@ -171,6 +177,22 @@ pub fn encode_arrow(
     index: usize,
     output: &mut Vec<u8>,
 ) -> Result<(), ArrowError> {
+    if index < array.len()
+        && let Some(text) = arrow_text(array, index)
+        && is_null_like_token(text)
+    {
+        output.push(NULL_TAG);
+        return Ok(());
+    }
+    encode_present_arrow(array, index, output)
+}
+
+#[cfg(feature = "arrow")]
+pub(crate) fn encode_present_arrow(
+    array: &dyn Array,
+    index: usize,
+    output: &mut Vec<u8>,
+) -> Result<(), ArrowError> {
     use DataType::*;
     use arrow_array::cast::AsArray;
     use arrow_array::*;
@@ -254,9 +276,9 @@ pub fn encode_arrow(
                 output,
             );
         }
-        Utf8 => encode_text(Some(array.as_string::<i32>().value(index)), output),
-        LargeUtf8 => encode_text(Some(array.as_string::<i64>().value(index)), output),
-        Utf8View => encode_text(Some(array.as_string_view().value(index)), output),
+        Utf8 => encode_present_text(array.as_string::<i32>().value(index), output),
+        LargeUtf8 => encode_present_text(array.as_string::<i64>().value(index), output),
+        Utf8View => encode_present_text(array.as_string_view().value(index), output),
         Binary => bytes!(BinaryArray, BINARY),
         LargeBinary => bytes!(LargeBinaryArray, BINARY),
         BinaryView => bytes!(BinaryViewArray, BINARY),

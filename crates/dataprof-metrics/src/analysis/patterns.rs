@@ -1,7 +1,7 @@
+use dataprof_core::ColumnNullMatcher;
 use regex::{Regex, RegexSet};
 use std::sync::LazyLock;
 
-use crate::analysis::inference::is_null_like_token;
 use crate::analysis::validators;
 use crate::types::{Locale, Pattern, PatternCategory};
 
@@ -808,18 +808,34 @@ pub fn list_patterns(locale: Option<Locale>) -> Vec<PatternMetadata> {
 /// profile reports the same count over every value read as
 /// `pattern_values_checked`, from [`LexicalTally::values_checked`](crate::LexicalTally::values_checked).
 pub fn pattern_value_count(data: &[String]) -> usize {
+    pattern_value_count_with_matcher(data, &ColumnNullMatcher::default())
+}
+
+/// [`pattern_value_count`] honouring `matcher`.
+#[doc(hidden)]
+pub fn pattern_value_count_with_matcher(data: &[String], matcher: &ColumnNullMatcher) -> usize {
     data.iter()
-        .filter(|value| !is_null_like_token(value.trim()))
+        .filter(|value| !matcher.is_text_null(value))
         .count()
 }
 
 pub fn detect_patterns(data: &[String], locale: Option<Locale>) -> Vec<Pattern> {
+    detect_patterns_with_matcher(data, locale, &ColumnNullMatcher::default())
+}
+
+/// [`detect_patterns`] honouring `matcher`.
+#[doc(hidden)]
+pub fn detect_patterns_with_matcher(
+    data: &[String],
+    locale: Option<Locale>,
+    matcher: &ColumnNullMatcher,
+) -> Vec<Pattern> {
     let mut tallies = PatternTallies::default();
     let mut n = 0;
     for value in data
         .iter()
+        .filter(|s| !matcher.is_text_null(s))
         .map(|s| s.trim())
-        .filter(|s| !is_null_like_token(s))
     {
         tallies.record(value, false, locale);
         n += 1;

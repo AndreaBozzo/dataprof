@@ -181,6 +181,11 @@ impl AdaptiveProfiler {
         self.update_options(|options| options.with_duplicate_rows_exact_limit(Some(limit)))
     }
 
+    /// Configure the null vocabulary before scanning.
+    pub fn null_values(self, values: dataprof_core::NullValues) -> Self {
+        self.update_options(|options| options.with_null_values(values))
+    }
+
     pub fn semantic_hints(self, hints: SemanticHints) -> Self {
         self.update_options(|options| options.with_semantic_hints(hints))
     }
@@ -189,6 +194,7 @@ impl AdaptiveProfiler {
     ///
     /// Parquet files bypass engine selection entirely (native parser).
     pub fn analyze_file(&self, file_path: &Path) -> Result<ProfileReport, DataProfilerError> {
+        self.incremental.options().null_values().validate()?;
         // Parquet has its own parser — short-circuit
         #[cfg(feature = "parquet")]
         if is_parquet(file_path) {
@@ -213,7 +219,12 @@ impl AdaptiveProfiler {
     /// that have already resolved the format (e.g. via an explicit override)
     /// are not silently re-routed to the Parquet parser.
     pub fn analyze_csv_file(&self, file_path: &Path) -> Result<ProfileReport, DataProfilerError> {
-        let engine = self.select_engine(file_path);
+        self.incremental.options().null_values().validate()?;
+        let engine = if self.incremental.options().null_values().keeps_blanks() {
+            InternalEngineType::Incremental
+        } else {
+            self.select_engine(file_path)
+        };
         log::info!("Engine selected: {:?}", engine);
         self.analyze_csv_with_runner(engine, |engine| self.try_engine(engine, file_path))
     }

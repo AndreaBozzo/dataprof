@@ -470,6 +470,7 @@ pub async fn analyze_parquet_async_http_with_options(
     config: &ParquetConfig,
     options: &AnalysisOptions,
 ) -> Result<ProfileReport, DataProfilerError> {
+    options.null_values().validate()?;
     let semantic_hints = options.semantic_hints();
     let start = std::time::Instant::now();
 
@@ -521,7 +522,7 @@ pub async fn analyze_parquet_async_http_with_options(
     let arrow_schema = stream.schema().clone();
 
     let mut analyzer = RecordBatchAnalyzer::new().with_analysis_options(options);
-    analyzer.initialize_schema(arrow_schema.as_ref())?;
+    analyzer.initialize_projected_schema(arrow_schema.as_ref())?;
 
     while let Some(batch_result) = stream.next().await {
         let batch =

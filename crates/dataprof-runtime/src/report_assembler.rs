@@ -24,9 +24,11 @@ use crate::{AnalysisSettings, ProfileReport, QualityAnalysisStatus, SourceIdenti
 /// Builder for constructing a [`ProfileReport`].
 pub struct ReportAssembler {
     source: DataSource,
+    null_tokens: dataprof_core::NullTokenSet,
     execution: ExecutionMetadata,
     columns: Vec<ColumnProfile>,
     quality_data: Option<HashMap<String, Vec<String>>>,
+    validity: Option<std::sync::Arc<HashMap<String, Vec<bool>>>>,
     confidence: Option<MetricConfidence>,
     /// Why quality will not be computed, when it will not be. `None` means the
     /// caller asked for it.
@@ -71,7 +73,9 @@ impl ReportAssembler {
             source,
             execution,
             columns: Vec::new(),
+            null_tokens: dataprof_core::NullTokenSet::CommonMarkers,
             quality_data: None,
+            validity: None,
             confidence: None,
             skip: None,
             requested_dimensions: None,
@@ -114,6 +118,17 @@ impl ReportAssembler {
     pub fn with_quality_data(mut self, data: HashMap<String, Vec<String>>) -> Self {
         self.quality_data = Some(data);
         self
+    }
+
+    /// Full query results retain row positions, including SQL nulls.
+    #[doc(hidden)]
+    pub fn with_aligned_quality_data(
+        mut self,
+        data: HashMap<String, Vec<String>>,
+        validity: HashMap<String, Vec<bool>>,
+    ) -> Self {
+        self.validity = Some(std::sync::Arc::new(validity));
+        self.with_quality_data(data)
     }
 
     /// Override the default metric confidence level.
@@ -206,6 +221,7 @@ impl ReportAssembler {
     /// itself. A caller that skips quality and so applies nothing else from
     /// the options calls it on its own.
     pub fn record_analysis_settings(mut self, options: &AnalysisOptions) -> Self {
+        self.null_tokens = options.null_values().to_null_token_set();
         self.analysis_settings = Some(AnalysisSettings::from_options(options));
         self.pattern_locale = options.locale();
         self.include_statistics = options.include_statistics();
@@ -311,6 +327,9 @@ impl ReportAssembler {
             && quality_missing_scan_tallies
         {
             semantics.value_facts = None;
+        }
+        if let Some(semantics) = report.metric_semantics.as_mut() {
+            semantics.null_tokens = Some(self.null_tokens);
         }
         report.composite_keys = self.composite_keys;
         report.source_identity = self.source_identity;
@@ -488,7 +507,8 @@ impl ReportAssembler {
             self.lexical_tallies.clone(),
             self.timeliness_tallies.clone(),
         ) {
-            (Some(lexical), Some(timeliness)) => MetricsCalculator::new(lexical, timeliness),
+            (Some(lexical), Some(timeliness)) => MetricsCalculator::new(lexical, timeliness)
+                .with_classified_samples(self.validity.clone()),
             (lexical, timeliness) => MetricsCalculator::for_retained_values(
                 dataprof_core::IsoQualityConfig::default(),
                 lexical,

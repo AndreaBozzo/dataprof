@@ -502,6 +502,7 @@ pub fn analyze_parquet_bytes_with_options(
     config: &ParquetConfig,
     options: &AnalysisOptions,
 ) -> Result<ProfileReport, DataProfilerError> {
+    options.null_values().validate()?;
     let byte_len = data.len() as u64;
     analyze_parquet_chunks(
         data,
@@ -558,6 +559,7 @@ pub fn analyze_parquet_with_options(
     config: &ParquetConfig,
     options: &AnalysisOptions,
 ) -> Result<ProfileReport, DataProfilerError> {
+    options.null_values().validate()?;
     let file = File::open(file_path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             DataProfilerError::FileNotFound {
@@ -659,7 +661,7 @@ fn analyze_parquet_chunks<R: ChunkReader + 'static>(
     let arrow_schema = reader.schema();
 
     let mut analyzer = RecordBatchAnalyzer::new().with_analysis_options(options);
-    analyzer.initialize_schema(arrow_schema.as_ref())?;
+    analyzer.initialize_projected_schema(arrow_schema.as_ref())?;
     for batch_result in reader {
         let batch = batch_result.map_err(|error| {
             DataProfilerError::parquet_with_source(

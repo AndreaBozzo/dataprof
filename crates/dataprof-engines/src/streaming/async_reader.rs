@@ -435,6 +435,12 @@ impl AsyncStreamingProfiler {
         self
     }
 
+    /// Configure the null vocabulary before scanning.
+    pub fn null_values(mut self, values: dataprof_core::NullValues) -> Self {
+        self.options = self.options.with_null_values(values);
+        self
+    }
+
     pub fn semantic_hints(mut self, hints: SemanticHints) -> Self {
         self.options = std::mem::take(&mut self.options).with_semantic_hints(hints);
         self
@@ -474,6 +480,7 @@ impl AsyncStreamingProfiler {
         &self,
         source: impl AsyncDataSource,
     ) -> Result<ProfileReport, DataProfilerError> {
+        self.options.null_values().validate()?;
         let source_info = source.source_info();
         let format = source_info.format.clone();
         let buffer_len = source.buffer_len();
@@ -1631,6 +1638,7 @@ impl AsyncStreamingProfiler {
     > {
         let mut column_stats = StreamingColumnCollection::memory_limit(self.memory_limit_mb)
             .with_duplicate_rows_exact_limit(self.options.duplicate_rows_exact_limit())
+            .with_null_values(self.options.null_values().clone())
             .with_unique_count_exact_limits(self.options.unique_count_exact_limits())
             .with_unique_keys(&self.options)
             .with_timeliness(&self.options);
