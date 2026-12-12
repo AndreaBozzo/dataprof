@@ -31,7 +31,7 @@ use pyo3::types::{PyCapsule, PyDict, PyType};
 
 use dataprof::{
     ColumnProfile, ColumnStats, DataFrameLibrary, DataSource, EngineType, ExecutionMetadata,
-    FileFormat, MetricPack, NativeType, Profiler, TruncationReason,
+    FileFormat, MetricPack, NativeType, TruncationReason,
 };
 use dataprof_parquet::record_batch_analyzer::RecordBatchAnalyzer;
 use dataprof_runtime::ReportAssembler;
@@ -311,10 +311,15 @@ impl PyRecordBatch {
 /// This function profiles a CSV file and returns the column statistics
 /// as an Arrow RecordBatch, enabling zero-copy transfer to pandas/polars.
 #[pyfunction]
-pub fn analyze_csv_to_arrow(path: &str) -> PyResult<PyRecordBatch> {
+#[pyo3(signature = (path, *, null_values=None))]
+pub fn analyze_csv_to_arrow(
+    path: &str,
+    null_values: Option<&Bound<'_, PyAny>>,
+) -> PyResult<PyRecordBatch> {
     use std::path::Path;
 
-    let report = Profiler::new()
+    let report = PyProfilerConfig::resolve(None, null_values)?
+        .to_profiler()
         .engine(EngineType::Columnar)
         .format(FileFormat::Csv)
         .analyze_file(Path::new(path))
@@ -329,11 +334,16 @@ pub fn analyze_csv_to_arrow(path: &str) -> PyResult<PyRecordBatch> {
 
 /// Analyze Parquet file and return results as Arrow RecordBatch.
 #[pyfunction]
-pub fn analyze_parquet_to_arrow(path: &str) -> PyResult<PyRecordBatch> {
-    use dataprof::analyze_parquet_with_quality;
+#[pyo3(signature = (path, *, null_values=None))]
+pub fn analyze_parquet_to_arrow(
+    path: &str,
+    null_values: Option<&Bound<'_, PyAny>>,
+) -> PyResult<PyRecordBatch> {
+    use dataprof::{ParquetConfig, analyze_parquet_with_options};
     use std::path::Path;
 
-    let report = analyze_parquet_with_quality(Path::new(path))
+    let options = PyProfilerConfig::resolve(None, null_values)?.analysis_options();
+    let report = analyze_parquet_with_options(Path::new(path), &ParquetConfig::default(), &options)
         .map_err(|e| crate::errors::analysis_error_to_py(&e))?;
 
     let batch = profiles_to_record_batch(&report.column_profiles)
@@ -356,24 +366,22 @@ pub fn analyze_parquet_to_arrow(path: &str) -> PyResult<PyRecordBatch> {
 /// # Returns
 /// A PyProfileReport with comprehensive data quality metrics
 #[pyfunction]
-#[pyo3(signature = (df, name = "dataframe".to_string(), max_rows = None, config = None))]
+#[pyo3(signature = (df, name = "dataframe".to_string(), max_rows = None, config = None, *, null_values=None))]
 pub fn profile_dataframe(
     py: Python<'_>,
     df: Py<PyAny>,
     name: String,
     max_rows: Option<usize>,
-    config: Option<&PyProfilerConfig>,
+    config: Option<PyProfilerConfig>,
+    null_values: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<super::types::PyProfileReport> {
+    let config = PyProfilerConfig::resolve(config, null_values)?;
     if is_stream_source(df.bind(py))? {
-        return super::arrow_stream::profile_stream(py, df.bind(py), name, max_rows, config);
+        return super::arrow_stream::profile_stream(py, df.bind(py), name, max_rows, Some(&config));
     }
     let start = std::time::Instant::now();
 
-    // decode-audit: no-data — an omitted optional config intentionally uses
-    // the default analysis selection; no decode error is being discarded.
-    let options = config
-        .map(PyProfilerConfig::analysis_options)
-        .unwrap_or_default();
+    let options = config.analysis_options();
     let resolved_packs = options.effective_metric_packs();
     let packs = resolved_packs.as_deref();
     let skip_statistics = !MetricPack::include_statistics(packs);
@@ -381,8 +389,7 @@ pub fn profile_dataframe(
     let include_quality = MetricPack::include_quality(packs);
 
     // max_rows from direct param or config
-    let effective_max_rows =
-        max_rows.or_else(|| config.and_then(|c| c.max_rows.map(|v| v as usize)));
+    let effective_max_rows = max_rows.or_else(|| config.max_rows.map(|v| v as usize));
 
     // Detect source library
     let source_library = detect_dataframe_library(py, &df)?;
@@ -537,24 +544,28 @@ pub fn profile_dataframe(
 /// # Returns
 /// A PyProfileReport with comprehensive data quality metrics
 #[pyfunction]
-#[pyo3(signature = (table, name = "arrow_table".to_string(), max_rows = None, config = None))]
+#[pyo3(signature = (table, name = "arrow_table".to_string(), max_rows = None, config = None, *, null_values=None))]
 pub fn profile_arrow(
     py: Python<'_>,
     table: Py<PyAny>,
     name: String,
     max_rows: Option<usize>,
-    config: Option<&PyProfilerConfig>,
+    config: Option<PyProfilerConfig>,
+    null_values: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<super::types::PyProfileReport> {
+    let config = PyProfilerConfig::resolve(config, null_values)?;
     if is_stream_source(table.bind(py))? {
-        return super::arrow_stream::profile_stream(py, table.bind(py), name, max_rows, config);
+        return super::arrow_stream::profile_stream(
+            py,
+            table.bind(py),
+            name,
+            max_rows,
+            Some(&config),
+        );
     }
     let start = std::time::Instant::now();
 
-    // decode-audit: no-data — an omitted optional config intentionally uses
-    // the default analysis selection; no decode error is being discarded.
-    let options = config
-        .map(PyProfilerConfig::analysis_options)
-        .unwrap_or_default();
+    let options = config.analysis_options();
     let resolved_packs = options.effective_metric_packs();
     let packs = resolved_packs.as_deref();
     let skip_statistics = !MetricPack::include_statistics(packs);
@@ -562,8 +573,7 @@ pub fn profile_arrow(
     let include_quality = MetricPack::include_quality(packs);
 
     // max_rows from direct param or config
-    let effective_max_rows =
-        max_rows.or_else(|| config.and_then(|c| c.max_rows.map(|v| v as usize)));
+    let effective_max_rows = max_rows.or_else(|| config.max_rows.map(|v| v as usize));
 
     let bound = table.bind(py);
 

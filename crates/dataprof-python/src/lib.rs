@@ -17,6 +17,7 @@ pub mod columns;
 pub mod config;
 mod count_arg;
 pub mod errors;
+mod null_values;
 pub mod partial;
 pub mod progress;
 pub mod sampling;
@@ -103,6 +104,7 @@ pub fn dataprof(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("_compiled_capabilities", compiled_capabilities)?;
 
     // Configuration
+    m.add_class::<null_values::PyNullValues>()?;
     m.add_class::<PyProfilerConfig>()?;
 
     // Result types

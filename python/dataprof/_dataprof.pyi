@@ -7,9 +7,11 @@ wraps the module-level functions with Python-friendly APIs.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import date
 from typing import Any, NoReturn
+
+from ._arguments import _NullValuesInput
 
 __version__: str
 _compiled_capabilities: dict[str, bool]
@@ -17,6 +19,14 @@ _build_commit: str | None
 _build_dirty: bool | None
 
 # --- Configuration ---
+
+class NullValues:
+    @classmethod
+    def add(cls, tokens: Sequence[str]) -> NullValues: ...
+    @classmethod
+    def replace(cls, tokens: Sequence[str]) -> NullValues: ...
+    @classmethod
+    def typed_only(cls) -> NullValues: ...
 
 class ProfilerConfig:
     """Profiler configuration with Python-friendly kwargs."""
@@ -49,7 +59,11 @@ class ProfilerConfig:
         unique_keys: list[list[str]] | None = None,
         unique_keys_exact_limit: int | None = None,
         content_digest: bool | None = None,
+        *,
+        null_values: _NullValuesInput | None = None,
     ) -> None: ...
+    @property
+    def null_values(self) -> NullValues | None: ...
     @property
     def engine(self) -> str: ...
     @property
@@ -529,7 +543,9 @@ class ProfileReport:
 
 # --- Module-level functions ---
 
-def analyze_file(path: str, config: ProfilerConfig | None) -> ProfileReport: ...
+def analyze_file(
+    path: str, config: ProfilerConfig | None = None, *, null_values: _NullValuesInput | None = None
+) -> ProfileReport: ...
 def list_patterns(locale: str | None = None) -> list[dict[str, Any]]: ...
 def _detect_csv_delimiter(data: bytes) -> tuple[str, int, str | None, str | None]: ...
 def _jsonl_line_error(line: str, line_number: int) -> str | None: ...
@@ -545,9 +561,16 @@ def profile_dataframe(
     name: str = "dataframe",
     max_rows: int | None = None,
     config: ProfilerConfig | None = None,
+    *,
+    null_values: _NullValuesInput | None = None,
 ) -> ProfileReport: ...
 def profile_arrow(
-    source: Any, name: str, max_rows: int | None, config: ProfilerConfig | None
+    table: Any,
+    name: str = "arrow_table",
+    max_rows: int | None = None,
+    config: ProfilerConfig | None = None,
+    *,
+    null_values: _NullValuesInput | None = None,
 ) -> ProfileReport: ...
 def profile_columns(
     columns: list[tuple[str, list[str | None], list[int]]],
@@ -571,8 +594,12 @@ def profile_parquet_bytes(
 def infer_schema(path: str) -> SchemaResult: ...
 def quick_row_count(path: str) -> RowCountEstimate: ...
 def analyze_structure(path: str, max_rows: int | None = None) -> StructureReport: ...
-def analyze_csv_to_arrow(path: str) -> RecordBatch: ...
-def analyze_parquet_to_arrow(path: str) -> RecordBatch: ...
+def analyze_csv_to_arrow(
+    path: str, *, null_values: _NullValuesInput | None = None
+) -> RecordBatch: ...
+def analyze_parquet_to_arrow(
+    path: str, *, null_values: _NullValuesInput | None = None
+) -> RecordBatch: ...
 
 # Async functions (available only with the `python-async` feature build)
 async def profile_file_async(path: str, config: ProfilerConfig | None) -> ProfileReport: ...
@@ -592,6 +619,8 @@ async def analyze_database_async(
     batch_size: int = 10000,
     calculate_quality: bool | None = None,
     config: ProfilerConfig | None = None,
+    *,
+    null_values: _NullValuesInput | None = None,
 ) -> ProfileReport: ...
 async def count_table_rows_async(connection_string: str, table_name: str) -> int: ...
 async def get_table_schema_async(connection_string: str, table_name: str) -> list[str]: ...

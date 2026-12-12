@@ -40,6 +40,7 @@ EXPECTED_SURFACE: dict[str, frozenset[str]] = {
             "DataQualityMetrics",
             "Finding",
             "FindingsResult",
+            "NullValues",
             "ProgressEvent",
             "ProfileReport",
             "Profiler",

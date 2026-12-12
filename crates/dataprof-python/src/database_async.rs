@@ -53,27 +53,25 @@ use dataprof::{
 /// asyncio.run(analyze_db())
 /// ```
 #[pyfunction]
-#[pyo3(signature = (connection_string, query, batch_size=10000, calculate_quality=None, config=None))]
+#[pyo3(signature = (connection_string, query, batch_size=10000, calculate_quality=None, config=None, *, null_values=None))]
 pub fn analyze_database_async<'py>(
     py: Python<'py>,
     connection_string: String,
     query: String,
     batch_size: usize,
     calculate_quality: Option<bool>,
-    config: Option<&PyProfilerConfig>,
+    config: Option<PyProfilerConfig>,
+    null_values: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     if batch_size == 0 {
         return Err(pyo3::exceptions::PyValueError::new_err(
             "batch_size must be greater than zero",
         ));
     }
-    // Resolve the selection before the future: `config` is borrowed from Python
-    // and cannot cross the await boundary.
+    let config = PyProfilerConfig::resolve(config, null_values)?;
     #[cfg(all(feature = "database", feature = "python-async"))]
     let options = {
-        let selected = config
-            .map(PyProfilerConfig::analysis_options)
-            .unwrap_or_default();
+        let selected = config.analysis_options();
         // Unset means "whatever the selection says", and an unnarrowed selection
         // includes quality — the same default every file path applies. Only an
         // explicit `False` drops the pack, and it is the older, coarser way to

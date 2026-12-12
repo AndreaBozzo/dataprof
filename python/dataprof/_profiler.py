@@ -7,7 +7,8 @@ from datetime import date as _date
 from typing import Any as _Any
 
 from ._api import profile
-from ._dataprof import SamplingStrategy, StopCondition
+from ._arguments import _NullValuesInput
+from ._dataprof import ProfilerConfig, SamplingStrategy, StopCondition
 from ._report import ProfileReport
 
 # Stop-when shorthand strings for the Profiler builder
@@ -199,6 +200,11 @@ class Profiler:
     def unique_count_exact_limits(self, limits: dict[str, int]) -> Profiler:
         """Keep exact distinct counts for the named columns up to their limits."""
         self._kwargs["unique_count_exact_limits"] = dict(limits)
+        return self
+
+    def null_values(self, values: _NullValuesInput | None) -> Profiler:
+        """Snapshot the null vocabulary for subsequent profiles."""
+        self._kwargs["null_values"] = ProfilerConfig(null_values=values).null_values
         return self
 
     def unique_keys(self, groups: list[list[str]]) -> Profiler:

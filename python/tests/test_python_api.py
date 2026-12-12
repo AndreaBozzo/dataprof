@@ -786,6 +786,7 @@ class TestNamespace:
             "profile_file",
             "Profiler",
             "ProfileReport",
+            "NullValues",
             "ProfilerConfig",
             "Finding",
             "FindingsResult",
@@ -902,6 +903,7 @@ class TestNamespace:
             "unique_count_exact_limits",
             "unique_keys",
             "unique_keys_exact_limit",
+            "null_values",
             "source_version",
             "content_digest",
         }

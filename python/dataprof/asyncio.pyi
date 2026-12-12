@@ -6,6 +6,7 @@ from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 
+from ._arguments import _NullValuesInput
 from ._dataprof import (
     ProgressEvent,
     RowCountEstimate,
@@ -55,6 +56,7 @@ async def profile_bytes(
     unique_count_exact_limits: dict[str, int] | None = None,
     unique_keys: list[list[str]] | None = None,
     unique_keys_exact_limit: int | None = None,
+    null_values: _NullValuesInput | None = None,
     source_version: str | None = None,
     content_digest: bool | None = None,
 ) -> ProfileReport: ...
@@ -86,6 +88,7 @@ async def profile_file(
     unique_count_exact_limits: dict[str, int] | None = None,
     unique_keys: list[list[str]] | None = None,
     unique_keys_exact_limit: int | None = None,
+    null_values: _NullValuesInput | None = None,
     source_version: str | None = None,
     content_digest: bool | None = None,
 ) -> ProfileReport: ...
@@ -117,6 +120,7 @@ async def profile_url(
     unique_count_exact_limits: dict[str, int] | None = None,
     unique_keys: list[list[str]] | None = None,
     unique_keys_exact_limit: int | None = None,
+    null_values: _NullValuesInput | None = None,
     source_version: str | None = None,
     content_digest: bool | None = None,
 ) -> ProfileReport: ...

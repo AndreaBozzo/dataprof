@@ -42,7 +42,7 @@ try:
 except ImportError:
     _HAS_URL = False
 
-from ._arguments import _check_profile_options
+from ._arguments import _check_profile_options, _NullValuesInput
 from ._dataprof import (
     ProfilerConfig as _ProfilerConfig,  # type: ignore[import-not-found]
     ProgressEvent as _ProgressEvent,  # type: ignore[import-not-found]
@@ -125,6 +125,7 @@ async def profile_bytes(
     unique_count_exact_limits: dict[str, int] | None = None,
     unique_keys: list[list[str]] | None = None,
     unique_keys_exact_limit: int | None = None,
+    null_values: _NullValuesInput | None = None,
     source_version: str | None = None,
     content_digest: bool | None = None,
 ) -> _ProfileReport:
@@ -169,6 +170,7 @@ async def profile_bytes(
             "reference_date": reference_date,
             "duplicate_rows_exact_limit": duplicate_rows_exact_limit,
             "unique_count_exact_limits": unique_count_exact_limits,
+            "null_values": null_values,
             "unique_keys": unique_keys,
             "unique_keys_exact_limit": unique_keys_exact_limit,
             "content_digest": content_digest,
@@ -211,6 +213,7 @@ async def profile_file(
     unique_count_exact_limits: dict[str, int] | None = None,
     unique_keys: list[list[str]] | None = None,
     unique_keys_exact_limit: int | None = None,
+    null_values: _NullValuesInput | None = None,
     source_version: str | None = None,
     content_digest: bool | None = None,
 ) -> _ProfileReport:
@@ -262,6 +265,7 @@ async def profile_file(
             "reference_date": reference_date,
             "duplicate_rows_exact_limit": duplicate_rows_exact_limit,
             "unique_count_exact_limits": unique_count_exact_limits,
+            "null_values": null_values,
             "unique_keys": unique_keys,
             "unique_keys_exact_limit": unique_keys_exact_limit,
             "content_digest": content_digest,
@@ -301,6 +305,7 @@ async def profile_url(
     unique_count_exact_limits: dict[str, int] | None = None,
     unique_keys: list[list[str]] | None = None,
     unique_keys_exact_limit: int | None = None,
+    null_values: _NullValuesInput | None = None,
     source_version: str | None = None,
     content_digest: bool | None = None,
 ) -> _ProfileReport:
@@ -361,6 +366,7 @@ async def profile_url(
             "reference_date": reference_date,
             "duplicate_rows_exact_limit": duplicate_rows_exact_limit,
             "unique_count_exact_limits": unique_count_exact_limits,
+            "null_values": null_values,
             "unique_keys": unique_keys,
             "unique_keys_exact_limit": unique_keys_exact_limit,
             "content_digest": content_digest,

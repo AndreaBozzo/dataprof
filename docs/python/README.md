@@ -143,6 +143,7 @@ dp.profile(
     metrics=None,                    # list[str] -- "schema", "statistics", "patterns", "quality"
     quality_dimensions=None,         # list[str] -- subset of dimensions to compute
     columns=None,                    # list[str] -- profile only these columns
+    null_values=None,                # markers to add, a NullValues rule, or a dict by column
     locale=None,                     # str -- "CA"|"DE"|"FR"|"GB"|"IT"|"US"
     positive_columns=None,           # list[str] -- columns expected to be non-negative
     identifier_columns=None,         # list[str] -- semantic IDs, not measures; the first is the key
@@ -217,7 +218,7 @@ the index (whether `RangeIndex`, unnamed `Index`, named `Index`, or
 `MultiIndex`) as columns. Call `df.reset_index()` before profiling if index
 levels hold data you want profiled.
 
-A cell is missing when it is `None`, NaN, or a null-like token -- the same rule
+By default, a cell is missing when it is `None`, NaN, or a null-like token -- the same rule
 the CSV, JSON, Parquet and Arrow paths use. The tokens are empty or whitespace,
 `"null"` and `"nan"` in any case, and exactly `"NA"`, `"N/A"`, `"n/a"`, `"#N/A"`,
 `"\N"` and `"None"`; `metric_semantics["null_tokens"]` records this vocabulary.
@@ -353,6 +354,61 @@ policies and never counted in `error_count`.
 | `"auto"` | Let dataprof choose based on file size and format (recommended) |
 | `"incremental"` | True streaming with bounded memory -- large files, streams |
 | `"columnar"` | Arrow-based batch processing -- Parquet, in-memory data |
+
+### Null markers by source and column
+
+Pass a sequence of strings to **add** markers for one run. A list and
+`dp.NullValues.add(...)` have the same effect. An empty list keeps the
+defaults. Pass `dp.NullValues.replace(...)` to **replace** all text markers.
+
+```python
+import dataprof as dp
+
+data = {"forn": ["Acme", "ND"], "region": ["NA", "EU"], "temp": [12, -200]}
+report = dp.profile(data, null_values=["ND"])
+assert report.check(max_null_count={"forn": 0}).verdict == "fail"
+
+rules = {
+    "*": ["ND", "-", "?", "n.d."],
+    "region": dp.NullValues.replace([""]),
+    "temp": ["-200"],
+}
+report = dp.profile(data, null_values=rules)
+assert report["region"].null_count == 0
+assert report["temp"].mean == 12
+```
+
+Each named column gets its complete rule. Here `temp` uses the common markers
+plus `-200`. Only the other, unnamed columns use `"*"` (the common markers
+if omitted). The `region` rule keeps `NA` as data and counts blanks as missing.
+Use column names from the source, including when selecting a subset.
+
+Text markers match exactly after trimming whitespace. The common markers
+also match `null` and `nan` case insensitively. Numeric tokens match by
+decimal value, so `"-200"`, `"-200.0"` and typed numeric `-200` all count as
+missing and leave the minimum, mean, quantiles and outlier tests. An
+identifier column can have a different rule from a measurement column.
+
+`dp.NullValues.typed_only()` is shorthand for `dp.NullValues.replace([])`.
+It keeps every present string, including blanks. Source nulls, missing fields
+and typed NaNs always count as missing. For CSV files, `engine="columnar"`
+and `interop.analyze_csv_to_arrow` refuse rules that keep blanks on a
+selected column. Use `"auto"` (which chooses incremental in this case) or
+`"incremental"`. Partial calls such as `infer_schema`, `infer_schema_stream`
+and `analyze_structure` reject `null_values=`. Use a full profile instead.
+
+The same keyword works on `profile_file`, the async profiling functions,
+`analyze_database_async` and the interop profiling functions. Use
+`dp.Profiler().null_values(rules)` on the builder. Where a call accepts
+`config=`, set the vocabulary either in `dp.ProfilerConfig(null_values=rules)`
+or on the call. Reusable rules and configurations snapshot their inputs.
+
+`report.metric_semantics["null_tokens"]` records `"common_markers"` for
+the default or a versioned object with the effective tokens, matching rules
+and column overrides. A custom vocabulary that changes the definition makes
+the report non-comparable with a default report. `compare()` withholds the
+affected deltas and `check()` marks dependent change rules inconclusive.
+Reprofile the baseline with the same rules or start a new baseline.
 
 ## `ProfileReport`
 
@@ -1978,6 +2034,22 @@ python -m dataprof.check daily_drop.csv --policy quality-policy.json --json > ve
 python -m dataprof.check partitions/*.parquet --min-rows 1 --max-null '*=5' --json
 python -m dataprof.check drop_dir/ --recursive --policy quality-policy.json --json > verdict.json
 ```
+
+Repeat `--null-value` to [add null markers](#null-markers-by-source-and-column).
+Use `=` for negative numbers and `--null-value=` for blanks.
+
+```bash
+python -m dataprof.check feed.csv --null-value ND --null-value=-200 --max-null-count forn=0
+python -m dataprof.check regions.csv --null-values-mode replace --null-value= --min-rows 1
+python -m dataprof.check records.parquet --null-values-mode replace --min-rows 1
+```
+
+Explicit `--null-values-mode add` requires at least one token. The second
+example keeps `NA` and matches only blanks in addition to typed missing
+values. The third counts only typed missing values. One vocabulary applies
+to all sources in the invocation. Run separate commands for different
+vocabularies or use Python for per-column rules. These profiling flags leave
+starter policy derivation unchanged. Policy files do not accept `null_values`.
 
 To keep the full profile behind the verdict, add `--report PATH` (0.13+, single
 source file only):

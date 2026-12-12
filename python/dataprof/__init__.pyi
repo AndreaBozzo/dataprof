@@ -24,6 +24,7 @@ from ._database import (
     test_connection_async as test_connection_async,
 )
 from ._dataprof import (
+    NullValues as NullValues,
     ProfilerConfig as ProfilerConfig,
     ProgressEvent as ProgressEvent,
     RecordBatch as RecordBatch,
@@ -69,6 +70,7 @@ __all__ = [
     "QualityCheck",
     "QualityGateResult",
     "combine_verdicts",
+    "NullValues",
     "ProfilerConfig",
     "ColumnProfile",
     "DataQualityMetrics",
