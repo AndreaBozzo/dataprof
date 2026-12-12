@@ -13,6 +13,7 @@ use csv::ReaderBuilder;
 use std::io::Read;
 use std::path::Path;
 
+use dataprof_core::ingested::IngestedCell;
 use dataprof_core::{
     AnalysisOptions, ColumnProfile, CsvSourceMetadata, DataProfilerError, DataSource,
     DelimiterDetection, ExecutionMetadata, FileFormat, TruncationReason,
@@ -649,19 +650,21 @@ fn scan_csv<R: Read>(
         }
 
         let record = result?;
-        let mut values: Vec<String> = record.iter().map(|value| value.to_string()).collect();
-
         let header_len = header_names.len();
-        if values.len() != header_len {
+        if record.len() != header_len {
             ragged_rows += 1;
         }
-        if values.len() < header_len {
-            values.resize(header_len, String::new());
-        } else if values.len() > header_len {
-            values.truncate(header_len);
-        }
 
-        column_stats.process_record(&header_names, values);
+        // Feed parsed fields directly as present text without padding short
+        // rows to `""`; `process_ingested_record` marks trailing columns past
+        // `record.len()` as structurally absent.
+        column_stats.process_ingested_record(
+            &header_names,
+            record
+                .iter()
+                .take(header_len)
+                .map(IngestedCell::present_text),
+        );
         rows_read += 1;
     }
 

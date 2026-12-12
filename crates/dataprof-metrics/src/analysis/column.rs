@@ -1,16 +1,15 @@
+use dataprof_core::ingested::{IngestedCell, IngestedColumn};
 use dataprof_core::{AnalysisOptions, NativeType};
 
 use crate::types::{ColumnProfile, ColumnStats, DataType, Locale};
 
-use crate::analysis::inference::{LexicalTally, is_null_like_token, parse_strict_boolean_token};
+use crate::analysis::inference::{LexicalTally, parse_strict_boolean_token};
 use crate::stats::canonical_value::ColumnFingerprint;
 use crate::stats::numeric::{
     compute_decimal_stats_with_parsed_count, compute_integer_stats_with_parsed_count,
     compute_numeric_stats_with_parsed_count,
 };
-use crate::stats::{
-    CardinalityEstimator, calculate_datetime_stats, calculate_text_stats_from_refs,
-};
+use crate::stats::{CardinalityEstimator, calculate_text_stats_from_refs};
 
 /// Which parts of a column analysis to perform.
 ///
@@ -57,7 +56,7 @@ pub fn stats_over_values(stats: ColumnStats, total_count: usize, null_count: usi
 pub fn analyze_column(name: &str, data: &[String]) -> ColumnProfile {
     analyze_column_with_options(
         name,
-        data,
+        IngestedColumn::from_strings(data),
         &ColumnAnalysis {
             skip_statistics: false,
             skip_patterns: false,
@@ -75,7 +74,7 @@ pub fn analyze_column(name: &str, data: &[String]) -> ColumnProfile {
 pub fn analyze_column_fast(name: &str, data: &[String]) -> ColumnProfile {
     analyze_column_with_options(
         name,
-        data,
+        IngestedColumn::from_strings(data),
         &ColumnAnalysis {
             skip_statistics: false,
             skip_patterns: true,
@@ -115,6 +114,23 @@ pub fn analyze_declared_column(
     options: &AnalysisOptions,
     native_type: Option<NativeType>,
 ) -> ColumnProfile {
+    analyze_declared_ingested_column(
+        name,
+        IngestedColumn::from_strings(data),
+        options,
+        native_type,
+    )
+}
+
+/// [`analyze_declared_column`] over an [`IngestedColumn`] carrying source
+/// presence and scalar kind alongside raw text.
+#[doc(hidden)]
+pub fn analyze_declared_ingested_column(
+    name: &str,
+    data: IngestedColumn<'_>,
+    options: &AnalysisOptions,
+    native_type: Option<NativeType>,
+) -> ColumnProfile {
     let mut profile = analyze_column_with_options(
         name,
         data,
@@ -150,17 +166,19 @@ pub fn analyze_declared_column(
 /// Complete column profile including type, stats, and optionally patterns
 fn analyze_column_with_options(
     name: &str,
-    data: &[String],
+    data: IngestedColumn<'_>,
     analysis: &ColumnAnalysis,
 ) -> ColumnProfile {
     let total_count = data.len();
 
     let mut fingerprint = ColumnFingerprint::default();
     let mut null_count = 0;
-    for value in data {
-        if is_null_like_token(value) {
+    for cell in data.iter() {
+        let Some(value) = cell.as_default_present() else {
             null_count += 1;
-        } else if analysis.float32_values {
+            continue;
+        };
+        if analysis.float32_values {
             // Decode the connector's shortest f32 rendering, then apply the
             // same exact promotion as Arrow's Float32 column analyzer.
             match value.parse::<f32>() {
@@ -176,7 +194,7 @@ fn analyze_column_with_options(
 
     // One tally types the column and gives its lexical forms, over `data`,
     // which on this path is the whole column.
-    let lexical = LexicalTally::from_values(data);
+    let lexical = LexicalTally::from_ingested_column(data);
     let data_type = if analysis.identifier {
         DataType::Identifier
     } else {
@@ -187,6 +205,7 @@ fn analyze_column_with_options(
     // finite numbers, so the invalid count comes from the same single pass —
     // which is why skipping statistics also leaves `invalid_count` absent: it is
     // a by-product of the parse, not an independently measured fact.
+    let raw_data = data.raw_values();
     let mut invalid_count = None;
     let stats = if analysis.skip_statistics {
         ColumnStats::None
@@ -194,11 +213,11 @@ fn analyze_column_with_options(
         match data_type {
             DataType::Integer | DataType::Float => {
                 let (numeric, parsed) = if data_type == DataType::Integer {
-                    compute_integer_stats_with_parsed_count(data)
+                    compute_integer_stats_with_parsed_count(raw_data)
                 } else if analysis.decimal_values {
-                    compute_decimal_stats_with_parsed_count(data)
+                    compute_decimal_stats_with_parsed_count(raw_data)
                 } else {
-                    compute_numeric_stats_with_parsed_count(data)
+                    compute_numeric_stats_with_parsed_count(raw_data)
                 };
                 // Non-null values that fail the finite-numeric parse are excluded
                 // from the statistics; expose the count so denominators stay
@@ -217,6 +236,7 @@ fn analyze_column_with_options(
             DataType::Date => {
                 let parsed = data
                     .iter()
+                    .filter_map(IngestedCell::as_default_present)
                     .filter(|value| {
                         super::metrics::value_matches_hint(
                             value,
@@ -229,15 +249,21 @@ fn analyze_column_with_options(
                         .saturating_sub(null_count)
                         .saturating_sub(parsed),
                 );
-                calculate_datetime_stats(data)
+                let mut acc = crate::stats::DateTimeAccumulator::new();
+                for cell in data.iter() {
+                    acc.update_cell(cell);
+                }
+                ColumnStats::DateTime(acc.finish())
             }
             DataType::Boolean => {
                 let tc = data
                     .iter()
+                    .filter_map(IngestedCell::as_default_present)
                     .filter(|v| parse_strict_boolean_token(v.trim()) == Some(true))
                     .count();
                 let fc = data
                     .iter()
+                    .filter_map(IngestedCell::as_default_present)
                     .filter(|v| parse_strict_boolean_token(v.trim()) == Some(false))
                     .count();
                 let total = tc + fc;
@@ -256,9 +282,11 @@ fn analyze_column_with_options(
                 // text values, so they must not enter the length statistics.
                 // The streaming engines feed a null-excluding accumulator here
                 // and this path has to agree with them (#547).
-                let values: Vec<&String> = data
+                let values: Vec<&String> = raw_data
                     .iter()
-                    .filter(|s| !is_null_like_token(s.trim()))
+                    .enumerate()
+                    .filter(|(row, _)| data.get(*row).is_some_and(|cell| !cell.is_default_null()))
+                    .map(|(_, value)| value)
                     .collect();
                 calculate_text_stats_from_refs(&values)
             }
@@ -282,9 +310,7 @@ fn analyze_column_with_options(
             (None, None, None)
         } else {
             let (count, approximate, lower_bound) = CardinalityEstimator::count_materialized(
-                data.iter()
-                    .map(String::as_str)
-                    .filter(|s| !is_null_like_token(s.trim())),
+                data.iter().filter_map(IngestedCell::as_default_present),
                 analysis.unique_count_exact_limit,
             );
             (Some(count), Some(approximate), lower_bound)

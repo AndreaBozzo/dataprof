@@ -493,6 +493,24 @@ impl DateTimeAccumulator {
         self.update_returning_date(value);
     }
 
+    /// Offer one ingested cell, ignoring source-missing cells before checking
+    /// the default text null vocabulary.
+    #[doc(hidden)]
+    pub fn update_cell(&mut self, cell: dataprof_core::ingested::IngestedCell<'_>) {
+        self.update_cell_returning_date(cell);
+    }
+
+    /// Like [`Self::update_cell`], returning parsed `(day_first, month_first)`
+    /// dates for row-level pair comparison without reparsing.
+    #[doc(hidden)]
+    pub fn update_cell_returning_date(
+        &mut self,
+        cell: dataprof_core::ingested::IngestedCell<'_>,
+    ) -> Option<DualDate> {
+        let value = cell.as_present()?;
+        self.update_returning_date(value)
+    }
+
     /// Like [`Self::update`], returning the parsed `(day_first, month_first)`
     /// dates for row-level pair comparison without reparsing.
     pub fn update_returning_date(&mut self, value: &str) -> Option<DualDate> {

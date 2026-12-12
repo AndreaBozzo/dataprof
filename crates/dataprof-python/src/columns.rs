@@ -11,11 +11,13 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use dataprof::{
-    CsvSourceMetadata, DataFrameLibrary, DataSource, DelimiterDetection, ExecutionMetadata,
-    FileFormat, IsoQualityConfig, MetricPack, TruncationReason, is_null_like_token,
+    AnalysisOptions, ColumnProfile, CsvSourceMetadata, DataFrameLibrary, DataSource,
+    DelimiterDetection, ExecutionMetadata, FileFormat, IsoQualityConfig, MetricPack,
+    TruncationReason,
 };
-use dataprof_metrics::DateTimeAccumulator;
+use dataprof_core::ingested::{CellKind, IngestedCell};
 use dataprof_metrics::stats::canonical_value::ColumnFingerprint;
+use dataprof_metrics::{DateTimeAccumulator, RowCompletenessSummary, RowDuplicateSummary};
 use dataprof_runtime::{
     ColumnProfileInput, LexicalTally, ReportAssembler, RowCompletenessTracker, RowSignature,
     RowUniquenessTracker, TemporalPairTracker, TimelinessTallies, TimelinessWindow,
@@ -85,10 +87,7 @@ pub fn profile_columns(
         .unwrap_or_default();
     let resolved_packs = options.effective_metric_packs();
     let packs = resolved_packs.as_deref();
-    let skip_statistics = !MetricPack::include_statistics(packs);
-    let skip_patterns = !MetricPack::include_patterns(packs);
     let include_quality = MetricPack::include_quality(packs);
-    let locale = options.locale();
     let semantic_hints = options.semantic_hints().clone();
 
     let effective_max_rows =
@@ -163,175 +162,17 @@ pub fn profile_columns(
     let num_cols = columns.len();
 
     // Analysis is pure Rust over owned data, so the GIL buys us nothing here.
-    let (
-        column_profiles,
-        sample_columns,
-        lexical_tallies,
-        timeliness_tallies,
+    let analyzed = py.detach(|| analyze_python_columns(&columns, num_rows, &options));
+    let AnalyzedColumns {
+        profiles: column_profiles,
+        samples: sample_columns,
+        tallies: lexical_tallies,
+        timeliness: timeliness_tallies,
         row_duplicates,
         row_completeness,
         composite_keys,
-    ) = py.detach(|| {
-        let mut profiles = Vec::with_capacity(num_cols);
-        let mut samples = std::collections::HashMap::new();
-        let mut tallies = std::collections::HashMap::new();
-        let mut date_accumulators = std::collections::HashMap::new();
-        let (timeliness_window, timeliness_clock_mode) =
-            TimelinessWindow::from_config(&IsoQualityConfig::default(), options.reference_date());
-
-        // Full-stream duplicate-row tracking over the row-aligned input,
-        // through the same `RowSignature` encoding the file engines use, so
-        // files and ad-hoc inputs holding the same data agree on duplicate
-        // counts. Null cells contribute an empty value.
-        let mut row_tracker =
-            RowUniquenessTracker::with_exact_limit(options.duplicate_rows_exact_limit());
-        let mut completeness_tracker = RowCompletenessTracker::default();
-        let mut key_tracker = dataprof_runtime::CompositeKeyTracker::new(&options);
-        let mut temporal_pairs = TemporalPairTracker::new(&semantic_hints.temporal_pairs);
-        let projected_names: Vec<String> = columns.iter().map(|(n, _, _)| n.clone()).collect();
-        temporal_pairs.register_columns(&projected_names);
-        if num_cols > 0 {
-            for row_index in 0..num_rows {
-                let mut row_signature = RowSignature::default();
-                let mut row_has_null = false;
-                for (name, cells, containers) in &columns {
-                    let value = cells[row_index].as_deref().unwrap_or("");
-                    // Validated above as ascending, so a binary search holds.
-                    if containers.binary_search(&row_index).is_ok() {
-                        row_signature.push_container_field(value);
-                        key_tracker.unsupported_field(name);
-                        if temporal_pairs.is_enabled() {
-                            temporal_pairs.record_text(name, None);
-                        }
-                    } else {
-                        row_signature.push_field(value);
-                        if key_tracker.is_enabled() {
-                            key_tracker.text_field(name, Some(value));
-                        }
-                        if temporal_pairs.is_enabled() {
-                            temporal_pairs.record_text(name, cells[row_index].as_deref());
-                        }
-                    }
-                    // A missing cell renders empty, which `is_null_like_token`
-                    // already treats as null — the same rule that produces
-                    // `null_count` below.
-                    row_has_null |= is_null_like_token(value);
-                }
-                row_tracker.observe(row_signature.finish());
-                completeness_tracker.observe(row_has_null);
-                key_tracker.finish_row();
-                temporal_pairs.finish_row();
-            }
-        }
-
-        for (col_name, cells, containers) in &columns {
-            let present: Vec<String> = cells[..num_rows]
-                .iter()
-                .flatten()
-                .filter(|v| !is_null_like_token(v))
-                .cloned()
-                .collect();
-            let null_count = num_rows - present.len();
-
-            // Counted against the same null rule as `present`, so a container
-            // index on a null cell cannot make a column look fully nested.
-            let analyzed_containers = containers
-                .iter()
-                .take_while(|&&row| row < num_rows)
-                .filter(|&&row| {
-                    cells[row]
-                        .as_deref()
-                        .is_some_and(|cell| !is_null_like_token(cell))
-                })
-                .count();
-            if analyzed_containers > 0 && analyzed_containers == present.len() {
-                profiles.push(nested_column_profile(
-                    col_name.clone(),
-                    num_rows,
-                    null_count,
-                ));
-                if include_quality {
-                    samples.insert(col_name.clone(), Vec::new());
-                    date_accumulators.insert(
-                        col_name.clone(),
-                        DateTimeAccumulator::with_timeliness_window(timeliness_window),
-                    );
-                }
-                continue;
-            }
-            let (unique_count, approximate, lower_bound) =
-                dataprof_metrics::CardinalityEstimator::count_materialized(
-                    present.iter().map(String::as_str),
-                    options.unique_count_exact_limit(col_name),
-                );
-            let mut lexical = LexicalTally::new();
-            let mut date_acc = DateTimeAccumulator::with_timeliness_window(timeliness_window);
-            let mut fingerprint = ColumnFingerprint::default();
-            for value in &present {
-                let class = lexical.record(value);
-                date_acc.update(value);
-                if analyzed_containers == 0 {
-                    fingerprint.update_classified_text(value, class);
-                }
-            }
-
-            let data_type = if semantic_hints.is_identifier_column(col_name) {
-                dataprof::DataType::Identifier
-            } else {
-                lexical.data_type()
-            };
-
-            let mut profile = build_column_profile(ColumnProfileInput {
-                name: col_name.clone(),
-                data_type,
-                total_count: num_rows,
-                null_count,
-                unique_count: Some(unique_count),
-                unique_count_is_approximate: Some(approximate),
-                unique_count_lower_bound: lower_bound,
-                sample_values: &present,
-                text_lengths: None,
-                boolean_counts: None,
-                skip_statistics,
-                skip_patterns,
-                locale,
-                // `present` is the full column, so the sample-derived stats
-                // are already exact.
-                exact_numeric: None,
-                exact_date_matches: Some(lexical.temporal_match_count()),
-                exact_dates: Some(&date_acc),
-                exact_lexical: Some(&lexical),
-                decimal_values: false,
-            });
-            if analyzed_containers == 0 {
-                profile.fingerprint = fingerprint.finish(num_rows, null_count);
-            }
-            profiles.push(profile);
-
-            if include_quality {
-                samples.insert(col_name.clone(), present);
-                tallies.insert(col_name.clone(), lexical);
-                date_accumulators.insert(col_name.clone(), date_acc);
-            }
-        }
-
-        let timeliness = TimelinessTallies {
-            columns: date_accumulators,
-            pairs: temporal_pairs.finish(),
-            clock_mode: timeliness_clock_mode,
-            window: timeliness_window,
-        };
-
-        (
-            profiles,
-            samples,
-            tallies,
-            timeliness,
-            row_tracker.summary(),
-            completeness_tracker.summary(),
-            key_tracker.summaries(),
-        )
-    });
+        ..
+    } = analyzed;
 
     let mut exec = ExecutionMetadata::new(num_rows, num_cols, start.elapsed().as_millis())
         .with_engine("columnar")
@@ -437,4 +278,303 @@ fn csv_source_metadata((delimiter, detection): CsvSourceArg) -> PyResult<CsvSour
             .with_unlisted_delimiter(unlisted.as_deref().map(byte).transpose()?),
         ),
     })
+}
+
+fn python_cell(raw: Option<&str>, is_container: bool) -> IngestedCell<'_> {
+    match raw {
+        None => IngestedCell::null(),
+        Some(value) if is_container => IngestedCell::container(value),
+        Some(value) => IngestedCell::present_text(value),
+    }
+}
+
+struct AnalyzedColumns {
+    profiles: Vec<ColumnProfile>,
+    samples: std::collections::HashMap<String, Vec<String>>,
+    tallies: std::collections::HashMap<String, LexicalTally>,
+    timeliness: TimelinessTallies,
+    row_duplicates: Option<RowDuplicateSummary>,
+    row_completeness: Option<RowCompletenessSummary>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    typed_row_completeness: Option<RowCompletenessSummary>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    column_missing_counts: std::collections::HashMap<String, usize>,
+    composite_keys: Result<Vec<dataprof_runtime::CompositeKeySummary>, dataprof::DataProfilerError>,
+}
+
+fn analyze_python_columns(
+    columns: &[PyColumn],
+    num_rows: usize,
+    options: &AnalysisOptions,
+) -> AnalyzedColumns {
+    let resolved_packs = options.effective_metric_packs();
+    let packs = resolved_packs.as_deref();
+    let skip_statistics = !MetricPack::include_statistics(packs);
+    let skip_patterns = !MetricPack::include_patterns(packs);
+    let include_quality = MetricPack::include_quality(packs);
+    let locale = options.locale();
+    let semantic_hints = options.semantic_hints();
+
+    let num_cols = columns.len();
+    let mut profiles = Vec::with_capacity(num_cols);
+    let mut samples = std::collections::HashMap::new();
+    let mut tallies = std::collections::HashMap::new();
+    let mut date_accumulators = std::collections::HashMap::new();
+    let mut column_missing_counts = std::collections::HashMap::with_capacity(num_cols);
+    let (timeliness_window, timeliness_clock_mode) =
+        TimelinessWindow::from_config(&IsoQualityConfig::default(), options.reference_date());
+
+    // Full-stream duplicate-row tracking over the row-aligned input, through
+    // the same `RowSignature` encoding the file engines use, keeping the
+    // original `Option` distinct from an explicit empty string `""`.
+    let mut row_tracker =
+        RowUniquenessTracker::with_exact_limit(options.duplicate_rows_exact_limit());
+    let mut completeness_tracker = RowCompletenessTracker::default();
+    let mut typed_completeness_tracker = RowCompletenessTracker::default();
+    let mut key_tracker = dataprof_runtime::CompositeKeyTracker::new(options);
+    let mut temporal_pairs = TemporalPairTracker::new(&semantic_hints.temporal_pairs);
+    let projected_names: Vec<String> = columns.iter().map(|(n, _, _)| n.clone()).collect();
+    temporal_pairs.register_columns(&projected_names);
+    if num_cols > 0 {
+        for row_index in 0..num_rows {
+            let mut row_signature = RowSignature::default();
+            let mut row_has_null = false;
+            let mut row_has_missing = false;
+            for (name, cells, containers) in columns {
+                // Validated above as ascending, so a binary search holds.
+                let is_container = containers.binary_search(&row_index).is_ok();
+                let cell = python_cell(cells[row_index].as_deref(), is_container);
+                match cell {
+                    // The binding accepts a container marker on `None`; it
+                    // has always signed and keyed as an empty container, so
+                    // it still does, while counting as missing.
+                    IngestedCell::Missing(_) if is_container => {
+                        row_signature.push_container_field("");
+                        key_tracker.unsupported_field(name);
+                        if temporal_pairs.is_enabled() {
+                            temporal_pairs.record_text(name, None);
+                        }
+                        row_has_missing = true;
+                        row_has_null = true;
+                    }
+                    IngestedCell::Missing(_) => {
+                        row_signature.push_missing_field();
+                        if key_tracker.is_enabled() {
+                            key_tracker.text_field(name, None);
+                        }
+                        if temporal_pairs.is_enabled() {
+                            temporal_pairs.record_text(name, None);
+                        }
+                        row_has_missing = true;
+                        row_has_null = true;
+                    }
+                    IngestedCell::Present {
+                        value,
+                        kind: CellKind::Container,
+                    } => {
+                        row_signature.push_container_field(value);
+                        key_tracker.unsupported_field(name);
+                        if temporal_pairs.is_enabled() {
+                            temporal_pairs.record_text(name, None);
+                        }
+                        row_has_null |= cell.is_default_null();
+                    }
+                    IngestedCell::Present { value, .. } => {
+                        row_signature.push_field(value);
+                        if key_tracker.is_enabled() {
+                            key_tracker.text_field(name, Some(value));
+                        }
+                        if temporal_pairs.is_enabled() {
+                            temporal_pairs.record_text(name, Some(value));
+                        }
+                        row_has_null |= cell.is_default_null();
+                    }
+                }
+            }
+            row_tracker.observe(row_signature.finish());
+            completeness_tracker.observe(row_has_null);
+            typed_completeness_tracker.observe(row_has_missing);
+            key_tracker.finish_row();
+            temporal_pairs.finish_row();
+        }
+    }
+
+    for (col_name, cells, containers) in columns {
+        let mut missing_count = 0usize;
+        let mut present = Vec::new();
+        for raw in &cells[..num_rows] {
+            let cell = python_cell(raw.as_deref(), false);
+            if cell.is_missing() {
+                missing_count += 1;
+            }
+            if let Some(value) = cell.as_default_present() {
+                present.push(value.to_string());
+            }
+        }
+        column_missing_counts.insert(col_name.clone(), missing_count);
+        let null_count = num_rows - present.len();
+
+        // Counted against the same null rule as `present`, so a container
+        // index on a null cell cannot make a column look fully nested.
+        let analyzed_containers = containers
+            .iter()
+            .take_while(|&&row| row < num_rows)
+            .filter(|&&row| {
+                python_cell(cells[row].as_deref(), true)
+                    .as_default_present()
+                    .is_some()
+            })
+            .count();
+        if analyzed_containers > 0 && analyzed_containers == present.len() {
+            profiles.push(nested_column_profile(
+                col_name.clone(),
+                num_rows,
+                null_count,
+            ));
+            if include_quality {
+                samples.insert(col_name.clone(), Vec::new());
+                date_accumulators.insert(
+                    col_name.clone(),
+                    DateTimeAccumulator::with_timeliness_window(timeliness_window),
+                );
+            }
+            continue;
+        }
+        let (unique_count, approximate, lower_bound) =
+            dataprof_metrics::CardinalityEstimator::count_materialized(
+                present.iter().map(String::as_str),
+                options.unique_count_exact_limit(col_name),
+            );
+        let mut lexical = LexicalTally::new();
+        let mut date_acc = DateTimeAccumulator::with_timeliness_window(timeliness_window);
+        let mut fingerprint = ColumnFingerprint::default();
+        for value in &present {
+            let class = lexical.record(value);
+            date_acc.update(value);
+            if analyzed_containers == 0 {
+                fingerprint.update_classified_text(value, class);
+            }
+        }
+
+        let data_type = if semantic_hints.is_identifier_column(col_name) {
+            dataprof::DataType::Identifier
+        } else {
+            lexical.data_type()
+        };
+
+        let mut profile = build_column_profile(ColumnProfileInput {
+            name: col_name.clone(),
+            data_type,
+            total_count: num_rows,
+            null_count,
+            unique_count: Some(unique_count),
+            unique_count_is_approximate: Some(approximate),
+            unique_count_lower_bound: lower_bound,
+            sample_values: &present,
+            text_lengths: None,
+            boolean_counts: None,
+            skip_statistics,
+            skip_patterns,
+            locale,
+            // `present` is the full column, so the sample-derived stats
+            // are already exact.
+            exact_numeric: None,
+            exact_date_matches: Some(lexical.temporal_match_count()),
+            exact_dates: Some(&date_acc),
+            exact_lexical: Some(&lexical),
+            decimal_values: false,
+        });
+        if analyzed_containers == 0 {
+            profile.fingerprint = fingerprint.finish(num_rows, null_count);
+        }
+        profiles.push(profile);
+
+        if include_quality {
+            samples.insert(col_name.clone(), present);
+            tallies.insert(col_name.clone(), lexical);
+            date_accumulators.insert(col_name.clone(), date_acc);
+        }
+    }
+
+    let timeliness = TimelinessTallies {
+        columns: date_accumulators,
+        pairs: temporal_pairs.finish(),
+        clock_mode: timeliness_clock_mode,
+        window: timeliness_window,
+    };
+
+    AnalyzedColumns {
+        profiles,
+        samples,
+        tallies,
+        timeliness,
+        row_duplicates: row_tracker.summary(),
+        row_completeness: completeness_tracker.summary(),
+        typed_row_completeness: typed_completeness_tracker.summary(),
+        column_missing_counts,
+        composite_keys: key_tracker.summaries(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn python_columns_keep_none_distinct_from_empty_and_null_text() {
+        let columns: Vec<PyColumn> = vec![(
+            "v".to_string(),
+            vec![
+                None,
+                Some(String::new()),
+                Some(" ".to_string()),
+                Some("NA".to_string()),
+                Some("null".to_string()),
+                Some("ok".to_string()),
+            ],
+            vec![],
+        )];
+        let options = AnalysisOptions::default().with_unique_keys(vec![vec!["v".into()]]);
+        let analyzed = analyze_python_columns(&columns, 6, &options);
+
+        // Only the Python `None` (or float NaN mapped to `None`) is missing at
+        // ingestion; explicit `""`, `" "`, `"NA"`, `"null"`, and `"ok"` are all
+        // present before text null matching runs.
+        assert_eq!(analyzed.column_missing_counts.get("v"), Some(&1));
+        let typed = analyzed
+            .typed_row_completeness
+            .expect("typed completeness tracked");
+        assert_eq!((typed.complete_rows, typed.rows_checked), (5, 6));
+
+        // Default report semantics remain unchanged.
+        let default = analyzed
+            .row_completeness
+            .expect("default completeness tracked");
+        assert_eq!((default.complete_rows, default.rows_checked), (1, 6));
+        assert_eq!(analyzed.profiles[0].total_count, 6);
+        assert_eq!(analyzed.profiles[0].null_count, 5);
+
+        let keys = analyzed.composite_keys.expect("composite keys");
+        assert_eq!(keys[0].rows_counted, 1);
+        assert_eq!(keys[0].rows_skipped_all_null, 5);
+    }
+
+    #[test]
+    fn marked_none_still_signs_as_an_empty_container() {
+        // A container marker on `None` signed like a marked `""` before typed
+        // nulls, so these two rows were duplicates; they still are.
+        let columns: Vec<PyColumn> = vec![
+            ("v".to_string(), vec![None, Some(String::new())], vec![0, 1]),
+            (
+                "id".to_string(),
+                vec![Some("x".to_string()), Some("x".to_string())],
+                vec![],
+            ),
+        ];
+        let analyzed = analyze_python_columns(&columns, 2, &AnalysisOptions::default());
+
+        let duplicates = analyzed.row_duplicates.expect("duplicates tracked");
+        assert_eq!(duplicates.duplicate_rows, 1);
+        assert_eq!(analyzed.column_missing_counts.get("v"), Some(&1));
+    }
 }

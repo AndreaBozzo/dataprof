@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use crate::profile_builder::infer_data_type_streaming;
+use dataprof_core::ingested::{CellKind, IngestedCell, IngestedColumn};
 use dataprof_core::{IsoQualityConfig, char_len};
 use dataprof_metrics::analysis::inference::is_null_like_token;
 use dataprof_metrics::{
@@ -257,6 +258,10 @@ impl Default for TextLengthStats {
 pub struct StreamingStatistics {
     pub count: usize,
     pub null_count: usize,
+    /// Cells that arrived missing at ingestion (source-declared null, absent
+    /// key, padded short CSV field, or float NaN), before text null-token
+    /// matching.
+    missing_count: usize,
     fingerprint: dataprof_metrics::stats::canonical_value::ColumnFingerprint,
     pub min: f64,
     pub max: f64,
@@ -292,6 +297,7 @@ impl StreamingStatistics {
         Self {
             count: 0,
             null_count: 0,
+            missing_count: 0,
             fingerprint: Default::default(),
             min: f64::INFINITY,
             max: f64::NEG_INFINITY,
@@ -318,8 +324,31 @@ impl StreamingStatistics {
         self.update_returning_date(value);
     }
 
+    /// Update statistics from an [`IngestedCell`], keeping source-missing cells
+    /// distinct from present text null markers.
+    #[doc(hidden)]
+    pub fn update_cell(&mut self, cell: IngestedCell<'_>) {
+        self.update_cell_returning_date(cell);
+    }
+
     pub(crate) fn update_returning_date(&mut self, value: &str) -> Option<DualDate> {
+        self.update_cell_returning_date(IngestedCell::present_text(value))
+    }
+
+    pub(crate) fn update_cell_returning_date(
+        &mut self,
+        cell: IngestedCell<'_>,
+    ) -> Option<DualDate> {
         self.count += 1;
+
+        let value = match cell {
+            IngestedCell::Missing(_) => {
+                self.missing_count += 1;
+                self.null_count += 1;
+                return None;
+            }
+            IngestedCell::Present { value, .. } => value,
+        };
 
         if is_null_like_token(value) {
             self.null_count += 1;
@@ -343,9 +372,24 @@ impl StreamingStatistics {
         parsed_date
     }
 
+    /// Cells that arrived missing at ingestion (source-declared null, absent
+    /// field, or float NaN), before text null-vocabulary matching.
+    #[doc(hidden)]
+    pub fn missing_count(&self) -> usize {
+        self.missing_count
+    }
+
+    /// Cells that arrived present at ingestion (including present empty strings
+    /// and text null markers).
+    #[doc(hidden)]
+    pub fn present_count(&self) -> usize {
+        self.count.saturating_sub(self.missing_count)
+    }
+
     pub fn merge(&mut self, other: &StreamingStatistics) {
         self.count += other.count;
         self.null_count += other.null_count;
+        self.missing_count += other.missing_count;
 
         if other.min < self.min {
             self.min = other.min;
@@ -542,6 +586,15 @@ impl RowSignature {
     /// inventing a duplicate.
     pub fn push_field(&mut self, value: &str) {
         self.push_tagged(value, ':');
+    }
+
+    /// Append a source-missing field (SQL NULL, JSON null, Python None, Arrow
+    /// null, missing key, or padded short CSV field). Under the default
+    /// vocabulary this encodes identically to an empty field and does not
+    /// advance the last-present boundary.
+    #[doc(hidden)]
+    pub fn push_missing_field(&mut self) {
+        self.buffer.push_str("0:");
     }
 
     /// Append one field holding a JSON object or array, given as its text.
@@ -766,6 +819,27 @@ impl RowCompletenessTracker {
         }
     }
 
+    /// Count complete records across aligned [`IngestedColumn`]s, honouring
+    /// source-missing cells before checking the default text null vocabulary.
+    #[doc(hidden)]
+    pub fn observe_aligned_ingested_columns(
+        &mut self,
+        columns: &[IngestedColumn<'_>],
+        total_rows: usize,
+    ) {
+        if columns.is_empty() {
+            return;
+        }
+        for row_index in 0..total_rows {
+            let had_null = columns.iter().any(|cells| {
+                cells
+                    .get(row_index)
+                    .is_none_or(IngestedCell::is_default_null)
+            });
+            self.observe(had_null);
+        }
+    }
+
     pub fn merge(&mut self, other: &RowCompletenessTracker) {
         self.rows_seen += other.rows_seen;
         self.complete_rows += other.complete_rows;
@@ -789,6 +863,8 @@ pub struct StreamingColumnCollection {
     memory_limit_bytes: usize,
     row_tracker: RowUniquenessTracker,
     completeness_tracker: RowCompletenessTracker,
+    /// Rows with no source-missing cell (before text null-token matching).
+    typed_completeness_tracker: RowCompletenessTracker,
     unique_count_exact_limits: BTreeMap<String, usize>,
     composite_keys: crate::CompositeKeyTracker,
     timeliness_window: TimelinessWindow,
@@ -810,6 +886,7 @@ impl StreamingColumnCollection {
             memory_limit_bytes: 100 * 1024 * 1024,
             row_tracker: RowUniquenessTracker::default(),
             completeness_tracker: RowCompletenessTracker::default(),
+            typed_completeness_tracker: RowCompletenessTracker::default(),
             unique_count_exact_limits: BTreeMap::new(),
             composite_keys: crate::CompositeKeyTracker::default(),
             timeliness_window,
@@ -828,6 +905,7 @@ impl StreamingColumnCollection {
             memory_limit_bytes: limit_mb * 1024 * 1024,
             row_tracker: RowUniquenessTracker::default(),
             completeness_tracker: RowCompletenessTracker::default(),
+            typed_completeness_tracker: RowCompletenessTracker::default(),
             unique_count_exact_limits: BTreeMap::new(),
             composite_keys: crate::CompositeKeyTracker::default(),
             timeliness_window,
@@ -927,12 +1005,14 @@ impl StreamingColumnCollection {
         let stats = StreamingStatistics {
             count: prior_rows,
             null_count: prior_rows,
+            missing_count: prior_rows,
             ..self.new_column(header)
         };
         self.columns.insert(header.to_string(), stats);
         self.ordered_names.push(header.to_string());
         if prior_rows > 0 {
             self.completeness_tracker.invalidate_completed_rows();
+            self.typed_completeness_tracker.invalidate_completed_rows();
         }
         true
     }
@@ -959,53 +1039,154 @@ impl StreamingColumnCollection {
     {
         let mut row_signature = RowSignature::default();
         let mut row_has_null = false;
+        let mut row_has_missing = false;
         let mut values = values.into_iter();
         let track_pairs = self.temporal_pairs.is_enabled();
         let mut introduced_column = false;
         self.row_dates.clear();
 
-        // Headers define the row schema. Normalize a missing trailing field to
-        // the profiler's empty/null representation so ragged flexible records
-        // update every column and hash identically to an explicit empty field.
+        // Headers define the row schema. A missing trailing field beyond the
+        // iterator is structural absence rather than a present empty string.
         for (position, header) in headers.iter().enumerate() {
-            let value = values.next().unwrap_or_default();
-            let is_container = containers.contains(&position);
-            if is_container {
-                row_signature.push_container_field(&value);
-                self.composite_keys.unsupported_field(header);
-            } else {
-                row_signature.push_field(&value);
-                if self.composite_keys.is_enabled() {
-                    self.composite_keys.text_field(header, Some(&value));
+            let owned = values.next();
+            let cell = match owned.as_deref() {
+                Some(value) => {
+                    if containers.contains(&position) {
+                        IngestedCell::container(value)
+                    } else {
+                        IngestedCell::present_text(value)
+                    }
                 }
-            }
-
-            let parsed_date = if let Some(stats) = self.columns.get_mut(header) {
-                stats.update_returning_date(&value)
-            } else {
-                self.ordered_names.push(header.clone());
-                let mut stats = self.new_column(header);
-                let parsed = stats.update_returning_date(&value);
-                self.columns.insert(header.clone(), stats);
-                self.temporal_pairs.register_column(header);
-                introduced_column = true;
-                parsed
+                None => IngestedCell::absent(),
             };
-            let parsed_date = (!is_container).then_some(parsed_date).flatten();
-            self.row_dates.push(parsed_date);
-            if track_pairs || self.temporal_pairs.is_enabled() {
-                self.temporal_pairs.record_date(header, parsed_date);
-            }
-            // Same null definition the column counters use, so the record
-            // count and the cell counts always describe the same nulls.
-            row_has_null |= is_null_like_token(&value);
+            self.observe_record_cell(
+                header,
+                cell,
+                track_pairs,
+                &mut row_signature,
+                &mut row_has_null,
+                &mut row_has_missing,
+                &mut introduced_column,
+            );
         }
 
+        self.finish_record_row(
+            headers,
+            row_signature,
+            row_has_null,
+            row_has_missing,
+            introduced_column,
+        );
+    }
+
+    /// Process one record of borrowed [`IngestedCell`] values aligned to
+    /// `headers`, without per-cell allocation. Trailing columns past `cells`
+    /// are recorded as [`IngestedCell::absent`].
+    #[doc(hidden)]
+    pub fn process_ingested_record<'a, I>(&mut self, headers: &[String], cells: I)
+    where
+        I: IntoIterator<Item = IngestedCell<'a>>,
+    {
+        let mut row_signature = RowSignature::default();
+        let mut row_has_null = false;
+        let mut row_has_missing = false;
+        let mut cells = cells.into_iter();
+        let track_pairs = self.temporal_pairs.is_enabled();
+        let mut introduced_column = false;
+        self.row_dates.clear();
+
+        for header in headers {
+            let cell = cells.next().unwrap_or_else(IngestedCell::absent);
+            self.observe_record_cell(
+                header,
+                cell,
+                track_pairs,
+                &mut row_signature,
+                &mut row_has_null,
+                &mut row_has_missing,
+                &mut introduced_column,
+            );
+        }
+
+        self.finish_record_row(
+            headers,
+            row_signature,
+            row_has_null,
+            row_has_missing,
+            introduced_column,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn observe_record_cell(
+        &mut self,
+        header: &String,
+        cell: IngestedCell<'_>,
+        track_pairs: bool,
+        row_signature: &mut RowSignature,
+        row_has_null: &mut bool,
+        row_has_missing: &mut bool,
+        introduced_column: &mut bool,
+    ) {
+        let is_container = cell.is_container();
+        match cell {
+            IngestedCell::Missing(_) => {
+                row_signature.push_missing_field();
+                if self.composite_keys.is_enabled() {
+                    self.composite_keys.text_field(header, None);
+                }
+                *row_has_missing = true;
+                *row_has_null = true;
+            }
+            IngestedCell::Present {
+                value,
+                kind: CellKind::Container,
+            } => {
+                row_signature.push_container_field(value);
+                self.composite_keys.unsupported_field(header);
+                *row_has_null |= is_null_like_token(value);
+            }
+            IngestedCell::Present { value, .. } => {
+                row_signature.push_field(value);
+                if self.composite_keys.is_enabled() {
+                    self.composite_keys.text_field(header, Some(value));
+                }
+                *row_has_null |= is_null_like_token(value);
+            }
+        }
+
+        let parsed_date = if let Some(stats) = self.columns.get_mut(header) {
+            stats.update_cell_returning_date(cell)
+        } else {
+            self.ordered_names.push(header.clone());
+            let mut stats = self.new_column(header);
+            let parsed = stats.update_cell_returning_date(cell);
+            self.columns.insert(header.clone(), stats);
+            self.temporal_pairs.register_column(header);
+            *introduced_column = true;
+            parsed
+        };
+        let parsed_date = (!is_container).then_some(parsed_date).flatten();
+        self.row_dates.push(parsed_date);
+        if track_pairs || self.temporal_pairs.is_enabled() {
+            self.temporal_pairs.record_date(header, parsed_date);
+        }
+    }
+
+    fn finish_record_row(
+        &mut self,
+        headers: &[String],
+        row_signature: RowSignature,
+        row_has_null: bool,
+        row_has_missing: bool,
+        introduced_column: bool,
+    ) {
         // A fieldless JSON object is still a record. If a column appears
         // later, init_column_with_missing marks these earlier rows incomplete;
         // their empty signatures already match rows of trailing absent fields.
         self.row_tracker.observe(row_signature.finish());
         self.completeness_tracker.observe(row_has_null);
+        self.typed_completeness_tracker.observe(row_has_missing);
         self.composite_keys.finish_row();
         // A column registered mid-record can form a pair with a column read
         // earlier in the same record, whose date had no slot yet: replay the
@@ -1016,6 +1197,13 @@ impl StreamingColumnCollection {
             }
         }
         self.temporal_pairs.finish_row();
+    }
+
+    /// Full-stream complete-record counts based on source presence alone
+    /// (before text null-vocabulary matching).
+    #[doc(hidden)]
+    pub fn typed_row_completeness_summary(&self) -> Option<RowCompletenessSummary> {
+        self.typed_completeness_tracker.summary()
     }
 
     /// Full-stream row-duplicate counts, or `None` when no rows were seen.
@@ -1214,6 +1402,7 @@ impl StreamingColumnCollection {
             memory_limit_bytes: _,
             row_tracker,
             mut completeness_tracker,
+            mut typed_completeness_tracker,
             unique_count_exact_limits,
             composite_keys,
             timeliness_window,
@@ -1243,6 +1432,7 @@ impl StreamingColumnCollection {
             other_lacks_columns = true;
             stats.count += other_rows;
             stats.null_count += other_rows;
+            stats.missing_count += other_rows;
         }
 
         // Columns the other side introduces keep its discovery order, appended
@@ -1264,6 +1454,7 @@ impl StreamingColumnCollection {
                     // Records this side already read had no such field.
                     stats.count += self_rows;
                     stats.null_count += self_rows;
+                    stats.missing_count += self_rows;
                     self.columns.insert(column_name, stats);
                 }
             }
@@ -1271,12 +1462,16 @@ impl StreamingColumnCollection {
 
         if self_lacks_columns && self_rows > 0 {
             self.completeness_tracker.invalidate_completed_rows();
+            self.typed_completeness_tracker.invalidate_completed_rows();
         }
         if other_lacks_columns && other_rows > 0 {
             completeness_tracker.invalidate_completed_rows();
+            typed_completeness_tracker.invalidate_completed_rows();
         }
 
         self.completeness_tracker.merge(&completeness_tracker);
+        self.typed_completeness_tracker
+            .merge(&typed_completeness_tracker);
         self.row_tracker.merge(&row_tracker);
         if self_rows == 0 && !self.composite_keys.is_enabled() {
             self.composite_keys = composite_keys;

@@ -92,18 +92,57 @@ macro_rules! db_column_to_string {
         $crate::db_column_to_string!($row, $index, [])
     };
     ($row:expr, $index:expr, [$($backend_ty:ty),* $(,)?]) => {{
+        $crate::db_column_to_cell!($row, $index, [$($backend_ty),*]).map(|(value, tag)| {
+            let text = if tag.is_missing() && tag != $crate::CellTag::Nan {
+                None
+            } else {
+                value
+            };
+            (text, tag.is_container())
+        })
+    }};
+}
+
+/// Internal counterpart of [`db_column_to_string!`](crate::db_column_to_string)
+/// that preserves source presence, missing reason (SQL NULL vs float NaN vs
+/// unsupported binary), and scalar/container kind as `(Option<String>, CellTag)`.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! db_column_to_cell {
+    ($row:expr, $index:expr) => {
+        $crate::db_column_to_cell!($row, $index, [])
+    };
+    ($row:expr, $index:expr, [$($backend_ty:ty),* $(,)?]) => {{
         let row = $row;
         let index = $index;
-        let mut container = false;
+        let mut tag = $crate::CellTag::Text;
         let mut undecodable = false;
 
         let text = if let Ok(v) = row.try_get::<Option<String>, _>(index) {
+            if v.is_none() {
+                tag = $crate::CellTag::Null;
+            }
             v
         } else if let Ok(v) = row.try_get::<Option<i64>, _>(index) {
+            tag = if v.is_some() {
+                $crate::CellTag::Integer
+            } else {
+                $crate::CellTag::Null
+            };
             v.map(|x| x.to_string())
         } else if let Ok(v) = row.try_get::<Option<i32>, _>(index) {
+            tag = if v.is_some() {
+                $crate::CellTag::Integer
+            } else {
+                $crate::CellTag::Null
+            };
             v.map(|x| x.to_string())
         } else if let Ok(v) = row.try_get::<Option<i16>, _>(index) {
+            tag = if v.is_some() {
+                $crate::CellTag::Integer
+            } else {
+                $crate::CellTag::Null
+            };
             v.map(|x| x.to_string())
         }
         // Arms the shared chain cannot express because the type has no impl
@@ -114,16 +153,56 @@ macro_rules! db_column_to_string {
         // scale: sqlx's `BigDecimal` pads it to whole groups of four decimals
         // and drops that scale (transact-rs/sqlx#468).
         $(else if let Ok(v) = row.try_get::<Option<$backend_ty>, _>(index) {
-            v.map(|x| $crate::BackendText::backend_text(&x))
+            match v {
+                Some(x) => {
+                    tag = $crate::BackendText::backend_cell_tag(&x);
+                    Some($crate::BackendText::backend_text(&x))
+                }
+                None => {
+                    tag = $crate::CellTag::Null;
+                    None
+                }
+            }
         })*
         else if let Ok(v) = row.try_get::<Option<f64>, _>(index) {
             // `{:?}` keeps the decimal point on integral floats ("100.0", not
             // "100"), so a REAL column of whole numbers is still inferred as a
             // float downstream. It also stays compact at the extremes ("1e300").
-            v.map(|x| format!("{:?}", x))
+            match v {
+                Some(x) if x.is_nan() => {
+                    tag = $crate::CellTag::Nan;
+                    Some(format!("{:?}", x))
+                }
+                Some(x) => {
+                    tag = $crate::CellTag::Float64;
+                    Some(format!("{:?}", x))
+                }
+                None => {
+                    tag = $crate::CellTag::Null;
+                    None
+                }
+            }
         } else if let Ok(v) = row.try_get::<Option<f32>, _>(index) {
-            v.map(|x| format!("{:?}", x))
+            match v {
+                Some(x) if x.is_nan() => {
+                    tag = $crate::CellTag::Nan;
+                    Some(format!("{:?}", x))
+                }
+                Some(x) => {
+                    tag = $crate::CellTag::Float32;
+                    Some(format!("{:?}", x))
+                }
+                None => {
+                    tag = $crate::CellTag::Null;
+                    None
+                }
+            }
         } else if let Ok(v) = row.try_get::<Option<bool>, _>(index) {
+            tag = if v.is_some() {
+                $crate::CellTag::Boolean
+            } else {
+                $crate::CellTag::Null
+            };
             v.map(|x| x.to_string())
         } else if let Ok(v) =
             row.try_get::<Option<::sqlx::types::chrono::DateTime<::sqlx::types::chrono::Utc>>, _>(
@@ -132,6 +211,11 @@ macro_rules! db_column_to_string {
         {
             let column = ::sqlx::Row::column(row, index);
             let type_name = ::sqlx::TypeInfo::name(::sqlx::Column::type_info(column));
+            tag = if v.is_some() {
+                $crate::CellTag::Temporal
+            } else {
+                $crate::CellTag::Null
+            };
             v.map(|x| {
                 let mut text = $crate::render_naive_datetime(x.naive_utc());
                 // RFC 3339 has four-digit years. A year outside 0 to 9999
@@ -146,18 +230,40 @@ macro_rules! db_column_to_string {
         } else if let Ok(v) =
             row.try_get::<Option<::sqlx::types::chrono::NaiveDateTime>, _>(index)
         {
+            tag = if v.is_some() {
+                $crate::CellTag::Temporal
+            } else {
+                $crate::CellTag::Null
+            };
             v.map($crate::render_naive_datetime)
         } else if let Ok(v) = row.try_get::<Option<::sqlx::types::chrono::NaiveDate>, _>(index) {
+            tag = if v.is_some() {
+                $crate::CellTag::Temporal
+            } else {
+                $crate::CellTag::Null
+            };
             v.map(|x| x.format("%Y-%m-%d").to_string())
         } else if let Ok(v) = row.try_get::<Option<::sqlx::types::chrono::NaiveTime>, _>(index) {
             // A time of day carries no date, so it profiles as text. Decoding
             // it is still better than reporting the column as entirely null.
+            tag = if v.is_some() {
+                $crate::CellTag::Temporal
+            } else {
+                $crate::CellTag::Null
+            };
             v.map(|x| x.format("%H:%M:%S%.f").to_string())
         } else if let Ok(v) = row.try_get::<Option<::sqlx::types::Uuid>, _>(index) {
+            tag = if v.is_some() {
+                $crate::CellTag::OtherScalar
+            } else {
+                $crate::CellTag::Null
+            };
             v.map(|x| x.to_string())
-        } else if let Some(value) = $crate::DecodeStructured::decode_structured(row, index) {
-            container = value.container;
-            Some(value.text)
+        } else if let Some((value, cell_tag)) =
+            $crate::DecodeStructured::decode_structured_cell(row, index)
+        {
+            tag = cell_tag;
+            value
         } else {
             undecodable = true;
             None
@@ -168,8 +274,9 @@ macro_rules! db_column_to_string {
             if $crate::is_binary_type(type_name) {
                 // decode-audit: no-data — binary columns still read as null,
                 // as the connector guide documents, until they have a column
-                // type of their own (#645).
-                Ok((None, false))
+                // type of their own (#645); kept distinct from SQL NULL via
+                // `CellTag::UnsupportedBinary`.
+                Ok((None, $crate::CellTag::UnsupportedBinary))
             } else {
                 // A value the chain cannot decode is not a missing value:
                 // recording it as null reported a column the connector could
@@ -180,7 +287,7 @@ macro_rules! db_column_to_string {
                 ))
             }
         } else {
-            Ok((text, container))
+            Ok((text, tag))
         }
     }};
 }
@@ -231,9 +338,27 @@ pub struct StructuredValue {
 /// `None` means the column is of none of these types.
 pub trait DecodeStructured {
     fn decode_structured(&self, index: usize) -> Option<StructuredValue>;
+
+    /// Like [`Self::decode_structured`], keeping JSON `null` distinct from an
+    /// explicit empty string and preserving scalar/container kind.
+    #[doc(hidden)]
+    fn decode_structured_cell(
+        &self,
+        index: usize,
+    ) -> Option<(Option<String>, dataprof_core::ingested::CellTag)> {
+        self.decode_structured(index).map(|value| {
+            let tag = if value.container {
+                dataprof_core::ingested::CellTag::Container
+            } else {
+                dataprof_core::ingested::CellTag::Text
+            };
+            (Some(value.text), tag)
+        })
+    }
 }
 
-/// Render a decoded JSON value the way the JSON readers render it.
+/// Render a decoded JSON value the way the JSON readers render it, keeping
+/// JSON `null` as `(None, CellTag::Null)` apart from `""` and `"null"`.
 ///
 /// Objects get their keys sorted, so two equal documents render alike however
 /// the database ordered them: PostgreSQL `json` and MySQL keep the source order,
@@ -241,15 +366,15 @@ pub trait DecodeStructured {
 /// itself and is profiled as a scalar, so a `jsonb` column of numbers is typed
 /// from its values, as a JSONL field of numbers is.
 #[cfg(any(feature = "postgres", feature = "mysql"))]
-pub fn json_structured_value(value: &::sqlx::types::JsonValue) -> StructuredValue {
-    StructuredValue {
-        text: dataprof_json::record::json_value_text(value),
-        container: value.is_array() || value.is_object(),
-    }
+#[doc(hidden)]
+pub fn json_structured_cell(
+    value: &::sqlx::types::JsonValue,
+) -> (Option<String>, dataprof_core::ingested::CellTag) {
+    dataprof_json::record::json_value_cell(value)
 }
 
 /// A JSON document serde_json could not decode into a value, or would round,
-/// kept as the database's text.
+/// kept as the database's text alongside its [`CellTag`](dataprof_core::ingested::CellTag).
 ///
 /// The database accepted it, so it is a value, not a missing one: PostgreSQL
 /// takes numbers beyond `f64` (`1e400`), integers beyond 64 bits that serde_json
@@ -258,15 +383,33 @@ pub fn json_structured_value(value: &::sqlx::types::JsonValue) -> StructuredValu
 /// whitespace between tokens, so key order does not split duplicate rows here
 /// either. Only nesting past the recursion limit keeps the text as stored.
 #[cfg(any(feature = "postgres", feature = "mysql"))]
-pub fn raw_json_structured_value(text: &str) -> StructuredValue {
+#[doc(hidden)]
+pub fn raw_json_structured_cell(text: &str) -> (Option<String>, dataprof_core::ingested::CellTag) {
+    use dataprof_core::ingested::CellTag;
+
     let text = text.trim();
+    if text == "null" {
+        return (None, CellTag::Null);
+    }
     let mut canonical = String::with_capacity(text.len());
     let text = match write_canonical_raw_json(text, &mut canonical) {
         Ok(()) => canonical,
         Err(_) => text.to_string(),
     };
-    let container = text.starts_with(['{', '[']);
-    StructuredValue { text, container }
+    let tag = if text.starts_with(['{', '[']) {
+        CellTag::Container
+    } else if text == "true" || text == "false" {
+        CellTag::Boolean
+    } else if text.starts_with(['-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9']) {
+        if text.contains(['.', 'e', 'E']) {
+            CellTag::Float64
+        } else {
+            CellTag::Integer
+        }
+    } else {
+        CellTag::Text
+    };
+    (Some(text), tag)
 }
 
 /// Write `text` with every object's keys sorted, as
@@ -331,11 +474,21 @@ pub fn render_naive_datetime(value: ::sqlx::types::chrono::NaiveDateTime) -> Str
 pub trait BackendText {
     /// The value as the profiler reads it.
     fn backend_text(&self) -> String;
+
+    /// Scalar kind of the decoded value.
+    #[doc(hidden)]
+    fn backend_cell_tag(&self) -> dataprof_core::ingested::CellTag {
+        dataprof_core::ingested::CellTag::Text
+    }
 }
 
 impl BackendText for u64 {
     fn backend_text(&self) -> String {
         self.to_string()
+    }
+
+    fn backend_cell_tag(&self) -> dataprof_core::ingested::CellTag {
+        dataprof_core::ingested::CellTag::Integer
     }
 }
 
@@ -349,6 +502,10 @@ impl BackendText for u64 {
 impl BackendText for ::sqlx::types::BigDecimal {
     fn backend_text(&self) -> String {
         self.to_plain_string()
+    }
+
+    fn backend_cell_tag(&self) -> dataprof_core::ingested::CellTag {
+        dataprof_core::ingested::CellTag::Decimal
     }
 }
 
@@ -405,12 +562,20 @@ impl BackendText for PgNumericText {
     fn backend_text(&self) -> String {
         self.0.clone()
     }
+
+    fn backend_cell_tag(&self) -> dataprof_core::ingested::CellTag {
+        dataprof_core::ingested::CellTag::Decimal
+    }
 }
 
 #[cfg(feature = "mysql")]
 impl BackendText for ::sqlx::mysql::types::MySqlTime {
     fn backend_text(&self) -> String {
         self.to_string()
+    }
+
+    fn backend_cell_tag(&self) -> dataprof_core::ingested::CellTag {
+        dataprof_core::ingested::CellTag::Temporal
     }
 }
 
@@ -474,12 +639,8 @@ macro_rules! streaming_profile_loop {
             }
         })? {
             for i in 0..column_names.len() {
-                let (value, container) =
-                    $crate::db_column_to_string!(&row, i, [$($backend_ty),*])?;
-                // decode-audit: no-data — None is SQL NULL or a binary
-                // value (#645), the only ones db_column_to_string returns
-                // as None; "" is the profiler's textual null.
-                columns.push_decoded(i, value.unwrap_or_default(), container);
+                let (value, tag) = $crate::db_column_to_cell!(&row, i, [$($backend_ty),*])?;
+                columns.push_cell(i, value, tag);
             }
 
             unlogged_rows += 1;
@@ -533,12 +694,9 @@ macro_rules! process_rows_to_columns {
 
                     for row in &$rows {
                         for i in 0..columns.len() {
-                            let (value, container) =
-                                $crate::db_column_to_string!(row, i, [$($backend_ty),*])?;
-                            // decode-audit: no-data — None is SQL NULL or a binary
-                            // value (#645), the only ones db_column_to_string
-                            // returns as None; "" is the profiler's textual null.
-                            result.push_decoded(i, value.unwrap_or_default(), container);
+                            let (value, tag) =
+                                $crate::db_column_to_cell!(row, i, [$($backend_ty),*])?;
+                            result.push_cell(i, value, tag);
                         }
                     }
 
@@ -636,6 +794,34 @@ mod tests {
         assert_eq!(
             build_select_query("SELECT id FROM users").unwrap(),
             "SELECT id FROM users"
+        );
+    }
+
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
+    #[test]
+    fn structured_json_null_stays_distinct_from_empty_and_null_text() {
+        use dataprof_core::ingested::CellTag;
+
+        assert_eq!(
+            json_structured_cell(&serde_json::Value::Null),
+            (None, CellTag::Null)
+        );
+        assert_eq!(
+            json_structured_cell(&serde_json::json!("")),
+            (Some(String::new()), CellTag::Text)
+        );
+        assert_eq!(
+            json_structured_cell(&serde_json::json!("null")),
+            (Some("null".to_string()), CellTag::Text)
+        );
+        assert_eq!(
+            json_structured_cell(&serde_json::json!({"b": 1, "a": 2})),
+            (Some(r#"{"a":2,"b":1}"#.to_string()), CellTag::Container)
+        );
+        assert_eq!(raw_json_structured_cell(" null "), (None, CellTag::Null));
+        assert_eq!(
+            raw_json_structured_cell("1000000000000000.01"),
+            (Some("1000000000000000.01".to_string()), CellTag::Float64)
         );
     }
 }

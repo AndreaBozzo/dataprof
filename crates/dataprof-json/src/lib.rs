@@ -23,6 +23,7 @@ pub use dataprof_core::JsonErrorPolicy;
 
 #[doc(hidden)]
 pub mod record;
+use dataprof_core::ingested::CellTag;
 use dataprof_core::{
     AnalysisOptions, ColumnProfile, DataProfilerError, DataSource, ExecutionMetadata, FileFormat,
     TruncationReason, Utf8BomReader, content_digest::HashingReader,
@@ -31,7 +32,7 @@ use dataprof_runtime::{
     ProfileReport, ReportAssembler, SourceIdentity, StreamingColumnCollection, profile_builder,
 };
 use record::{
-    JsonRecord, drain_to_end, json_document_error, json_value_kind, json_value_text,
+    JsonRecord, drain_to_end, json_document_error, json_value_cell, json_value_kind,
     malformed_array_error, non_object_record_error, object_record, read_json_record,
     read_jsonl_line, rest_is_white_space, skip_ascii_whitespace, skip_leading_white_space,
     wide_integer_record_error,
@@ -741,6 +742,7 @@ fn feed_json_object(
     known_columns_set: &mut HashSet<String>,
     column_stats: &mut StreamingColumnCollection,
     container_counts: &mut HashMap<String, usize>,
+    row_buffer: &mut Vec<(Option<String>, CellTag)>,
 ) {
     let first_new = known_columns.len();
     for (key, value) in obj {
@@ -756,22 +758,22 @@ fn feed_json_object(
         column_stats.init_columns_with_missing(&known_columns[first_new..], prior_rows);
     }
 
-    let values: Vec<String> = known_columns
-        .iter()
-        .map(|column| {
-            // decode-audit: no-data — a key absent from this object is a
-            // missing field, and "" is the profiler's textual null.
-            obj.get(column).map(json_value_text).unwrap_or_default()
-        })
-        .collect();
-    let containers: Vec<usize> = known_columns
-        .iter()
-        .enumerate()
-        .filter(|(_, column)| matches!(obj.get(*column), Some(Value::Array(_) | Value::Object(_))))
-        .map(|(position, _)| position)
-        .collect();
+    row_buffer.clear();
+    row_buffer.reserve(known_columns.len().saturating_sub(row_buffer.capacity()));
+    for column in known_columns.iter() {
+        let cell = match obj.get(column) {
+            Some(value) => json_value_cell(value),
+            None => (None, CellTag::Absent),
+        };
+        row_buffer.push(cell);
+    }
 
-    column_stats.process_record_with_containers(known_columns, values, &containers);
+    column_stats.process_ingested_record(
+        known_columns,
+        row_buffer
+            .iter()
+            .map(|(text, tag)| tag.cell(text.as_deref().unwrap_or(""))),
+    );
 }
 
 /// Analyze JSON/JSONL data from a buffered reader using streaming statistics.
@@ -881,6 +883,7 @@ fn analyze_json_from_reader_full<R: BufRead>(
     let mut known_columns = Vec::new();
     let mut known_columns_set = HashSet::new();
     let mut container_counts = HashMap::new();
+    let mut row_buffer = Vec::new();
     let mut rows_seen = 0;
 
     let summary = scan_json_from_reader(reader, config, |obj| {
@@ -891,6 +894,7 @@ fn analyze_json_from_reader_full<R: BufRead>(
             &mut known_columns_set,
             &mut column_stats,
             &mut container_counts,
+            &mut row_buffer,
         );
         rows_seen += 1;
     })?;

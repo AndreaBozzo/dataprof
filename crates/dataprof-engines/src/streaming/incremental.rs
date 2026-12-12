@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use dataprof_core::ingested::IngestedCell;
 use dataprof_core::{
     AnalysisOptions, ChunkSize, DataProfilerError, DataSource, ExecutionMetadata, FileFormat,
     Locale, MetricPack, PeakMemorySampler, ProgressSink, QualityDimension, RowSampler,
@@ -151,6 +152,14 @@ impl IncrementalProfiler {
     }
 
     pub fn analyze_file(&self, file_path: &Path) -> Result<ProfileReport, DataProfilerError> {
+        self.analyze_file_with_stats(file_path)
+            .map(|(report, _)| report)
+    }
+
+    fn analyze_file_with_stats(
+        &self,
+        file_path: &Path,
+    ) -> Result<(ProfileReport, StreamingColumnCollection), DataProfilerError> {
         let start = std::time::Instant::now();
         let reader = MemoryMappedCsvReader::new(file_path)?;
 
@@ -339,11 +348,6 @@ impl IncrementalProfiler {
                         ragged_rows += 1;
                     }
 
-                    // Convert record to values, padding ragged rows to header length
-                    // so missing trailing fields are counted as empty (null-like)
-                    let mut values: Vec<String> = record.iter().map(|s| s.to_string()).collect();
-                    values.resize(header_names.len(), String::new());
-
                     if !sampler.accept() {
                         continue;
                     }
@@ -351,11 +355,26 @@ impl IncrementalProfiler {
                     if sampler.is_buffered() {
                         // A fixed-size sample is not final until the source ends,
                         // so the row is held rather than folded in; statistics are
-                        // built from the surviving sample after the loop.
+                        // built from the surviving sample after the loop. Keep
+                        // short rows unpadded so trailing fields stay structurally
+                        // absent rather than turning into explicit empty strings.
+                        let values: Vec<String> = record
+                            .iter()
+                            .take(header_names.len())
+                            .map(str::to_string)
+                            .collect();
                         sampler.offer(values);
                     } else {
-                        // Process record incrementally (no memory accumulation)
-                        column_stats.process_record(&header_names, values);
+                        // Process record incrementally without padding short rows
+                        // to `""`; trailing columns past `record.len()` are
+                        // structurally absent.
+                        column_stats.process_ingested_record(
+                            &header_names,
+                            record
+                                .iter()
+                                .take(header_names.len())
+                                .map(IngestedCell::present_text),
+                        );
                         analyzed_rows += 1;
                     }
 
@@ -496,7 +515,10 @@ impl IncrementalProfiler {
                 let header_names: Vec<String> =
                     header_record.iter().map(|s| s.to_string()).collect();
                 for values in sample {
-                    column_stats.process_record(&header_names, values);
+                    column_stats.process_ingested_record(
+                        &header_names,
+                        values.iter().map(|value| IngestedCell::present_text(value)),
+                    );
                     analyzed_rows += 1;
                 }
             }
@@ -618,7 +640,7 @@ impl IncrementalProfiler {
                 .with_source_identity(SourceIdentity::with_content_sha256(hasher.finalize_hex()));
         }
 
-        Ok(assembler.build())
+        Ok((assembler.build(), column_stats))
     }
 
     /// Extract a top-level `MaxRows` limit from the stop condition (including
@@ -1088,6 +1110,59 @@ mod tests {
 
         assert_eq!(report.execution.rows_processed, 500);
         assert!(report.execution.truncation_reason.is_none());
+
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_csv_blank_stays_distinct_from_short_row_padding() -> Result<()> {
+        let mut temp_file = NamedTempFile::new()?;
+        // Row 1 has an explicit empty field in `b`; row 2 is short and lacks `b`.
+        write!(temp_file, "a,b\n1,\n2\n3,ok\n")?;
+        temp_file.flush()?;
+
+        for (label, strategy) in [
+            ("streaming", SamplingStrategy::None),
+            (
+                "buffered_reservoir",
+                SamplingStrategy::Reservoir { size: 10 },
+            ),
+        ] {
+            let (report, stats) = IncrementalProfiler::new()
+                .csv_config(CsvParserConfig {
+                    flexible: true,
+                    ..CsvParserConfig::default()
+                })
+                .sampling(strategy)
+                .analyze_file_with_stats(temp_file.path())?;
+
+            let b = stats.get_column_stats("b").expect("column b");
+            assert_eq!(b.count, 3, "{label}");
+            assert_eq!(b.missing_count(), 1, "{label}: only short row is missing");
+            assert_eq!(
+                b.present_count(),
+                2,
+                "{label}: explicit blank and 'ok' are present"
+            );
+            assert_eq!(b.null_count, 2, "{label}: default null_count unchanged");
+
+            let typed = stats
+                .typed_row_completeness_summary()
+                .expect("typed completeness");
+            assert_eq!((typed.complete_rows, typed.rows_checked), (2, 3), "{label}");
+
+            let profile_b = report
+                .column_profiles
+                .iter()
+                .find(|c| c.name == "b")
+                .expect("profile b");
+            assert_eq!(
+                (profile_b.total_count, profile_b.null_count),
+                (3, 2),
+                "{label}"
+            );
+            assert_eq!(report.execution.ragged_row_count, Some(1), "{label}");
+        }
 
         Ok(())
     }

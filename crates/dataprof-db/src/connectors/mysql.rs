@@ -260,6 +260,18 @@ impl DatabaseConnector for MySqlConnector {
 #[cfg(feature = "mysql")]
 impl crate::DecodeStructured for sqlx::mysql::MySqlRow {
     fn decode_structured(&self, index: usize) -> Option<crate::StructuredValue> {
+        let (text, tag) = self.decode_structured_cell(index)?;
+        Some(crate::StructuredValue {
+            // decode-audit: no-data — public adapter: JSON `null` renders empty.
+            text: text.unwrap_or_default(),
+            container: tag.is_container(),
+        })
+    }
+
+    fn decode_structured_cell(
+        &self,
+        index: usize,
+    ) -> Option<(Option<String>, dataprof_core::ingested::CellTag)> {
         use sqlx::{Column, Row, TypeInfo};
 
         if self.column(index).type_info().name() != "JSON" {
@@ -285,9 +297,9 @@ impl crate::DecodeStructured for sqlx::mysql::MySqlRow {
                 if !(value.as_number().is_some_and(serde_json::Number::is_f64)
                     && dataprof_json::record::is_lossy_float_scalar(text().as_bytes())) =>
             {
-                super::common::json_structured_value(&value)
+                super::common::json_structured_cell(&value)
             }
-            _ => super::common::raw_json_structured_value(text()),
+            _ => super::common::raw_json_structured_cell(text()),
         })
     }
 }

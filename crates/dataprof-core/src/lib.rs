@@ -19,6 +19,8 @@ pub mod content_digest;
 pub mod errors;
 pub mod execution;
 #[doc(hidden)]
+pub mod ingested;
+#[doc(hidden)]
 pub mod io;
 pub mod locale;
 pub mod memory_sampler;
