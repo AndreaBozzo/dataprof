@@ -10,7 +10,7 @@ import re as _re
 import threading as _threading
 from typing import Any as _Any
 
-from ._dataprof import _detect_csv_delimiter, _jsonl_line_error
+from ._dataprof import _decode_csv_text, _detect_csv_delimiter, _jsonl_line_error
 
 
 def _bytes_buffer(source: bytes | bytearray | memoryview | _io.BytesIO) -> _io.BytesIO:
@@ -407,7 +407,10 @@ _CsvSource = tuple[str, tuple[int, str | None, str | None] | None]
 
 
 def _columns_from_csv_bytes(
-    buffer: _io.BytesIO, delimiter: str | None, max_rows: int | None = None
+    buffer: _io.BytesIO,
+    delimiter: str | None,
+    max_rows: int | None = None,
+    encoding: str | None = None,
 ) -> tuple[list[_Column], _CsvSource]:
     """Parse CSV bytes with no field-size limit below the input's own length.
 
@@ -421,13 +424,16 @@ def _columns_from_csv_bytes(
         previous = _csv.field_size_limit()
         _csv.field_size_limit(max(previous, limit))
         try:
-            return _parse_csv_bytes(buffer, delimiter, max_rows)
+            return _parse_csv_bytes(buffer, delimiter, max_rows, encoding)
         finally:
             _csv.field_size_limit(previous)
 
 
 def _parse_csv_bytes(
-    buffer: _io.BytesIO, delimiter: str | None, max_rows: int | None = None
+    buffer: _io.BytesIO,
+    delimiter: str | None,
+    max_rows: int | None = None,
+    encoding: str | None = None,
 ) -> tuple[list[_Column], _CsvSource]:
     """Parse CSV bytes into columns, preserving explicit empty fields as ``""``.
 
@@ -444,14 +450,19 @@ def _parse_csv_bytes(
     """
     # Match the Rust CSV readers: a UTF-8 BOM marks the encoding and is not part
     # of the first column's name.
-    raw = buffer.getvalue()
-    text = raw.decode("utf-8-sig")
+    delimiter_bytes = buffer.getvalue()
+    if encoding is None or (isinstance(encoding, str) and encoding.lower() == "utf-8"):
+        text = delimiter_bytes.decode("utf-8-sig")
+    else:
+        text = _decode_csv_text(delimiter_bytes, encoding)
+        if delimiter is None:
+            delimiter_bytes = text.encode("utf-8")
     source: _CsvSource
     if delimiter is None:
         # The detector every file and async route uses, so the same bytes read
         # the same way. csv.Sniffer silently became comma on a sample it could
         # not resolve, which hid a column and passed a gate (#1095).
-        delimiter, header_fields, runner_up, unlisted = _detect_csv_delimiter(raw)
+        delimiter, header_fields, runner_up, unlisted = _detect_csv_delimiter(delimiter_bytes)
         source = (delimiter, (header_fields, runner_up, unlisted))
     else:
         source = (delimiter, None)

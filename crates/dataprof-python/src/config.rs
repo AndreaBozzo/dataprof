@@ -27,6 +27,7 @@ pub struct PyProfilerConfig {
     pub(crate) max_rows: Option<u64>,
     pub(crate) csv_delimiter: Option<u8>,
     pub(crate) csv_flexible: Option<bool>,
+    pub(crate) csv_encoding: Option<dataprof::CsvEncoding>,
     pub(crate) json_error_policy: JsonErrorPolicy,
     pub(crate) sampling: Option<PySamplingStrategy>,
     pub(crate) stop_condition: Option<PyStopCondition>,
@@ -78,6 +79,7 @@ impl PyProfilerConfig {
         unique_keys = None,
         unique_keys_exact_limit = None,
         content_digest = None,
+        encoding = None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -107,6 +109,7 @@ impl PyProfilerConfig {
         unique_keys: Option<Vec<Vec<String>>>,
         unique_keys_exact_limit: Option<usize>,
         content_digest: Option<bool>,
+        encoding: Option<&str>,
     ) -> PyResult<Self> {
         if unique_keys_exact_limit == Some(0) {
             return Err(PyValueError::new_err(
@@ -124,6 +127,10 @@ impl PyProfilerConfig {
         }
         let engine = parse_engine(engine)?;
         let format_override = format.map(parse_format).transpose()?;
+        let csv_encoding = encoding
+            .map(str::parse)
+            .transpose()
+            .map_err(PyValueError::new_err)?;
         let json_error_policy = jsonl_on_error
             .map(parse_json_error_policy)
             .transpose()?
@@ -213,6 +220,7 @@ impl PyProfilerConfig {
             max_rows,
             csv_delimiter,
             csv_flexible,
+            csv_encoding,
             json_error_policy,
             sampling,
             stop_condition,
@@ -414,6 +422,9 @@ impl PyProfilerConfig {
         }
         if let Some(f) = self.csv_flexible {
             profiler = profiler.csv_flexible(f);
+        }
+        if let Some(encoding) = self.csv_encoding {
+            profiler = profiler.csv_encoding(encoding);
         }
         profiler = profiler.json_error_policy(self.json_error_policy);
         if let Some(ref cb) = self.on_progress {

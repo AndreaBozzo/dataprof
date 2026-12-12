@@ -158,7 +158,7 @@ def test_a_bad_jsonl_policy_matches_profile_file() -> None:
 
 
 def test_async_profile_keywords_match_profile_file() -> None:
-    """The three async functions accept the keywords ``profile_file`` accepts."""
+    """The async functions match the shared profiling keywords."""
     dataprof = pytest.importorskip("dataprof")
     from dataprof.asyncio import profile_bytes, profile_file, profile_url
 
@@ -170,6 +170,8 @@ def test_async_profile_keywords_match_profile_file() -> None:
         }
 
     sync = keywords(dataprof.profile_file)
+    # The first CSV encoding slice adds the option to synchronous profiling.
+    assert sync.pop("encoding") is None
     assert keywords(profile_file) == sync
     assert keywords(profile_url) == sync
     spelled = keywords(profile_bytes)

@@ -7,7 +7,7 @@ use dataprof_core::{
     FileFormat, IsoQualityConfig, LexicalClass, Locale, MetricPack, PeakMemorySampler,
     QualityDimension, SemanticHints, TruncationReason, char_len, content_digest::HashingReader,
 };
-use dataprof_csv::CsvParserConfig;
+use dataprof_csv::{CsvEncoding, CsvParserConfig, CsvTextReader};
 use dataprof_metrics::analysis::inference::is_null_like_token;
 use dataprof_metrics::{
     CardinalityEstimator, DateTimeAccumulator, LexicalTally, NumericAccumulator, ParsedNumber,
@@ -158,6 +158,7 @@ pub struct ArrowProfiler {
     batch_size: usize,
     memory_limit_mb: usize,
     csv_config: Option<CsvParserConfig>,
+    csv_encoding: Option<CsvEncoding>,
     /// The caller's analysis selection, held whole so a new option reaches
     /// this engine without a field of its own here (#717).
     options: AnalysisOptions,
@@ -171,6 +172,7 @@ impl ArrowProfiler {
             batch_size: 8192, // Default batch size for Arrow
             memory_limit_mb: 512,
             csv_config: None,
+            csv_encoding: None,
             options: AnalysisOptions::default(),
             content_digest: true,
         }
@@ -234,6 +236,11 @@ impl ArrowProfiler {
         self
     }
 
+    pub fn csv_encoding(mut self, encoding: Option<CsvEncoding>) -> Self {
+        self.csv_encoding = encoding;
+        self
+    }
+
     pub fn locale(self, locale: Locale) -> Self {
         self.update_options(|options| options.with_locale(Some(locale)))
     }
@@ -294,7 +301,7 @@ impl ArrowProfiler {
     fn read_headers(&self, mut file: &File) -> Result<csv::StringRecord, DataProfilerError> {
         file.rewind()?;
         let (builder, _) = self.csv_reader_builder();
-        let mut reader = builder.from_reader(file);
+        let mut reader = builder.from_reader(CsvTextReader::new(file, self.csv_encoding));
         Ok(reader.headers()?.clone())
     }
 
@@ -314,7 +321,7 @@ impl ArrowProfiler {
         file.rewind()?;
         let (builder, max_rows) = self.csv_reader_builder();
 
-        let source = self.quote_tracked(file);
+        let source = self.quote_tracked(CsvTextReader::new(file, self.csv_encoding));
         let quote_outcome = source.outcome();
         let mut reader = builder.from_reader(source);
         let header_width = reader.headers()?.len();
@@ -399,6 +406,7 @@ impl ArrowProfiler {
             .map_err(|error| CsvDecodeFailure::Other(error.into()))?;
         let hashing = HashingReader::new(file, self.hashes_content());
         let digest_outcome = hashing.outcome();
+        let text = CsvTextReader::new(hashing, self.csv_encoding);
 
         // No field at all means the `csv` crate found no record: the file is
         // empty or holds only blank lines, which it skips. Arrow cannot decode
@@ -411,7 +419,7 @@ impl ArrowProfiler {
             self.options.reference_date(),
         );
         if schema.fields().is_empty() {
-            let mut source = self.quote_tracked(hashing);
+            let mut source = self.quote_tracked(text);
             let quote_outcome = source.outcome();
             std::io::copy(&mut source, &mut std::io::sink())
                 .map_err(|error| CsvDecodeFailure::Other(error.into()))?;
@@ -458,7 +466,7 @@ impl ArrowProfiler {
                 .with_quote(config.quote_char)
                 .with_truncated_rows(config.flexible);
         }
-        let source = self.quote_tracked(hashing);
+        let source = self.quote_tracked(text);
         let quote_outcome = source.outcome();
         let source = Utf8CheckedReader::new(source);
         let mut csv_reader = arrow_builder

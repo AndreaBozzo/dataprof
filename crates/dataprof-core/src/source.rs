@@ -163,6 +163,9 @@ pub struct CsvSourceMetadata {
     /// explicitly, so detection did not run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delimiter_detection: Option<DelimiterDetection>,
+    /// Canonical encoding explicitly selected by the caller. Absent for the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<String>,
 }
 
 impl CsvSourceMetadata {
@@ -171,6 +174,7 @@ impl CsvSourceMetadata {
         Self {
             delimiter: char::from(delimiter).to_string(),
             delimiter_detection: None,
+            encoding: None,
         }
     }
 
@@ -181,6 +185,7 @@ impl CsvSourceMetadata {
         Self {
             delimiter: delimiter.to_string(),
             delimiter_detection: None,
+            encoding: None,
         }
     }
 
@@ -189,7 +194,14 @@ impl CsvSourceMetadata {
         Self {
             delimiter: detection.delimiter.clone(),
             delimiter_detection: Some(detection),
+            encoding: None,
         }
+    }
+
+    /// Record the canonical name of an explicitly selected encoding.
+    pub fn with_encoding(mut self, encoding: Option<&str>) -> Self {
+        self.encoding = encoding.map(str::to_owned);
+        self
     }
 }
 

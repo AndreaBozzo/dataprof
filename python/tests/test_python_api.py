@@ -884,6 +884,7 @@ class TestNamespace:
             "name",
             "csv_delimiter",
             "csv_flexible",
+            "encoding",
             "jsonl_on_error",
             "sampling",
             "stop_condition",
@@ -914,6 +915,8 @@ class TestNamespace:
         # source is positional; all others are keyword-only
         assert sig.parameters["source"].kind == inspect.Parameter.POSITIONAL_OR_KEYWORD
         assert sig.parameters["engine"].default == "auto"
+        assert sig.parameters["encoding"].kind == inspect.Parameter.KEYWORD_ONLY
+        assert sig.parameters["encoding"].default is None
 
     def test_profile_report_properties(self):
         """Key ProfileReport properties must exist on the class."""

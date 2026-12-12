@@ -111,6 +111,7 @@ def profile_file(
     max_rows: int | None = None,
     csv_delimiter: str | None = None,
     csv_flexible: bool | None = None,
+    encoding: str | None = None,
     jsonl_on_error: str = "skip",
     sampling: SamplingStrategy | None = None,
     stop_condition: StopCondition | None = None,
@@ -162,6 +163,9 @@ def profile_file(
             Parquet records the selection in ``report.sampled_row_ranges``.
         csv_delimiter: Single-character CSV delimiter (default: detected
             from the data).
+        encoding: Explicit CSV encoding ("utf-8", "latin-1", or "windows-1252").
+            The default requires UTF-8. An explicit choice is recorded in
+            the report's CSV metadata.
         csv_flexible: Allow variable-length CSV records. Applies to file and
             async inputs, where True (default) recovers a row whose field count
             differs from the header and counts it in
@@ -279,6 +283,7 @@ def profile_file(
         max_rows=max_rows,
         csv_delimiter=csv_delimiter,
         csv_flexible=csv_flexible,
+        encoding=encoding,
         jsonl_on_error=jsonl_on_error,
         sampling=sampling,
         stop_condition=stop_condition,
@@ -314,6 +319,7 @@ def profile(
     name: str | None = None,
     csv_delimiter: str | None = None,
     csv_flexible: bool | None = None,
+    encoding: str | None = None,
     jsonl_on_error: str = "skip",
     sampling: SamplingStrategy | None = None,
     stop_condition: StopCondition | None = None,
@@ -374,6 +380,9 @@ def profile(
         name: Name for DataFrame sources in the report.
         csv_delimiter: Single-character CSV delimiter (default: detected
             from the data).
+        encoding: Explicit CSV encoding ("utf-8", "latin-1", or "windows-1252").
+            The default requires UTF-8. An explicit choice is recorded in
+            the report's CSV metadata.
         csv_flexible: Allow variable-length CSV records. Applies to file and
             async inputs, where True (default) recovers a row whose field count
             differs from the header and counts it in
@@ -498,6 +507,7 @@ def profile(
             max_rows=max_rows,
             csv_delimiter=csv_delimiter,
             csv_flexible=csv_flexible,
+            encoding=encoding,
             jsonl_on_error=jsonl_on_error,
             sampling=sampling,
             stop_condition=stop_condition,
@@ -521,12 +531,13 @@ def profile(
         )
 
     # DataFrame/Arrow paths — build config for metric packs + quality dims + locale
-    def _df_config() -> ProfilerConfig | None:
+    def _df_config(csv_encoding: str | None = None) -> ProfilerConfig | None:
         """Build a ProfilerConfig if any DataFrame-relevant options are set."""
         if any(
             v is not None
             for v in (
                 max_rows,
+                csv_encoding,
                 quality_dimensions,
                 metrics,
                 columns,
@@ -544,6 +555,7 @@ def profile(
         ):
             return ProfilerConfig(
                 max_rows=max_rows,
+                encoding=csv_encoding,
                 quality_dimensions=quality_dimensions,
                 metrics=metrics,
                 columns=columns,
@@ -608,12 +620,13 @@ def profile(
         source_bytes: int | None = None,
         csv_source: tuple[str, tuple[int, str | None, str | None] | None] | None = None,
         columns_declared: bool = True,
+        csv_encoding: str | None = None,
     ) -> ProfileReport:
         rust_report = _profile_columns(
             columns,
             name or default_name,
             max_rows,
-            _df_config(),
+            _df_config(csv_encoding),
             error_count,
             row_count,
             source_type,
@@ -623,6 +636,9 @@ def profile(
             columns_declared,
         )
         return ProfileReport(rust_report)._record_source_version(source_version)
+
+    if encoding is not None and not isinstance(source, (bytes, bytearray, memoryview, _io.BytesIO)):
+        raise ValueError("encoding applies only to CSV file paths or CSV bytes.")
 
     if isinstance(source, dict):
         # A dict is a mapping of column name to cells, so an empty one is a
@@ -680,13 +696,17 @@ def profile(
                 "sampling=...), which samples while streaming."
             )
         fmt = format.lower()
+        if encoding is not None and fmt != "csv":
+            raise ValueError("encoding applies only to CSV input.")
         buffer = _bytes_buffer(source)
 
         skipped = 0
         row_count: int | None = None
         csv_source = None
         if fmt == "csv":
-            decoded_columns, csv_source = _columns_from_csv_bytes(buffer, csv_delimiter, max_rows)
+            decoded_columns, csv_source = _columns_from_csv_bytes(
+                buffer, csv_delimiter, max_rows, encoding
+            )
         elif fmt == "jsonl":
             text = buffer.getvalue().decode("utf-8-sig")
             rows, skipped = _scan_jsonl_records(text, jsonl_on_error)
@@ -749,6 +769,7 @@ def profile(
             fmt,
             len(buffer.getvalue()),
             csv_source,
+            csv_encoding=encoding,
         )
 
     # DataFrame detection via module name. A polars or pandas object that is not

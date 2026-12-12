@@ -655,6 +655,13 @@
             }
           ],
           "description": "How detection chose the delimiter. `None` when the delimiter was set\nexplicitly, so detection did not run."
+        },
+        "encoding": {
+          "description": "Canonical encoding explicitly selected by the caller. Absent for the default.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

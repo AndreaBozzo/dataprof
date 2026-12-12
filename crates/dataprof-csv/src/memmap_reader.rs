@@ -3,13 +3,14 @@ use memmap2::Mmap;
 use std::fs::File;
 use std::path::Path;
 
-use crate::CsvParserConfig;
+use crate::{CsvEncoding, CsvParserConfig, CsvTextReader};
 
 /// Memory-mapped CSV reader for efficient processing of large files.
 pub struct MemoryMappedCsvReader {
     mmap: Mmap,
     file_size: u64,
     modified_at: Option<String>,
+    encoding: Option<CsvEncoding>,
 }
 
 impl MemoryMappedCsvReader {
@@ -28,7 +29,14 @@ impl MemoryMappedCsvReader {
             mmap,
             file_size,
             modified_at,
+            encoding: None,
         })
+    }
+
+    /// Decode from an explicit encoding while retaining raw byte offsets.
+    pub fn encoding(mut self, encoding: Option<CsvEncoding>) -> Self {
+        self.encoding = encoding;
+        self
     }
 
     /// Get file size in bytes.
@@ -133,7 +141,7 @@ impl MemoryMappedCsvReader {
                 builder.trim(csv::Trim::All);
             }
         }
-        let mut reader = builder.from_reader(chunk_data);
+        let mut reader = builder.from_reader(CsvTextReader::new(chunk_data, self.encoding));
 
         let headers = if has_headers && offset == 0 {
             Some(reader.headers()?.clone())
@@ -170,7 +178,12 @@ impl MemoryMappedCsvReader {
         let delimiter = csv_config
             .and_then(|config| config.delimiter)
             .unwrap_or(b',');
-        crate::quote_state::ends_inside_quotes(&self.mmap[start..], delimiter, quote, start == 0)
+        crate::quote_state::ends_inside_quotes(
+            &self.mmap[start..],
+            delimiter,
+            quote,
+            start == 0 && !self.encoding.is_some_and(CsvEncoding::is_legacy),
+        )
     }
 
     /// Return a byte boundary that never splits an RFC 4180 record.
@@ -274,7 +287,9 @@ impl MemoryMappedCsvReader {
     /// Length of a UTF-8 BOM at the start of the file, which the CSV decoder
     /// strips; 0 when there is none.
     fn leading_bom_len(&self) -> usize {
-        if self.mmap.starts_with(b"\xEF\xBB\xBF") {
+        if !self.encoding.is_some_and(CsvEncoding::is_legacy)
+            && self.mmap.starts_with(b"\xEF\xBB\xBF")
+        {
             3
         } else {
             0
@@ -297,7 +312,8 @@ impl MemoryMappedCsvReader {
             .and_then(|config| config.delimiter)
             .unwrap_or(b',');
         let quote = csv_config.map_or(b'"', |config| config.quote_char);
-        let count = crate::row_count::csv_record_count(&self.mmap[..], delimiter, quote)?;
+        let source = CsvTextReader::new(&self.mmap[..], self.encoding);
+        let count = crate::row_count::csv_record_count(source, delimiter, quote)?;
         Ok(usize::try_from(count).unwrap_or(usize::MAX))
     }
 }

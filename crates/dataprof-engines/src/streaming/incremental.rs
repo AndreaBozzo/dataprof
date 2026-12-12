@@ -8,7 +8,7 @@ use dataprof_core::{
     SamplingStrategy, SchemaStabilityTracker, SemanticHints, StopCondition, StopEvaluator,
     content_digest::ContentHasher,
 };
-use dataprof_csv::{CsvParserConfig, MemoryMappedCsvReader};
+use dataprof_csv::{CsvEncoding, CsvParserConfig, MemoryMappedCsvReader};
 use dataprof_runtime::{
     MemoryConfig, ProfileReport, ReportAssembler, SourceIdentity, StreamingColumnCollection,
     profile_builder,
@@ -27,6 +27,7 @@ pub struct IncrementalProfiler {
     memory: MemoryConfig,
     stop_condition: StopCondition,
     csv_config: Option<CsvParserConfig>,
+    csv_encoding: Option<CsvEncoding>,
     /// The caller's analysis selection, held whole so a new option reaches
     /// this engine without a field of its own here (#717).
     options: AnalysisOptions,
@@ -44,6 +45,7 @@ impl IncrementalProfiler {
             memory: MemoryConfig::default(),
             stop_condition: StopCondition::Never,
             csv_config: None,
+            csv_encoding: None,
             options: AnalysisOptions::default(),
             content_digest: true,
         }
@@ -133,6 +135,11 @@ impl IncrementalProfiler {
         self
     }
 
+    pub fn csv_encoding(mut self, encoding: Option<CsvEncoding>) -> Self {
+        self.csv_encoding = encoding;
+        self
+    }
+
     pub fn locale(self, locale: Locale) -> Self {
         self.update_options(|options| options.with_locale(Some(locale)))
     }
@@ -161,7 +168,7 @@ impl IncrementalProfiler {
         file_path: &Path,
     ) -> Result<(ProfileReport, StreamingColumnCollection), DataProfilerError> {
         let start = std::time::Instant::now();
-        let reader = MemoryMappedCsvReader::new(file_path)?;
+        let reader = MemoryMappedCsvReader::new(file_path)?.encoding(self.csv_encoding);
 
         let file_size_bytes = reader.file_size();
         let _file_size_mb = file_size_bytes as f64 / 1_048_576.0;
