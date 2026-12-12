@@ -1420,6 +1420,10 @@ def main(argv: list[str] | None = None) -> int:
             args.null_values = dataprof.NullValues.add(args.null_value)
     except ValueError as exc:
         parser.error(str(exc))
+    except TypeError:
+        # Arguments are always str here, so only an undecodable byte, carried
+        # as a lone surrogate, fails the conversion to Rust text.
+        parser.error("--null-value must be UTF-8 text")
     if args.reference_date is not None or args.temporal_pairs is not None:
         # Use the API's date and pair validation before opening any source.
         # Column names and value bindings are validated during profiling.

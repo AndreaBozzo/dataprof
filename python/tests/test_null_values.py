@@ -153,6 +153,31 @@ def test_frames_and_streams(case, route):
     assert _metrics(dp.profile(source, null_values=options)) == expected
 
 
+@pytest.mark.parametrize("route", ["dict", "rows", "json bytes", "arrow", "pandas"])
+def test_a_python_bool_keeps_its_kind(route):
+    """A text marker spelled "true" leaves a bool present on every route (#1559 review)."""
+    flags = [True, False, True]
+    if route == "dict":
+        source: Any = {"flag": flags, "text": ["true", "false", "x"]}
+    elif route == "rows":
+        source = [
+            {"flag": f, "text": t} for f, t in zip(flags, ["true", "false", "x"], strict=True)
+        ]
+    elif route == "json bytes":
+        source = json.dumps({"flag": flags, "text": ["true", "false", "x"]}).encode()
+    else:
+        pa = pytest.importorskip("pyarrow")
+        source = pa.table({"flag": flags, "text": ["true", "false", "x"]})
+        if route == "pandas":
+            source = pytest.importorskip("pandas").DataFrame(source.to_pydict())
+    if route == "json bytes":
+        report = dp.profile(source, format="json", null_values=["true"])
+    else:
+        report = dp.profile(source, null_values=["true"])
+    nulls = {col["name"]: col["null_count"] for col in report.to_dict()["columns"]}
+    assert nulls == {"flag": 0, "text": 1}
+
+
 @pytest.mark.parametrize("projection", [["a"], []])
 @pytest.mark.parametrize("route", ["arrow", "pandas", "polars", "stream", "parquet", "csv", "dict"])
 def test_projection_keeps_a_rule_for_a_dropped_column(route, projection, tmp_path):
@@ -363,6 +388,14 @@ def test_command_invalid_token_before_io(tmp_path, capsys):
         command.main([str(tmp_path / "missing.csv"), "--null-value=1e" + "9" * 100])
     assert exc.value.code == 3
     assert "unsupported exponent" in capsys.readouterr().err
+
+
+def test_command_undecodable_marker_is_an_argument_error(tmp_path, capsys):
+    """A POSIX argv byte that is not UTF-8 arrives as a lone surrogate (#1559 review)."""
+    with pytest.raises(SystemExit) as exc:
+        command.main([str(tmp_path / "missing.csv"), "--null-value", "\udcff"])
+    assert exc.value.code == 3
+    assert "UTF-8" in capsys.readouterr().err
 
 
 def test_command_multi_source_isolation(tmp_path, capsys):

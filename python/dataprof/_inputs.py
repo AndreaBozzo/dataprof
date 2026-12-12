@@ -164,7 +164,7 @@ def _strict_json_loads(text: str) -> _Any:
 #: the ascending row indices of the cells that were a dict or a list. A
 #: container crosses as JSON text; the indices are what tell the core it was
 #: not a string, so a column of containers profiles as ``nested`` (#637).
-_Column = tuple[str, list[str | None], list[int]]
+_Column = tuple[str, list[str | None], list[int], list[int]]
 
 
 def _is_container(value: object) -> bool:
@@ -173,10 +173,16 @@ def _is_container(value: object) -> bool:
 
 
 def _column(name: str, values: _Any) -> _Column:
-    """Render one column's cells and record which of them were containers."""
+    """Render one column's cells and record which were containers or booleans.
+
+    A ``bool`` renders as ``"true"``/``"false"``; listing its rows keeps a text
+    null vocabulary such as ``null_values=["true"]`` off it, as on the typed
+    Arrow path, while the string ``"true"`` still matches.
+    """
     values = list(values)
     containers = [row for row, value in enumerate(values) if _is_container(value)]
-    return (name, [_cell_to_str(v) for v in values], containers)
+    booleans = [row for row, value in enumerate(values) if isinstance(value, bool)]
+    return (name, [_cell_to_str(v) for v in values], containers, booleans)
 
 
 def _cell_to_str(value: object) -> str | None:
@@ -324,9 +330,9 @@ def _columns_from_dict(source: dict[_Any, _Any]) -> list[_Column]:
             )
         columns.append(_column(name, values))
 
-    lengths = {len(cells) for _, cells, _ in columns}
+    lengths = {len(cells) for _, cells, _, _ in columns}
     if len(lengths) > 1:
-        widths = ", ".join(f"{n}={len(c)}" for n, c, _ in columns)
+        widths = ", ".join(f"{n}={len(c)}" for n, c, _, _ in columns)
         raise ValueError(f"dict input: columns have differing lengths ({widths}).")
     return columns
 
@@ -535,7 +541,7 @@ def _parse_csv_bytes(
         else:
             for column in cells:
                 column.append(None)
-    return [(str(name), cells[i], []) for i, name in enumerate(header)], source
+    return [(str(name), cells[i], [], []) for i, name in enumerate(header)], source
 
 
 def _json_kind(value: object) -> str:

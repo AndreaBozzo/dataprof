@@ -573,7 +573,7 @@ def profile_arrow(
     null_values: _NullValuesInput | None = None,
 ) -> ProfileReport: ...
 def profile_columns(
-    columns: list[tuple[str, list[str | None], list[int]]],
+    columns: list[tuple[str, list[str | None], list[int], list[int]]],
     name: str,
     max_rows: int | None,
     config: ProfilerConfig | None,

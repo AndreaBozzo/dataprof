@@ -15,7 +15,7 @@ use dataprof::{
     DelimiterDetection, ExecutionMetadata, FileFormat, IsoQualityConfig, MetricPack,
     TruncationReason,
 };
-use dataprof_core::ingested::IngestedCell;
+use dataprof_core::ingested::{CellKind, IngestedCell};
 use dataprof_metrics::stats::canonical_value::ColumnFingerprint;
 use dataprof_metrics::{DateTimeAccumulator, RowCompletenessSummary, RowDuplicateSummary};
 use dataprof_runtime::{
@@ -34,7 +34,7 @@ use super::types::PyProfileReport;
 /// indistinguishable from a string that happens to hold JSON. The indices keep
 /// the difference, so a column of containers is reported as the typed paths
 /// report it (#637).
-pub type PyColumn = (String, Vec<Option<String>>, Vec<usize>);
+pub type PyColumn = (String, Vec<Option<String>>, Vec<usize>, Vec<usize>);
 
 /// Profile named columns of optional strings.
 ///
@@ -97,23 +97,36 @@ pub fn profile_columns(
     // so ragged input must raise rather than panic across the FFI boundary --
     // and a short first column must not silently truncate the rest.
     let source_rows = match columns.first() {
-        Some((_, cells, _)) => cells.len(),
+        Some((_, cells, _, _)) => cells.len(),
         // No columns: the cells cannot carry a row count, so the caller states it.
         None => row_count.unwrap_or(0),
     };
-    if let Some((name, cells, _)) = columns.iter().find(|(_, c, _)| c.len() != source_rows) {
+    if let Some((name, cells, _, _)) = columns.iter().find(|(_, c, _, _)| c.len() != source_rows) {
         return Err(PyValueError::new_err(format!(
             "profile_columns: every column must have the same number of cells; \
              column {name:?} has {}, expected {source_rows}",
             cells.len()
         )));
     }
-    if let Some((name, _, _)) = columns.iter().find(|(_, _, containers)| {
-        !containers.windows(2).all(|pair| pair[0] < pair[1])
-            || containers.last().is_some_and(|&last| last >= source_rows)
-    }) {
+    let invalid_rows = |rows: &[usize]| {
+        !rows.windows(2).all(|pair| pair[0] < pair[1])
+            || rows.last().is_some_and(|&last| last >= source_rows)
+    };
+    if let Some((name, _, _, _)) = columns
+        .iter()
+        .find(|(_, _, containers, _)| invalid_rows(containers))
+    {
         return Err(PyValueError::new_err(format!(
             "profile_columns: column {name:?} lists container cells that are not \
+             ascending row indices below {source_rows}"
+        )));
+    }
+    if let Some((name, _, _, _)) = columns
+        .iter()
+        .find(|(_, _, _, booleans)| invalid_rows(booleans))
+    {
+        return Err(PyValueError::new_err(format!(
+            "profile_columns: column {name:?} lists boolean cells that are not \
              ascending row indices below {source_rows}"
         )));
     }
@@ -129,7 +142,7 @@ pub fn profile_columns(
     // Backstop: the Python transport wrappers reject collisions with a precise
     // source label, but this entry is reachable directly, so keep the invariant
     // (one profile per name, never merged or shadowed) enforced here too.
-    let column_names: Vec<String> = columns.iter().map(|(n, _, _)| n.clone()).collect();
+    let column_names: Vec<String> = columns.iter().map(|(n, _, _, _)| n.clone()).collect();
     dataprof::validate_unique_column_names(&column_names, "columns")
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
@@ -138,7 +151,7 @@ pub fn profile_columns(
     // owned transport vector.
     let source_memory_bytes: u64 = columns
         .iter()
-        .flat_map(|(_, cells, _)| cells.iter())
+        .flat_map(|(_, cells, _, _)| cells.iter())
         .flatten()
         .map(|value| value.len() as u64)
         .sum();
@@ -280,10 +293,13 @@ fn csv_source_metadata((delimiter, detection): CsvSourceArg) -> PyResult<CsvSour
     })
 }
 
-fn python_cell(raw: Option<&str>, is_container: bool) -> IngestedCell<'_> {
+/// A Python `bool` arrives rendered as `"true"`/`"false"`; its kind keeps a
+/// text null vocabulary off it, as on a typed Arrow boolean.
+fn python_cell(raw: Option<&str>, is_container: bool, is_boolean: bool) -> IngestedCell<'_> {
     match raw {
         None => IngestedCell::null(),
         Some(value) if is_container => IngestedCell::container(value),
+        Some(value) if is_boolean => IngestedCell::present(value, CellKind::Boolean),
         Some(value) => IngestedCell::present_text(value),
     }
 }
@@ -333,7 +349,7 @@ fn analyze_python_columns(
     let mut typed_completeness_tracker = RowCompletenessTracker::default();
     let mut key_tracker = dataprof_runtime::CompositeKeyTracker::new(options);
     let mut temporal_pairs = TemporalPairTracker::new(&semantic_hints.temporal_pairs);
-    let projected_names: Vec<String> = columns.iter().map(|(n, _, _)| n.clone()).collect();
+    let projected_names: Vec<String> = columns.iter().map(|(n, _, _, _)| n.clone()).collect();
     temporal_pairs.register_columns(&projected_names);
     let mut missing_counts = vec![0; num_cols];
     let matchers: Vec<_> = projected_names
@@ -345,10 +361,11 @@ fn analyze_python_columns(
             let mut row_signature = RowSignature::default();
             let mut row_has_null = false;
             let mut row_has_missing = false;
-            for (i, (name, cells, containers)) in columns.iter_mut().enumerate() {
+            for (i, (name, cells, containers, booleans)) in columns.iter_mut().enumerate() {
                 // Validated above as ascending, so a binary search holds.
                 let is_container = containers.binary_search(&row_index).is_ok();
-                let cell = python_cell(cells[row_index].as_deref(), is_container);
+                let is_boolean = booleans.binary_search(&row_index).is_ok();
+                let cell = python_cell(cells[row_index].as_deref(), is_container, is_boolean);
                 let present = matchers[i].as_present(cell);
                 row_has_missing |= cell.is_missing();
                 row_has_null |= present.is_none();
@@ -380,7 +397,7 @@ fn analyze_python_columns(
         }
     }
 
-    for ((ref col_name, cells, containers), missing_count) in
+    for ((ref col_name, cells, containers, _), missing_count) in
         columns.into_iter().zip(missing_counts)
     {
         column_missing_counts.insert(col_name.clone(), missing_count);
@@ -502,6 +519,7 @@ mod tests {
                 Some("ok".to_string()),
             ],
             vec![],
+            vec![],
         )];
         let options = AnalysisOptions::default().with_unique_keys(vec![vec!["v".into()]]);
         let analyzed = analyze_python_columns(columns.clone(), 6, &options);
@@ -542,10 +560,16 @@ mod tests {
         // A container marker on `None` signed like a marked `""` before typed
         // nulls, so these two rows were duplicates; they still are.
         let columns: Vec<PyColumn> = vec![
-            ("v".to_string(), vec![None, Some(String::new())], vec![0, 1]),
+            (
+                "v".to_string(),
+                vec![None, Some(String::new())],
+                vec![0, 1],
+                vec![],
+            ),
             (
                 "id".to_string(),
                 vec![Some("x".to_string()), Some("x".to_string())],
+                vec![],
                 vec![],
             ),
         ];
