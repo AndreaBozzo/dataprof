@@ -182,9 +182,12 @@ jobs:
               # `dataprof` package, so a member crate runs only if it is named
               # here. Every library member is listed: leaving one out silently
               # ungates its whole suite, which is how 517 tests in core,
-              # metrics, csv and runtime went unrun. dataprof-db and
-              # dataprof-python are deliberately absent, covered by the
-              # database and Python jobs respectively.
+              # metrics, csv and runtime went unrun. dataprof-db is
+              # deliberately absent, covered by the database job.
+              # dataprof-python runs with the wheel's features: the Python
+              # jobs build the extension and run pytest, which never runs the
+              # crate's own Rust tests.
+              cargo test -p dataprof-python --features python,python-async,async-streaming,parquet-async
               cargo test -p dataprof-core --all-features
               cargo test -p dataprof-csv --all-features
               cargo test -p dataprof-engines --all-features
