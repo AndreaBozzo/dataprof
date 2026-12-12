@@ -510,17 +510,8 @@ impl Profiler {
         &self,
         file_path: P,
     ) -> Result<ProfileReport, DataProfilerError> {
-        self.analyze_file_with_options(file_path.as_ref(), &self.analysis_options())
-    }
-
-    fn analyze_file_with_options(
-        &self,
-        file_path: &Path,
-        options: &AnalysisOptions,
-    ) -> Result<ProfileReport, DataProfilerError> {
-        options.null_values().validate()?;
         self.validate_source_version()?;
-        let path = file_path;
+        let path = file_path.as_ref();
 
         let metadata = std::fs::metadata(path);
         DataProfilerError::reject_directory(path, metadata.as_ref().ok())?;
@@ -567,7 +558,8 @@ impl Profiler {
             });
         }
 
-        let result = self.run_file(path, format, options);
+        let options = self.analysis_options();
+        let result = self.run_file(path, format, &options);
         // Every CSV engine ultimately requires UTF-8, but their raw errors use
         // different variants and wording. Normalize at the shared file boundary
         // so an explicit engine choice cannot regress the product error contract.
@@ -577,7 +569,7 @@ impl Profiler {
             result?
         };
         let report = self.apply_source_version(report);
-        self.validate_semantic_hints(options, &report)?;
+        self.validate_semantic_hints(&options, &report)?;
         if bracket {
             let execution = &report.execution;
             // These routes do not all record bytes read; a completed scan read
@@ -1687,37 +1679,18 @@ fn map_csv_encoding_error(file_path: &Path, err: DataProfilerError) -> DataProfi
 /// evidence is not a zero, so a caller thresholding the score decides what an
 /// unassessed file means.
 pub fn quick_quality_check<P: AsRef<Path>>(file_path: P) -> Result<Option<f64>, DataProfilerError> {
-    quick_quality_check_with_options(file_path, &AnalysisOptions::default())
-}
-
-/// Compute the quality score with a caller-provided analysis selection.
-pub fn quick_quality_check_with_options(
-    file_path: impl AsRef<Path>,
-    options: &AnalysisOptions,
-) -> Result<Option<f64>, DataProfilerError> {
-    Ok(Profiler::new()
-        .analyze_file_with_options(file_path.as_ref(), options)?
-        .quality_score())
+    let profiler = Profiler::new();
+    let report = profiler.analyze_file(file_path)?;
+    Ok(report.quality_score())
 }
 
 /// One-liner API for quick profiling from a DataSource.
 ///
 /// Returns `None` when nothing was assessable, as [`quick_quality_check`] does.
 pub fn quick_quality_check_source(source: &DataSource) -> Result<Option<f64>, DataProfilerError> {
-    quick_quality_check_source_with_options(source, &AnalysisOptions::default())
-}
-
-/// Compute a file source's quality score with a caller-provided selection.
-pub fn quick_quality_check_source_with_options(
-    source: &DataSource,
-    options: &AnalysisOptions,
-) -> Result<Option<f64>, DataProfilerError> {
-    match source {
-        DataSource::File { path, .. } => quick_quality_check_with_options(path, options),
-        _ => Profiler::new()
-            .analyze_source(source)
-            .map(|report| report.quality_score()),
-    }
+    let profiler = Profiler::new();
+    let report = profiler.analyze_source(source)?;
+    Ok(report.quality_score())
 }
 
 #[cfg(all(test, feature = "arrow"))]

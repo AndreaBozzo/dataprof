@@ -184,7 +184,7 @@ fn vocabulary_survives_writers_projection_and_skipped_quality() {
 }
 
 #[test]
-fn config_and_score_helpers_resolve_per_column_markers() {
+fn profiler_config_resolves_per_column_markers() {
     let values = NullValues::from_columns([
         ("*", NullValues::add(["ND"])),
         ("a", NullValues::replace(["-200", ""])),
@@ -199,16 +199,6 @@ fn config_and_score_helpers_resolve_per_column_markers() {
     let report = profiler.analyze_file(input.path()).unwrap();
     assert_eq!(report.column_profiles[0].null_count, 1);
     assert_eq!(report.column_profiles[1].null_count, 2);
-    let opt = options(values);
-    let score = expected.quality_score();
-    assert_eq!(
-        dataprof::quick_quality_check_with_options(input.path(), &opt).unwrap(),
-        score
-    );
-    assert_eq!(
-        dataprof::quick_quality_check_source_with_options(&report.data_source, &opt).unwrap(),
-        score
-    );
     let json_file = file(".json", json);
     let json_report = profiler.analyze_file(json_file.path()).unwrap();
     for r in [&report, &json_report] {

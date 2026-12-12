@@ -41,7 +41,6 @@ mod profiler;
 
 pub use profiler::{
     EngineType, Profiler, ProfilerConfig, quick_quality_check, quick_quality_check_source,
-    quick_quality_check_source_with_options, quick_quality_check_with_options,
 };
 
 /// The date type [`Profiler::reference_date`] takes, re-exported so a caller
