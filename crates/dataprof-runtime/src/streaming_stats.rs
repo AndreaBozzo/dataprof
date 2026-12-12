@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use crate::profile_builder::infer_data_type_streaming;
-use dataprof_core::ingested::{CellKind, IngestedCell, IngestedColumn};
+use dataprof_core::ingested::{CellKind, IngestedCell};
 use dataprof_core::{IsoQualityConfig, char_len};
 use dataprof_metrics::analysis::inference::is_null_like_token;
 use dataprof_metrics::{
@@ -837,27 +837,6 @@ impl RowCompletenessTracker {
                 cells
                     .get(row_index)
                     .is_none_or(|value| is_null_like_token(value))
-            });
-            self.observe(had_null);
-        }
-    }
-
-    /// Count complete records across aligned [`IngestedColumn`]s, honouring
-    /// source-missing cells before checking the default text null vocabulary.
-    #[doc(hidden)]
-    pub fn observe_aligned_ingested_columns(
-        &mut self,
-        columns: &[IngestedColumn<'_>],
-        total_rows: usize,
-    ) {
-        if columns.is_empty() {
-            return;
-        }
-        for row_index in 0..total_rows {
-            let had_null = columns.iter().any(|cells| {
-                cells
-                    .get(row_index)
-                    .is_none_or(IngestedCell::is_default_null)
             });
             self.observe(had_null);
         }

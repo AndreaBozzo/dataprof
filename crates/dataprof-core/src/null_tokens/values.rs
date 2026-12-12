@@ -311,7 +311,10 @@ impl ColumnNullMatcher {
     }
 }
 
-fn is_nan_spelling(value: &str) -> bool {
+/// Whether `value` is a NaN spelling a float parser accepts: `nan` in any
+/// case, with an optional sign.
+#[doc(hidden)]
+pub fn is_nan_spelling(value: &str) -> bool {
     value
         .strip_prefix(['+', '-'])
         .unwrap_or(value)
