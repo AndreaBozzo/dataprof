@@ -1595,13 +1595,8 @@ impl PyProfileReport {
                 },
             )?;
         }
-        if let Some(tokens) = semantics.null_tokens {
-            dict.set_item(
-                "null_tokens",
-                match tokens {
-                    NullTokenSet::CommonMarkers => "common_markers",
-                },
-            )?;
+        if let Some(tokens) = &semantics.null_tokens {
+            dict.set_item("null_tokens", null_token_set_py(py, tokens)?)?;
         }
         if let Some(rule) = semantics.struct_parent_nulls {
             dict.set_item(
@@ -2377,6 +2372,36 @@ pub fn report_delta_json(a: DeltaInput<'_>, b: DeltaInput<'_>) -> PyResult<Strin
     serde_json::to_string(&delta).map_err(|e| {
         pyo3::exceptions::PyRuntimeError::new_err(format!("JSON serialization failed: {e}"))
     })
+}
+
+/// Decode and canonicalize a `metric_semantics.null_tokens` JSON value
+/// through the Rust [`NullTokenSet`] reader so Python's flat summary loader
+/// enforces the same validation contract as the canonical Rust reader.
+#[pyfunction]
+pub fn decode_null_tokens_json(text: &str) -> PyResult<String> {
+    let parsed: NullTokenSet = serde_json::from_str(text).map_err(|e| {
+        pyo3::exceptions::PyValueError::new_err(format!("metric_semantics.null_tokens: {e}"))
+    })?;
+    serde_json::to_string(&parsed).map_err(|e| {
+        pyo3::exceptions::PyRuntimeError::new_err(format!("JSON serialization failed: {e}"))
+    })
+}
+
+/// Convert a validated [`NullTokenSet`] into `"common_markers"` or a fresh
+/// nested Python dict matching its canonical JSON representation.
+fn null_token_set_py(py: Python<'_>, tokens: &NullTokenSet) -> PyResult<Py<PyAny>> {
+    match tokens {
+        NullTokenSet::CommonMarkers => Ok("common_markers".into_pyobject(py)?.unbind().into_any()),
+        _ => {
+            let encoded = serde_json::to_string(tokens).map_err(|e| {
+                pyo3::exceptions::PyRuntimeError::new_err(format!("null_tokens: {e}"))
+            })?;
+            Ok(py
+                .import("json")?
+                .call_method1("loads", (encoded,))?
+                .unbind())
+        }
+    }
 }
 
 /// The timeliness clock as the object the Rust summary writes (#903).

@@ -44,7 +44,7 @@ pub use progress::PyProgressEvent;
 pub use sampling::PySamplingStrategy;
 pub use stop_condition::PyStopCondition;
 pub use types::{
-    PyColumnProfile, PyDataQualityMetrics, PyProfileReport, finding_codes,
+    PyColumnProfile, PyDataQualityMetrics, PyProfileReport, decode_null_tokens_json, finding_codes,
     findings_from_input_json, report_delta_json, summary_unlisted_components,
 };
 
@@ -131,6 +131,7 @@ pub fn dataprof(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(analysis::detect_csv_delimiter, m)?)?;
     m.add_function(wrap_pyfunction!(analysis::jsonl_line_error, m)?)?;
     m.add_function(wrap_pyfunction!(report_delta_json, m)?)?;
+    m.add_function(wrap_pyfunction!(decode_null_tokens_json, m)?)?;
     m.add_function(wrap_pyfunction!(findings_from_input_json, m)?)?;
     m.add_function(wrap_pyfunction!(finding_codes, m)?)?;
     m.add_function(wrap_pyfunction!(summary_unlisted_components, m)?)?;

@@ -2493,6 +2493,8 @@ impl QualityPolicy {
                     (Some(a), Some(b)) => {
                         if delta.incomparable_struct_null_columns.contains(name) {
                             struct_parent_nulls_gap()
+                        } else if !delta.column_null_tokens_comparable(name) {
+                            null_tokens_gap()
                         } else if let Some(definition) = definition_gap {
                             NotEvaluated::DefinitionNotComparable {
                                 definition: definition.to_string(),
@@ -2567,7 +2569,9 @@ impl QualityPolicy {
         let date_b = b.and_then(|side| side.date_stats.as_ref());
         let newest_a = date_a.and_then(|stats| stats.max_datetime);
         let newest_b = date_b.and_then(|stats| stats.max_datetime);
-        let nulls_comparable = !delta.incomparable_struct_null_columns.contains(column);
+        let struct_ok = !delta.incomparable_struct_null_columns.contains(column);
+        let tokens_ok = delta.column_null_tokens_comparable(column);
+        let nulls_comparable = struct_ok && tokens_ok;
         let evidence = Sides {
             a: match (newest_a, date_a) {
                 (Some(_), Some(stats)) => delta.reports.a.evidence.and(stats.statistics_evidence),
@@ -2610,6 +2614,12 @@ impl QualityPolicy {
         let Some(a) = a else {
             return not_evaluated_change(check, NotEvaluated::NotInBaseline, subject);
         };
+        if !struct_ok && (newest_a.is_some() || newest_b.is_some()) {
+            return not_evaluated_change(check, struct_parent_nulls_gap(), subject);
+        }
+        if !tokens_ok && (newest_a.is_some() || newest_b.is_some()) {
+            return not_evaluated_change(check, null_tokens_gap(), subject);
+        }
         if newest_b.is_none() {
             check.status = CheckStatus::NotEvaluated(NotEvaluated::NotAssessed);
             check.message = if date_b.is_some_and(|stats| stats.malformed) {
@@ -2632,8 +2642,11 @@ impl QualityPolicy {
             .to_string();
             return check;
         }
-        if !nulls_comparable {
+        if !struct_ok {
             return not_evaluated_change(check, struct_parent_nulls_gap(), subject);
+        }
+        if !tokens_ok {
+            return not_evaluated_change(check, null_tokens_gap(), subject);
         }
         // Native date columns do not parse text grammars, so they compare
         // across `date_forms` revisions; text-inferred columns need the same
@@ -2803,7 +2816,9 @@ impl QualityPolicy {
         let current_lag = newest_b
             .zip(current_clock)
             .map(|(newest, clock)| (clock.reference_date - newest).num_days());
-        let nulls_comparable = !delta.incomparable_struct_null_columns.contains(column);
+        let struct_ok = !delta.incomparable_struct_null_columns.contains(column);
+        let tokens_ok = delta.column_null_tokens_comparable(column);
+        let nulls_comparable = struct_ok && tokens_ok;
         let evidence = Sides {
             a: match (newest_a, date_a) {
                 (Some(_), Some(stats)) => delta.reports.a.evidence.and(stats.statistics_evidence),
@@ -2846,6 +2861,17 @@ impl QualityPolicy {
         let Some(a) = a else {
             return not_evaluated_change(check, NotEvaluated::NotInBaseline, subject);
         };
+        // A baseline that carries a lag compares only under the same null
+        // definitions; that decides before a current column with no newest
+        // date, which another vocabulary may be what emptied.
+        if newest_a.is_some() && baseline_lag.is_some() {
+            if !struct_ok {
+                return not_evaluated_change(check, struct_parent_nulls_gap(), subject);
+            }
+            if !tokens_ok {
+                return not_evaluated_change(check, null_tokens_gap(), subject);
+            }
+        }
         if newest_b.is_none() {
             check.status = CheckStatus::NotEvaluated(NotEvaluated::NotAssessed);
             check.message = if date_b.is_some_and(|stats| stats.malformed) {
@@ -2884,8 +2910,11 @@ impl QualityPolicy {
             check.message = "the baseline recorded no date lag for this column".to_string();
             return check;
         }
-        if !nulls_comparable {
+        if !struct_ok {
             return not_evaluated_change(check, struct_parent_nulls_gap(), subject);
+        }
+        if !tokens_ok {
+            return not_evaluated_change(check, null_tokens_gap(), subject);
         }
         // Native date columns do not parse text grammars, so they compare
         // across `date_forms` revisions; text-inferred columns need the same
@@ -4760,6 +4789,7 @@ impl QualityPolicy {
             definition_gap(
                 delta.metric_semantics.a.as_ref(),
                 delta.metric_semantics.b.as_ref(),
+                delta.report_null_tokens_comparable(),
                 score_definitions(dimension)
                     .iter()
                     .filter(|definition| definition.reaches(&facts)),
@@ -5021,12 +5051,10 @@ impl QualityPolicy {
             Some(NotEvaluated::NotInBaseline)
         } else if delta.incomparable_struct_null_columns.contains(column) {
             Some(struct_parent_nulls_gap())
+        } else if !delta.column_null_tokens_comparable(column) {
+            Some(null_tokens_gap())
         } else {
-            definition_gap(
-                delta.metric_semantics.a.as_ref(),
-                delta.metric_semantics.b.as_ref(),
-                [Definition::NullTokens].iter(),
-            )
+            None
         };
         let subject = "this column's null percentage";
         if let Some(reason) = reason {
@@ -5104,7 +5132,9 @@ impl QualityPolicy {
         let null_count =
             |side: Option<&&ColumnSide>| side.and_then(|side| side.counts).map(|(_, nulls)| nulls);
         let (count_a, count_b) = (null_count(a), null_count(b));
-        let nulls_comparable = !delta.incomparable_struct_null_columns.contains(column);
+        let struct_ok = !delta.incomparable_struct_null_columns.contains(column);
+        let tokens_ok = delta.column_null_tokens_comparable(column);
+        let nulls_comparable = struct_ok && tokens_ok;
         let change = count_a
             .zip(count_b)
             .filter(|_| nulls_comparable)
@@ -5144,14 +5174,12 @@ impl QualityPolicy {
             Some(NotEvaluated::NotAssessed)
         } else if count_a.is_none() {
             Some(NotEvaluated::NotInBaseline)
-        } else if !nulls_comparable {
+        } else if !struct_ok {
             Some(struct_parent_nulls_gap())
+        } else if !tokens_ok {
+            Some(null_tokens_gap())
         } else {
-            definition_gap(
-                delta.metric_semantics.a.as_ref(),
-                delta.metric_semantics.b.as_ref(),
-                [Definition::NullTokens].iter(),
-            )
+            None
         };
         let subject = "this column's null count";
         if let Some(reason) = reason {
@@ -5362,7 +5390,9 @@ impl QualityPolicy {
             reading.and_then(|reading| reading.non_null.filter(|&n| n > 0).and(reading.count))
         };
         let (count_a, count_b) = (counted(a), counted(b));
-        let nulls_comparable = !delta.incomparable_struct_null_columns.contains(column);
+        let struct_ok = !delta.incomparable_struct_null_columns.contains(column);
+        let tokens_ok = delta.column_null_tokens_comparable(column);
+        let nulls_comparable = struct_ok && tokens_ok;
         let count_change = count_a
             .zip(count_b)
             .filter(|_| nulls_comparable)
@@ -5399,8 +5429,10 @@ impl QualityPolicy {
             Some(NotEvaluated::ColumnNotProfiled)
         } else if a.is_none() {
             Some(NotEvaluated::NotInBaseline)
-        } else if !nulls_comparable {
+        } else if !struct_ok {
             Some(struct_parent_nulls_gap())
+        } else if !tokens_ok {
+            Some(null_tokens_gap())
         } else if count_b.is_none() {
             Some(NotEvaluated::NotAssessed)
         } else if count_a.is_none() {
@@ -5411,7 +5443,8 @@ impl QualityPolicy {
             definition_gap(
                 delta.metric_semantics.a.as_ref(),
                 delta.metric_semantics.b.as_ref(),
-                [Definition::NullTokens, Definition::JsonNumberReading]
+                true,
+                [Definition::JsonNumberReading]
                     .iter()
                     .filter(|definition| definition.reaches(facts)),
             )
@@ -5843,10 +5876,12 @@ fn schema_diagnostics(
                 *baseline_columns.get(column)?,
                 *current_columns.get(column)?,
             );
-            if !delta.incomparable_struct_null_columns.contains(column)
-                && a.populated()?
-                && b.all_null()?
-            {
+            let column_nulls_comparable = !delta.incomparable_struct_null_columns.contains(column)
+                && delta.column_null_tokens_comparable(column);
+            if !column_nulls_comparable {
+                return None;
+            }
+            if a.populated()? && b.all_null()? {
                 return Some(diagnostic(
                     DiagnosticCode::ColumnAllNull,
                     column,
@@ -6127,6 +6162,12 @@ fn struct_parent_nulls_gap() -> NotEvaluated {
     }
 }
 
+fn null_tokens_gap() -> NotEvaluated {
+    NotEvaluated::DefinitionNotComparable {
+        definition: "null_tokens".to_string(),
+    }
+}
+
 /// Leave a rule about change unevaluated, with a fixed sentence naming why.
 fn not_evaluated_change(mut check: Check, reason: NotEvaluated, subject: &str) -> Check {
     check.message = match &reason {
@@ -6294,12 +6335,12 @@ impl Definition {
     }
 
     /// Whether both sides recorded the definition, with the same value.
-    fn same(self, a: &MetricSemantics, b: &MetricSemantics) -> bool {
+    fn same(self, a: &MetricSemantics, b: &MetricSemantics, null_tokens_comparable: bool) -> bool {
         fn agree<T: PartialEq>(a: &Option<T>, b: &Option<T>) -> bool {
             a.is_some() && a == b
         }
         match self {
-            Self::NullTokens => agree(&a.null_tokens, &b.null_tokens),
+            Self::NullTokens => null_tokens_comparable,
             Self::PatternMatchCount => agree(&a.pattern_match_count, &b.pattern_match_count),
             Self::RangeRuleCount => agree(&a.range_rule_count, &b.range_rule_count),
             Self::KeyUniquenessUnits => agree(&a.key_uniqueness_units, &b.key_uniqueness_units),
@@ -6455,10 +6496,14 @@ fn score_definitions(dimension: Option<QualityDimension>) -> &'static [Definitio
 fn definition_gap<'d>(
     a: Option<&MetricSemantics>,
     b: Option<&MetricSemantics>,
+    null_tokens_comparable: bool,
     mut definitions: impl Iterator<Item = &'d Definition>,
 ) -> Option<NotEvaluated> {
     definitions
-        .find(|definition| !a.zip(b).is_some_and(|(a, b)| definition.same(a, b)))
+        .find(|definition| {
+            !a.zip(b)
+                .is_some_and(|(a, b)| definition.same(a, b, null_tokens_comparable))
+        })
         .map(|definition| NotEvaluated::DefinitionNotComparable {
             definition: definition.key().to_string(),
         })

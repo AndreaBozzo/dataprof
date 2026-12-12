@@ -79,8 +79,9 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use dataprof_core::serde_helpers::{rounded_2, rounded_statistic};
 use dataprof_core::{
     ColumnProfile, ColumnStats, DataFrameLibrary, DataSource, DataType, DateForms, FileFormat,
-    MetricPack, NativeType, QualityDimension, QualityScoreWeights, Quartiles, SemanticHintBinding,
-    SemanticHintKind, SlashDateOrder, TypeHomogeneity, ValueFacts,
+    MetricPack, NativeType, NullTokenSet, NullTokensComparison, QualityDimension,
+    QualityScoreWeights, Quartiles, SemanticHintBinding, SemanticHintKind, SlashDateOrder,
+    TypeHomogeneity, ValueFacts,
 };
 use dataprof_metrics::{
     AccuracyMetrics, CompletenessMetrics, ConsistencyMetrics, ExactDecimal, PrecisionMetrics,
@@ -365,9 +366,10 @@ impl StatisticChange {
         exact_a: Option<String>,
         exact_b: Option<String>,
         evidence: Sides<Evidence>,
+        comparable: bool,
     ) -> Self {
-        let (delta, rel_pct) = match (a, b) {
-            (Some(a_val), Some(b_val)) => {
+        let (delta, rel_pct) = match (a, b, comparable) {
+            (Some(a_val), Some(b_val), true) => {
                 let raw_diff = match (exact_a.as_deref(), exact_b.as_deref()) {
                     (Some(ea), Some(eb)) => exact_diff(ea, eb),
                     _ => {
@@ -397,9 +399,14 @@ impl StatisticChange {
         }
     }
 
-    fn from_moment(a: Option<f64>, b: Option<f64>, evidence: Sides<Evidence>) -> Self {
-        let (delta, rel_pct) = match (a, b) {
-            (Some(a_val), Some(b_val)) => {
+    fn from_moment(
+        a: Option<f64>,
+        b: Option<f64>,
+        evidence: Sides<Evidence>,
+        comparable: bool,
+    ) -> Self {
+        let (delta, rel_pct) = match (a, b, comparable) {
+            (Some(a_val), Some(b_val), true) => {
                 let d = b_val - a_val;
                 let raw_diff = d.is_finite().then_some(d);
                 (
@@ -489,9 +496,10 @@ pub struct SemanticsComparison {
     /// What `b` recorded.
     pub b: Option<MetricSemantics>,
     /// `Some(true)` when both record every definition this build knows and
-    /// they match; `Some(false)` when they record different ones; `None`
-    /// when either side leaves a definition unrecorded, which includes every
-    /// report written before 0.12.
+    /// they match; `Some(false)` when any definition recorded on both sides
+    /// differs (even when another definition is unrecorded); `None` when no
+    /// recorded pair differs and either side leaves a definition unrecorded,
+    /// which includes every report written before 0.12.
     pub comparable: Option<bool>,
 }
 
@@ -708,39 +716,6 @@ impl ReportDelta {
                 })
             })
             .collect();
-        // A value the old import read under a null parent row is a null now:
-        // it leaves the duplicate rows, the key, and every ratio over
-        // non-null values, not only completeness. So no score compares.
-        let score_change = |a, b, evidence| {
-            let mut score = ScoreChange::new(a, b, evidence);
-            if !incomparable_struct_null_columns.is_empty() {
-                score.abs = None;
-                score.rel_pct = None;
-            }
-            score
-        };
-        let dimensions: Vec<_> = a
-            .dimensions
-            .iter()
-            .zip(&b.dimensions)
-            .map(|(left, right)| {
-                debug_assert_eq!(left.dimension, right.dimension);
-                DimensionChange {
-                    dimension: left.dimension,
-                    score: score_change(
-                        left.score,
-                        right.score,
-                        pair(left.evidence, right.evidence),
-                    ),
-                }
-            })
-            .collect();
-        let quality_score = score_change(
-            a.quality_score,
-            b.quality_score,
-            pair(a.overall_evidence, b.overall_evidence),
-        );
-
         let a_names: HashSet<&str> = a
             .columns
             .iter()
@@ -767,6 +742,46 @@ impl ReportDelta {
             .filter(|column| !a_names.contains(column.name.as_str()))
             .map(|column| column.name.clone())
             .collect();
+        // Report-level scores mix every profiled column, so they compare only
+        // when every compared column has the same recorded null vocabulary and
+        // no shared column was affected by the struct parent-null change.
+        let report_null_tokens_comparable = NullTokenSet::compare_for_columns(
+            a.null_tokens(),
+            b.null_tokens(),
+            a.columns
+                .iter()
+                .map(|column| column.name.as_str())
+                .chain(added.iter().map(String::as_str)),
+        ) == NullTokensComparison::Equal;
+        let score_change = |a, b, evidence| {
+            let mut score = ScoreChange::new(a, b, evidence);
+            if !incomparable_struct_null_columns.is_empty() || !report_null_tokens_comparable {
+                score.abs = None;
+                score.rel_pct = None;
+            }
+            score
+        };
+        let dimensions: Vec<_> = a
+            .dimensions
+            .iter()
+            .zip(&b.dimensions)
+            .map(|(left, right)| {
+                debug_assert_eq!(left.dimension, right.dimension);
+                DimensionChange {
+                    dimension: left.dimension,
+                    score: score_change(
+                        left.score,
+                        right.score,
+                        pair(left.evidence, right.evidence),
+                    ),
+                }
+            })
+            .collect();
+        let quality_score = score_change(
+            a.quality_score,
+            b.quality_score,
+            pair(a.overall_evidence, b.overall_evidence),
+        );
         let fingerprint_definition_a = fingerprint_definition(a.metric_semantics.as_ref());
         let fingerprint_definition_b = fingerprint_definition(b.metric_semantics.as_ref());
         // The canonical encoding reads a value by its lexical class, so a
@@ -787,7 +802,13 @@ impl ReportDelta {
                 let side_b = b_by_name.get(name.as_str()).copied();
                 let null_pct_a = side_a.and_then(|column| column.null_pct);
                 let null_pct_b = side_b.and_then(|column| column.null_pct);
-                let nulls_comparable = !incomparable_struct_null_columns.contains(name);
+                let column_null_tokens_ok = NullTokenSet::compare_for_column(
+                    a.null_tokens(),
+                    b.null_tokens(),
+                    name.as_str(),
+                ) == NullTokensComparison::Equal;
+                let nulls_comparable =
+                    !incomparable_struct_null_columns.contains(name) && column_null_tokens_ok;
                 ColumnChange {
                     name: name.clone(),
                     null_pct_a,
@@ -824,9 +845,7 @@ impl ReportDelta {
             .partition(|name| !b_names.contains(name.as_str()));
 
         let comparable = match (&a.metric_semantics, &b.metric_semantics) {
-            (Some(left), Some(right)) if left.is_fully_recorded() && right.is_fully_recorded() => {
-                Some(left == right)
-            }
+            (Some(left), Some(right)) => left.compare(right),
             _ => None,
         };
 
@@ -897,6 +916,39 @@ impl ReportDelta {
     /// its nulls under a different definition on the two sides.
     pub(crate) fn struct_parent_nulls_affect_score(&self) -> bool {
         !self.incomparable_struct_null_columns.is_empty()
+    }
+
+    /// Whether both sides recorded the same effective null vocabulary for
+    /// `column`.
+    pub(crate) fn column_null_tokens_comparable(&self, column: &str) -> bool {
+        NullTokenSet::compare_for_column(
+            self.metric_semantics
+                .a
+                .as_ref()
+                .and_then(|s| s.null_tokens.as_ref()),
+            self.metric_semantics
+                .b
+                .as_ref()
+                .and_then(|s| s.null_tokens.as_ref()),
+            column,
+        ) == NullTokensComparison::Equal
+    }
+
+    /// Whether both sides recorded the same effective null vocabulary for
+    /// every compared column (required for report-level scores that mix
+    /// columns).
+    pub(crate) fn report_null_tokens_comparable(&self) -> bool {
+        NullTokenSet::compare_for_columns(
+            self.metric_semantics
+                .a
+                .as_ref()
+                .and_then(|s| s.null_tokens.as_ref()),
+            self.metric_semantics
+                .b
+                .as_ref()
+                .and_then(|s| s.null_tokens.as_ref()),
+            self.columns.iter().map(|column| column.name.as_str()),
+        ) == NullTokensComparison::Equal
     }
 }
 
@@ -1460,6 +1512,7 @@ fn column_statistics(
                 num_a.and_then(|s| s.exact_min.clone()),
                 num_b.and_then(|s| s.exact_min.clone()),
                 stat_evidence(ColumnStatistic::Min),
+                nulls_comparable,
             ),
         );
     }
@@ -1475,6 +1528,7 @@ fn column_statistics(
                 num_a.and_then(|s| s.exact_max.clone()),
                 num_b.and_then(|s| s.exact_max.clone()),
                 stat_evidence(ColumnStatistic::Max),
+                nulls_comparable,
             ),
         );
     }
@@ -1484,7 +1538,12 @@ fn column_statistics(
     if mean_a.is_some() || mean_b.is_some() {
         stats.insert(
             ColumnStatistic::Mean,
-            StatisticChange::from_moment(mean_a, mean_b, stat_evidence(ColumnStatistic::Mean)),
+            StatisticChange::from_moment(
+                mean_a,
+                mean_b,
+                stat_evidence(ColumnStatistic::Mean),
+                nulls_comparable,
+            ),
         );
     }
 
@@ -1493,7 +1552,12 @@ fn column_statistics(
     if std_a.is_some() || std_b.is_some() {
         stats.insert(
             ColumnStatistic::StdDev,
-            StatisticChange::from_moment(std_a, std_b, stat_evidence(ColumnStatistic::StdDev)),
+            StatisticChange::from_moment(
+                std_a,
+                std_b,
+                stat_evidence(ColumnStatistic::StdDev),
+                nulls_comparable,
+            ),
         );
     }
 
@@ -1731,6 +1795,13 @@ impl ReportSide {
         self.metric_semantics
             .as_ref()
             .and_then(|semantics| semantics.date_forms)
+    }
+
+    /// The `null_tokens` definition the side recorded.
+    pub(crate) fn null_tokens(&self) -> Option<&NullTokenSet> {
+        self.metric_semantics
+            .as_ref()
+            .and_then(|semantics| semantics.null_tokens.as_ref())
     }
 
     fn records_struct_parent_nulls(&self) -> bool {
@@ -2739,6 +2810,7 @@ mod tests {
             Some("not-a-decimal".into()),
             Some("20".into()),
             complete(),
+            true,
         );
         assert_eq!(change.delta, None);
         assert_eq!(change.rel_pct, None);
@@ -2746,17 +2818,18 @@ mod tests {
 
     #[test]
     fn statistic_change_computes_negative_and_zero_rel_pct() {
-        let neg_up = StatisticChange::from_extreme(Some(-10.0), Some(-5.0), None, None, complete());
+        let neg_up =
+            StatisticChange::from_extreme(Some(-10.0), Some(-5.0), None, None, complete(), true);
         assert_eq!(neg_up.delta, Some(StatisticValue::Float(5.0)));
         assert_eq!(neg_up.rel_pct, Some(50.0));
 
         let neg_down =
-            StatisticChange::from_extreme(Some(-10.0), Some(-20.0), None, None, complete());
+            StatisticChange::from_extreme(Some(-10.0), Some(-20.0), None, None, complete(), true);
         assert_eq!(neg_down.delta, Some(StatisticValue::Float(-10.0)));
         assert_eq!(neg_down.rel_pct, Some(-100.0));
 
         let from_zero =
-            StatisticChange::from_extreme(Some(0.0), Some(15.0), None, None, complete());
+            StatisticChange::from_extreme(Some(0.0), Some(15.0), None, None, complete(), true);
         assert_eq!(from_zero.delta, Some(StatisticValue::Float(15.0)));
         assert_eq!(from_zero.rel_pct, None);
     }

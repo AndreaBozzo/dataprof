@@ -6,6 +6,7 @@ properties and methods live in _accessors, exactly as for native reports.
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from datetime import date as _date
@@ -14,6 +15,7 @@ from typing import Any
 from ._accessors import ColumnProfile, _Field, _MappingAccessor, _ReportView
 from ._arguments import _USIZE_MAX
 from ._columns import _LEXICAL_CLASS_ORDER, _homogeneity_counts
+from ._dataprof import decode_null_tokens_json as _decode_null_tokens_json
 from ._report_schema import _QUALITY_DIMENSIONS
 
 # The states a `quality_status` document may declare, and whether each one
@@ -609,10 +611,13 @@ def _read_score_weights(document: dict[str, Any]) -> dict[str, float]:
     return read
 
 
-# Each named metric definition and the values a document may record for it.
-_METRIC_SEMANTICS = {
+# Each named metric definition and the values a document may record for it, in
+# the order the Rust writer emits them. `null_tokens` (None here) accepts either
+# `"common_markers"` or a version-1 object and is validated through the Rust
+# decoder below.
+_METRIC_SEMANTICS: dict[str, tuple[str, ...] | None] = {
     "text_length_unit": ("unicode_scalar",),
-    "null_tokens": ("common_markers",),
+    "null_tokens": None,
     "struct_parent_nulls": ("propagated",),
     "pattern_match_count": ("validated",),
     "shape_moments": ("adjusted_sample",),
@@ -903,7 +908,31 @@ def _read_csv_metadata(document: dict[str, Any]) -> dict[str, Any] | None:
     return read
 
 
-def _read_metric_semantics(document: dict[str, Any]) -> dict[str, str] | None:
+def _is_strict_json_value(value: Any) -> bool:
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return not isinstance(value, float) or math.isfinite(value)
+    if isinstance(value, list):
+        return all(_is_strict_json_value(item) for item in value)
+    if isinstance(value, dict):
+        return all(isinstance(k, str) and _is_strict_json_value(v) for k, v in value.items())
+    return False
+
+
+def _read_null_tokens(value: Any) -> str | dict[str, Any]:
+    if not _is_strict_json_value(value):
+        raise ValueError(
+            "from_dict(): 'metric_semantics.null_tokens' must be a JSON string or object, "
+            f"got {value!r}."
+        )
+    encoded = json.dumps(value, allow_nan=False)
+    try:
+        canonical = _decode_null_tokens_json(encoded)
+    except ValueError as exc:
+        raise ValueError(f"from_dict(): {exc}") from exc
+    return json.loads(canonical)
+
+
+def _read_metric_semantics(document: dict[str, Any]) -> dict[str, str | dict[str, Any]] | None:
     """Read `metric_semantics` as the Rust reader reads `MetricSemantics`.
 
     A missing key is a document written before dataprof recorded it, so its
@@ -915,11 +944,14 @@ def _read_metric_semantics(document: dict[str, Any]) -> dict[str, str] | None:
     semantics = document["metric_semantics"]
     if not isinstance(semantics, dict):
         raise ValueError(f"from_dict(): 'metric_semantics' must be a mapping, got {semantics!r}.")
-    read = {}
+    read: dict[str, str | dict[str, Any]] = {}
     for name, allowed in _METRIC_SEMANTICS.items():
         if name not in semantics:
             continue
         value = semantics[name]
+        if allowed is None:
+            read[name] = _read_null_tokens(value)
+            continue
         if value not in allowed:
             raise ValueError(
                 f"from_dict(): 'metric_semantics.{name}' must be one of "

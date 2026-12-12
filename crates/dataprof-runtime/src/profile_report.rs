@@ -5,10 +5,10 @@ use dataprof_core::{
     AccuracyComparison, AccuracyScoring, AnalysisOptions, ColumnProfile, CompletenessScoring,
     CsvSourceMetadata, DataSource, DateForms, DateStatistics, DistinctRatioUnits,
     ExecutionMetadata, FileFormat, JsonNumberReading, KeyColumnSource, KeyUniquenessUnits, Locale,
-    MetricPack, NullTokenSet, OutlierSpread, OutlierUnits, PatternMatchCount, PrecisionScoring,
-    QualityScoreWeights, RangeRuleCount, SampledScoreEstimator, SemanticHintBinding,
-    ShapeMomentEstimator, SlashDateConsistency, StatisticRounding, TemporalPairOrder,
-    TextLengthUnit, TimelinessStaleness, ValueFacts,
+    MetricPack, NullTokenSet, NullTokensComparison, OutlierSpread, OutlierUnits, PatternMatchCount,
+    PrecisionScoring, QualityScoreWeights, RangeRuleCount, SampledScoreEstimator,
+    SemanticHintBinding, ShapeMomentEstimator, SlashDateConsistency, StatisticRounding,
+    TemporalPairOrder, TextLengthUnit, TimelinessStaleness, ValueFacts,
 };
 use dataprof_metrics::{
     AccuracyMetrics, CompletenessMetrics, ConsistencyMetrics, MetricConfidence, PrecisionMetrics,
@@ -114,11 +114,14 @@ pub struct MetricSemantics {
     )]
     #[schemars(with = "TextLengthUnit")]
     pub text_length_unit: Option<TextLengthUnit>,
-    /// The text values counted as null, which every `null_count` and every
-    /// completeness figure depend on.
+    /// The text and numeric values counted as null, which every `null_count`,
+    /// inferred type, statistic and completeness figure depend on.
     ///
-    /// Absent means not recorded: the release that wrote the report counted
-    /// only empty, `null` and `nan`, or recorded nothing at all.
+    /// Either `"common_markers"` for the frozen default vocabulary or a
+    /// validated version-1 object carrying the default rule and optional
+    /// per-column overrides. Absent means not recorded: the release that wrote
+    /// the report counted only empty, `null` and `nan`, or recorded nothing at
+    /// all.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -417,11 +420,31 @@ impl MetricSemantics {
         }
     }
 
-    /// Whether every definition this build knows is recorded. A comparison
-    /// can only vouch for definitions both reports declare, so an unrecorded
-    /// one leaves it unknown. Destructured, so a new field fails to compile
-    /// here until it is counted.
-    pub(crate) fn is_fully_recorded(&self) -> bool {
+    /// Three-way comparison of two recorded semantics objects:
+    ///
+    /// - `Some(false)` when any definition recorded on both sides disagrees,
+    ///   even if some unrelated definition is absent on either side.
+    /// - `Some(true)` when every definition this build knows is recorded on
+    ///   both sides and matches.
+    /// - `None` when no recorded pair disagrees and at least one definition is
+    ///   absent on either side.
+    ///
+    /// Destructured so a new field fails to compile here until it is compared.
+    pub(crate) fn compare(&self, other: &Self) -> Option<bool> {
+        let mut all_recorded = true;
+        fn check<T: PartialEq>(
+            left: &Option<T>,
+            right: &Option<T>,
+            all_recorded: &mut bool,
+        ) -> bool {
+            match (left, right) {
+                (Some(left), Some(right)) => left == right,
+                _ => {
+                    *all_recorded = false;
+                    true
+                }
+            }
+        }
         let Self {
             text_length_unit,
             null_tokens,
@@ -449,31 +472,95 @@ impl MetricSemantics {
             slash_date_consistency,
             temporal_pair_order,
         } = self;
-        text_length_unit.is_some()
-            && null_tokens.is_some()
-            && struct_parent_nulls.is_some()
-            && pattern_match_count.is_some()
-            && shape_moments.is_some()
-            && statistic_rounding.is_some()
-            && range_rule_count.is_some()
-            && key_uniqueness_units.is_some()
-            && distinct_ratio_units.is_some()
-            && outlier_units.is_some()
-            && key_column_source.is_some()
-            && accuracy_comparison.is_some()
-            && json_number_reading.is_some()
-            && sampled_score_estimator.is_some()
-            && date_statistics.is_some()
-            && outlier_spread.is_some()
-            && date_forms.is_some()
-            && value_facts.is_some()
-            && timeliness_staleness.is_some()
-            && precision_scoring.is_some()
-            && accuracy_scoring.is_some()
-            && completeness_scoring.is_some()
-            && column_fingerprint.is_some()
-            && slash_date_consistency.is_some()
-            && temporal_pair_order.is_some()
+        if !check(text_length_unit, &other.text_length_unit, &mut all_recorded)
+            || !check(null_tokens, &other.null_tokens, &mut all_recorded)
+            || !check(
+                struct_parent_nulls,
+                &other.struct_parent_nulls,
+                &mut all_recorded,
+            )
+            || !check(
+                pattern_match_count,
+                &other.pattern_match_count,
+                &mut all_recorded,
+            )
+            || !check(shape_moments, &other.shape_moments, &mut all_recorded)
+            || !check(
+                statistic_rounding,
+                &other.statistic_rounding,
+                &mut all_recorded,
+            )
+            || !check(range_rule_count, &other.range_rule_count, &mut all_recorded)
+            || !check(
+                key_uniqueness_units,
+                &other.key_uniqueness_units,
+                &mut all_recorded,
+            )
+            || !check(
+                distinct_ratio_units,
+                &other.distinct_ratio_units,
+                &mut all_recorded,
+            )
+            || !check(outlier_units, &other.outlier_units, &mut all_recorded)
+            || !check(
+                key_column_source,
+                &other.key_column_source,
+                &mut all_recorded,
+            )
+            || !check(
+                accuracy_comparison,
+                &other.accuracy_comparison,
+                &mut all_recorded,
+            )
+            || !check(
+                json_number_reading,
+                &other.json_number_reading,
+                &mut all_recorded,
+            )
+            || !check(
+                sampled_score_estimator,
+                &other.sampled_score_estimator,
+                &mut all_recorded,
+            )
+            || !check(date_statistics, &other.date_statistics, &mut all_recorded)
+            || !check(outlier_spread, &other.outlier_spread, &mut all_recorded)
+            || !check(date_forms, &other.date_forms, &mut all_recorded)
+            || !check(value_facts, &other.value_facts, &mut all_recorded)
+            || !check(
+                timeliness_staleness,
+                &other.timeliness_staleness,
+                &mut all_recorded,
+            )
+            || !check(
+                precision_scoring,
+                &other.precision_scoring,
+                &mut all_recorded,
+            )
+            || !check(accuracy_scoring, &other.accuracy_scoring, &mut all_recorded)
+            || !check(
+                completeness_scoring,
+                &other.completeness_scoring,
+                &mut all_recorded,
+            )
+            || !check(
+                column_fingerprint,
+                &other.column_fingerprint,
+                &mut all_recorded,
+            )
+            || !check(
+                slash_date_consistency,
+                &other.slash_date_consistency,
+                &mut all_recorded,
+            )
+            || !check(
+                temporal_pair_order,
+                &other.temporal_pair_order,
+                &mut all_recorded,
+            )
+        {
+            return Some(false);
+        }
+        all_recorded.then_some(true)
     }
 }
 
@@ -1899,6 +1986,11 @@ impl ProfileReport {
                 .collect();
         let current_date_forms = self.metric_semantics.as_ref().and_then(|s| s.date_forms);
         let baseline_date_forms = baseline.date_forms();
+        let current_null_tokens = self
+            .metric_semantics
+            .as_ref()
+            .and_then(|s| s.null_tokens.as_ref());
+        let baseline_null_tokens = baseline.null_tokens();
 
         let mut seen = std::collections::HashSet::new();
         for column in &self.column_profiles {
@@ -1925,6 +2017,14 @@ impl ProfileReport {
             else {
                 continue;
             };
+            if NullTokenSet::compare_for_column(
+                baseline_null_tokens,
+                current_null_tokens,
+                &column.name,
+            ) != NullTokensComparison::Equal
+            {
+                continue;
+            }
             let both_native_date = base_col
                 .native_type
                 .as_ref()

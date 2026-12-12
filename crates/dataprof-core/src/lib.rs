@@ -54,7 +54,10 @@ pub use execution::{ExecutionMetadata, RecoveryEvent, RecoveryKind, TruncationRe
 pub use io::Utf8BomReader;
 pub use locale::Locale;
 pub use memory_sampler::PeakMemorySampler;
-pub use null_tokens::{NULL_MARKERS, NullTokenSet, is_null_like_token};
+pub use null_tokens::{
+    NULL_MARKERS, NullTokenDefinition, NullTokenRule, NullTokenSet, NullTokensComparison,
+    NumericNullRule, TrimRule, TypedNullRule, is_null_like_token,
+};
 pub use partial::{
     ColumnSchema, CountMethod, RowCountEstimate, SchemaResult, StructureColumnSummary,
     StructureReport,

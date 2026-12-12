@@ -1631,7 +1631,7 @@
         },
         "null_tokens": {
           "$ref": "#/$defs/NullTokenSet",
-          "description": "The text values counted as null, which every `null_count` and every\ncompleteness figure depend on.\n\nAbsent means not recorded: the release that wrote the report counted\nonly empty, `null` and `nan`, or recorded nothing at all."
+          "description": "The text and numeric values counted as null, which every `null_count`,\ninferred type, statistic and completeness figure depend on.\n\nEither `\"common_markers\"` for the frozen default vocabulary or a\nvalidated version-1 object carrying the default rule and optional\nper-column overrides. Absent means not recorded: the release that wrote\nthe report counted only empty, `null` and `nan`, or recorded nothing at\nall."
         },
         "outlier_spread": {
           "$ref": "#/$defs/OutlierSpread",
@@ -1708,12 +1708,125 @@
       ],
       "type": "object"
     },
+    "NullTokenDefinition": {
+      "description": "Version-1 null vocabulary definition with optional per-column overrides.",
+      "properties": {
+        "ascii_insensitive": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "columns": {
+          "additionalProperties": {
+            "$ref": "#/$defs/NullTokenRule"
+          },
+          "minProperties": 1,
+          "type": "object"
+        },
+        "exact": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "numbers": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "numeric_rule": {
+          "$ref": "#/$defs/NumericNullRule"
+        },
+        "trim": {
+          "$ref": "#/$defs/TrimRule"
+        },
+        "typed": {
+          "$ref": "#/$defs/TypedNullRule"
+        },
+        "version": {
+          "const": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "typed",
+        "trim",
+        "exact",
+        "ascii_insensitive",
+        "numeric_rule",
+        "numbers"
+      ],
+      "type": "object"
+    },
+    "NullTokenRule": {
+      "description": "Effective null-matching rules for one scope (default or per-column override).",
+      "properties": {
+        "ascii_insensitive": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "exact": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "numbers": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "numeric_rule": {
+          "$ref": "#/$defs/NumericNullRule"
+        },
+        "trim": {
+          "$ref": "#/$defs/TrimRule"
+        },
+        "typed": {
+          "$ref": "#/$defs/TypedNullRule"
+        }
+      },
+      "required": [
+        "typed",
+        "trim",
+        "exact",
+        "ascii_insensitive",
+        "numeric_rule",
+        "numbers"
+      ],
+      "type": "object"
+    },
     "NullTokenSet": {
-      "description": "The null vocabulary a report was measured with, as recorded in its metric\nsemantics.\n\nOnly the current vocabulary has a value. Releases that knew only empty,\n`null` and `nan` recorded none, and a report from one reads back with the\nvocabulary unknown rather than as one it never declared.",
+      "description": "The null vocabulary a report was measured with, as recorded in its metric\nsemantics.\n\nEither the literal `\"common_markers\"` for the frozen default definition, or\na validated version-1 object carrying the default rule and optional\nper-column overrides.",
       "oneOf": [
         {
           "const": "common_markers",
           "description": "Empty, `null` and `nan` in any case, and [`NULL_MARKERS`] exactly, as\nmatched by [`is_null_like_token`].",
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/NullTokenDefinition"
+        }
+      ]
+    },
+    "NumericNullRule": {
+      "description": "How numeric null sentinels are parsed and matched.",
+      "oneOf": [
+        {
+          "const": "decimal_value_v1",
+          "description": "Locale-independent decimal grammar matched by exact normalized decimal\nvalue across text and typed numbers.",
           "type": "string"
         }
       ]
@@ -4042,6 +4155,16 @@
         }
       ]
     },
+    "TrimRule": {
+      "description": "How surrounding whitespace is trimmed before matching text null tokens.",
+      "oneOf": [
+        {
+          "const": "rust_whitespace",
+          "description": "Trim with Rust's `str::trim` for matching only.",
+          "type": "string"
+        }
+      ]
+    },
     "TruncationReason": {
       "description": "Reason why profiling was truncated before exhausting the source.",
       "oneOf": [
@@ -4133,6 +4256,16 @@
         "text"
       ],
       "type": "object"
+    },
+    "TypedNullRule": {
+      "description": "How typed nulls and floating-point NaN are handled by a null vocabulary.",
+      "oneOf": [
+        {
+          "const": "source_null_missing_or_nan",
+          "description": "Source-declared nulls, structural missing slots and floating-point NaN\nare always missing.",
+          "type": "string"
+        }
+      ]
     },
     "UniqueKeySettings": {
       "description": "Settings recorded for key comparisons. Empty requests omit this setting.",
