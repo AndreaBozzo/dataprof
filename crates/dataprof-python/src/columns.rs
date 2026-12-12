@@ -28,7 +28,8 @@ use super::config::PyProfilerConfig;
 use super::types::PyProfileReport;
 
 /// One column as handed over from Python: a name, its cells (`None` for null),
-/// and the ascending row indices of the cells that were a dict or a list.
+/// the ascending row indices of the cells that were a dict or a list, and
+/// those of the cells that were a typed scalar (a boolean or temporal value).
 ///
 /// A container reaches Rust as its JSON text, which on its own is
 /// indistinguishable from a string that happens to hold JSON. The indices keep
@@ -123,10 +124,10 @@ pub fn profile_columns(
     }
     if let Some((name, _, _, _)) = columns
         .iter()
-        .find(|(_, _, _, booleans)| invalid_rows(booleans))
+        .find(|(_, _, _, scalars)| invalid_rows(scalars))
     {
         return Err(PyValueError::new_err(format!(
-            "profile_columns: column {name:?} lists boolean cells that are not \
+            "profile_columns: column {name:?} lists typed scalar cells that are not \
              ascending row indices below {source_rows}"
         )));
     }
@@ -293,13 +294,14 @@ fn csv_source_metadata((delimiter, detection): CsvSourceArg) -> PyResult<CsvSour
     })
 }
 
-/// A Python `bool` arrives rendered as `"true"`/`"false"`; its kind keeps a
-/// text null vocabulary off it, as on a typed Arrow boolean.
-fn python_cell(raw: Option<&str>, is_container: bool, is_boolean: bool) -> IngestedCell<'_> {
+/// A Python boolean or temporal value arrives rendered as text; its kind keeps
+/// a text null vocabulary off it, as on a typed Arrow column. The kind matters
+/// only to that vocabulary, so one marker serves both.
+fn python_cell(raw: Option<&str>, is_container: bool, is_scalar: bool) -> IngestedCell<'_> {
     match raw {
         None => IngestedCell::null(),
         Some(value) if is_container => IngestedCell::container(value),
-        Some(value) if is_boolean => IngestedCell::present(value, CellKind::Boolean),
+        Some(value) if is_scalar => IngestedCell::present(value, CellKind::OtherScalar),
         Some(value) => IngestedCell::present_text(value),
     }
 }
@@ -361,11 +363,11 @@ fn analyze_python_columns(
             let mut row_signature = RowSignature::default();
             let mut row_has_null = false;
             let mut row_has_missing = false;
-            for (i, (name, cells, containers, booleans)) in columns.iter_mut().enumerate() {
+            for (i, (name, cells, containers, scalars)) in columns.iter_mut().enumerate() {
                 // Validated above as ascending, so a binary search holds.
                 let is_container = containers.binary_search(&row_index).is_ok();
-                let is_boolean = booleans.binary_search(&row_index).is_ok();
-                let cell = python_cell(cells[row_index].as_deref(), is_container, is_boolean);
+                let is_scalar = scalars.binary_search(&row_index).is_ok();
+                let cell = python_cell(cells[row_index].as_deref(), is_container, is_scalar);
                 let present = matchers[i].as_present(cell);
                 row_has_missing |= cell.is_missing();
                 row_has_null |= present.is_none();

@@ -3,6 +3,8 @@
 from __future__ import annotations as _annotations
 
 import csv as _csv
+import datetime as _datetime
+import decimal as _decimal
 import io as _io
 import json as _json
 import math as _math
@@ -160,10 +162,11 @@ def _strict_json_loads(text: str) -> _Any:
 # optional strings, which the Rust core types and profiles directly. Keeping
 # these off pandas is what lets the base wheel honour its documented contract.
 
-#: One column handed to the core: its name, its cells (`None` for null), and
-#: the ascending row indices of the cells that were a dict or a list. A
-#: container crosses as JSON text; the indices are what tell the core it was
-#: not a string, so a column of containers profiles as ``nested`` (#637).
+#: One column handed to the core: its name, its cells (`None` for null), the
+#: ascending row indices of the cells that were a dict or a list, and those of
+#: the cells that were a typed scalar (see `_is_typed_scalar`). A container
+#: crosses as JSON text; the indices are what tell the core it was not a
+#: string, so a column of containers profiles as ``nested`` (#637).
 _Column = tuple[str, list[str | None], list[int], list[int]]
 
 
@@ -172,23 +175,45 @@ def _is_container(value: object) -> bool:
     return isinstance(value, (dict, list))
 
 
-def _column(name: str, values: _Any) -> _Column:
-    """Render one column's cells and record which were containers or booleans.
+def _numpy_kind(value: object) -> str | None:
+    """The dtype kind of a NumPy scalar, without importing NumPy."""
+    dtype = getattr(value, "dtype", None)
+    if dtype is None or getattr(value, "ndim", None) != 0:
+        return None
+    kind = getattr(dtype, "kind", None)
+    return kind if isinstance(kind, str) else None
 
-    A ``bool`` renders as ``"true"``/``"false"``; listing its rows keeps a text
-    null vocabulary such as ``null_values=["true"]`` off it, as on the typed
-    Arrow path, while the string ``"true"`` still matches.
+
+def _is_typed_scalar(value: object) -> bool:
+    """Whether a cell is a boolean or temporal value rather than text.
+
+    It renders as text, so listing its row keeps a text null vocabulary such as
+    ``null_values=["true"]`` or ``["1900-01-01"]`` off it, as on the typed
+    Arrow paths, while the same string still matches. ``NaT`` stays unlisted:
+    it is a missing value spelled as text.
     """
+    if isinstance(value, bool):
+        return True
+    if isinstance(value, (_datetime.date, _datetime.time, _datetime.timedelta)) or _numpy_kind(
+        value
+    ) in ("b", "M", "m"):
+        return bool(value == value)
+    return False
+
+
+def _column(name: str, values: _Any) -> _Column:
+    """Render one column's cells and record which were containers or typed scalars."""
     values = list(values)
     containers = [row for row, value in enumerate(values) if _is_container(value)]
-    booleans = [row for row, value in enumerate(values) if isinstance(value, bool)]
-    return (name, [_cell_to_str(v) for v in values], containers, booleans)
+    scalars = [row for row, value in enumerate(values) if _is_typed_scalar(value)]
+    return (name, [_cell_to_str(v) for v in values], containers, scalars)
 
 
 def _cell_to_str(value: object) -> str | None:
     """Render one Python cell as the string the core will type-infer.
 
-    ``None`` and float NaN become nulls here; the core additionally treats
+    ``None`` and NaN (float, NumPy float, ``Decimal``) become nulls here, as a
+    typed NaN is on the Arrow paths; the core additionally treats
     null-like tokens (``""``, ``"null"``, ``"nan"``, ``"NA"``, ``"None"``, ...) as
     missing, so the result matches what the CSV and Arrow paths report for the
     same data.
@@ -198,6 +223,10 @@ def _cell_to_str(value: object) -> str | None:
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, float) and _math.isnan(value):
+        return None
+    if isinstance(value, _decimal.Decimal) and value.is_nan():
+        return None
+    if _numpy_kind(value) == "f" and value != value:  # NaN is the only self-unequal float
         return None
     if isinstance(value, str):
         return value

@@ -178,6 +178,49 @@ def test_a_python_bool_keeps_its_kind(route):
     assert nulls == {"flag": 0, "text": 1}
 
 
+def _typed_scalar_case(case: str) -> tuple[list[Any], Any, int]:
+    """Cells, vocabulary and the null count the typed Arrow paths report."""
+    import datetime
+    import decimal
+
+    if case == "date":
+        return [datetime.date(1900, 1, 1), datetime.date(2024, 5, 1)], ["1900-01-01"], 0
+    if case == "datetime":
+        cells = [datetime.datetime(1900, 1, 1), datetime.datetime(2024, 5, 1, 8)]
+        return cells, ["1900-01-01 00:00:00"], 0
+    if case == "decimal nan":
+        return [decimal.Decimal("NaN"), decimal.Decimal("1.5")], dp.NullValues.replace([]), 1
+    np = pytest.importorskip("numpy")
+    if case == "numpy bool":
+        return [np.True_, np.False_], ["True"], 0
+    if case == "numpy datetime64":
+        return [np.datetime64("1900-01-01"), np.datetime64("2024-05-01")], ["1900-01-01"], 0
+    return [np.float32("nan"), np.float32(1.5)], dp.NullValues.replace([]), 1
+
+
+@pytest.mark.parametrize("route", ["dict", "rows"])
+@pytest.mark.parametrize(
+    "case",
+    ["date", "datetime", "decimal nan", "numpy bool", "numpy datetime64", "numpy float nan"],
+)
+def test_typed_python_scalars_follow_the_arrow_paths(route, case):
+    """A text marker leaves typed scalars present, and a typed NaN is missing (#1559)."""
+    cells, vocabulary, expected = _typed_scalar_case(case)
+    source: Any = {"a": cells} if route == "dict" else [{"a": cell} for cell in cells]
+    report = dp.profile(source, null_values=vocabulary)
+    assert report.to_dict()["columns"][0]["null_count"] == expected
+
+
+@pytest.mark.parametrize("route", ["dict", "rows"])
+def test_missing_time_spelled_as_text_still_matches(route):
+    """NaT is not a typed scalar here, so a marker naming it still applies."""
+    np = pytest.importorskip("numpy")
+    cells = [np.datetime64("NaT", "D"), np.datetime64("2024-05-01")]
+    source: Any = {"a": cells} if route == "dict" else [{"a": cell} for cell in cells]
+    report = dp.profile(source, null_values=["NaT"])
+    assert report.to_dict()["columns"][0]["null_count"] == 1
+
+
 @pytest.mark.parametrize("projection", [["a"], []])
 @pytest.mark.parametrize("route", ["arrow", "pandas", "polars", "stream", "parquet", "csv", "dict"])
 def test_projection_keeps_a_rule_for_a_dropped_column(route, projection, tmp_path):
