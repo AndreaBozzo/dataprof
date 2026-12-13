@@ -25,15 +25,29 @@ fn lexical_class_name(class: LexicalClass) -> &'static str {
     }
 }
 
+const ENCODING_PREFIX: &[u8] = "Ã".as_bytes();
+const ENCODING_ARTIFACTS: &[&str] = &["Ã¡", "Ã©", "Ã\u{AD}", "Ã³", "Ãº", "Ã±", "Ã§"];
+
 /// Whether a single value contains a UTF-8 replacement character or a common
 /// mojibake artifact.
 pub(crate) fn has_encoding_issue(text: &str) -> bool {
-    text.contains('\u{FFFD}') || has_encoding_artifacts(text)
+    let bytes = text.as_bytes();
+    for (i, &byte) in bytes.iter().enumerate() {
+        match byte {
+            0xef if bytes[i..].starts_with("\u{FFFD}".as_bytes()) => return true,
+            0xc3 if bytes[i..].starts_with(ENCODING_PREFIX) => {
+                return text.contains('\u{FFFD}') || has_encoding_artifacts(text);
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn has_encoding_artifacts(text: &str) -> bool {
-    let artifacts = ["Ã¡", "Ã©", "Ã\u{AD}", "Ã³", "Ãº", "Ã±", "Ã§"];
-    artifacts.iter().any(|artifact| text.contains(artifact))
+    ENCODING_ARTIFACTS
+        .iter()
+        .any(|artifact| text.contains(artifact))
 }
 
 /// Consistency metrics container
@@ -792,6 +806,35 @@ impl ConsistencyCalculator {
 mod tests {
     use super::*;
     use crate::types::ColumnStats;
+
+    #[test]
+    fn encoding_artifacts_share_prefilter_prefix() {
+        for artifact in ENCODING_ARTIFACTS {
+            assert!(
+                artifact.as_bytes().starts_with(ENCODING_PREFIX),
+                "{artifact:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn encoding_issue_detects_each_marker() {
+        for marker in ["Ã¡", "Ã©", "Ã\u{AD}", "Ã³", "Ãº", "Ã±", "Ã§", "\u{FFFD}"] {
+            assert!(has_encoding_issue(marker), "{marker:?}");
+            assert!(
+                has_encoding_issue(&format!("東京{marker}café")),
+                "{marker:?}"
+            );
+        }
+        assert!(has_encoding_issue("Ãx\u{FFFD}"));
+    }
+
+    #[test]
+    fn encoding_issue_rejects_clean_text() {
+        for text in ["", "plain", "東京", "café", "Ã", "Ãx", "🐱", "Ａ"] {
+            assert!(!has_encoding_issue(text), "{text:?}");
+        }
+    }
 
     fn string_profile(name: &str) -> ColumnProfile {
         ColumnProfile {
