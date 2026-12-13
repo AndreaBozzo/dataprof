@@ -139,8 +139,10 @@ def test_report_loaders_validate_csv_encoding():
 
     flat["csv_metadata"]["encoding"] = None
     canonical["data_source"]["csv_metadata"]["encoding"] = None
-    assert "encoding" not in dataprof.ProfileReport.from_dict(flat).csv_metadata
-    assert "encoding" not in dataprof.ProfileReport.from_json(json.dumps(canonical)).csv_metadata
+    flat_metadata = dataprof.ProfileReport.from_dict(flat).csv_metadata
+    canonical_metadata = dataprof.ProfileReport.from_json(json.dumps(canonical)).csv_metadata
+    assert flat_metadata is not None and "encoding" not in flat_metadata
+    assert canonical_metadata is not None and "encoding" not in canonical_metadata
 
 
 @pytest.mark.parametrize("encoding", ["latin-1", "windows-1252"])
