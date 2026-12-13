@@ -377,30 +377,6 @@ def test_column_fingerprint_uses_values_multiplicity_and_numeric_scale(tmp_path)
         )
 
 
-@pytest.mark.parametrize(
-    ("fmt", "data"),
-    [
-        ("csv", b"v,k\nNULL,a\n1.50,b\n1,c\n"),
-        ("json", b'[{"k":"a"},{"v":1.5,"k":"b"},{"v":1.0,"k":"c"}]'),
-        ("jsonl", b'{"k":"a"}\n{"v":1.5,"k":"b"}\n{"v":1.0,"k":"c"}\n'),
-    ],
-)
-def test_async_column_fingerprint_parity(tmp_path, fmt, data):
-    import asyncio
-
-    from dataprof.asyncio import profile_bytes, profile_file
-
-    if not dataprof.capabilities().async_streaming:
-        pytest.skip("async streaming not compiled")
-    path = tmp_path / f"input.{fmt}"
-    path.write_bytes(data)
-    expected = dataprof.profile({"v": [1.5, None, 1]})["v"].fingerprint
-    assert expected is not None
-    assert dataprof.profile(path)["v"].fingerprint == expected
-    assert asyncio.run(profile_file(path, chunk_size=1))["v"].fingerprint == expected
-    assert asyncio.run(profile_bytes(data, format=fmt, chunk_size=1))["v"].fingerprint == expected
-
-
 def test_padded_float_column_fingerprint_matches_arrow(tmp_path):
     pa = pytest.importorskip("pyarrow")
     path = tmp_path / "padded.csv"

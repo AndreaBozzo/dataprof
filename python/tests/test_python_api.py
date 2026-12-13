@@ -45,15 +45,10 @@ class TestCapabilities:
         assert snapshot.pyarrow_installed is (importlib.util.find_spec("pyarrow") is not None)
         assert "Capabilities(" in repr(snapshot)
 
-    def test_compiled_features_match_native_metadata(self):
-        from dataprof._dataprof import _compiled_capabilities
-
+    def test_snapshot_has_no_async_or_url_flags(self):
         snapshot = dataprof.capabilities()
-        compiled = _compiled_capabilities
-
-        assert snapshot.async_streaming is compiled["async_streaming"]
-        assert snapshot.url_profiling is compiled["async_streaming"]
-        assert snapshot.remote_parquet is compiled["parquet_async"]
+        for flag in ("async_streaming", "url_profiling", "remote_parquet"):
+            assert not hasattr(snapshot, flag)
 
     def test_snapshot_has_no_database_flags(self):
         snapshot = dataprof.capabilities()
@@ -303,7 +298,7 @@ class TestProfileAdHocInputs:
         assert r.columns == 2
 
     def test_bytes_input_requires_format(self):
-        with pytest.raises(ValueError, match="dataprof.asyncio.profile_bytes"):
+        with pytest.raises(ValueError, match="bytes and BytesIO sources require format="):
             dataprof.profile(b"a,b\n1,2\n")
 
     def test_sync_bytes_reject_controls_they_cannot_apply(self):
@@ -748,7 +743,6 @@ class TestNamespace:
             "SamplingStrategy",
             "StopCondition",
             "ProgressEvent",
-            "asyncio",
             "__version__",
         }
         assert expected == set(dataprof.__all__), (
@@ -775,9 +769,26 @@ class TestNamespace:
                 f"dataprof._dataprof.{name} should not exist"
             )
 
-    def test_asyncio_discoverable(self):
-        assert hasattr(dataprof, "asyncio")
-        assert dataprof.asyncio.__name__ == "dataprof.asyncio"
+    def test_asyncio_and_url_profiling_are_removed(self):
+        """Async and URL profiling were removed in 0.16.0 (#511)."""
+        import importlib
+
+        assert not hasattr(dataprof, "asyncio")
+        assert "asyncio" not in dataprof.__all__
+        with pytest.raises(ModuleNotFoundError):
+            importlib.import_module("dataprof.asyncio")
+
+        caps = dataprof.capabilities()
+        for flag in ("async_streaming", "url_profiling", "remote_parquet"):
+            assert not hasattr(caps, flag)
+
+        for native in (
+            "_compiled_capabilities",
+            "profile_file_async",
+            "profile_bytes_async",
+            "profile_url_async",
+        ):
+            assert not hasattr(dataprof._dataprof, native)
 
     def test_version(self):
         assert isinstance(dataprof.__version__, str)

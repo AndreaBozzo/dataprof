@@ -576,82 +576,6 @@ fn parquet_file_and_buffer_match_typed_null_control() {
     }
 }
 
-#[cfg(feature = "async-streaming")]
-#[tokio::test]
-async fn async_files_and_byte_chunks_preserve_absence() {
-    use dataprof::{AsyncSourceInfo, BytesSource, ChunkSize, FileFormat};
-    for (suffix, format, data) in [
-        (".csv", FileFormat::Csv, CSV.to_owned()),
-        (".json", FileFormat::Json, JSON.to_owned()),
-        (".jsonl", FileFormat::Jsonl, jsonl()),
-    ] {
-        let f = file(suffix, &data);
-        for (values, _) in cases() {
-            let expected = csv(CSV, values.clone());
-            let profiler = Profiler::new()
-                .chunk_size(ChunkSize::Fixed(8))
-                .null_values(values);
-            let source = BytesSource::new(
-                data.clone().into(),
-                AsyncSourceInfo::new("bytes", format.clone()),
-            );
-            for report in [
-                profiler.profile_file(f.path()).await.unwrap(),
-                profiler.profile_stream(source).await.unwrap(),
-            ] {
-                assert_eq!(
-                    column(&report.column_profiles[0]),
-                    column(&expected.column_profiles[0])
-                );
-                assert_eq!(metrics(&report), metrics(&expected));
-            }
-        }
-    }
-    for (format, data) in [
-        (FileFormat::Csv, "id,v\n1,\n1\n1,NA\n1,\n"),
-        (
-            FileFormat::Jsonl,
-            "{\"id\":1}\n{\"id\":1,\"v\":\"\"}\n{\"id\":1,\"v\":\"NA\"}\n{\"id\":1,\"v\":null}\n",
-        ),
-    ] {
-        let source = BytesSource::new(
-            data.as_bytes().into(),
-            AsyncSourceInfo::new("chunks", format.clone()),
-        );
-        let r = Profiler::new()
-            .chunk_size(ChunkSize::Fixed(7))
-            .csv_flexible(true)
-            .null_values(NullValues::typed_only())
-            .profile_stream(source)
-            .await
-            .unwrap();
-        assert_eq!(
-            r.column_profiles[1].null_count,
-            if format == FileFormat::Csv { 1 } else { 2 }
-        );
-        assert_eq!(metrics(&r)["uniqueness"]["duplicate_rows"], 1);
-    }
-}
-
-#[cfg(feature = "parquet-async")]
-#[tokio::test]
-async fn parquet_async_range_and_buffer_use_the_same_decision() {
-    use dataprof::{AsyncSourceInfo, BytesSource, FileFormat};
-    let data = parquet_bytes(typed(Some(-200)));
-    let url = super::remote_parquet_versions::serve_parquet(data.clone());
-    let source = BytesSource::new(
-        data.into(),
-        AsyncSourceInfo::new("input.parquet", FileFormat::Parquet),
-    );
-    let profiler = Profiler::new()
-        .null_values(NullValues::default().with_column("v", NullValues::add(["-200"])));
-    let a = profiler.profile_stream(source).await.unwrap();
-    let b = profiler.profile_url(&url).await.unwrap();
-    assert_numeric(&a, true);
-    assert_numeric(&b, true);
-    assert_eq!(metrics(&a), metrics(&b));
-}
-
 #[cfg(feature = "arrow")]
 #[test]
 fn aligned_quality_fallback_skips_configured_dates_and_arrow_nulls() {
@@ -860,24 +784,6 @@ fn incremental_csv_rejects_an_absent_override_at_the_header() {
         .on_progress(callback)
         .null_values(absent_override())
         .analyze_file(f.path())
-        .unwrap_err();
-    assert_rejected_before_rows(error, &seen);
-}
-
-#[cfg(feature = "async-streaming")]
-#[tokio::test]
-async fn async_csv_rejects_an_absent_override_at_the_header() {
-    use dataprof::{AsyncSourceInfo, BytesSource, FileFormat};
-    let source = BytesSource::new(
-        b"v\nok\n".to_vec().into(),
-        AsyncSourceInfo::new("bytes", FileFormat::Csv),
-    );
-    let (seen, callback) = progress_events();
-    let error = Profiler::new()
-        .on_progress(callback)
-        .null_values(absent_override())
-        .profile_stream(source)
-        .await
         .unwrap_err();
     assert_rejected_before_rows(error, &seen);
 }

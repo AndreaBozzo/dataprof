@@ -1,14 +1,9 @@
 """Capped slash-date witnesses, paired with tests/it/unsettled_slash_order.rs."""
 
-import asyncio
-import csv
-import io
 import json
 from typing import Any, NamedTuple
 
 import dataprof as dp
-import dataprof.asyncio as dpa
-import pytest
 from dataprof.check.__main__ import main
 
 
@@ -201,33 +196,6 @@ def test_unsettled_slash_order_on_older_canonical_reports():
                 wrong.append(f"{case.name}: the flat summary lost timeliness evidence")
         restored = dp.ProfileReport.from_json(json.dumps(document))
         verify_report(f"{case.name}/older report", restored, case, True, wrong)
-    assert not wrong, "\n".join(wrong)
-
-
-def test_unsettled_slash_order_async():
-    if not dp.capabilities().async_streaming:
-        pytest.skip("async streaming is required")
-    wrong: list[str] = []
-
-    async def verify():
-        for case in CASES:
-            records = list(csv.DictReader(io.StringIO(case.csv)))
-            for fmt, raw in (
-                ("csv", case.csv),
-                ("json", json.dumps(records)),
-                ("jsonl", "\n".join(map(json.dumps, records)) + "\n"),
-            ):
-                for cap in (case.cap, None):
-                    label = f"{case.name}/async {fmt}/{cap}"
-                    try:
-                        report = await dpa.profile_bytes(
-                            raw.encode(), format=fmt, max_rows=cap, **profile_options(case)
-                        )
-                        verify_report(label, report, case, cap is not None, wrong)
-                    except Exception as exc:
-                        wrong.append(f"{label}: {exc!r}")
-
-    asyncio.run(verify())
     assert not wrong, "\n".join(wrong)
 
 

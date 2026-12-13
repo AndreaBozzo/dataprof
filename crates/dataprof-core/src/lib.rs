@@ -3,7 +3,7 @@
 //! Most callers use the [`dataprof` facade](https://docs.rs/dataprof).
 //! It re-exports [`DataSource`], [`AnalysisOptions`], [`ColumnProfile`],
 //! [`ExecutionMetadata`], and [`DataProfilerError`] without a feature flag.
-//! The facade's `arrow`, `parquet`, and `async-streaming`
+//! The facade's `arrow` and `parquet`
 //! features enable the corresponding support here.
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
@@ -47,7 +47,7 @@ pub const COLUMN_SAMPLE_CAPACITY: usize = 10_000;
 pub use analysis_options::AnalysisOptions;
 pub use classification::{DataType, LexicalClass, PatternCategory, TypeHomogeneity};
 pub use config::{IsoQualityConfig, QualityScoreWeights};
-pub use errors::{DataProfilerError, redact_url};
+pub use errors::DataProfilerError;
 pub use execution::{ExecutionMetadata, RecoveryEvent, RecoveryKind, TruncationReason};
 #[doc(hidden)]
 pub use io::Utf8BomReader;

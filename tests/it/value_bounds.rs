@@ -589,18 +589,6 @@ fn every_rust_route_delivers_extremes_and_exact_strings() {
         ));
     }
 
-    #[cfg(feature = "async-streaming")]
-    {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let async_csv = runtime
-            .block_on(Profiler::new().profile_file(csv.path()))
-            .unwrap();
-        reports.push(("async csv".into(), async_csv));
-    }
-
     // Database column analyzer path (PostgreSQL NUMERIC + integer column).
     let int_strings: Vec<String> = int_vals.iter().map(ToString::to_string).collect();
     let float_strings: Vec<String> = float_vals.iter().map(ToString::to_string).collect();

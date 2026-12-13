@@ -135,22 +135,6 @@ pub(super) fn profile_routes(
     for (name, file) in [("json", json), ("jsonl", jsonl)] {
         reports.push((name.to_owned(), profiler().analyze_file(file.path())));
     }
-    #[cfg(feature = "async-streaming")]
-    {
-        use dataprof::{AsyncSourceInfo, BytesSource, FileFormat};
-        let source = BytesSource::new(
-            bytes::Bytes::from(csv_bytes),
-            AsyncSourceInfo::new("upload", FileFormat::Csv),
-        );
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        reports.push((
-            "async csv bytes".to_owned(),
-            runtime.block_on(profiler().profile_stream(source)),
-        ));
-    }
     reports
 }
 

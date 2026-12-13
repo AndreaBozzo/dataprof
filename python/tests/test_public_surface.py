@@ -51,7 +51,6 @@ EXPECTED_SURFACE: dict[str, frozenset[str]] = {
             "SamplingStrategy",
             "StopCondition",
             "__version__",
-            "asyncio",
             "capabilities",
             "combine_verdicts",
             "profile",
@@ -66,13 +65,6 @@ EXPECTED_SURFACE: dict[str, frozenset[str]] = {
             "PathNotAllowedError",
             "ResourceLimitExceededError",
             "SandboxPolicy",
-        }
-    ),
-    "dataprof.asyncio": frozenset(
-        {
-            "profile_bytes",
-            "profile_file",
-            "profile_url",
         }
     ),
 }
@@ -282,10 +274,9 @@ def test_python_api_objects_keep_the_public_import_path(name):
 
 
 def test_removed_partial_api_names_are_not_exposed():
-    """Removed 0.16 partial-analysis names are absent from dataprof and dataprof.asyncio."""
+    """Removed 0.16 partial-analysis names are absent from dataprof."""
     import dataprof
     import dataprof.agent
-    import dataprof.asyncio
 
     removed_top_level = (
         "infer_schema",
@@ -302,9 +293,3 @@ def test_removed_partial_api_names_are_not_exposed():
         assert name not in dataprof.__all__, f"{name!r} should not be in dataprof.__all__"
 
     assert not hasattr(dataprof.agent.AgentGuard, "analyze_structure")
-
-    for name in ("infer_schema_stream", "quick_row_count_stream"):
-        assert not hasattr(dataprof.asyncio, name), f"dataprof.asyncio.{name} should be removed"
-        assert name not in dataprof.asyncio.__all__, (
-            f"{name!r} should not be in dataprof.asyncio.__all__"
-        )

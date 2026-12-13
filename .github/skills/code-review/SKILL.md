@@ -33,7 +33,6 @@ When a diff touches any of these, check the others for the same behaviour:
 | JSON / JSONL parser | `crates/dataprof-json/src/lib.rs` |
 | Parquet | `crates/dataprof-parquet/src/arrow_profiler.rs`, `record_batch_analyzer.rs` |
 | incremental streaming engine | `crates/dataprof-engines/src/streaming/incremental.rs` |
-| async streaming reader | `crates/dataprof-engines/src/streaming/async_reader.rs` |
 | memory-mapped reader | `crates/dataprof-engines/src/streaming/memmap.rs` |
 | columnar (Arrow) engine | `crates/dataprof-engines/src/columnar/mod.rs` |
 | shared profile construction | `crates/dataprof-runtime/src/profile_builder.rs` |
@@ -129,9 +128,8 @@ use this as an exact integer".
 ## 7. Identity of the project
 
 Flag additions that make dataprof transform, clean, deduplicate, or move data,
-that add a CLI binary, or that introduce a network call or telemetry outside the
-explicitly optional URL and database features. It profiles data and reports on
-it; that is the whole surface.
+that add a CLI binary, or that introduce a network call or telemetry.
+It profiles data and reports on it; that is the whole surface.
 
 ## What not to comment on
 

@@ -1,28 +1,6 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![doc = include_str!("../README.md")]
 #![doc = include_str!("../GUIDE.md")]
-#![cfg_attr(
-    feature = "async-streaming",
-    doc = "
-[async stream]: Profiler::profile_stream
-[async file]: Profiler::profile_file
-[async URL]: Profiler::profile_url
-[async source trait]: AsyncDataSource
-[bytes source]: BytesSource
-[source information]: AsyncSourceInfo::new
-[HTTP source]: ReqwestSource"
-)]
-#![cfg_attr(
-    not(feature = "async-streaming"),
-    doc = "
-[async stream]: https://docs.rs/dataprof/latest/dataprof/struct.Profiler.html#method.profile_stream
-[async file]: https://docs.rs/dataprof/latest/dataprof/struct.Profiler.html#method.profile_file
-[async URL]: https://docs.rs/dataprof/latest/dataprof/struct.Profiler.html#method.profile_url
-[async source trait]: https://docs.rs/dataprof/latest/dataprof/trait.AsyncDataSource.html
-[bytes source]: https://docs.rs/dataprof/latest/dataprof/struct.BytesSource.html
-[source information]: https://docs.rs/dataprof/latest/dataprof/struct.AsyncSourceInfo.html#method.new
-[HTTP source]: https://docs.rs/dataprof/latest/dataprof/struct.ReqwestSource.html"
-)]
 #![cfg_attr(feature = "parquet", doc = "[Parquet bytes]: analyze_parquet_bytes")]
 #![cfg_attr(
     not(feature = "parquet"),
@@ -74,10 +52,6 @@ pub use dataprof_metrics::{
     calculate_text_stats, classify_lexical_forms, detect_patterns, infer_type, is_null_like_token,
     lexical_class,
 };
-#[cfg(feature = "parquet-async")]
-pub use dataprof_parquet::{
-    HttpParquetReader, analyze_parquet_async_http, analyze_parquet_async_http_with_options,
-};
 #[cfg(feature = "parquet")]
 pub use dataprof_parquet::{
     ParquetConfig, analyze_parquet_bytes, analyze_parquet_bytes_with_options,
@@ -102,10 +76,3 @@ pub use dataprof_runtime::{
     SemanticsComparison, SettingComparison, Sides, StatisticChange, StatisticValue,
 };
 pub use dataprof_runtime::{CompositeKeySummary, UniqueKeySettings};
-
-#[cfg(feature = "async-streaming")]
-pub use dataprof_engines::streaming::ReqwestSource;
-#[cfg(feature = "async-streaming")]
-pub use dataprof_engines::streaming::{
-    AsyncDataSource, AsyncSourceInfo, AsyncStreamingProfiler, BytesSource,
-};

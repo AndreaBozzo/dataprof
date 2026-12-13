@@ -2,8 +2,7 @@
 //!
 //! Most callers use the [`dataprof` facade](https://docs.rs/dataprof).
 //! Its `parquet` feature re-exports `ParquetConfig` and the file and
-//! byte-buffer functions. Its `parquet-async` feature re-exports
-//! `HttpParquetReader` and `analyze_parquet_async_http` for HTTP Range reads.
+//! byte-buffer functions.
 //! This crate's default feature set is empty.
 //!
 //! With this crate's `arrow` feature, import `RecordBatchAnalyzer` directly
@@ -22,16 +21,9 @@
     feature = "parquet",
     doc = "See [`analyze_parquet_with_config`] and [`analyze_parquet_bytes`] for local Parquet."
 )]
-#![cfg_attr(
-    feature = "parquet-async",
-    doc = "See [`analyze_parquet_async_http`] and [`HttpParquetReader`] for remote Parquet."
-)]
 
 #[cfg(feature = "arrow")]
 mod arrow_profiler;
-
-#[cfg(feature = "parquet-async")]
-mod async_http;
 
 #[cfg(feature = "arrow")]
 pub mod record_batch_analyzer;
@@ -44,12 +36,6 @@ mod parser;
 
 #[cfg(feature = "arrow")]
 pub use arrow_profiler::ArrowProfiler;
-
-#[cfg(feature = "parquet-async")]
-pub use async_http::{
-    HttpParquetReader, analyze_parquet_async_http, analyze_parquet_async_http_dims,
-    analyze_parquet_async_http_dims_with_hints, analyze_parquet_async_http_with_options,
-};
 
 #[cfg(feature = "arrow")]
 pub use record_batch_analyzer::{

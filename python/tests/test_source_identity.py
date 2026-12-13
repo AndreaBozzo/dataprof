@@ -5,23 +5,16 @@ entry points that take ``source_version=``, the flat ``to_dict()`` summary,
 loading, and ``python -m dataprof.check --source-version``.
 """
 
-import asyncio
-import contextlib
 import hashlib
-import http.server
-import io
 import json
 import os
-import socketserver
 import subprocess
 import sys
-import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import dataprof as dp
-import dataprof.asyncio as dpa
 import pytest
 
 ROWS = {"id": [1, 2, 3]}
@@ -138,19 +131,6 @@ def test_profile_file_and_the_builder_record_the_version(tmp_path: Path):
     builder = dp.Profiler().source_version(VERSION)
     assert builder.profile(str(csv)).source_identity == expected_csv
     assert builder.profile(ROWS).source_identity == {"version": VERSION}
-
-
-@pytest.mark.skipif(not dpa._HAS_ASYNC, reason="async support not compiled")
-def test_async_entry_points_record_the_version(tmp_path: Path):
-    csv = tmp_path / "ids.csv"
-    csv.write_text("id\n1\n2\n")
-    from_bytes = asyncio.run(
-        dpa.profile_bytes(csv.read_bytes(), format="csv", source_version=VERSION)
-    )
-    from_file = asyncio.run(dpa.profile_file(csv, source_version=VERSION, max_rows=1))
-    assert from_bytes.source_identity == {"version": VERSION}
-    assert from_file.source_identity == {"version": VERSION}
-    assert asyncio.run(dpa.profile_file(csv)).source_identity == {"content_sha256": _sha256(csv)}
 
 
 @pytest.mark.parametrize(
@@ -334,146 +314,6 @@ def test_changed_mtime_and_http_validators_do_not_move_compare_or_baseline_gate(
     assert gate.source_identity == doc_b["source_identity"]
 
 
-class _HttpServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
-    allow_reuse_address = True
-    daemon_threads = True
-
-
-@contextlib.contextmanager
-def _validator_server(
-    suffix: str,
-    payload: bytes,
-    *,
-    etag: str | None = None,
-    last_modified: str | None = None,
-):
-    class Handler(http.server.BaseHTTPRequestHandler):
-        protocol_version = "HTTP/1.1"
-
-        def _validators(self) -> None:
-            if etag is not None:
-                self.send_header("ETag", etag)
-            if last_modified is not None:
-                self.send_header("Last-Modified", last_modified)
-
-        def do_HEAD(self) -> None:
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(payload)))
-            self.send_header("Accept-Ranges", "bytes")
-            self._validators()
-            self.end_headers()
-
-        def do_GET(self) -> None:
-            range_hdr = self.headers.get("Range")
-            if range_hdr is not None:
-                start_s, _, end_s = range_hdr.removeprefix("bytes=").partition("-")
-                start, end = int(start_s), int(end_s)
-                chunk = payload[start : end + 1]
-                self.send_response(206)
-                self.send_header("Content-Range", f"bytes {start}-{end}/{len(payload)}")
-                self.send_header("Content-Length", str(len(chunk)))
-                self._validators()
-                self.end_headers()
-                self.wfile.write(chunk)
-                return
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(payload)))
-            self._validators()
-            self.end_headers()
-            self.wfile.write(payload)
-
-        def log_message(self, format: str, *args: Any) -> None:
-            return
-
-    server = _HttpServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield f"http://127.0.0.1:{server.server_address[1]}{suffix}"
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=2)
-
-
-@pytest.mark.skipif(not dpa._HAS_ASYNC, reason="async support not compiled")
-def test_async_file_parquet_records_modified_at(tmp_path: Path):
-    pa = pytest.importorskip("pyarrow")
-    pq = pytest.importorskip("pyarrow.parquet")
-    parquet = tmp_path / "async.parquet"
-    pq.write_table(pa.table(ROWS), parquet)
-    report = asyncio.run(dpa.profile_file(parquet))
-    got = json.loads(report.to_json())["data_source"].get("modified_at")
-    assert got == _expected_mtime_utc(parquet)
-    assert report.source_identity is None
-
-
-@pytest.mark.skipif(not dpa._HAS_URL, reason="URL profiling not compiled")
-def test_async_profile_url_records_http_validators_and_round_trips(tmp_path: Path):
-    lm = "Wed, 21 Oct 2015 07:28:00 GMT"
-    cases: list[tuple[str, str, bytes, str | None, str | None, bool]] = [
-        ("csv strong", "/data.csv", b"id\n1\n2\n", '"csv-v1"', lm, True),
-        ("json weak", "/data.json", b'[{"id": 1}, {"id": 2}]', 'W/"json-weak"', lm, True),
-        ("jsonl none", "/data.jsonl", b'{"id": 1}\n{"id": 2}\n', None, None, True),
-    ]
-    if dp.capabilities().remote_parquet:
-        try:
-            import pyarrow as pa
-            import pyarrow.parquet as pq
-        except ImportError:
-            pass
-        else:
-            buf = io.BytesIO()
-            pq.write_table(pa.table(ROWS), buf)
-            pq_bytes = buf.getvalue()
-            cases.extend(
-                [
-                    ("parquet strong", "/data.parquet", pq_bytes, '"pq-v1"', lm, True),
-                    ("parquet weak", "/weak.parquet", pq_bytes, 'W/"pq-weak"', lm, False),
-                    ("parquet no etag", "/noetag.parquet", pq_bytes, None, lm, False),
-                ]
-            )
-
-    wrong: list[tuple[str, Any]] = []
-    for name, suffix, payload, etag, last_modified, pinned in cases:
-        expected_http: dict[str, Any] = {"pinned": pinned}
-        if etag is not None:
-            expected_http["etag"] = etag
-        if last_modified is not None:
-            expected_http["last_modified"] = last_modified
-        expected = {"http": expected_http}
-
-        with _validator_server(suffix, payload, etag=etag, last_modified=last_modified) as url:
-            report = asyncio.run(dpa.profile_url(url))
-            if _recorded(report) != [expected] * 3:
-                wrong.append((f"{name} recorded", _recorded(report)))
-
-            # Round-trip through save/load, from_json, and from_dict(summary)
-            saved = tmp_path / f"{name.replace(' ', '_')}.json"
-            report.save(saved)
-            for label, loaded in (
-                ("load", dp.ProfileReport.load(saved)),
-                ("from_json", dp.ProfileReport.from_json(report.to_json())),
-                ("from_dict(summary)", dp.ProfileReport.from_dict(report.to_dict())),
-            ):
-                if _recorded(loaded) != [expected] * 3:
-                    wrong.append((f"{name} {label}", _recorded(loaded)))
-
-            # source_version coexists with http validators
-            with_ver = asyncio.run(dpa.profile_url(url, source_version=VERSION))
-            expected_both = {"version": VERSION, "http": expected_http}
-            if _recorded(with_ver) != [expected_both] * 3:
-                wrong.append((f"{name} with source_version", _recorded(with_ver)))
-
-            # Remote Parquet must not set data_source.modified_at
-            if suffix.endswith(".parquet"):
-                doc = json.loads(report.to_json())
-                if "modified_at" in doc["data_source"]:
-                    wrong.append((f"{name} unexpected modified_at", doc["data_source"]))
-
-    assert wrong == []
-
-
 def test_check_records_the_version_in_its_report(tmp_path: Path):
     csv = tmp_path / "ids.csv"
     csv.write_text("id\n1\n2\n")
@@ -585,31 +425,6 @@ def test_content_sha256_matches_hashlib_and_withholds_when_stopped_disabled_or_i
         ("profile dict", dp.profile(ROWS), None),
         ("profile rows", dp.profile([{"id": 1}, {"id": 2}]), None),
     ]
-    if dpa._HAS_ASYNC:
-        cases.extend(
-            [
-                ("async profile_file csv", asyncio.run(dpa.profile_file(csv)), csv_sha),
-                ("async profile_file json", asyncio.run(dpa.profile_file(json_file)), json_sha),
-                ("async profile_file jsonl", asyncio.run(dpa.profile_file(jsonl)), jsonl_sha),
-                (
-                    "async profile_file csv disabled",
-                    asyncio.run(dpa.profile_file(csv, content_digest=False)),
-                    None,
-                ),
-                (
-                    "async profile_file csv max_rows",
-                    asyncio.run(dpa.profile_file(csv, max_rows=1)),
-                    None,
-                ),
-                (
-                    "async profile_bytes csv",
-                    asyncio.run(
-                        dpa.profile_bytes(csv.read_bytes(), format="csv", content_digest=True)
-                    ),
-                    None,
-                ),
-            ]
-        )
 
     wrong: list[tuple[str, str, Any]] = []
     for route, report, expected in cases:
@@ -662,17 +477,6 @@ def test_parquet_content_digest_is_opt_in_including_gzip_compressed_and_check_cl
             None,
         ),
     ]
-    if dpa._HAS_ASYNC:
-        cases.extend(
-            [
-                ("async parquet default", asyncio.run(dpa.profile_file(parquet)), None),
-                (
-                    "async parquet opt-in",
-                    asyncio.run(dpa.profile_file(parquet, content_digest=True)),
-                    expected_sha,
-                ),
-            ]
-        )
 
     wrong: list[tuple[str, str, Any]] = []
     for route, report, expected in cases:
@@ -745,8 +549,7 @@ def test_arrow_c_stream_label_says_all_and_loads_legacy_batch_zero():
     assert wrong == []
 
 
-@pytest.mark.skipif(not dpa._HAS_ASYNC, reason="async support not compiled")
-def test_sync_and_async_file_routes_agree_on_file_provenance(tmp_path: Path):
+def test_file_routes_record_file_provenance(tmp_path: Path):
     csv = tmp_path / "parity.csv"
     csv_lines = ["id,name,city\n", *(f"{i},Person{i},City{i}\n" for i in range(1, 51))]
     csv.write_bytes("".join(csv_lines).encode("utf-8"))
@@ -786,47 +589,35 @@ def test_sync_and_async_file_routes_agree_on_file_provenance(tmp_path: Path):
         kwargs: dict[str, Any] = {"max_rows": cap}
         if cap is not None:
             kwargs["chunk_size"] = 64
-        sync_report = dp.profile(path, **kwargs)
-        async_report = asyncio.run(dpa.profile_file(path, **kwargs))
-
-        for side, report in (("sync", sync_report), ("async", async_report)):
-            route = f"{label} ({side})"
-            doc = json.loads(report.to_json())
-            ds = doc["data_source"]
-            if report.source_type != "file" or ds.get("type") != "file":
-                wrong.append((route, "source_type", (report.source_type, ds.get("type"))))
-            if report.source != expected_path or ds.get("path") != expected_path:
-                wrong.append((route, "path", (report.source, ds.get("path"), expected_path)))
-            if report.source_format != expected_fmt or ds.get("format") != expected_fmt:
-                wrong.append(
-                    (route, "format", (report.source_format, ds.get("format"), expected_fmt))
+        report = dp.profile(path, **kwargs)
+        route = label
+        doc = json.loads(report.to_json())
+        ds = doc["data_source"]
+        if report.source_type != "file" or ds.get("type") != "file":
+            wrong.append((route, "source_type", (report.source_type, ds.get("type"))))
+        if report.source != expected_path or ds.get("path") != expected_path:
+            wrong.append((route, "path", (report.source, ds.get("path"), expected_path)))
+        if report.source_format != expected_fmt or ds.get("format") != expected_fmt:
+            wrong.append((route, "format", (report.source_format, ds.get("format"), expected_fmt)))
+        if ds.get("size_bytes") != file_size:
+            wrong.append((route, "size_bytes", (ds.get("size_bytes"), file_size)))
+        if cap is not None:
+            consumed = doc["execution"].get("bytes_consumed")
+            if consumed is not None and consumed >= file_size:
+                wrong.append((route, "bytes_consumed_vs_size_bytes", (consumed, file_size)))
+        if report.modified_at != expected_mtime or ds.get("modified_at") != expected_mtime:
+            wrong.append(
+                (
+                    route,
+                    "modified_at",
+                    (report.modified_at, ds.get("modified_at"), expected_mtime),
                 )
-            if ds.get("size_bytes") != file_size:
-                wrong.append((route, "size_bytes", (ds.get("size_bytes"), file_size)))
-            if cap is not None:
-                consumed = doc["execution"].get("bytes_consumed")
-                if consumed is not None and consumed >= file_size:
-                    wrong.append((route, "bytes_consumed_vs_size_bytes", (consumed, file_size)))
-            if report.modified_at != expected_mtime or ds.get("modified_at") != expected_mtime:
-                wrong.append(
-                    (
-                        route,
-                        "modified_at",
-                        (report.modified_at, ds.get("modified_at"), expected_mtime),
-                    )
-                )
-            got_sha = (
-                None
-                if report.source_identity is None
-                else report.source_identity.get("content_sha256")
             )
-            if got_sha != expected_sha:
-                wrong.append((route, "content_sha256", (got_sha, expected_sha)))
-
-        sync_ds = json.loads(sync_report.to_json())["data_source"]
-        async_ds = json.loads(async_report.to_json())["data_source"]
-        if sync_ds != async_ds:
-            wrong.append((f"{label} (sync vs async)", "data_source", (sync_ds, async_ds)))
+        got_sha = (
+            None if report.source_identity is None else report.source_identity.get("content_sha256")
+        )
+        if got_sha != expected_sha:
+            wrong.append((route, "content_sha256", (got_sha, expected_sha)))
 
     assert wrong == []
 
@@ -844,27 +635,11 @@ def test_modified_at_accessor_on_live_reloaded_and_flat_summary_reports(tmp_path
         ("sync json", dp.profile(json_file), _expected_mtime_utc(json_file)),
         ("sync jsonl", dp.profile(jsonl), _expected_mtime_utc(jsonl)),
     ]
-    if dpa._HAS_ASYNC:
-        file_cases.extend(
-            [
-                ("async csv", asyncio.run(dpa.profile_file(csv)), _expected_mtime_utc(csv)),
-                (
-                    "async json",
-                    asyncio.run(dpa.profile_file(json_file)),
-                    _expected_mtime_utc(json_file),
-                ),
-                ("async jsonl", asyncio.run(dpa.profile_file(jsonl)), _expected_mtime_utc(jsonl)),
-            ]
-        )
 
     non_file_cases: list[tuple[str, dp.ProfileReport]] = [
         ("csv bytes", dp.profile(csv.read_bytes(), format="csv")),
         ("dict dataframe", dp.profile(ROWS)),
     ]
-    if dpa._HAS_ASYNC:
-        non_file_cases.append(
-            ("async bytes", asyncio.run(dpa.profile_bytes(csv.read_bytes(), format="csv")))
-        )
 
     try:
         import pyarrow as pa
@@ -876,8 +651,6 @@ def test_modified_at_accessor_on_live_reloaded_and_flat_summary_reports(tmp_path
         pq.write_table(pa.table(ROWS), parquet)
         pq_mtime = _expected_mtime_utc(parquet)
         file_cases.append(("sync parquet", dp.profile(parquet), pq_mtime))
-        if dpa._HAS_ASYNC:
-            file_cases.append(("async parquet", asyncio.run(dpa.profile_file(parquet)), pq_mtime))
         non_file_cases.append(("arrow c stream", dp.profile(pa.table(ROWS).to_reader())))
 
     wrong: list[tuple[str, str, Any]] = []

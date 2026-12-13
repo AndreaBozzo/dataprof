@@ -9,13 +9,12 @@ validity or overall change.
 
 ``tests/it/metric_packs_settings.rs`` is the Rust twin. Here the routes are the
 Python ones: every file engine, bytes, dicts, pandas, polars and Arrow
-inputs and the async functions, each report also rebuilt from its
+inputs, each report also rebuilt from its
 ``to_dict()`` summary and saved and loaded.
 """
 
 from __future__ import annotations
 
-import asyncio
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -25,11 +24,6 @@ import pytest
 
 try:
     import dataprof as dp
-    from dataprof.asyncio import (
-        _HAS_ASYNC,
-        profile_bytes as profile_bytes_async,
-        profile_file as profile_file_async,
-    )
 except ImportError:
     pytest.skip(
         "dataprof native extension not built. Run: maturin develop",
@@ -105,11 +99,6 @@ def _routes(tmp_path: Path) -> dict[str, Callable[..., Any]]:
         pq.write_table(pa.table(COLUMNS), parquet)
         routes["parquet"] = lambda **k: dp.profile(parquet, **k)
         routes["arrow"] = lambda **k: dp.profile(pa.table(COLUMNS), **k)
-    if _HAS_ASYNC:
-        routes["async bytes"] = lambda **k: asyncio.run(
-            profile_bytes_async(CSV.encode(), format="csv", **k)
-        )
-        routes["async file"] = lambda **k: asyncio.run(profile_file_async(csv, **k))
     return routes
 
 

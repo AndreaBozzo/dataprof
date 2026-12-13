@@ -100,9 +100,6 @@ allow = [
     "BSD-3-Clause",
     "BSD-2-Clause",
     # Permissive, OSI-approved and FSF-free; equivalent in effect to BSD-2-Clause.
-    # Reached through the TLS stack (ring, rustls-webpki, untrusted) that the
-    # async-streaming, parquet-async and database features pull in, so the
-    # default-only audit never saw it.
     "ISC",
     # The Mozilla CA root bundle shipped by webpki-roots. A permissive *data*
     # licence: use, modify and redistribute freely, with no copyleft and no
@@ -201,7 +198,7 @@ deny = [
 # Each entry the name of a crate and a version range. If version is
 # not specified, all versions will be matched.
 #[[bans.features]]
-#crate = "reqwest"
+#crate = "some-crate"
 # Features to not allow
 #deny = ["json"]
 # Features to allow

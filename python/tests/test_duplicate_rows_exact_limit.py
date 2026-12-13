@@ -11,7 +11,6 @@ check left undecided by an estimate names the setting.
 
 from __future__ import annotations
 
-import asyncio
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -21,11 +20,6 @@ import pytest
 
 try:
     import dataprof as dp
-    from dataprof.asyncio import (
-        _HAS_ASYNC,
-        profile_bytes as profile_bytes_async,
-        profile_file as profile_file_async,
-    )
     from dataprof.check.__main__ import main as check_main
 except ImportError:
     pytest.skip(
@@ -94,11 +88,6 @@ def _routes(tmp_path: Path) -> dict[str, Callable[..., Any]]:
         pass
     else:
         routes["pandas"] = lambda **k: dp.profile(pd.DataFrame(columns), **k)
-    if _HAS_ASYNC:
-        routes["async bytes"] = lambda **k: asyncio.run(
-            profile_bytes_async(CSV.encode(), format="csv", **k)
-        )
-        routes["async file"] = lambda **k: asyncio.run(profile_file_async(csv, **k))
     return routes
 
 

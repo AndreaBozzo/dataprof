@@ -3,21 +3,19 @@
 ``json.loads`` keeps an unpaired ``\\ud800`` escape as a code point no UTF-8
 string can hold, so synchronous bytes raised ``UnicodeEncodeError`` when the
 record reached the core, under ``skip`` as well as ``strict``, while the file
-and async readers refused the record while decoding (#1142). Bytes now refuse
+reader refused the record while decoding (#1142). Bytes now refuse
 it as a decode error: strict raises, skip drops and counts a JSONL record, and
 a JSON document, which bytes load at once, is refused whole.
 """
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 
 import pytest
 
 try:
     import dataprof as dp
-    from dataprof.asyncio import profile_bytes, profile_file
 except ImportError:
     pytest.skip(
         "dataprof native extension not built. Run: maturin develop",
@@ -67,10 +65,6 @@ def _routes(path: Path, data: bytes, fmt: str, on_error: str) -> dict[str, objec
     return {
         "file": attempt(lambda: dp.profile(path, jsonl_on_error=on_error)),
         "bytes": attempt(lambda: dp.profile(data, format=fmt, jsonl_on_error=on_error)),
-        "async file": attempt(lambda: asyncio.run(profile_file(path, jsonl_on_error=on_error))),
-        "async bytes": attempt(
-            lambda: asyncio.run(profile_bytes(data, format=fmt, jsonl_on_error=on_error))
-        ),
     }
 
 
@@ -97,9 +91,8 @@ def test_a_lone_surrogate_is_refused_on_every_route(tmp_path: Path) -> None:
                 # any decoder error inside an array (#1106): one row, one error.
                 if not (isinstance(skip["bytes"], str) and LONE in skip["bytes"]):
                     wrong[f"{case} skip bytes"] = skip["bytes"]
-                for route in ("file", "async file", "async bytes"):
-                    if skip[route] != (1, 1):
-                        wrong[f"{case} skip {route}"] = skip[route]
+                if skip["file"] != (1, 1):
+                    wrong[f"{case} skip file"] = skip["file"]
             else:
                 for route, outcome in skip.items():
                     if outcome != (2, 1):

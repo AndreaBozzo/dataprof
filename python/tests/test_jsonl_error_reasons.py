@@ -18,13 +18,10 @@ first occurrence, even inside a string; it is now found where ``json`` read it.
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 
 import dataprof
 import pytest
-
-_HAS_ASYNC = dataprof.capabilities().async_streaming
 
 BOUNDARY = "a JSONL record must be one complete JSON value on one line"
 
@@ -111,12 +108,6 @@ def _strict_error(run) -> str:
     return "profiled instead of refusing"
 
 
-def _async_bytes(data: bytes):
-    from dataprof.asyncio import profile_bytes
-
-    return asyncio.run(profile_bytes(data, format="jsonl", jsonl_on_error="strict"))
-
-
 def test_every_route_names_the_decoders_reason(tmp_path: Path):
     """Collects every wrong (case, route) before failing."""
     wrong = []
@@ -134,11 +125,6 @@ def test_every_route_names_the_decoders_reason(tmp_path: Path):
                 f"jsonl bytes: malformed JSON record on line 2, {tail}.",
             ),
         }
-        if _HAS_ASYNC:
-            routes["async"] = (
-                lambda: _async_bytes(data),
-                f"malformed JSON record on line 2, {tail}",
-            )
         for route, (run, expected) in routes.items():
             error = _strict_error(run)
             if not _matches(error, expected):

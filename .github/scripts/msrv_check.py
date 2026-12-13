@@ -50,11 +50,6 @@ from pathlib import Path
 FEATURE_GRAPHS: list[tuple[str, list[str]]] = [
     ("facade, no default features", ["-p", "dataprof", "--no-default-features"]),
     ("facade, default features (parquet)", ["-p", "dataprof"]),
-    (
-        "facade, async-streaming",
-        ["-p", "dataprof", "--no-default-features", "--features", "async-streaming"],
-    ),
-    ("facade, parquet-async", ["-p", "dataprof", "--features", "parquet-async"]),
     ("facade, all features", ["-p", "dataprof", "--all-features"]),
     # docs/python/README.md tells users a source build needs Rust 1.96 or later,
     # so the extension crate is part of the promise, not just the pure-Rust

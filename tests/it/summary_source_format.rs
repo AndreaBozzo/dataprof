@@ -131,72 +131,10 @@ fn sync_cases() -> Vec<Case> {
     ]
 }
 
-#[cfg(feature = "async-streaming")]
-fn async_cases() -> Vec<Case> {
-    use dataprof::{AsyncSourceInfo, BytesSource, FileFormat};
-
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let orders = file(".csv", ORDERS_CSV.as_bytes());
-    let no_note = file(".csv", NO_NOTE_CSV.as_bytes());
-    let buffer = |contents: &'static str, profiler: Profiler| {
-        rt.block_on(profiler.profile_stream(BytesSource::new(
-            bytes::Bytes::from_static(contents.as_bytes()),
-            AsyncSourceInfo::new("orders", FileFormat::Csv),
-        )))
-        .unwrap()
-    };
-    let stream = |path: &std::path::Path, profiler: Profiler| {
-        rt.block_on(async {
-            let handle = tokio::fs::File::open(path).await.unwrap();
-            profiler
-                .profile_stream((handle, AsyncSourceInfo::new("orders", FileFormat::Csv)))
-                .await
-        })
-        .unwrap()
-    };
-    vec![
-        (
-            "async csv file",
-            rt.block_on(Profiler::new().profile_file(orders.path()))
-                .unwrap(),
-            rt.block_on(capped().profile_file(no_note.path())).unwrap(),
-            "file",
-            "csv",
-            "failed",
-        ),
-        (
-            "async csv stream",
-            stream(orders.path(), Profiler::new()),
-            stream(no_note.path(), capped()),
-            "stream",
-            "csv",
-            "failed",
-        ),
-        (
-            "async csv buffer",
-            buffer(ORDERS_CSV, Profiler::new()),
-            buffer(NO_NOTE_CSV, capped()),
-            "bytes",
-            "csv",
-            "failed",
-        ),
-    ]
-}
-
-#[cfg(not(feature = "async-streaming"))]
-fn async_cases() -> Vec<Case> {
-    Vec::new()
-}
-
 #[test]
 fn a_capped_summary_baseline_declares_its_columns_where_its_format_does() {
     let mut wrong = Vec::new();
-    for (route, current, baseline, source_type, format, expected) in
-        sync_cases().into_iter().chain(async_cases())
-    {
+    for (route, current, baseline, source_type, format, expected) in sync_cases() {
         if baseline.execution.source_exhausted {
             wrong.push(format!("{route}: the cap did not stop the scan"));
         }

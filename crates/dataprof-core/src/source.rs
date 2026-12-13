@@ -10,7 +10,7 @@ pub enum FileFormat {
     Jsonl,
     Parquet,
     /// An Arrow C stream, whose schema lists every column before the first
-    /// batch. Only the Arrow stream route records it: no file, bytes or URL
+    /// batch. Only the Arrow stream route records it: no file or bytes
     /// route detects or reads this format.
     Arrow,
     #[serde(untagged)]
@@ -47,7 +47,7 @@ pub fn detect_format(file_path: &std::path::Path) -> FileFormat {
 
 /// How JSON/JSONL parsing reacts to a malformed record.
 ///
-/// Shared across the file, in-memory, and async byte input paths so callers get
+/// Shared across the file and in-memory input paths so callers get
 /// the same recovery behavior regardless of transport.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]

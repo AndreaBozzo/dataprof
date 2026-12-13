@@ -11,14 +11,12 @@ float holds exactly, like ``1.50``, stays a number.
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 
 import pytest
 
 try:
     import dataprof as dp
-    from dataprof.asyncio import profile_bytes, profile_file
 except ImportError:
     pytest.skip(
         "dataprof native extension not built. Run: maturin develop",
@@ -54,8 +52,6 @@ def _routes(tmp_path: Path, fmt: str, data: bytes) -> dict[str, dict]:
     return {
         "file": _column(dp.profile(path)),
         "bytes": _column(dp.profile(data, format=fmt)),
-        "async file": _column(asyncio.run(profile_file(path))),
-        "async bytes": _column(asyncio.run(profile_bytes(data, format=fmt))),
     }
 
 

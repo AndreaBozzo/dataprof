@@ -112,9 +112,6 @@ WHEEL_SMOKE = REPO_ROOT / ".github/scripts/wheel_smoke.py"
 # names. A feature that is only a prerequisite turns nothing on by itself.
 SHIPPED_FEATURE_CAPABILITIES: dict[str, tuple[str, ...]] = {
     "python": (),
-    "python-async": (),
-    "async-streaming": ("async_streaming", "url_profiling"),
-    "parquet-async": ("remote_parquet",),
 }
 
 
@@ -145,19 +142,19 @@ def test_wheel_smoke_asserts_every_shipped_capability():
     """
     smoke = WHEEL_SMOKE.read_text(encoding="utf-8")
     expected = sorted({name for names in SHIPPED_FEATURE_CAPABILITIES.values() for name in names})
-    assert expected, "the shipped feature set turns on no capability at all"
     missing = [name for name in expected if f"caps.{name}" not in smoke]
     assert not missing, (
         f"{WHEEL_SMOKE.name} never asserts {missing} against the installed wheel; "
         "a wheel built without those features would pass the smoke job."
     )
+    assert "caps.local_parquet" in smoke
 
 
 CI_WORKFLOW = REPO_ROOT / ".github/workflows/ci.yml"
 
 # The CI jobs that must exercise the configuration users actually receive, and
 # so must never pass `--features`. Jobs deliberately building a different set
-# (the async-URL matrix, the database legs) are not listed and are free to.
+# (the database legs) are not listed and are free to.
 SHIPPED_SET_JOBS = ("python-tests", "examples-smoke")
 
 

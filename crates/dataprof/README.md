@@ -39,13 +39,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `default` | Local Parquet and the Arrow-backed CSV engine | `parquet`, which enables `arrow` |
 | `arrow` | Columnar CSV engine and conversion from Arrow errors | Arrow 60.1-compatible crates and the Arrow support in `dataprof-parquet`, `dataprof-core`, and `dataprof-engines` |
 | `parquet` | Local Parquet files and Parquet buffers | `arrow`, Parquet 60.1-compatible crates, `bytes`, and Parquet support in the engines |
-| `async-streaming` | Async profiling from streams, files, and URLs | `tokio/full`, `bytes`, `async-trait`, and `reqwest` with streaming and Rustls, even for an in-memory CSV |
-| `parquet-async` | Parquet over HTTP Range requests | `parquet`, `async-streaming`, and Parquet's async reader |
 
 ## Embed dataprof
 
-For CSV, JSON, or JSONL buffers and async readers, enable `async-streaming`
-and use `Profiler::profile_stream`. For Arrow batches, use
+For CSV or JSON streams, implement `std::io::Read` (or `BufRead`) with
+`analyze_csv_from_reader` or `analyze_json_from_reader`. For Arrow batches, use
 `dataprof_parquet::RecordBatchAnalyzer` with that crate's `arrow` feature.
 The [Rust guide and API reference](https://docs.rs/dataprof/latest/dataprof/)
 cover feature selection, synchronous readers, and report comparison.

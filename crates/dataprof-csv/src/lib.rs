@@ -503,9 +503,7 @@ pub fn detect_delimiter_from_path(path: &Path) -> std::io::Result<u8> {
 /// Processes data incrementally through [`StreamingColumnCollection`].
 /// Returns `(column_profiles, streaming_stats, rows_read, header_names)`.
 /// The header names describe the full source schema. Use [`analyze_csv_file`]
-/// for a [`ProfileReport`] with a quality assessment from a file, or
-/// [`Profiler::profile_stream`](https://docs.rs/dataprof/latest/dataprof/struct.Profiler.html#method.profile_stream)
-/// for a full report from an async source.
+/// for a [`ProfileReport`] with a quality assessment from a file.
 pub fn analyze_csv_from_reader<R: Read>(
     reader: R,
     config: &CsvParserConfig,

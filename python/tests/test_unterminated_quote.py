@@ -7,10 +7,9 @@ the Rust twin is ``tests/it/unterminated_quote.rs``:
 
 ====================  =========================================================
 file (every engine)   profile, ``unterminated_quote`` is ``True``
-async bytes / file    profile, ``unterminated_quote`` is ``True``
 sync bytes            reject with a ValueError naming the line, as it rejects a
                       ragged row
-``csv_flexible``      ``False`` rejects on the file and async paths
+``csv_flexible``      ``False`` rejects on the file path
 ====================  =========================================================
 
 ``None`` means the check did not run: non-CSV input, or a scan that stopped
@@ -19,7 +18,6 @@ before the end of its source, where that quote sits.
 
 from __future__ import annotations
 
-import asyncio
 import csv
 import io
 import itertools
@@ -33,23 +31,11 @@ UNCLOSED = b'id,text\n1,"never closed\n2,x\n3,y\n'
 CLOSED_ACROSS_LINES = b'id,text\n1,"line one\nline two"\n2,x\n'
 ENGINES = ("auto", "incremental", "columnar")
 
-requires_async = pytest.mark.skipif(
-    not dp.capabilities().async_streaming,
-    reason="Async streaming not compiled. Build with --features "
-    "'python,python-async,async-streaming'.",
-)
-
 
 def _write(tmp_path: Path, data: bytes, name: str = "data.csv") -> Path:
     target = tmp_path / name
     target.write_bytes(data)
     return target
-
-
-def _async_bytes(data: bytes, **kwargs):
-    from dataprof.asyncio import profile_bytes
-
-    return asyncio.run(profile_bytes(data, format="csv", **kwargs))
 
 
 @pytest.mark.parametrize("engine", ENGINES)
@@ -91,16 +77,6 @@ def test_sync_bytes_refuse_and_name_the_line():
     with pytest.raises(ValueError, match="opened on line 2 is never closed"):
         dp.profile(UNCLOSED, format="csv")
     assert dp.profile(CLOSED_ACROSS_LINES, format="csv").rows == 2
-
-
-@requires_async
-def test_async_bytes_report_the_same_as_the_file():
-    report = _async_bytes(UNCLOSED)
-    assert report.rows == 1
-    assert report.unterminated_quote is True
-    assert _async_bytes(CLOSED_ACROSS_LINES).unterminated_quote is False
-    with pytest.raises(ValueError, match="ends inside a quoted field"):
-        _async_bytes(UNCLOSED, csv_flexible=False)
 
 
 def test_a_saved_report_keeps_the_flag_and_the_finding(tmp_path):

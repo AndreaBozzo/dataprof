@@ -176,29 +176,6 @@ fn all_route_reports(values: &[String]) -> Vec<(String, ProfileReport)> {
         reports.push((label.to_string(), report));
     }
 
-    #[cfg(feature = "async-streaming")]
-    {
-        use dataprof::{AsyncSourceInfo, BytesSource, FileFormat};
-
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let async_file = rt
-            .block_on(Profiler::new().profile_file(csv_file.path()))
-            .expect("async_file");
-        reports.push(("async_csv_file".to_string(), async_file));
-
-        let source = BytesSource::new(
-            bytes::Bytes::from(csv_body.into_bytes()),
-            AsyncSourceInfo::new("inline.csv", FileFormat::Csv),
-        );
-        let async_bytes = rt
-            .block_on(Profiler::new().profile_stream(source))
-            .expect("async_bytes");
-        reports.push(("async_csv_bytes".to_string(), async_bytes));
-    }
-
     #[cfg(feature = "parquet")]
     {
         let pq_file = parquet_fixture(values);

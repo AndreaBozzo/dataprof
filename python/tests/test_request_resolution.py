@@ -5,7 +5,7 @@ Rust pipeline, and a missed copy is a route that silently ignores an option.
 This test sets every analysis option at once and profiles the same records
 through each Python route: file paths on every engine and format (including a
 wide numeric CSV, which the adaptive selector sends to the Arrow engine),
-byte buffers, in-memory data and the asyncio entry points. Each route must
+byte buffers and in-memory data. Each route must
 show the effect of every option.
 
 ``tests/it/request_resolution.rs`` is the Rust twin.
@@ -13,7 +13,6 @@ show the effect of every option.
 
 from __future__ import annotations
 
-import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -22,7 +21,6 @@ import pytest
 
 try:
     import dataprof as dp
-    import dataprof.asyncio as dpa
 except ImportError:
     pytest.skip(
         "dataprof native extension not built. Run: maturin develop",
@@ -184,16 +182,6 @@ def test_every_bytes_and_memory_route_honours_every_analysis_option(
             wrong,
             f"profile(bytes) {label}",
             lambda data=data, fmt=fmt: dp.profile(data, format=fmt, **OPTIONS),
-        )
-        _check(
-            wrong,
-            f"asyncio.profile_bytes {label}",
-            lambda data=data, fmt=fmt: asyncio.run(dpa.profile_bytes(data, format=fmt, **OPTIONS)),
-        )
-        _check(
-            wrong,
-            f"asyncio.profile_file {label}",
-            lambda path=path: asyncio.run(dpa.profile_file(path, **OPTIONS)),
         )
     _check(
         wrong,

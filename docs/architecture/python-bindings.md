@@ -28,8 +28,8 @@ private modules. The native extension remains `dataprof._dataprof`, implemented 
 
 The facade imports implementations. Implementations import their dependencies
 directly, never back through the facade. The builder depends on profiling
-dispatch; dispatch and the async/database wrappers depend on the public report
-wrapper. Input decoding does not depend on report rendering.
+dispatch; dispatch depends on the public report wrapper. Input decoding does
+not depend on report rendering.
 
 The report wrapper uses shared views, saved-document normalization, column
 conversion, and rendering helpers. Column conversion and rendering depend on
@@ -37,10 +37,9 @@ the shared views; saved-document normalization also uses column evidence
 helpers. The accessor module depends only on typing and the native extension,
 so these imports do not create a cycle.
 
-`dataprof.asyncio` returns the same high-level `ProfileReport` as synchronous
-profiling. `dataprof.agent` applies its policy around the shared profiling
-and report implementations. These entry points add neither a second profiler
-nor a dependency from the core reporting modules back to the facade.
+`dataprof.agent` applies its policy around the shared profiling and report
+implementations. It adds neither a second profiler nor a dependency from the
+core reporting modules back to the facade.
 
 Most modules that declare public Python objects have matching `.pyi` files;
 the shared views use typed descriptors and inline annotations. The facade stub

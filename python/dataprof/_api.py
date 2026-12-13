@@ -102,8 +102,8 @@ def profile_file(
             Bounds the working set and the granularity at which progress
             and stop conditions are evaluated; it never changes the
             result of a complete scan.
-        memory_limit_mb: Memory limit in MB, applied by the incremental,
-            columnar and async engines. Bounds retained per-column state;
+        memory_limit_mb: Memory limit in MB, applied by the incremental and
+            columnar engines. Bounds retained per-column state;
             it does not drop rows.
         format: Override format detection ("csv", "json", "jsonl", "parquet").
             "json" reads one standard JSON document — an array of objects, or
@@ -117,8 +117,8 @@ def profile_file(
             Parquet records the selection in ``report.sampled_row_ranges``.
         csv_delimiter: Single-character CSV delimiter (default: detected
             from the data).
-        csv_flexible: Allow variable-length CSV records. Applies to file and
-            async inputs, where True (default) recovers a row whose field count
+        csv_flexible: Allow variable-length CSV records. Applies to file inputs,
+            where True (default) recovers a row whose field count
             differs from the header and counts it in
             ``report.ragged_row_count``, and False raises ValueError on the
             first such row the profile reads: a row past ``max_rows`` is not
@@ -304,7 +304,7 @@ def profile(
     index levels as data. Synchronous bytes use the
     in-memory columnar path and reject streaming-only controls such as
     ``chunk_size``, ``memory_limit_mb``, ``stop_condition``, and progress
-    callbacks; use ``dataprof.asyncio.profile_bytes()`` for those.
+    callbacks.
 
     Args:
         source: Data source to profile.
@@ -316,8 +316,8 @@ def profile(
             Bounds the working set and the granularity at which progress
             and stop conditions are evaluated; it never changes the
             result of a complete scan.
-        memory_limit_mb: Memory limit in MB, applied by the incremental,
-            columnar and async engines. Bounds retained per-column state;
+        memory_limit_mb: Memory limit in MB, applied by the incremental and
+            columnar engines. Bounds retained per-column state;
             it does not drop rows.
         format: Override format detection ("csv", "json", "jsonl", "parquet").
             "json" reads one standard JSON document — an array of objects, or
@@ -333,8 +333,8 @@ def profile(
         name: Name for DataFrame sources in the report.
         csv_delimiter: Single-character CSV delimiter (default: detected
             from the data).
-        csv_flexible: Allow variable-length CSV records. Applies to file and
-            async inputs, where True (default) recovers a row whose field count
+        csv_flexible: Allow variable-length CSV records. Applies to file inputs,
+            where True (default) recovers a row whose field count
             differs from the header and counts it in
             ``report.ragged_row_count``, and False raises ValueError on the
             first such row the profile reads: a row past ``max_rows`` is not
@@ -343,8 +343,8 @@ def profile(
             False. CSV bytes are always parsed strictly.
         jsonl_on_error: How to handle a JSON/JSONL record that cannot become a
             row — malformed JSON, or valid JSON that is not an object and so has
-            no fields to profile — applied identically to file, bytes, and async
-            byte inputs: "skip" (default) skips it, counts it in
+            no fields to profile — applied identically to file and byte
+            inputs: "skip" (default) skips it, counts it in
             ``report.execution.error_count``, and returns a partial profile;
             "strict" raises ValueError on the first such record. Input with no
             valid records always raises.
@@ -546,9 +546,7 @@ def profile(
                 raise ValueError("Cannot use both max_rows and stop_condition.")
             max_rows = stop_condition._memory_row_limit()
         if sampling is not None and not getattr(sampling, "is_noop", False):
-            raise ValueError(
-                "sampling is not applied to in-memory sources. Use a file or async stream."
-            )
+            raise ValueError("sampling is not applied to in-memory sources. Use a file.")
 
     def _warn_if_config_ignored():
         _resolve_memory_controls()
@@ -610,8 +608,7 @@ def profile(
     if isinstance(source, (bytes, bytearray, memoryview, _io.BytesIO)):
         if format is None:
             raise ValueError(
-                "bytes and BytesIO sources require format='csv', 'json', 'jsonl', or 'parquet'. "
-                "For async byte streams, use dataprof.asyncio.profile_bytes(data, format='csv')."
+                "bytes and BytesIO sources require format='csv', 'json', 'jsonl', or 'parquet'."
             )
         unsupported: list[str] = []
         if engine not in ("auto", "columnar"):
@@ -631,9 +628,7 @@ def profile(
         if unsupported:
             joined = ", ".join(unsupported)
             raise ValueError(
-                f"Synchronous bytes input cannot apply: {joined}. "
-                "Use max_rows for a row cap, or dataprof.asyncio.profile_bytes() "
-                "for streaming controls."
+                f"Synchronous bytes input cannot apply: {joined}. Use max_rows for a row cap."
             )
         if sampling is not None and not getattr(sampling, "is_noop", False):
             # Synchronous byte input is read by the pure-Python reader, which has
@@ -641,9 +636,7 @@ def profile(
             # caller asked for a sample would misreport what was analyzed. An
             # explicit SamplingStrategy.none() asks for nothing, so it passes.
             raise ValueError(
-                "sampling is not applied to synchronous bytes input. Write the data to a "
-                "file, or use dataprof.asyncio.profile_bytes(data, format=..., "
-                "sampling=...), which samples while streaming."
+                "sampling is not applied to synchronous bytes input. Write the data to a file."
             )
         fmt = format.lower()
         buffer = _bytes_buffer(source)
@@ -679,8 +672,8 @@ def profile(
                     decoded_columns, row_count = _columns_from_records([rows], max_rows)
             elif isinstance(rows, list):
                 # An array is a document of records: elements that are not
-                # objects follow the same policy the file and async scanners
-                # apply, instead of rejecting the whole array.
+                # objects follow the same policy the file scanner applies,
+                # instead of rejecting the whole array.
                 records, skipped = _scan_json_array_records(rows, jsonl_on_error)
                 decoded_columns, row_count = _columns_from_records(records, max_rows)
             else:

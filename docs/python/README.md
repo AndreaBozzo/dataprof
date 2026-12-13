@@ -24,9 +24,6 @@ free-threaded builds are outside the supported wheel set; see the
 [interpreter policy](../CONTRIBUTING.md#python-interpreters-and-release-wheels).
 The package ships pre-built wheels for Linux, macOS, and Windows, and declares **no Python dependencies**. The base API needs nothing else: local file profiling, DataFrame and Arrow inputs, ad-hoc dict/bytes inputs, and report exports. Install the `pandas` extra only for pandas-typed exports (`to_dataframe()`, `describe()` as a DataFrame).
 
-The wheel also carries the async API: `dataprof.asyncio`, HTTP URL profiling,
-and remote Parquet all work on a bare `pip install dataprof`.
-
 Install the producer library for DataFrame and Arrow inputs. The pandas
 adapter uses pyarrow, and the polars adapter calls `to_arrow()`, which also
 needs pyarrow. The `pandas` extra installs pandas; install pyarrow too for input
@@ -164,8 +161,7 @@ report = dp.profile(
 assert report.source_identity == {"version": str(version)}
 ```
 
-`dp.profile_file()`, `dp.Profiler().source_version(...)`, the async
-`profile_bytes()`, `profile_file()` and `profile_url()`, and
+`dp.profile_file()`, `dp.Profiler().source_version(...)`, and
 `python -m dataprof.check --source-version` take it too.
 
 For file profiling, `engine` accepts the case-insensitive names `auto`,
@@ -215,17 +211,13 @@ raise `ValueError` because those routes cannot apply them. `max_rows` and
 `stop_condition` remain mutually exclusive.
 
 `StopCondition.confidence_threshold(f)` means the fraction of the estimated
-record count read. CSV files and materialized async CSV buffers use an exact
-logical-record count from a bounded-memory scan before profiling. This preflight
-also supplies progress percentages; scans without fraction stops or progress
-skip it. The preflight reads the whole CSV before a profiling row or byte cap
-takes effect; `bytes_consumed` describes the profiling pass, excluding this
-preflight. A true async stream with a size hint estimates its total from complete
-records and bytes
-already read, excluding CSV header bytes; changing row widths can bias that
-estimate. For a true stream without a size hint the condition is inert. Schema
-stability starts after the first chunk establishes a baseline, and each leaf in an `|`/`&` tree
-retains its own threshold.
+record count read. CSV files use an exact logical-record count from a
+bounded-memory scan before profiling. This preflight also supplies progress
+percentages; scans without fraction stops or progress skip it. The preflight
+reads the whole CSV before a profiling row or byte cap takes effect;
+`bytes_consumed` describes the profiling pass, excluding this preflight.
+Schema stability starts after the first chunk establishes a baseline, and each
+leaf in an `|`/`&` tree retains its own threshold.
 
 **Column order** follows the source on every input and transport: the CSV
 header, the Parquet/Arrow schema, the dict or DataFrame key order, and for
@@ -235,9 +227,7 @@ formats therefore does not reshuffle the report.
 
 **Column projection** narrows a profile to the columns you name. `columns`
 takes a list of source column names and is accepted by `dp.profile()`,
-`dp.profile_file()`, `dp.Profiler().columns([...])`, and every
-`dataprof.asyncio` entry point (`profile_file()`, `profile_bytes()` and
-`profile_url()`):
+`dp.profile_file()`, and `dp.Profiler().columns([...])`:
 
 ```python
 report = dp.profile("orders.csv", columns=["amount_eur", "city"])
@@ -296,8 +286,8 @@ Synchronous byte inputs use the in-memory columnar path. They support
 `max_rows`, metric/quality selection, semantic hints, CSV delimiters, and JSONL
 error policy, but reject streaming-only controls (`chunk_size`,
 `memory_limit_mb`, `stop_condition`, progress callbacks, and flexible CSV
-recovery) instead of silently ignoring them. For those controls, use
-`dataprof.asyncio.profile_bytes()`. JSON and JSONL byte buffers follow RFC 8259:
+recovery) instead of silently ignoring them. For those controls, pass a file
+path. JSON and JSONL byte buffers follow RFC 8259:
 the non-standard `NaN` and `Infinity` constants are malformed input, and so are
 an integer outside the 64-bit range, a number that overflows a float, such as
 `1e400`, and a string escape for a lone surrogate, such as `"\ud800"`, as they
@@ -309,8 +299,8 @@ but not an object (a scalar, an array, `null`) is never silently dropped: with
 `jsonl_on_error="skip"` (the default) it is counted in `error_count` and the
 records after it still profile, and with `jsonl_on_error="strict"` the first one
 raises `ValueError` naming its position and JSON kind. Input whose every record
-is non-object fails, exactly as all-malformed input does. File, byte, and async
-byte transports apply this identically.
+is non-object fails, exactly as all-malformed input does. File and byte
+transports apply this identically.
 
 **Records with no fields.** A JSON object with no fields (`{}`) is a record: it
 was read and analysed, and nothing was found in it. It profiles as a row against
@@ -690,9 +680,8 @@ SamplingStrategy.systematic(interval=10)             # every Nth row
 ```
 
 Row sampling works for CSV files on the `auto` and `incremental` engines (`auto`
-reads a sampled CSV on the incremental engine) and
-for CSV, JSON and JSONL inputs in `dataprof.asyncio`. Columnar CSV, synchronous
-JSON/JSONL, every Parquet reader and synchronous in-memory routes reject
+reads a sampled CSV on the incremental engine). Columnar CSV, JSON/JSONL,
+every Parquet reader and in-memory routes reject
 nontrivial sampling requests with `ValueError`. `SamplingStrategy.none()` is
 accepted.
 
@@ -1853,9 +1842,7 @@ For an added or removed column, the side without it says why, from its
 column it selected and this one was not in what it read: for CSV and Parquet
 the source's header or schema, for JSON and JSONL the keys of the records read,
 so a scan that did not reach the end (the `evidence` of `reports.a` or
-`reports.b`) may have missed a key that appears later. The async reader
-(`dataprof.asyncio`) also drops a key first seen after its first chunk, even
-on a complete scan, until #1020 is fixed. With `"reason":
+`reports.b`) may have missed a key that appears later. With `"reason":
 "setting_changed"` and `"setting": "columns"`, its `columns=` selection left
 the column out; `setting_unrecorded` when it was saved before 0.13, which did
 not record the selection.
@@ -2449,48 +2436,28 @@ report.save("report.html")      # HTML fragment (same as to_html())
 report.save("report.md")        # markdown table (same as to_markdown())
 ```
 
-## Async API
+## Async code and URLs
 
-The `dataprof.asyncio` module provides async variants for use in web frameworks, stream processors, and other async contexts. These helpers ship in the published wheels. Use `await` inside an `async` function or a notebook.
+`dataprof` is synchronous and local. To run profiling inside an `async` function without blocking the event loop, offload `dp.profile()` with `asyncio.to_thread()`:
 
 ```python
-from dataprof.asyncio import profile_file, profile_bytes, profile_url
+import asyncio
+import dataprof as dp
 
-csv_bytes = b"id,amount\n1,10\n2,20\n"
-
-# Async file profiling
-report = await profile_file("data.csv", max_rows=10000)
-
-# Profile raw bytes (e.g. from an HTTP request body)
-report = await profile_bytes(csv_bytes, format="csv")
-
-# Profile a remote file over HTTP
-report = await profile_url("https://example.com/data.parquet")
+async def profile_in_background(path: str) -> dp.ProfileReport:
+    return await asyncio.to_thread(dp.profile, path, max_rows=10000)
 ```
 
-Remote Parquet is read with several ranged requests, all tied to the `ETag`
-the server sent first. If the object is replaced while it is being read,
-`profile_url` raises `OSError` naming the URL instead of profiling a mix of the
-two versions. A server that sends no `ETag` leaves nothing to check against.
-Every `profile_url` report records the observed HTTP validators under
-`report.source_identity["http"]` (`etag` and `last_modified` verbatim when
-present, plus `pinned`: `True` for single-response CSV/JSON/JSONL reads and
-ranged Parquet pinned against a strong `ETag`, `False` otherwise).
+To profile remote data, fetch it with your HTTP client (`httpx`, `requests`, `urllib`) and pass the downloaded bytes (with `format=`) or temporary file path to `dp.profile()`:
 
-The report's source, and any error, name the URL without its user name and
-password (`***@`), query (`?***`) or fragment (`#***`), where signed URLs and
-tokens put their secrets. The scheme, host and path stay, so keep secrets out of
-the path, and use `source_version=` to tell apart two sources that differ only
-in the query.
-Reports saved by an earlier version can hold the whole URL.
+```python
+import dataprof as dp
+import httpx
 
-Async byte streams use the incremental engine; `engine="columnar"` is rejected.
-`profile_file()` records the same `file` source (`source_type == "file"`,
-`path`, `size_bytes`, `modified_at`, and in-pass `content_sha256` on complete
-text reads) as synchronous `profile()` / `profile_file()` across CSV, JSON,
-JSONL, and Parquet. Local async Parquet profiling honors `max_rows` and
-row-limit stop conditions, and rejects stop conditions or sampling strategies
-the Parquet reader cannot apply.
+response = httpx.get("https://example.com/data.csv")
+response.raise_for_status()
+report = dp.profile(response.content, format="csv")
+```
 
 ## Database Query Results Through ADBC
 

@@ -13,14 +13,12 @@ document, as they do for a non-standard constant like ``NaN``.
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 
 import pytest
 
 try:
     import dataprof as dp
-    from dataprof.asyncio import profile_bytes, profile_file
 except ImportError:
     pytest.skip(
         "dataprof native extension not built. Run: maturin develop",
@@ -71,10 +69,6 @@ def _routes(path: Path, data: bytes, fmt: str, on_error: str) -> dict[str, objec
     return {
         "file": attempt(lambda: dp.profile(path, jsonl_on_error=on_error)),
         "bytes": attempt(lambda: dp.profile(data, format=fmt, jsonl_on_error=on_error)),
-        "async file": attempt(lambda: asyncio.run(profile_file(path, jsonl_on_error=on_error))),
-        "async bytes": attempt(
-            lambda: asyncio.run(profile_bytes(data, format=fmt, jsonl_on_error=on_error))
-        ),
     }
 
 
@@ -148,10 +142,3 @@ def test_a_capped_async_read_leaves_the_records_past_the_cap_undecoded(
 
     expected = summary(dp.profile(path, max_rows=cap, jsonl_on_error=on_error))
     assert expected == (cap, 0, False, f"max_rows({cap})")
-    for chunk_size in (None, 1):
-        from_file = profile_file(path, max_rows=cap, jsonl_on_error=on_error, chunk_size=chunk_size)
-        from_bytes = profile_bytes(
-            data, format=fmt, max_rows=cap, jsonl_on_error=on_error, chunk_size=chunk_size
-        )
-        assert summary(asyncio.run(from_file)) == expected
-        assert summary(asyncio.run(from_bytes)) == expected

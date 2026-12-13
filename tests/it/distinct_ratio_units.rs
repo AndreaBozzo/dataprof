@@ -211,34 +211,6 @@ fn reports(case: &Case, limits: &BTreeMap<String, usize>) -> Vec<(String, Profil
         ));
     }
 
-    #[cfg(feature = "async-streaming")]
-    {
-        use dataprof::{AsyncSourceInfo, BytesSource, FileFormat};
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        out.push((
-            "async_file".into(),
-            rt.block_on(profiler().profile_file(csv_file.path()))
-                .unwrap(),
-        ));
-        for (label, format, payload) in [
-            ("async_csv", FileFormat::Csv, csv),
-            ("async_json", FileFormat::Json, json_text),
-            ("async_jsonl", FileFormat::Jsonl, jsonl_text),
-        ] {
-            let source = BytesSource::new(
-                bytes::Bytes::from(payload),
-                AsyncSourceInfo::new(label, format),
-            );
-            out.push((
-                label.into(),
-                rt.block_on(profiler().profile_stream(source)).unwrap(),
-            ));
-        }
-    }
-
     out
 }
 

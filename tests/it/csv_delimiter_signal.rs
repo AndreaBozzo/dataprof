@@ -208,35 +208,6 @@ fn a_configured_delimiter_records_no_detection_and_no_finding() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-#[cfg(feature = "async-streaming")]
-mod async_routes {
-    use super::{CASES, check};
-
-    use dataprof::{AsyncSourceInfo, BytesSource, FileFormat, Profiler};
-
-    #[tokio::test]
-    async fn async_bytes_record_what_delimiter_detection_saw() {
-        let mut wrong = Vec::new();
-        for case in &CASES {
-            let data = case.1;
-            let source = BytesSource::new(
-                bytes::Bytes::from_static(data.as_bytes()),
-                AsyncSourceInfo::new("delimiter-signal", FileFormat::Csv)
-                    .size_hint(Some(data.len() as u64)),
-            );
-            match Profiler::new().profile_stream(source).await {
-                Ok(report) => {
-                    if let Some(problem) = check(&report, case) {
-                        wrong.push(format!("async bytes, {}: {problem}", case.0));
-                    }
-                }
-                Err(error) => wrong.push(format!("async bytes, {}: {error}", case.0)),
-            }
-        }
-        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    }
-}
-
 /// A configured delimiter byte above 0x7F splits as given. The metadata holds
 /// it as a character, whose UTF-8 encoding starts with another byte, so a
 /// reader configured from the recorded character split on the wrong byte
@@ -261,21 +232,6 @@ fn a_configured_delimiter_byte_above_ascii_splits_as_given() {
         Ok(report) if names(report.clone()) == ["a", "b"] => {}
         Ok(report) => wrong.push(format!("analyze_csv_file: {:?}", names(report))),
         Err(error) => wrong.push(format!("analyze_csv_file: {error}")),
-    }
-    #[cfg(feature = "async-streaming")]
-    {
-        let source = dataprof::BytesSource::new(
-            bytes::Bytes::from_static(b"a\xffb\n1\xff2\n"),
-            dataprof::AsyncSourceInfo::new("high-byte", dataprof::FileFormat::Csv),
-        );
-        let outcome = tokio::runtime::Runtime::new()
-            .unwrap()
-            .block_on(Profiler::new().csv_delimiter(0xff).profile_stream(source));
-        match outcome {
-            Ok(report) if names(report.clone()) == ["a", "b"] => {}
-            Ok(report) => wrong.push(format!("async bytes: {:?}", names(report))),
-            Err(error) => wrong.push(format!("async bytes: {error}")),
-        }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

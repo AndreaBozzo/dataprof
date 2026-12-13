@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from . import asyncio as asyncio
 from ._accessors import (
     ColumnProfile as ColumnProfile,
     DataQualityMetrics as DataQualityMetrics,
@@ -55,6 +54,5 @@ __all__ = [
     "SamplingStrategy",
     "StopCondition",
     "ProgressEvent",
-    "asyncio",
     "__version__",
 ]

@@ -12,12 +12,10 @@ the container (#945).
 
 from __future__ import annotations
 
-import asyncio
 import json
 from pathlib import Path
 
 import dataprof as dp
-import dataprof.asyncio as dp_async
 import pytest
 
 pa = pytest.importorskip("pyarrow", reason="pyarrow builds the typed fixtures")
@@ -99,8 +97,6 @@ def _routes(records: list[dict], arrow: bool, tmp_path: Path) -> dict[str, dp.Pr
         "list of dicts": dp.profile(records),
         "json bytes": dp.profile(json_bytes, format="json"),
         "jsonl file": dp.profile(str(jsonl)),
-        "async jsonl bytes": asyncio.run(dp_async.profile_bytes(jsonl_bytes, format="jsonl")),
-        "async json bytes": asyncio.run(dp_async.profile_bytes(json_bytes, format="json")),
     }
     if arrow:
         table = pa.Table.from_pylist(records)

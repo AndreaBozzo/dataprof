@@ -8,7 +8,6 @@ dataprof.check`` flag and policy-file key.
 
 from __future__ import annotations
 
-import asyncio
 import datetime as dt
 import json
 from collections.abc import Callable
@@ -17,7 +16,6 @@ from typing import Any
 
 import dataprof as dp
 import pytest
-from dataprof.asyncio import profile_bytes
 from dataprof.check import __main__ as entrypoint
 
 pa = pytest.importorskip("pyarrow")
@@ -209,11 +207,6 @@ def test_a_partial_read_passes_a_fresh_date_only_when_the_source_declared_its_ty
     ref = "2026-06-01"
     fresh = [dt.date(2026, 6, 1)] * 2
 
-    def stream(cap: int | None) -> dp.ProfileReport:
-        return asyncio.run(
-            profile_bytes(_corrupt_csv(), format="csv", max_rows=cap, reference_date=ref)
-        )
-
     # route -> (profile with a cap of one row or a sample, or whole; expected partial, whole)
     routes: dict[str, tuple[Callable[[bool], dp.ProfileReport], str, str]] = {
         "csv path": (
@@ -234,11 +227,6 @@ def test_a_partial_read_passes_a_fresh_date_only_when_the_source_declared_its_ty
             lambda part: dp.profile(
                 _corrupt_csv(), format="csv", max_rows=1 if part else None, reference_date=ref
             ),
-            "evidence_incomplete",
-            "not_assessed",
-        ),
-        "async csv bytes": (
-            lambda part: stream(1 if part else None),
             "evidence_incomplete",
             "not_assessed",
         ),

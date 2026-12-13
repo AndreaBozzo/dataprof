@@ -137,60 +137,6 @@ fn characters_outside_white_space_stay_refused_around_every_shape() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-#[cfg(feature = "async-streaming")]
-mod async_bytes {
-    use super::{NOT_WHITE_SPACE, WHITE_SPACE, shapes};
-
-    use dataprof::{AsyncSourceInfo, BytesSource, FileFormat, JsonErrorPolicy, Profiler};
-
-    async fn rows(extension: &str, text: &str) -> Result<usize, String> {
-        let format = if extension == "jsonl" {
-            FileFormat::Jsonl
-        } else {
-            FileFormat::Json
-        };
-        let source = BytesSource::new(
-            bytes::Bytes::from(text.to_string()),
-            AsyncSourceInfo::new("white-space", format).size_hint(Some(text.len() as u64)),
-        );
-        Profiler::new()
-            .json_error_policy(JsonErrorPolicy::Strict)
-            .profile_stream(source)
-            .await
-            .map(|report| report.execution.rows_processed)
-            .map_err(|e| e.to_string())
-    }
-
-    #[tokio::test]
-    async fn unicode_white_space_around_a_record_reads_on_async_bytes() {
-        let mut wrong = Vec::new();
-        for (name, c) in WHITE_SPACE {
-            for (shape, extension, before, after, expected) in shapes(c) {
-                for (side, text) in [("before", &before), ("after", &after)] {
-                    let outcome = rows(extension, text).await;
-                    if outcome != Ok(expected) {
-                        wrong.push(format!("{shape}, {name} {side}: {outcome:?}"));
-                    }
-                }
-            }
-        }
-        for (name, c) in NOT_WHITE_SPACE {
-            for (shape, extension, before, after, _) in shapes(c) {
-                if shape == "jsonl" {
-                    continue;
-                }
-                for (side, text) in [("before", &before), ("after", &after)] {
-                    let outcome = rows(extension, text).await;
-                    if outcome.is_ok() {
-                        wrong.push(format!("{shape}, {name} {side}: read {outcome:?}"));
-                    }
-                }
-            }
-        }
-        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    }
-}
-
 /// After a fault the scanners ask whether input is left unread, which sets
 /// `source_exhausted`. A no-break space there is no more input than a space.
 #[test]
@@ -210,26 +156,6 @@ fn white_space_after_a_malformed_array_is_not_unread_input() {
         );
         if seen != (1, true, 1) {
             wrong.push(format!("file, U+{:04X}: {seen:?}", u32::from(c)));
-        }
-        #[cfg(feature = "async-streaming")]
-        {
-            let source = dataprof::BytesSource::new(
-                bytes::Bytes::from(text.clone()),
-                dataprof::AsyncSourceInfo::new("truncated", dataprof::FileFormat::Json),
-            );
-            let report = tokio::runtime::Runtime::new()
-                .unwrap()
-                .block_on(Profiler::new().profile_stream(source))
-                .unwrap();
-            let execution = &report.execution;
-            let seen = (
-                execution.rows_processed,
-                execution.source_exhausted,
-                execution.error_count,
-            );
-            if seen != (1, true, 1) {
-                wrong.push(format!("async bytes, U+{:04X}: {seen:?}", u32::from(c)));
-            }
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));

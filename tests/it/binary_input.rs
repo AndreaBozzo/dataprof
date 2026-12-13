@@ -171,24 +171,6 @@ fn binary_files_fail_with_what_they_are_on_every_text_route() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-#[cfg(feature = "async-streaming")]
-#[test]
-fn binary_files_fail_with_what_they_are_on_the_async_file_route() {
-    let dir = TempDir::new().unwrap();
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    let mut wrong = Vec::new();
-    for (path, detected) in binary_files(&dir) {
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        let result = runtime
-            .block_on(Profiler::new().profile_file(&path))
-            .map(drop);
-        if let Some(problem) = misanswer(result, detected) {
-            wrong.push(format!("profile_file / {name}: {problem}"));
-        }
-    }
-    assert!(wrong.is_empty(), "{wrong:#?}");
-}
-
 /// The Parquet suggestion is the way forward: following it profiles the file.
 #[test]
 fn a_misnamed_parquet_file_profiles_once_the_format_is_selected() {
@@ -319,26 +301,6 @@ fn an_explicit_format_that_matches_the_extension_is_still_named() {
     assert_eq!(
         hint(|p| Profiler::new().analyze_file(p).map(drop)),
         inferred
-    );
-}
-
-#[cfg(feature = "async-streaming")]
-#[test]
-fn an_explicit_text_format_on_a_parquet_path_names_the_override_on_the_async_route() {
-    let dir = TempDir::new().unwrap();
-    let path = dir.path().join("data.parquet");
-    std::fs::write(&path, parquet_bytes()).unwrap();
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    let suggestion = suggestion_of(
-        runtime
-            .block_on(Profiler::new().format(FileFormat::Json).profile_file(&path))
-            .map(drop),
-    );
-    assert_eq!(
-        suggestion,
-        "The format was overridden and set to JSON. Select Parquet (`--format parquet` on the \
-         command line, `.format(FileFormat::Parquet)` in Rust, `format=\"parquet\"` in Python), \
-         or leave the format out to use the `.parquet` extension."
     );
 }
 

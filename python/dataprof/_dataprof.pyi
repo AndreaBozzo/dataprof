@@ -14,7 +14,6 @@ from typing import Any, NoReturn
 from ._arguments import _NullValuesInput
 
 __version__: str
-_compiled_capabilities: dict[str, bool]
 _build_commit: str | None
 _build_dirty: bool | None
 
@@ -491,13 +490,4 @@ def profile_parquet_bytes(
     name: str,
     max_rows: int | None,
     config: ProfilerConfig | None,
-) -> ProfileReport: ...
-
-# Async functions (available only with the `python-async` feature build)
-async def profile_file_async(path: str, config: ProfilerConfig | None) -> ProfileReport: ...
-async def profile_bytes_async(
-    data: bytes, format: str, config: ProfilerConfig | None
-) -> ProfileReport: ...
-async def profile_url_async(
-    url: str, format: str | None, config: ProfilerConfig | None
 ) -> ProfileReport: ...

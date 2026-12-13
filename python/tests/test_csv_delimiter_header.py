@@ -17,7 +17,6 @@ of the header, up to 1 MiB, and refuses a longer one.
 
 from __future__ import annotations
 
-import asyncio
 import csv
 from pathlib import Path
 from typing import Any
@@ -26,7 +25,6 @@ import pytest
 
 try:
     import dataprof as dp
-    from dataprof.asyncio import profile_bytes, profile_file
 except ImportError:
     pytest.skip(
         "dataprof native extension not built. Run: maturin develop",
@@ -111,10 +109,7 @@ def test_detected_delimiter_keeps_every_value(tmp_path: Path) -> None:
     for label, (data, columns, duplicates) in CASES.items():
         path = tmp_path / "probe.csv"
         path.write_bytes(data)
-        routes = {
-            "async bytes": _shape(asyncio.run(profile_bytes(data, format="csv"))),
-            "async file": _shape(asyncio.run(profile_file(path))),
-        }
+        routes: dict[str, dict[str, Any]] = {}
         if label not in STRICT_BYTES:
             routes["bytes"] = _shape(dp.profile(data, format="csv"))
         for engine in ("auto", "incremental", "columnar"):
@@ -160,8 +155,6 @@ def test_header_past_the_bound_is_refused_not_guessed(tmp_path: Path) -> None:
     path.write_bytes(data)
     routes = {
         "bytes": lambda: dp.profile(data, format="csv"),
-        "async bytes": lambda: asyncio.run(profile_bytes(data, format="csv")),
-        "async file": lambda: asyncio.run(profile_file(path)),
         **{
             engine: (lambda e=engine: dp.profile(path, engine=e))
             for engine in ("auto", "incremental", "columnar")

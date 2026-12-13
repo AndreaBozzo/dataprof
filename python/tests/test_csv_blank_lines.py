@@ -1,7 +1,5 @@
 """CSV byte buffers share the file readers' newline and empty-record policy."""
 
-import asyncio
-
 import dataprof
 import pytest
 
@@ -19,11 +17,6 @@ def test_csv_bytes_match_file_readers(tmp_path, newline, blank_lines):
     reference = dataprof.profile(path, engine="incremental").to_dict()["columns"]
     assert dataprof.profile(path, engine="columnar").to_dict()["columns"] == reference
     assert dataprof.profile(data, format="csv").to_dict()["columns"] == reference
-    if dataprof.capabilities().async_streaming:
-        from dataprof.asyncio import profile_bytes
-
-        report = asyncio.run(profile_bytes(data, format="csv"))
-        assert report.to_dict()["columns"] == reference
 
 
 def test_quoted_empty_csv_record_is_a_null_row():

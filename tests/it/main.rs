@@ -7,22 +7,6 @@ mod analysis_option_parity;
 #[cfg(feature = "parquet")]
 mod arrow_map_duplicate_rows;
 mod arrow_stream_format;
-#[cfg(feature = "async-streaming")]
-mod async_bytes_consumed;
-#[cfg(feature = "async-streaming")]
-mod async_header_gap;
-#[cfg(feature = "async-streaming")]
-mod async_json_late_keys;
-#[cfg(feature = "async-streaming")]
-mod async_json_row_cap;
-#[cfg(feature = "async-streaming")]
-mod async_ragged_row_cap;
-#[cfg(feature = "async-streaming")]
-mod async_source_provenance;
-#[cfg(feature = "async-streaming")]
-mod async_stream_format;
-#[cfg(feature = "async-streaming")]
-mod async_streaming;
 mod baseline_gate;
 mod benchmark_fixtures;
 mod binary_input;
@@ -128,8 +112,6 @@ mod quick_quality_check;
 mod ragged_rows;
 mod raw_date_forms;
 mod release_baselines;
-#[cfg(feature = "parquet-async")]
-mod remote_parquet_versions;
 mod report_delta;
 mod report_generator;
 mod report_rounding_parity;
@@ -185,8 +167,6 @@ mod unknown_component_coverage;
 mod unlisted_component_coverage;
 mod unsettled_slash_order;
 mod unterminated_quote;
-#[cfg(feature = "async-streaming")]
-mod url_format_redaction;
 mod us_phone_pattern;
 mod value_bounds;
 mod wide_integer_stats;

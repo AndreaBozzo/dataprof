@@ -120,21 +120,6 @@ fn reports() -> Vec<(String, ProfileReport)> {
             .unwrap_or_else(|e| panic!("[{label}] {e}"));
         reports.push((label.to_string(), report));
     }
-    #[cfg(feature = "async-streaming")]
-    {
-        use dataprof::{AsyncSourceInfo, BytesSource, FileFormat};
-        let text = format!("{}\n{}\n", header.join(","), rows.join("\n"));
-        let source = BytesSource::new(
-            bytes::Bytes::from(text),
-            AsyncSourceInfo::new("upload", FileFormat::Csv),
-        );
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let report = rt.block_on(profiler().profile_stream(source)).unwrap();
-        reports.push(("async csv bytes".to_string(), report));
-    }
     reports
 }
 

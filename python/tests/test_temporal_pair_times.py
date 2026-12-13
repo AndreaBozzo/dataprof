@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import datetime as dt
 import importlib.util
 import json
@@ -110,20 +109,6 @@ def _found(report: Any) -> tuple[int, int, str]:
         timeliness["temporal_violations"],
         report.metric_semantics["temporal_pair_order"],
     )
-
-
-def test_async_routes(tmp_path: Path) -> None:
-    path = tmp_path / "async.csv"
-    path.write_text(_csv(), encoding="utf-8")
-
-    async def reports() -> dict[str, Any]:
-        return {
-            "file": await dp.asyncio.profile_file(str(path), **OPTIONS),
-            "bytes": await dp.asyncio.profile_bytes(_csv().encode(), format="csv", **OPTIONS),
-        }
-
-    found = {label: _found(report) for label, report in asyncio.run(reports()).items()}
-    assert all(value == (3, 2, "timestamp") for value in found.values()), found
 
 
 def test_an_end_before_its_start_on_the_same_day_is_counted_on_every_route(
