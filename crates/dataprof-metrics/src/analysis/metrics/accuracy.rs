@@ -488,9 +488,8 @@ impl<'a> AccuracyCalculator<'a> {
         };
         let values: Vec<ParsedNumber> = column_data
             .iter()
-            .enumerate()
-            .filter(|(i, v)| self.validity.present(&profile.name, *i, v))
-            .filter_map(|(_, v)| parse(v))
+            .filter(|v| self.validity.present(v))
+            .filter_map(|v| parse(v))
             .collect();
         (values.len() >= self.thresholds.outlier_min_samples).then_some(values)
     }

@@ -111,22 +111,19 @@ pub struct MetricsCalculator {
     use_scan_patterns: bool,
 }
 
-/// Retained samples are already filtered. A materialized query instead
-/// keeps every row for temporal pairs and uses its original validity mask.
-#[derive(Clone, Debug, Default)]
+/// Retained samples are already filtered or still hold raw text nulls.
+#[derive(Clone, Copy, Debug, Default)]
 enum SampleValidity {
     #[default]
     Raw,
     Present,
-    Aligned(std::sync::Arc<HashMap<String, Vec<bool>>>),
 }
 
 impl SampleValidity {
-    fn present(&self, name: &str, index: usize, value: &str) -> bool {
+    fn present(self, value: &str) -> bool {
         match self {
             Self::Raw => !dataprof_core::ColumnNullMatcher::default().is_text_null(value),
             Self::Present => true,
-            Self::Aligned(columns) => columns[name][index],
         }
     }
 }
@@ -224,13 +221,10 @@ impl MetricsCalculator {
         self
     }
 
-    /// Mark engine samples as classified, with aligned masks for a query.
+    /// Mark engine samples as already classified.
     #[doc(hidden)]
-    pub fn with_classified_samples(
-        mut self,
-        validity: Option<std::sync::Arc<HashMap<String, Vec<bool>>>>,
-    ) -> Self {
-        self.validity = validity.map_or(SampleValidity::Present, SampleValidity::Aligned);
+    pub fn with_classified_samples(mut self) -> Self {
+        self.validity = SampleValidity::Present;
         self
     }
 
