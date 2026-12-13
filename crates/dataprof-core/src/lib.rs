@@ -63,6 +63,8 @@ pub use profile::{
     ExactNumericStats, FrequencyItem, NativeType, NumericStats, Quartiles, ShapeMomentEstimator,
     SlashDateOrder, StatisticRounding, TextStats,
 };
+#[doc(hidden)]
+pub use progress::ProgressTracker;
 pub use progress::{ProgressEvent, ProgressSink};
 pub use quality::{
     AccuracyComparison, AccuracyScoring, CompletenessScoring, DateForms, DateStatistics,

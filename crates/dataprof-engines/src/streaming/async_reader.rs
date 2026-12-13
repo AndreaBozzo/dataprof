@@ -21,7 +21,7 @@ use dataprof_json::record::{
 };
 
 use super::async_source::AsyncDataSource;
-use crate::progress_tracker::ProgressTracker;
+use dataprof_core::ProgressTracker;
 
 /// A chunk of parsed records sent through the bounded channel.
 struct ParsedChunk {

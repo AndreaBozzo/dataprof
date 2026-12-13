@@ -689,7 +689,8 @@ SamplingStrategy.reservoir(size=10000)               # same guarantee, Algorithm
 SamplingStrategy.systematic(interval=10)             # every Nth row
 ```
 
-Row sampling works for CSV files on the `auto` and `incremental` engines and
+Row sampling works for CSV files on the `auto` and `incremental` engines (`auto`
+reads a sampled CSV on the incremental engine) and
 for CSV, JSON and JSONL inputs in `dataprof.asyncio`. Columnar CSV, synchronous
 JSON/JSONL, every Parquet reader and synchronous in-memory routes reject
 nontrivial sampling requests with `ValueError`. `SamplingStrategy.none()` is
@@ -727,6 +728,13 @@ StopCondition.never()              # process everything (default)
 report = dp.profile("huge.csv", stop_condition=stop)
 ```
 
+On CSV files, the default engine (columnar) evaluates `max_rows` and
+`max_bytes`, alone or combined with `|` and `&`. It checks `max_bytes` after
+each batch of rows, so it can read up to one batch past the limit, and reads a
+file that fits in one batch whole. A stop condition with `schema_stable`,
+`confidence_threshold` or a memory limit runs on the incremental engine, which
+`auto` picks for it; `engine="columnar"` rejects it.
+
 ### `ProgressEvent`
 
 Track progress with a callback:
@@ -740,9 +748,12 @@ report = dp.profile("data.csv", on_progress=on_progress)
 ```
 
 Every file route reports at least a `started` and a `finished` event. A CSV on
-the default or incremental engine also reports `schema_detected` and
-`chunk_processed` events while it reads; the columnar engine, JSON and Parquet
-read without reporting, so they send the two bracketing events only.
+the default (columnar) or incremental engine also reports `schema_detected` and
+`chunk_processed` events while it reads, one per decoded batch on the columnar
+engine; JSON and Parquet read without reporting, so they send the two
+bracketing events only. The columnar engine estimates `estimated_total_rows` and
+`percentage` from the bytes read, where the incremental engine counts the
+file's records first.
 
 Event fields: `kind`, `rows_processed`, `bytes_consumed`, `elapsed_ms`, `processing_speed`, `percentage`, `column_names`, `total_rows`, `total_bytes`, `truncated`, `message`, `estimated_total_rows`, `estimated_total_bytes`.
 

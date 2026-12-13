@@ -6,7 +6,8 @@ use arrow::datatypes::{Field, Schema};
 use dataprof_core::{
     AnalysisOptions, ColumnProfile, DataProfilerError, DataSource, DataType, ExecutionMetadata,
     FileFormat, IsoQualityConfig, LexicalClass, Locale, MetricPack, PeakMemorySampler,
-    QualityDimension, SemanticHints, TruncationReason, char_len, content_digest::HashingReader,
+    ProgressSink, ProgressTracker, QualityDimension, SemanticHints, StopCondition, StopEvaluator,
+    TruncationReason, char_len, content_digest::HashingReader,
 };
 use dataprof_csv::CsvParserConfig;
 use dataprof_metrics::{
@@ -21,6 +22,8 @@ use std::fs::File;
 use std::io::Seek;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 /// Sample cap for numeric columns (matches SAMPLE_THRESHOLD in stats::numeric)
 const NUMERIC_SAMPLE_CAP: usize = dataprof_runtime::COLUMN_SAMPLE_CAPACITY;
@@ -107,6 +110,63 @@ impl<R: std::io::Read> std::io::Read for Utf8CheckedReader<R> {
     }
 }
 
+/// The source, counting the bytes pulled from it.
+///
+/// The count is shared, so the decode loop can read it between batches while
+/// Arrow owns the reader. It sits directly on the file, below the digest and
+/// quote tracking, so it is what the file handed over, which is the bytes the
+/// profile read: a `MaxBytes` stop is measured against it and
+/// `execution.bytes_consumed` reports it.
+struct CountingReader<R> {
+    inner: R,
+    count: Arc<AtomicU64>,
+}
+
+impl<R> CountingReader<R> {
+    fn new(inner: R) -> (Self, Arc<AtomicU64>) {
+        let count = Arc::new(AtomicU64::new(0));
+        (
+            Self {
+                inner,
+                count: Arc::clone(&count),
+            },
+            count,
+        )
+    }
+}
+
+impl<R: std::io::Read> std::io::Read for CountingReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.inner.read(buf)?;
+        self.count.fetch_add(read as u64, Ordering::Relaxed);
+        Ok(read)
+    }
+}
+
+/// Whether `condition` has a `MaxBytes` leaf, so that bytes read, and not
+/// only the row cap the decoder already enforces, decide when to stop.
+fn has_byte_limit(condition: &StopCondition) -> bool {
+    match condition {
+        StopCondition::MaxBytes(_) => true,
+        StopCondition::Any(conditions) | StopCondition::All(conditions) => {
+            conditions.iter().any(has_byte_limit)
+        }
+        _ => false,
+    }
+}
+
+/// Rows the whole file is expected to hold, extrapolated from how many bytes
+/// the rows read so far took. The incremental engine counts the records of the
+/// whole file first, a full extra pass; this keeps a progress percentage
+/// without one.
+fn estimated_total_rows(rows: usize, bytes_read: u64, file_size_bytes: u64) -> Option<usize> {
+    if bytes_read == 0 {
+        return None;
+    }
+    let estimate = u128::from(rows as u64) * u128::from(file_size_bytes) / u128::from(bytes_read);
+    Some(usize::try_from(estimate).unwrap_or(usize::MAX).max(rows))
+}
+
 /// What a pass with the `csv` crate learns about a file that Arrow cannot
 /// report on its own: see [`ArrowProfiler::pre_scan`].
 struct CsvPreScan {
@@ -142,6 +202,12 @@ struct CsvDecodeOutcome {
     /// Lowercase hex SHA-256 of the raw file bytes when enabled and the decode
     /// read through to EOF.
     content_sha256: Option<String>,
+    /// Bytes pulled from the file when the decode ended.
+    bytes_read: u64,
+    /// The reason a stop condition with a byte limit fired after a batch, with
+    /// whether a record remained unread when it did. The decode ends at either
+    /// way; only a remaining record makes the profile truncated.
+    byte_stop: Option<(TruncationReason, bool)>,
 }
 
 /// Why an Arrow decode stopped short.
@@ -163,6 +229,13 @@ pub struct ArrowProfiler {
     options: AnalysisOptions,
     /// Whether to hash the raw file bytes in-pass during CSV decoding.
     content_digest: bool,
+    /// Where progress events go, one `ChunkProcessed` per decoded batch.
+    progress_sink: ProgressSink,
+    progress_interval: Duration,
+    /// Evaluated after each batch against the rows and bytes read. The row cap
+    /// is also bounded in the decoder through the CSV config; this adds the
+    /// byte limit.
+    stop_condition: StopCondition,
 }
 
 impl ArrowProfiler {
@@ -173,7 +246,32 @@ impl ArrowProfiler {
             csv_config: None,
             options: AnalysisOptions::default(),
             content_digest: true,
+            progress_sink: ProgressSink::None,
+            progress_interval: Duration::from_millis(500),
+            stop_condition: StopCondition::Never,
         }
+    }
+
+    /// Report progress to `sink` as the CSV decode reads, at most once per
+    /// `interval`: `Started`, `SchemaDetected`, a `ChunkProcessed` per decoded
+    /// batch and `Finished`, the events the incremental engine sends.
+    pub fn progress(mut self, sink: ProgressSink, interval: Duration) -> Self {
+        self.progress_sink = sink;
+        self.progress_interval = interval;
+        self
+    }
+
+    /// Stop the CSV decode when `condition` fires, checked after each batch.
+    ///
+    /// The engine evaluates row and byte limits (`MaxRows`, `MaxBytes`, and
+    /// `Any` or `All` over them); the facade refuses any other condition
+    /// before it gets here. A row cap is also bounded in the decoder, through
+    /// [`CsvParserConfig::max_rows`], so it stops on the exact row; a byte
+    /// limit stops after the batch that reaches it, so it can overshoot by one
+    /// batch.
+    pub fn stop_condition(mut self, condition: StopCondition) -> Self {
+        self.stop_condition = condition;
+        self
     }
 
     /// Enable or disable in-pass SHA-256 content digest computation.
@@ -315,9 +413,16 @@ impl ArrowProfiler {
     /// cost was measured rather than assumed: on a 123 MB / 2M-row CSV it adds
     /// ~1.4s to a ~6.5s profile, about 18% (best of five, warm cache). Keeping
     /// it off the common path is what #549 was about.
-    fn pre_scan(&self, mut file: &File) -> Result<CsvPreScan, DataProfilerError> {
+    ///
+    /// `max_rows` bounds the pass: the configured row cap, or the rows a
+    /// byte-limited decode read when the pass has to describe only those.
+    fn pre_scan(
+        &self,
+        mut file: &File,
+        max_rows: Option<usize>,
+    ) -> Result<CsvPreScan, DataProfilerError> {
         file.rewind()?;
-        let (builder, max_rows) = self.csv_reader_builder();
+        let (builder, _) = self.csv_reader_builder();
 
         let source = self.quote_tracked(file);
         let quote_outcome = source.outcome();
@@ -379,6 +484,8 @@ impl ArrowProfiler {
         has_header: bool,
         max_rows: Option<usize>,
         track_rows: bool,
+        progress: &mut ProgressTracker,
+        file_size_bytes: u64,
     ) -> Result<CsvDecodeOutcome, CsvDecodeFailure> {
         let header_width = header_names.len();
         let mut fields = Vec::with_capacity(max_fields.max(header_width));
@@ -403,7 +510,8 @@ impl ArrowProfiler {
 
         file.rewind()
             .map_err(|error| CsvDecodeFailure::Other(error.into()))?;
-        let hashing = HashingReader::new(file, self.hashes_content());
+        let (counting, bytes_counter) = CountingReader::new(file);
+        let hashing = HashingReader::new(counting, self.hashes_content());
         let digest_outcome = hashing.outcome();
 
         // No field at all means the `csv` crate found no record: the file is
@@ -439,6 +547,8 @@ impl ArrowProfiler {
                 peak_memory_mb: memory_sampler.peak_mb(),
                 unterminated_quote: quote_outcome.at_end(),
                 content_sha256: digest_outcome.at_end(),
+                bytes_read: bytes_counter.load(Ordering::Relaxed),
+                byte_stop: None,
             });
         }
         let mut arrow_builder = ReaderBuilder::new(schema)
@@ -504,6 +614,13 @@ impl ArrowProfiler {
         // The share of the memory limit the exact distinct sets may hold, the
         // same share the incremental engine treats as memory pressure.
         let exact_sets_budget = self.memory_limit_mb.saturating_mul(1024 * 1024) / 100 * 80;
+
+        // A byte limit is checked after each batch, against what the file has
+        // handed over; the row cap is already bounded in the decoder.
+        let mut stop_evaluator = has_byte_limit(&self.stop_condition)
+            .then(|| StopEvaluator::new(self.stop_condition.clone()));
+        let mut bytes_reported = 0u64;
+        let mut fired = None;
 
         for batch_result in csv_reader.by_ref() {
             let mut batch =
@@ -601,7 +718,45 @@ impl ArrowProfiler {
             // it grew are both resident, so per-batch allocation spikes count
             // toward the peak.
             memory_sampler.sample();
+
+            let bytes_read = bytes_counter.load(Ordering::Relaxed);
+            let bytes_in_batch = bytes_read - bytes_reported;
+            bytes_reported = bytes_read;
+            progress.emit_chunk(
+                batch.num_rows(),
+                bytes_in_batch,
+                estimated_total_rows(total_rows, bytes_read, file_size_bytes),
+            );
+            if let Some(ref mut evaluator) = stop_evaluator
+                && evaluator.update(batch.num_rows() as u64, bytes_in_batch, 0.0)
+            {
+                fired = evaluator.truncation_reason();
+                break;
+            }
         }
+
+        // The counters the report describes are those of the batches decoded,
+        // read before the look past the stop below.
+        let bytes_read = bytes_counter.load(Ordering::Relaxed);
+        let padded_rows = csv_reader.truncated_row_count();
+        let byte_stop = match fired {
+            Some(reason) => {
+                // The stop fires on the batch that reaches it, which may be the
+                // last one. Only a record still unread makes the profile
+                // partial; one more batch is decoded to find out, and dropped.
+                // A record the decoder refuses is still a record that was left
+                // unread, and the profile never judges it; any other failure
+                // is the file's and surfaces.
+                let more = match csv_reader.next() {
+                    None => false,
+                    Some(Ok(batch)) => batch.num_rows() > 0,
+                    Some(Err(error)) if is_field_count_error(&error) => true,
+                    Some(Err(error)) => return Err(classify_arrow_csv_error(file_path, error)),
+                };
+                Some((reason, more))
+            }
+            None => None,
+        };
 
         memory_sampler.sample_now();
         Ok(CsvDecodeOutcome {
@@ -614,10 +769,12 @@ impl ArrowProfiler {
             total_rows,
             // Read after the final flush: the counter is cumulative across
             // flushes, so this is the whole decode's total.
-            padded_rows: csv_reader.truncated_row_count(),
+            padded_rows,
             peak_memory_mb: memory_sampler.peak_mb(),
             unterminated_quote: quote_outcome.at_end(),
             content_sha256: digest_outcome.at_end(),
+            bytes_read,
+            byte_stop,
         })
     }
 
@@ -686,13 +843,21 @@ impl ArrowProfiler {
         }
         let max_rows = self.csv_config.as_ref().and_then(|config| config.max_rows);
 
+        let mut progress = ProgressTracker::new(self.progress_sink.clone(), self.progress_interval);
+        // The row total comes from the batches, so the start carries none; the
+        // chunk events estimate it from the bytes read.
+        progress.emit_started(None, Some(file_size_bytes));
+        if !header_names.is_empty() {
+            progress.emit_schema(&header_names);
+        }
+
         // A row cap makes the decoder's cumulative counter unusable on its own:
         // rows the decoder pads are counted whether or not the cap keeps them.
         // The pre-scan stops at the cap, so it answers exactly, it reads only as
         // far as the cap rather than to the end of the file, and one record
         // further tells the caller whether the profile was cut short.
         let mut scan = match max_rows {
-            Some(_) => Some(self.pre_scan(&file)?),
+            Some(_) => Some(self.pre_scan(&file, max_rows)?),
             None => None,
         };
 
@@ -714,6 +879,8 @@ impl ArrowProfiler {
                 has_header,
                 max_rows,
                 track_rows,
+                &mut progress,
+                file_size_bytes,
             ) {
                 Ok(outcome) => break outcome,
                 Err(CsvDecodeFailure::Other(error)) => return Err(error),
@@ -726,11 +893,14 @@ impl ArrowProfiler {
                     }
                     // Strict parsing rejects inside the pre-scan, with the field
                     // counts named. Flexible parsing gets the width to retry at.
-                    let rescan = self.pre_scan(&file)?;
+                    let rescan = self.pre_scan(&file, max_rows)?;
                     if rescan.max_fields <= header_width {
                         return Err(map_arrow_csv_error(file_path, error));
                     }
                     scan = Some(rescan);
+                    // The decode starts over, and so do the rows and bytes the
+                    // `Finished` event totals.
+                    progress.reset_totals();
                 }
             }
         };
@@ -747,8 +917,23 @@ impl ArrowProfiler {
             peak_memory_mb,
             unterminated_quote,
             content_sha256,
+            bytes_read,
+            byte_stop,
         } = outcome;
-        let truncated = scan.as_ref().is_some_and(|scan| scan.has_more_rows);
+        let byte_truncation = byte_stop
+            .as_ref()
+            .filter(|(_, more_rows)| *more_rows)
+            .map(|(reason, _)| reason.clone());
+        // The row cap, which the pre-scan answers, and a byte limit, which the
+        // decode does: either leaves a record unread.
+        let truncated =
+            byte_truncation.is_some() || scan.as_ref().is_some_and(|scan| scan.has_more_rows);
+        // A scan that stopped on bytes describes the rows it decoded, not the
+        // cap or the whole file the pre-scan counted over: count them again,
+        // up to the rows read.
+        if byte_truncation.is_some() && scan.is_some() {
+            scan = Some(self.pre_scan(&file, Some(total_rows))?);
+        }
         // Either pass that reached the end of the file answers; they read it
         // with the same quote rules. A capped decode can stop short of the end,
         // and the pre-scan that runs under every cap reads one record past it.
@@ -809,8 +994,16 @@ impl ArrowProfiler {
         let scan_time_ms = start.elapsed().as_millis();
         let num_columns = column_profiles.len();
 
+        // A complete scan read the whole file; a bounded one read what the
+        // counter says, as the incremental engine records it.
+        let bytes_consumed = if truncated {
+            bytes_read
+        } else {
+            file_size_bytes
+        };
         let mut execution = ExecutionMetadata::new(total_rows, num_columns, scan_time_ms)
             .with_engine("columnar")
+            .with_bytes_consumed(bytes_consumed)
             .with_ragged_row_count(ragged_row_count);
         if let Some(ended_inside_quotes) = unterminated_quote {
             execution = execution.with_unterminated_quote(ended_inside_quotes);
@@ -818,9 +1011,23 @@ impl ArrowProfiler {
         if let Some(peak_mb) = peak_memory_mb {
             execution = execution.with_memory_peak_mb(peak_mb);
         }
-        if truncated && let Some(max) = max_rows {
-            execution = execution.with_truncation(TruncationReason::MaxRows(max as u64));
+        if truncated {
+            // The stop condition's own reason when a byte limit fired; the row
+            // cap otherwise.
+            if let Some(reason) = byte_truncation {
+                execution = execution.with_truncation(reason);
+            } else if let Some(max) = max_rows {
+                execution = execution.with_truncation(TruncationReason::MaxRows(max as u64));
+            }
         }
+
+        // Settle the byte total on what the report records, then finish. Bytes
+        // after the last batch (trailing blank lines) were read without one.
+        let unreported = bytes_consumed.saturating_sub(progress.total_bytes());
+        if unreported > 0 {
+            progress.emit_chunk(0, unreported, None);
+        }
+        progress.emit_finished(truncated);
 
         let mut assembler = ReportAssembler::new(
             DataSource::File {

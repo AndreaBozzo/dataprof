@@ -153,8 +153,8 @@ def test_every_file_route_honours_every_analysis_option(
                 f"profile(path, engine={engine}) {label}",
                 lambda engine=engine, path=path: dp.profile(path, engine=engine, **OPTIONS),
             )
-        # A row cap sends an auto CSV request to the incremental engine
-        # directly, not through the selector.
+        # A row cap reaches the columnar engine through the selector, and its
+        # fallback, like any other auto CSV request.
         _check(
             wrong,
             f"profile(path, max_rows) {label}",
@@ -163,7 +163,7 @@ def test_every_file_route_honours_every_analysis_option(
     assert not wrong, "\n".join(wrong)
 
 
-def test_the_wide_csv_reaches_the_arrow_engine_through_the_selector(
+def test_every_csv_reaches_the_arrow_engine_through_the_selector(
     sources: dict[str, tuple[Path, str]],
 ) -> None:
     def engine(label: str) -> str:
@@ -171,7 +171,7 @@ def test_the_wide_csv_reaches_the_arrow_engine_through_the_selector(
         return report.to_dict()["execution"]["engine"]
 
     assert engine("csv-wide") == "columnar"
-    assert engine("csv") == "incremental"
+    assert engine("csv") == "columnar"
 
 
 def test_every_bytes_and_memory_route_honours_every_analysis_option(

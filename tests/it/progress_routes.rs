@@ -1,8 +1,9 @@
 //! Every route reports progress to a sink, at least as a start and a finish.
 //!
-//! Only the incremental CSV engine reports while it reads. A sink on the
-//! default `Auto` engine used to receive nothing at all, which is what the
-//! Python guide's `dp.profile("data.csv", on_progress=...)` example runs.
+//! Only the CSV engines, columnar and incremental, report while they read; the
+//! other routes are bracketed. A sink on the default `Auto` engine used to
+//! receive nothing at all, which is what the Python guide's
+//! `dp.profile("data.csv", on_progress=...)` example runs.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -70,7 +71,7 @@ fn every_route_reports_a_start_and_a_finish() {
     for (label, path, engine, streams) in [
         ("csv/auto", &csv, EngineType::Auto, true),
         ("csv/incremental", &csv, EngineType::Incremental, true),
-        ("csv/columnar", &csv, EngineType::Columnar, false),
+        ("csv/columnar", &csv, EngineType::Columnar, true),
         ("jsonl/auto", &jsonl, EngineType::Auto, false),
         ("parquet/auto", &parquet, EngineType::Auto, false),
     ] {
@@ -81,7 +82,7 @@ fn every_route_reports_a_start_and_a_finish() {
             .any(|e| matches!(e, ProgressEvent::SchemaDetected { .. }));
         assert_eq!(
             schema_reported, streams,
-            "{label}: only the streaming engine reports its schema"
+            "{label}: only the CSV engines report their schema"
         );
         if !streams {
             assert_eq!(events.len(), 2, "{label}: bracketed by exactly two events");

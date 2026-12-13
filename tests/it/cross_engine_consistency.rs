@@ -464,9 +464,15 @@ fn multiline_csv_crossing_default_chunk_boundary_matches_columnar() {
             .analyze_file(csv.path())
             .expect("incremental analysis should succeed");
 
+        // `Auto` reads CSV on the columnar engine (#1567); the incremental
+        // engine and its default chunk boundary are reached by asking for it.
+        let expected = match engine {
+            EngineType::Incremental => "incremental",
+            _ => "columnar",
+        };
         assert_eq!(
             report.execution.engine.as_deref(),
-            Some("incremental"),
+            Some(expected),
             "{engine:?}"
         );
         assert_eq!(report.execution.rows_processed, 3, "{engine:?}");

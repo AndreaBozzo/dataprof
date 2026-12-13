@@ -14,7 +14,7 @@ use dataprof_runtime::{
     profile_builder,
 };
 
-use crate::progress_tracker::ProgressTracker;
+use dataprof_core::ProgressTracker;
 
 /// Incremental profiler that processes data without loading everything into memory
 /// Uses online/streaming algorithms and memory mapping for maximum efficiency.

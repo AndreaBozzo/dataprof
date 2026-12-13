@@ -371,7 +371,8 @@ fn auto_engine_without_stop_condition_reads_everything() {
         .expect("auto engine should profile the csv");
 
     assert_eq!(report.execution.rows_processed, 100);
-    assert_eq!(report.execution.engine.as_deref(), Some("incremental"));
+    // `Auto` reads CSV on the columnar engine (#1567).
+    assert_eq!(report.execution.engine.as_deref(), Some("columnar"));
     assert!(report.execution.truncation_reason.is_none());
     assert!(report.execution.source_exhausted);
 }
