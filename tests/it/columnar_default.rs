@@ -767,3 +767,112 @@ fn a_composite_byte_limit_agrees_with_the_byte_limit_alone_under_strict_parsing(
         alone.execution.ragged_row_count
     );
 }
+
+/// 20,000 two-column rows with a three-field record first, which sends the
+/// columnar engine through its wide-record repair, and a five-field record at
+/// row 18,000, which only a scan that reaches it can see.
+fn wide_record_csv() -> NamedTempFile {
+    let mut text = String::from("a,b\n1,2,3\n");
+    for i in 0..20_000 {
+        if i == 18_000 {
+            text.push_str("1,2,3,4,5\n");
+        }
+        text.push_str(&format!("{i},{}\n", i % 7));
+    }
+    csv_file(text)
+}
+
+/// The repair of a byte-limited run reads the prefix the decode reaches, and
+/// the same file without a limit still repairs over the whole file.
+#[test]
+fn a_byte_limited_repair_describes_the_prefix_and_an_unlimited_one_the_file() {
+    let file = wide_record_csv();
+    let run = |condition: StopCondition| {
+        ArrowProfiler::new()
+            .csv_config(CsvParserConfig::default())
+            .stop_condition(condition)
+            .analyze_csv_file(file.path())
+            .unwrap()
+    };
+    let limited = run(StopCondition::MaxBytes(10_000));
+    assert_eq!(limited.execution.rows_processed, 8192);
+    assert_eq!(limited.column_profiles.len(), 2);
+    assert_eq!(limited.execution.ragged_row_count, Some(1));
+    let whole = run(StopCondition::Never);
+    assert_eq!(whole.execution.rows_processed, 20_002);
+    assert_eq!(whole.column_profiles.len(), 2);
+    assert_eq!(whole.execution.ragged_row_count, Some(2));
+}
+
+/// A decode that restarts after a repair never sends a lower total than one
+/// already sent, and `Finished` still equals the report.
+#[test]
+fn a_repair_restart_never_lowers_the_progress_totals() {
+    let mut text = String::from("a,b\n");
+    for i in 0..17_000 {
+        text.push_str(&format!("{i},{}\n", i % 7));
+    }
+    text.push_str("1,2,3\n");
+    for i in 0..3000 {
+        text.push_str(&format!("{i},1\n"));
+    }
+    let file = csv_file(text);
+    let (report, events) = with_events(
+        Profiler::new()
+            .engine(EngineType::Columnar)
+            .csv_flexible(true),
+        file.path(),
+    );
+    let mut last = (0, 0);
+    let mut chunks = 0;
+    for event in &events {
+        if let ProgressEvent::ChunkProcessed {
+            rows_processed,
+            bytes_consumed,
+            ..
+        } = event
+        {
+            assert!(
+                *rows_processed >= last.0 && *bytes_consumed >= last.1,
+                "{rows_processed}/{bytes_consumed} after {last:?}"
+            );
+            last = (*rows_processed, *bytes_consumed);
+            chunks += 1;
+        }
+    }
+    // Two chunks before the restart, and the restart adds those it passes them.
+    assert!(chunks >= 3, "{events:?}");
+    let Some(ProgressEvent::Finished {
+        total_rows,
+        total_bytes,
+        ..
+    }) = events.last()
+    else {
+        panic!("no Finished: {events:?}");
+    };
+    assert_eq!(*total_rows, report.execution.rows_processed);
+    assert_eq!(Some(*total_bytes), report.execution.bytes_consumed);
+    assert_eq!(report.execution.rows_processed, 20_001);
+}
+
+/// Bytes read without a decoded batch to carry them reach `Finished`, not a
+/// chunk of their own: a header-only file sends no chunk, and a byte-stopped
+/// run sends one per decoded batch.
+#[test]
+fn bytes_without_a_batch_are_not_a_chunk() {
+    let header_only = csv_file("a,b\n");
+    let (_, events) = with_events(Profiler::new(), header_only.path());
+    assert!(!kinds(&events).contains(&"chunk"), "{events:?}");
+
+    let file = long_csv();
+    let (report, events) = with_events(
+        Profiler::new().stop_when(StopCondition::MaxBytes(1)),
+        file.path(),
+    );
+    assert_eq!(report.execution.rows_processed, 8192);
+    assert_eq!(kinds(&events).iter().filter(|k| **k == "chunk").count(), 1);
+    let Some(ProgressEvent::Finished { total_bytes, .. }) = events.last() else {
+        panic!("no Finished: {events:?}");
+    };
+    assert_eq!(Some(*total_bytes), report.execution.bytes_consumed);
+}

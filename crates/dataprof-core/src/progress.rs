@@ -104,6 +104,10 @@ pub struct ProgressTracker {
     update_interval: Duration,
     total_rows: usize,
     total_bytes: u64,
+    /// The highest totals a `ChunkProcessed` has carried, so that a scan that
+    /// restarts never publishes a lower one.
+    published_rows: usize,
+    published_bytes: u64,
     /// Columns in the last `SchemaDetected`, `None` before the first.
     schema_len: Option<usize>,
 }
@@ -122,16 +126,28 @@ impl ProgressTracker {
             update_interval: interval,
             total_rows: 0,
             total_bytes: 0,
+            published_rows: 0,
+            published_bytes: 0,
             schema_len: None,
         }
     }
 
     /// Forget the rows and bytes counted so far, for an engine that restarts
     /// its scan from the beginning: the `Finished` totals then describe the
-    /// pass that produced the report.
+    /// pass that produced the report. The restarted pass sends no
+    /// `ChunkProcessed` until it passes the totals already published, so the
+    /// totals a listener sees never decrease.
     pub fn reset_totals(&mut self) {
         self.total_rows = 0;
         self.total_bytes = 0;
+    }
+
+    /// Raise the byte total to `total` without sending a `ChunkProcessed`, for
+    /// bytes read that no chunk carried: the look past a byte stop, trailing
+    /// blank lines. The `Finished` event then reports the figure the report
+    /// records.
+    pub fn settle_total_bytes(&mut self, total: u64) {
+        self.total_bytes = self.total_bytes.max(total);
     }
 
     /// Bytes counted by [`emit_chunk`](Self::emit_chunk) so far.
@@ -159,11 +175,17 @@ impl ProgressTracker {
         self.total_rows += rows_in_chunk;
         self.total_bytes += bytes_in_chunk;
 
+        // A restarted scan is still catching up with what listeners have seen.
+        if self.total_rows < self.published_rows || self.total_bytes < self.published_bytes {
+            return;
+        }
         let now = Instant::now();
         if now.duration_since(self.last_update) < self.update_interval {
             return;
         }
         self.last_update = now;
+        self.published_rows = self.total_rows;
+        self.published_bytes = self.total_bytes;
 
         let elapsed = now.duration_since(self.start_time);
         let processing_speed = if elapsed.as_secs_f64() > 0.0 {

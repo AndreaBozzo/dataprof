@@ -457,10 +457,15 @@ impl ArrowProfiler {
     ///
     /// `max_rows` bounds the pass: the configured row cap, or the rows a
     /// byte-limited decode read when the pass has to describe only those.
+    /// `byte_limit` bounds it by bytes, for a pass that finds the width to
+    /// decode at: a byte-limited decode ends on the batch that crosses the
+    /// limit, so the pass ends on the first batch boundary at or past it
+    /// (never short of that batch, at most one batch beyond).
     fn pre_scan(
         &self,
         mut file: &File,
         max_rows: Option<usize>,
+        byte_limit: Option<u64>,
     ) -> Result<CsvPreScan, DataProfilerError> {
         file.rewind()?;
         let (builder, _) = self.csv_reader_builder();
@@ -477,6 +482,11 @@ impl ArrowProfiler {
         let mut rows_scanned = 0;
         let mut record = csv::ByteRecord::new();
         while max_rows.is_none_or(|max| rows_scanned < max)
+            && !byte_limit.is_some_and(|limit| {
+                rows_scanned > 0
+                    && rows_scanned % self.batch_size.max(1) == 0
+                    && reader.position().byte() >= limit
+            })
             && reader.read_byte_record(&mut record)?
         {
             rows_scanned += 1;
@@ -915,7 +925,7 @@ impl ArrowProfiler {
         // never reads, and fail a profile the same limit alone returns.
         let mut scan = match max_rows {
             Some(_) if !has_byte_limit(&self.stop_condition) => {
-                Some(self.pre_scan(&file, max_rows)?)
+                Some(self.pre_scan(&file, max_rows, None)?)
             }
             _ => None,
         };
@@ -952,7 +962,9 @@ impl ArrowProfiler {
                     }
                     // Strict parsing rejects inside the pre-scan, with the field
                     // counts named. Flexible parsing gets the width to retry at.
-                    let rescan = self.pre_scan(&file, max_rows)?;
+                    // A byte-limited decode never reaches past the batch that
+                    // crosses the limit, so the width is found over that prefix.
+                    let rescan = self.pre_scan(&file, max_rows, self.stop_condition.max_bytes())?;
                     if rescan.max_fields <= header_width {
                         return Err(map_arrow_csv_error(file_path, error));
                     }
@@ -987,11 +999,11 @@ impl ArrowProfiler {
         // cap or the whole file the pre-scan counted over: count them again,
         // up to the rows read.
         if byte_truncation.is_some() && (scan.is_some() || max_rows.is_some()) {
-            scan = Some(self.pre_scan(&file, Some(total_rows))?);
+            scan = Some(self.pre_scan(&file, Some(total_rows), None)?);
         } else if scan.is_none() && max_rows.is_some() {
             // The pass a byte limit deferred: the capped rows, and the record
             // past them that says whether the cap cut the profile short.
-            scan = Some(self.pre_scan(&file, max_rows)?);
+            scan = Some(self.pre_scan(&file, max_rows, None)?);
         }
         // The row cap, which the pre-scan answers, and a byte limit, which the
         // decode does: either leaves a record unread.
@@ -1085,11 +1097,9 @@ impl ArrowProfiler {
         }
 
         // Settle the byte total on what the report records, then finish. Bytes
-        // after the last batch (trailing blank lines) were read without one.
-        let unreported = bytes_consumed.saturating_sub(progress.total_bytes());
-        if unreported > 0 {
-            progress.emit_chunk(0, unreported, None);
-        }
+        // read without a batch to carry them (the look past a byte stop,
+        // trailing blank lines) are no chunk: no rows were decoded.
+        progress.settle_total_bytes(bytes_consumed);
         progress.emit_finished(truncated);
 
         let mut assembler = ReportAssembler::new(
@@ -2062,6 +2072,30 @@ mod tests {
         assert_eq!(all_null.null_count, 6);
         assert_eq!(all_null.unique_count, Some(0));
         Ok(())
+    }
+
+    /// The width a repair decodes at is found over what a byte-limited decode
+    /// can reach (#1567): to the first batch boundary at or past the limit.
+    #[test]
+    fn a_repair_scan_under_a_byte_limit_stops_at_the_batch_that_crosses_it() {
+        let mut text = String::from("a,b\n1,2,3\n");
+        for i in 0..40 {
+            text.push_str(&format!("{i},{i}\n"));
+        }
+        text.push_str("1,2,3,4,5\n");
+        let mut file = NamedTempFile::new().unwrap();
+        file.write_all(text.as_bytes()).unwrap();
+        file.flush().unwrap();
+        let profiler = ArrowProfiler::new()
+            .batch_size(10)
+            .csv_config(CsvParserConfig::default());
+        let handle = File::open(file.path()).unwrap();
+
+        let whole = profiler.pre_scan(&handle, None, None).unwrap();
+        assert_eq!(whole.max_fields, 5);
+        let bounded = profiler.pre_scan(&handle, None, Some(10)).unwrap();
+        assert_eq!(bounded.max_fields, 3);
+        assert_eq!(bounded.ragged_row_count, 1);
     }
 
     #[test]
