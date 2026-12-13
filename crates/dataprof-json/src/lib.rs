@@ -876,13 +876,7 @@ fn analyze_json_from_reader_full<R: BufRead>(
     DataProfilerError,
 > {
     let semantic_hints = options.semantic_hints();
-    let mut column_stats = StreamingColumnCollection::new()
-        .with_metric_packs(options)
-        .with_duplicate_rows_exact_limit(options.duplicate_rows_exact_limit())
-        .with_null_values(options.null_values().clone())
-        .with_unique_count_exact_limits(options.unique_count_exact_limits())
-        .with_unique_keys(options)
-        .with_timeliness(options);
+    let mut column_stats = StreamingColumnCollection::from_options(options);
     let mut known_columns = Vec::new();
     let mut known_columns_set = HashSet::new();
     let mut container_counts = HashMap::new();
@@ -988,12 +982,13 @@ pub fn analyze_json_file_with_options(
     dataprof_core::binary_input::reject_binary_input(file_path)?;
     let start = std::time::Instant::now();
 
-    let file = std::fs::File::open(file_path).map_err(|error| map_io_error(file_path, error))?;
+    let file = std::fs::File::open(file_path)
+        .map_err(|error| DataProfilerError::io_at(file_path, error))?;
     // Size and mtime come from the handle that is read and hashed, so they
     // describe the same file even if the path is replaced meanwhile.
     let metadata = file
         .metadata()
-        .map_err(|error| map_io_error(file_path, error))?;
+        .map_err(|error| DataProfilerError::io_at(file_path, error))?;
     let hashing = HashingReader::new(file, config.content_digest);
     let digest_outcome = hashing.outcome();
     let buf_reader = std::io::BufReader::new(hashing);
@@ -1110,16 +1105,6 @@ fn grammar_for_extension(file_path: &Path) -> Option<JsonFormat> {
         Some(JsonFormat::Jsonl)
     } else {
         None
-    }
-}
-
-fn map_io_error(file_path: &Path, error: std::io::Error) -> DataProfilerError {
-    if error.kind() == std::io::ErrorKind::NotFound {
-        DataProfilerError::FileNotFound {
-            path: file_path.display().to_string(),
-        }
-    } else {
-        DataProfilerError::from(error)
     }
 }
 

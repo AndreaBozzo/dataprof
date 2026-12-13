@@ -547,15 +547,7 @@ pub fn analyze_parquet_with_options(
     options: &AnalysisOptions,
 ) -> Result<ProfileReport, DataProfilerError> {
     options.null_values().validate()?;
-    let file = File::open(file_path).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            DataProfilerError::FileNotFound {
-                path: file_path.display().to_string(),
-            }
-        } else {
-            DataProfilerError::from(error)
-        }
-    })?;
+    let file = File::open(file_path).map_err(|error| DataProfilerError::io_at(file_path, error))?;
     let metadata = file.metadata()?;
     let file_size_bytes = metadata.len();
     // decode-audit: no-data — without an mtime the file cannot be shown

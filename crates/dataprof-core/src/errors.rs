@@ -227,6 +227,18 @@ impl DataProfilerError {
         err
     }
 
+    /// An I/O error from opening or reading the file at `path`: a missing file
+    /// names the path, any other kind converts as [`From<std::io::Error>`].
+    pub fn io_at(path: &std::path::Path, error: std::io::Error) -> Self {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            DataProfilerError::FileNotFound {
+                path: path.display().to_string(),
+            }
+        } else {
+            DataProfilerError::from(error)
+        }
+    }
+
     /// Create a file not found error with path context
     pub fn file_not_found<P: AsRef<str>>(path: P) -> Self {
         DataProfilerError::FileNotFound {
@@ -457,7 +469,7 @@ impl DataProfilerError {
 ///
 /// These conversions run where the source path/operation is *not* known, so they
 /// never fabricate one: a path is only ever attached by the call sites that hold
-/// it (see [`DataProfilerError::csv_parsing`], `map_io_error`, and the facade's
+/// it (see [`DataProfilerError::csv_parsing`], [`DataProfilerError::io_at`], and the facade's
 /// existence check). Preserving the original message keeps the source diagnostic.
 impl From<anyhow::Error> for DataProfilerError {
     fn from(err: anyhow::Error) -> Self {
@@ -493,7 +505,7 @@ impl From<anyhow::Error> for DataProfilerError {
 
 /// Convert from std::io::Error to DataProfilerError.
 ///
-/// Path-less by design: callers that know the file use `map_io_error` to produce
+/// Path-less by design: callers that know the file use [`DataProfilerError::io_at`] to produce
 /// a [`DataProfilerError::FileNotFound`] with the real path. Here we keep the OS
 /// message (which already names the condition) rather than guessing a path.
 impl From<std::io::Error> for DataProfilerError {
@@ -586,6 +598,32 @@ mod tests {
         );
         assert!(!msg.contains("All engines failed"), "{msg}");
         assert!(err.suggestion().unwrap().contains("windows-1252"));
+    }
+
+    #[test]
+    fn io_at_names_a_missing_path_and_converts_other_kinds() {
+        let path = std::path::Path::new("data/sales.csv");
+        let missing = DataProfilerError::io_at(
+            path,
+            std::io::Error::new(std::io::ErrorKind::NotFound, "gone"),
+        );
+        assert!(
+            matches!(&missing, DataProfilerError::FileNotFound { path: p } if *p == path.display().to_string()),
+            "{missing:?}"
+        );
+        let denied = DataProfilerError::io_at(
+            path,
+            std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
+        );
+        assert_eq!(
+            denied.category(),
+            DataProfilerError::from(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "denied"
+            ))
+            .category()
+        );
+        assert!(!matches!(denied, DataProfilerError::FileNotFound { .. }));
     }
 
     #[test]

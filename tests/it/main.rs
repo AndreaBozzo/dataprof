@@ -114,6 +114,7 @@ mod quality_scored_flips;
 mod quick_quality_check;
 mod ragged_rows;
 mod raw_date_forms;
+mod reader_missing_file;
 mod release_baselines;
 mod report_delta;
 mod report_generator;

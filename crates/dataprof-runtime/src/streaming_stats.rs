@@ -865,6 +865,18 @@ impl StreamingColumnCollection {
         }
     }
 
+    /// A collection configured from `options`, the one setup every streaming
+    /// reader shares, so an option reaches all of them. Register columns after.
+    pub fn from_options(options: &dataprof_core::AnalysisOptions) -> Self {
+        Self::new()
+            .with_metric_packs(options)
+            .with_duplicate_rows_exact_limit(options.duplicate_rows_exact_limit())
+            .with_null_values(options.null_values().clone())
+            .with_unique_count_exact_limits(options.unique_count_exact_limits())
+            .with_unique_keys(options)
+            .with_timeliness(options)
+    }
+
     /// Select scan work before initializing columns. Positive hint bindings
     /// read the numeric rule counts even outside a quality assessment.
     pub fn with_metric_packs(mut self, options: &dataprof_core::AnalysisOptions) -> Self {
