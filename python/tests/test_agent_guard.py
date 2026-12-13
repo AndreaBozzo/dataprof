@@ -491,3 +491,40 @@ def test_sanitize_error_withholds_foreign_error_detail(guard: AgentGuard, outsid
     assert str(outside) not in sanitized
     assert "super-secret-value" not in sanitized
     assert sanitized.startswith("OSError:")
+
+
+# --- Ceilings per reader ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "write"),
+    [
+        ("data.json", lambda p: p.write_text('[{"id": 1}, {"id": 2}]')),
+        ("data.jsonl", lambda p: p.write_text('{"id": 1}\n{"id": 2}\n')),
+        ("data.parquet", lambda p: _write_parquet(p)),
+    ],
+)
+def test_profiles_json_and_parquet_under_the_row_ceiling(sandbox: Path, name: str, write) -> None:
+    path = sandbox / name
+    write(path)
+    guard = AgentGuard(SandboxPolicy(roots=sandbox, max_rows=1))
+    report = guard.profile(path)
+    assert report.rows == 1
+
+
+def test_a_json_file_over_the_byte_ceiling_is_refused_before_the_read(sandbox: Path) -> None:
+    path = sandbox / "data.jsonl"
+    path.write_text('{"id": 1}\n{"id": 2}\n')
+    guard = AgentGuard(SandboxPolicy(roots=sandbox, max_bytes=5))
+    calls: list[str] = []
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("dataprof.agent._profile", lambda *a, **k: calls.append("called"))
+        with pytest.raises(ResourceLimitExceededError, match="5-byte read limit"):
+            guard.profile(path)
+    assert calls == []
+
+
+def _write_parquet(path: Path) -> None:
+    pa = pytest.importorskip("pyarrow")
+    pq = pytest.importorskip("pyarrow.parquet")
+    pq.write_table(pa.table({"id": [1, 2]}), path)
