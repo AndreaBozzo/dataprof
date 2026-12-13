@@ -148,6 +148,19 @@ def test_sandbox_root_resolves_relative_paths() -> None:
     assert "rows: 3" in result.stdout
 
 
+@pytest.mark.parametrize("mode", [[], ["--structure-only"]])
+def test_sandbox_root_accepts_a_lower_row_limit(mode: list[str]) -> None:
+    """--max-rows under --root lowers the policy ceiling instead of failing.
+
+    Regression: the flag was forwarded as a per-call max_rows, which the guard
+    rejects, so --root with --max-rows exited with an error.
+    """
+    result = run("inventory_after.csv", "--root", str(FIXTURES), "--max-rows", "2", *mode)
+
+    assert result.returncode == 0, result.stderr
+    assert "rows: 2" in result.stdout
+
+
 def test_sandbox_rejects_traversal_without_a_traceback() -> None:
     result = run("../../../../etc/passwd", "--root", str(FIXTURES))
 

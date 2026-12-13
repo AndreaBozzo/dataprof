@@ -60,7 +60,6 @@ def assert_no_optional_deps() -> None:
     print("base wheel imports cleanly")
     check("pandas" not in sys.modules, "importing dataprof does not import pandas")
     check(hasattr(dp, "profile"), "dp.profile is exported")
-    check(hasattr(dp, "analyze_structure"), "dp.analyze_structure is exported")
     check(hasattr(dp, "ProfileReport"), "dp.ProfileReport is exported")
 
 
@@ -148,9 +147,10 @@ def acceptance_export_reload_compare(workdir: Path) -> None:
     check(loaded.quality_score == before.quality_score, "load() round-trips quality_score")
     check(loaded.rows == before.rows, "load() round-trips rows")
 
-    structure = dp.analyze_structure(str(raw))
-    check(len(structure.columns) == 2, "analyze_structure() sees 2 columns")
-    check([c.name for c in structure.columns] == ["id", "score"], "structure names columns")
+    schema = dp.profile(str(raw), metrics=["schema"])
+    check(
+        [c.name for c in schema.profiles] == ["id", "score"], "a schema-only profile names columns"
+    )
 
 
 def acceptance_agent_output_is_redacted(workdir: Path) -> None:

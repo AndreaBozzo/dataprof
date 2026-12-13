@@ -153,7 +153,11 @@ def _profiler(args: argparse.Namespace, dataprof: Any) -> Any:
 
     from dataprof.agent import AgentGuard, SandboxPolicy
 
-    return AgentGuard(SandboxPolicy(roots=[args.root]))
+    # The policy owns the row ceiling. --max-rows can only lower it.
+    if args.max_rows is None:
+        return AgentGuard(SandboxPolicy(roots=[args.root]))
+    ceiling = SandboxPolicy(roots=[args.root]).max_rows
+    return AgentGuard(SandboxPolicy(roots=[args.root], max_rows=min(args.max_rows, ceiling)))
 
 
 def _sanitize(runner: Any, exc: BaseException) -> str:
@@ -264,9 +268,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     # AgentGuard rejects a per-call max_rows outright, including an explicit
-    # None, because the policy owns that ceiling. Only forward the flag when the
-    # caller actually set it, so --root works without it.
-    limit = {} if args.max_rows is None else {"max_rows": args.max_rows}
+    # None, because the policy owns that ceiling; with --root the flag went
+    # into the policy above. Without --root, forward it only when set.
+    limit = {} if args.max_rows is None or args.root is not None else {"max_rows": args.max_rows}
 
     try:
         if args.structure_only:
