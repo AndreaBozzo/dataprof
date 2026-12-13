@@ -150,6 +150,8 @@ enum CsvDecodeFailure {
     /// short record only under `with_truncated_rows`, and never accepts a long
     /// one, so this is what tells the caller a `csv`-crate pass has to run.
     FieldCount(arrow::error::ArrowError),
+    // The row set may affect which columns spill. Replay with it enabled.
+    RowBudget,
     Other(DataProfilerError),
 }
 
@@ -378,6 +380,7 @@ impl ArrowProfiler {
         projected_header_names: &[String],
         has_header: bool,
         max_rows: Option<usize>,
+        track_rows: bool,
     ) -> Result<CsvDecodeOutcome, CsvDecodeFailure> {
         let header_width = header_names.len();
         let mut fields = Vec::with_capacity(max_fields.max(header_width));
@@ -472,12 +475,16 @@ impl ArrowProfiler {
 
         let mut column_analyzers: std::collections::HashMap<String, ColumnAnalyzer> =
             std::collections::HashMap::new();
+        let patterns = self.options.include_patterns();
+        let quality = self.options.include_quality();
         for name in projected_header_names {
             column_analyzers.insert(
                 name.clone(),
                 ColumnAnalyzer::with_exact_limit_and_timeliness(
                     self.options.unique_count_exact_limit(name),
                     timeliness_window,
+                    patterns,
+                    quality,
                 ),
             );
         }
@@ -515,7 +522,9 @@ impl ArrowProfiler {
                 .map_err(|error| {
                     CsvDecodeFailure::Other(DataProfilerError::arrow_error(&error.to_string()))
                 })?;
-            row_tracker.observe_batch(&batch, &classified, &[]);
+            if track_rows {
+                row_tracker.observe_batch(&batch, &classified, &[]);
+            }
             if key_tracker.is_enabled() {
                 let schema = batch.schema();
                 let key_fields: Vec<_> = schema
@@ -582,6 +591,13 @@ impl ArrowProfiler {
                 .map(|analyzer| analyzer.cardinality.budgeted_exact_bytes())
                 .sum::<usize>()
                 + row_tracker.exact_bytes();
+            if !track_rows
+                && self.options.duplicate_rows_exact_limit().is_none()
+                && held.saturating_add(CardinalityEstimator::default_exact_bytes_bound(total_rows))
+                    > exact_sets_budget
+            {
+                return Err(CsvDecodeFailure::RowBudget);
+            }
             if held > exact_sets_budget {
                 let mut columns =
                     in_column_order(&mut column_analyzers, projected_header_names, |analyzer| {
@@ -694,6 +710,7 @@ impl ArrowProfiler {
         // the schema, the one shape Arrow refuses rather than counts. That
         // refusal is what buys the pre-scan, so a file that needs no repair
         // never pays for one.
+        let mut track_rows = options.include_quality();
         let outcome = loop {
             let max_fields = scan.as_ref().map_or(header_width, |scan| scan.max_fields);
             match self.decode_csv(
@@ -705,8 +722,10 @@ impl ArrowProfiler {
                 &projected_header_names,
                 has_header,
                 max_rows,
+                track_rows,
             ) {
                 Ok(outcome) => break outcome,
+                Err(CsvDecodeFailure::RowBudget) => track_rows = true,
                 Err(CsvDecodeFailure::Other(error)) => return Err(error),
                 Err(CsvDecodeFailure::FieldCount(error)) => {
                     if scan.is_some() {
@@ -783,9 +802,11 @@ impl ArrowProfiler {
                     options.semantic_hints(),
                 );
                 column_profiles.push(profile);
-                sample_columns.insert(name.clone(), analyzer.get_sample_values());
-                lexical_tallies.insert(name.clone(), analyzer.lexical.clone());
-                date_accumulators.insert(name.clone(), analyzer.dates.clone());
+                if MetricPack::include_quality(packs) {
+                    sample_columns.insert(name.clone(), analyzer.get_sample_values());
+                    lexical_tallies.insert(name.clone(), analyzer.lexical.clone());
+                    date_accumulators.insert(name.clone(), analyzer.dates.clone());
+                }
             }
         }
         let timeliness_tallies = TimelinessTallies {
@@ -909,12 +930,16 @@ struct ColumnAnalyzer {
     /// the column's type, `type_homogeneity`, consistency, precision,
     /// accuracy rules and hint binding counts (#788).
     lexical: LexicalTally,
+    patterns: bool,
+    quality: bool,
 }
 
 impl ColumnAnalyzer {
     fn with_exact_limit_and_timeliness(
         limit: Option<usize>,
         timeliness_window: TimelinessWindow,
+        patterns: bool,
+        quality: bool,
     ) -> Self {
         Self {
             total_count: 0,
@@ -928,13 +953,18 @@ impl ColumnAnalyzer {
             sample_values: StreamReservoirSampler::new(NUMERIC_SAMPLE_CAP),
             dates: DateTimeAccumulator::with_timeliness_window(timeliness_window),
             lexical: LexicalTally::new(),
+            patterns,
+            quality,
         }
     }
 
     /// Returns the value's class from the tally, for the fingerprint.
     fn offer_sample(&mut self, value: &str) -> Option<LexicalClass> {
         self.dates.update_present(value);
-        let class = Some(self.lexical.record_present(value));
+        let class = Some(
+            self.lexical
+                .record_present_for_packs(value, self.patterns, self.quality),
+        );
         self.sample_values.offer(value);
         class
     }
@@ -1069,6 +1099,8 @@ mod tests {
         let mut analyzer = ColumnAnalyzer::with_exact_limit_and_timeliness(
             None,
             TimelinessWindow::from_config(&IsoQualityConfig::default(), None).0,
+            true,
+            true,
         );
         analyzer
             .process_array(&StringArray::from(vec![None, Some("1.00")]))
@@ -1695,6 +1727,8 @@ mod tests {
         let mut analyzer = ColumnAnalyzer::with_exact_limit_and_timeliness(
             None,
             TimelinessWindow::from_config(&IsoQualityConfig::default(), None).0,
+            true,
+            true,
         );
         let typed = arrow::array::Float64Array::from(vec![Some(42.0), None, Some(f64::NAN)]);
         let error = analyzer

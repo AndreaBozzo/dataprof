@@ -333,6 +333,13 @@ impl CardinalityEstimator {
         std::mem::size_of::<Self>() + self.hll.memory_usage_bytes() + self.exact_bytes()
     }
 
+    // A default exact set with at most this many inserts. Round up to
+    // a multiple of seven for the load factor used in hash_table_bytes.
+    #[doc(hidden)]
+    pub fn default_exact_bytes_bound(inserts: usize) -> usize {
+        hash_table_bytes::<u64>(inserts.min(EXACT_CARDINALITY_THRESHOLD).next_multiple_of(7))
+    }
+
     /// Heap held by the exact set alone. [`Self::spill`] gives it back only
     /// for a default-width set; a named set stays exact, so the bytes a spill
     /// can reclaim are [`Self::budgeted_exact_bytes`]. Zero once spilled, and

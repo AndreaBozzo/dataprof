@@ -165,10 +165,33 @@ impl IncrementalProfiler {
         &self,
         file_path: &Path,
     ) -> Result<(ProfileReport, StreamingColumnCollection), DataProfilerError> {
+        // Progress callbacks cannot be replayed and memory stops observe the
+        // live counters. Retain the original scan for those requests.
+        fn observes_memory(condition: &StopCondition) -> bool {
+            match condition {
+                StopCondition::MemoryPressure(_) => true,
+                StopCondition::Any(children) | StopCondition::All(children) => {
+                    children.iter().any(observes_memory)
+                }
+                _ => false,
+            }
+        }
         self.options.null_values().validate()?;
         let start = std::time::Instant::now();
+        let selective = (!self.options.include_quality() || !self.options.include_patterns())
+            && !self.progress_sink.is_active()
+            && !observes_memory(&self.stop_condition);
         let reader = MemoryMappedCsvReader::new(file_path)?;
+        self.scan_file(file_path, &reader, start, selective)
+    }
 
+    fn scan_file(
+        &self,
+        file_path: &Path,
+        reader: &MemoryMappedCsvReader,
+        start: std::time::Instant,
+        selective: bool,
+    ) -> Result<(ProfileReport, StreamingColumnCollection), DataProfilerError> {
         let file_size_bytes = reader.file_size();
         let _file_size_mb = file_size_bytes as f64 / 1_048_576.0;
         let source_has_header = self
@@ -200,6 +223,9 @@ impl IncrementalProfiler {
             .with_unique_count_exact_limits(self.options.unique_count_exact_limits())
             .with_unique_keys(&self.options)
             .with_timeliness(&self.options);
+        if selective {
+            column_stats = column_stats.with_metric_packs(&self.options);
+        }
 
         let mut progress_tracker =
             ProgressTracker::new(self.progress_sink.clone(), self.progress_interval);
@@ -477,6 +503,11 @@ impl IncrementalProfiler {
             progress_tracker.emit_chunk(records.len(), actual_bytes as u64, estimated_data_rows);
 
             // Check memory pressure and reduce if needed
+            if selective && column_stats.skipped_work_may_affect_budget() {
+                drop(records);
+                drop(column_stats);
+                return self.scan_file(file_path, reader, start, false);
+            }
             if column_stats.is_memory_pressure() {
                 column_stats.reduce_memory_usage();
             }
@@ -574,9 +605,6 @@ impl IncrementalProfiler {
             options.semantic_hints(),
         );
 
-        // Calculate quality metrics from sample data
-        let sample_columns = profile_builder::quality_check_samples(&column_stats);
-
         let scan_time_ms = start.elapsed().as_millis();
         let num_columns = column_profiles.len();
 
@@ -634,7 +662,7 @@ impl IncrementalProfiler {
             assembler = assembler.record_analysis_settings(options).skip_quality();
         } else {
             assembler = assembler
-                .with_quality_data(sample_columns)
+                .with_quality_data(profile_builder::quality_check_samples(&column_stats))
                 .with_lexical_tallies(column_stats.lexical_tallies())
                 .with_timeliness_tallies(column_stats.timeliness_tallies())
                 .with_row_duplicates(column_stats.row_duplicate_summary())

@@ -341,13 +341,15 @@ impl StreamingStatistics {
         &mut self,
         cell: IngestedCell<'_>,
     ) -> Option<DualDate> {
-        self.update_classified(cell, self.matcher.as_present(cell))
+        self.update_classified(cell, self.matcher.as_present(cell), true, true)
     }
 
     fn update_classified(
         &mut self,
         cell: IngestedCell<'_>,
         present: Option<&str>,
+        patterns: bool,
+        quality: bool,
     ) -> Option<DualDate> {
         self.count += 1;
         let Some(value) = present else {
@@ -362,7 +364,10 @@ impl StreamingStatistics {
         self.text_length_tracker.update(char_len(value));
         let parsed_date = self.dates.update_present_returning_date(value);
         // The tally classifies the value once; the fingerprint reuses it.
-        let class = Some(self.lexical.record_present(value));
+        let class = Some(
+            self.lexical
+                .record_present_for_packs(value, patterns, quality),
+        );
         self.fingerprint.update_classified_text(value, class);
 
         if let Some(number) = ParsedNumber::parse(value) {
@@ -712,6 +717,14 @@ impl RowUniquenessTracker {
         self.distinct.insert_owned(signature);
     }
 
+    fn observe_buffer(&mut self, signature: &mut RowSignature) {
+        self.rows_seen += 1;
+        self.distinct
+            .insert(&signature.buffer[..signature.len_through_last_present]);
+        signature.buffer.clear();
+        signature.len_through_last_present = 0;
+    }
+
     pub fn rows_seen(&self) -> usize {
         self.rows_seen
     }
@@ -865,6 +878,11 @@ pub struct StreamingColumnCollection {
     ordered_names: Vec<String>,
     memory_limit_bytes: usize,
     row_tracker: RowUniquenessTracker,
+    row_signature: Option<RowSignature>,
+    // Merge needs row counts even for fieldless records without quality.
+    rows_seen: usize,
+    include_patterns: bool,
+    include_value_quality: bool,
     completeness_tracker: RowCompletenessTracker,
     /// Rows with no source-missing cell (before text null-token matching).
     typed_completeness_tracker: RowCompletenessTracker,
@@ -889,6 +907,10 @@ impl StreamingColumnCollection {
             ordered_names: Vec::new(),
             memory_limit_bytes: 100 * 1024 * 1024,
             row_tracker: RowUniquenessTracker::default(),
+            row_signature: Some(RowSignature::default()),
+            rows_seen: 0,
+            include_patterns: true,
+            include_value_quality: true,
             completeness_tracker: RowCompletenessTracker::default(),
             typed_completeness_tracker: RowCompletenessTracker::default(),
             unique_count_exact_limits: BTreeMap::new(),
@@ -901,23 +923,21 @@ impl StreamingColumnCollection {
     }
 
     pub fn memory_limit(limit_mb: usize) -> Self {
-        let (timeliness_window, timeliness_clock_mode) =
-            TimelinessWindow::from_config(&IsoQualityConfig::default(), None);
         Self {
-            columns: HashMap::new(),
-            null_values: Default::default(),
-            ordered_names: Vec::new(),
             memory_limit_bytes: limit_mb * 1024 * 1024,
-            row_tracker: RowUniquenessTracker::default(),
-            completeness_tracker: RowCompletenessTracker::default(),
-            typed_completeness_tracker: RowCompletenessTracker::default(),
-            unique_count_exact_limits: BTreeMap::new(),
-            composite_keys: crate::CompositeKeyTracker::default(),
-            timeliness_window,
-            timeliness_clock_mode,
-            temporal_pairs: TemporalPairTracker::default(),
-            row_dates: Vec::new(),
+            ..Self::new()
         }
+    }
+
+    /// Select scan work before initializing columns. Positive hint bindings
+    /// read the numeric rule counts even outside a quality assessment.
+    pub fn with_metric_packs(mut self, options: &dataprof_core::AnalysisOptions) -> Self {
+        let quality = options.include_quality();
+        self.include_patterns = options.include_patterns();
+        self.include_value_quality =
+            quality || !options.semantic_hints().positive_columns.is_empty();
+        self.row_signature = quality.then(RowSignature::default);
+        self
     }
 
     /// Count duplicate rows exactly up to `limit` distinct rows, before any
@@ -1050,7 +1070,6 @@ impl StreamingColumnCollection {
     ) where
         I: IntoIterator<Item = String>,
     {
-        let mut row_signature = RowSignature::default();
         let mut row_has_null = false;
         let mut row_has_missing = false;
         let mut values = values.into_iter();
@@ -1076,20 +1095,13 @@ impl StreamingColumnCollection {
                 header,
                 cell,
                 track_pairs,
-                &mut row_signature,
                 &mut row_has_null,
                 &mut row_has_missing,
                 &mut introduced_column,
             );
         }
 
-        self.finish_record_row(
-            headers,
-            row_signature,
-            row_has_null,
-            row_has_missing,
-            introduced_column,
-        );
+        self.finish_record_row(headers, row_has_null, row_has_missing, introduced_column);
     }
 
     /// Process one record of borrowed [`IngestedCell`] values aligned to
@@ -1100,7 +1112,6 @@ impl StreamingColumnCollection {
     where
         I: IntoIterator<Item = IngestedCell<'a>>,
     {
-        let mut row_signature = RowSignature::default();
         let mut row_has_null = false;
         let mut row_has_missing = false;
         let mut cells = cells.into_iter();
@@ -1114,29 +1125,20 @@ impl StreamingColumnCollection {
                 header,
                 cell,
                 track_pairs,
-                &mut row_signature,
                 &mut row_has_null,
                 &mut row_has_missing,
                 &mut introduced_column,
             );
         }
 
-        self.finish_record_row(
-            headers,
-            row_signature,
-            row_has_null,
-            row_has_missing,
-            introduced_column,
-        );
+        self.finish_record_row(headers, row_has_null, row_has_missing, introduced_column);
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn observe_record_cell(
         &mut self,
         header: &String,
         cell: IngestedCell<'_>,
         track_pairs: bool,
-        row_signature: &mut RowSignature,
         row_has_null: &mut bool,
         row_has_missing: &mut bool,
         introduced_column: &mut bool,
@@ -1151,9 +1153,11 @@ impl StreamingColumnCollection {
             self.columns.entry(header.clone()).or_insert(stats)
         };
         let present = stats.matcher.as_present(cell);
-        *row_has_missing |= cell.is_missing();
-        *row_has_null |= present.is_none();
-        row_signature.push_cell(cell, present.is_some());
+        if let Some(signature) = &mut self.row_signature {
+            *row_has_missing |= cell.is_missing();
+            *row_has_null |= present.is_none();
+            signature.push_cell(cell, present.is_some());
+        }
         if self.composite_keys.is_enabled() {
             if cell.is_container() {
                 self.composite_keys.unsupported_field(header);
@@ -1162,7 +1166,12 @@ impl StreamingColumnCollection {
                     .present_text_field(header, present, false);
             }
         }
-        let parsed_date = stats.update_classified(cell, present);
+        let parsed_date = stats.update_classified(
+            cell,
+            present,
+            self.include_patterns,
+            self.include_value_quality,
+        );
         let parsed_date = (!cell.is_container()).then_some(parsed_date).flatten();
         self.row_dates.push(parsed_date);
         if track_pairs || self.temporal_pairs.is_enabled() {
@@ -1173,7 +1182,6 @@ impl StreamingColumnCollection {
     fn finish_record_row(
         &mut self,
         headers: &[String],
-        row_signature: RowSignature,
         row_has_null: bool,
         row_has_missing: bool,
         introduced_column: bool,
@@ -1181,9 +1189,12 @@ impl StreamingColumnCollection {
         // A fieldless JSON object is still a record. If a column appears
         // later, init_column_with_missing marks these earlier rows incomplete;
         // their empty signatures already match rows of trailing absent fields.
-        self.row_tracker.observe(row_signature.finish());
-        self.completeness_tracker.observe(row_has_null);
-        self.typed_completeness_tracker.observe(row_has_missing);
+        self.rows_seen += 1;
+        if let Some(signature) = &mut self.row_signature {
+            self.row_tracker.observe_buffer(signature);
+            self.completeness_tracker.observe(row_has_null);
+            self.typed_completeness_tracker.observe(row_has_missing);
+        }
         self.composite_keys.finish_row();
         // A column registered mid-record can form a pair with a column read
         // earlier in the same record, whose date had no slot yet: replay the
@@ -1267,6 +1278,27 @@ impl StreamingColumnCollection {
             .map(|stats| stats.memory_usage_bytes())
             .sum::<usize>()
             + self.row_tracker.memory_usage_bytes()
+    }
+
+    // Spill decisions must be the same as in a full scan. A restartable
+    // reader can replay with all counters if this upper bound reaches the budget.
+    #[doc(hidden)]
+    pub fn skipped_work_may_affect_budget(&self) -> bool {
+        let rows = if self.row_signature.is_none() && !self.row_tracker.limit_requested {
+            CardinalityEstimator::default_exact_bytes_bound(self.rows_seen)
+        } else {
+            0
+        };
+        let skipped = self.columns.values().fold(rows, |sum, stats| {
+            sum.saturating_add(
+                stats
+                    .lexical
+                    .skipped_heap_bound(self.include_patterns, self.include_value_quality),
+            )
+        });
+        skipped > 0
+            && self.budgeted_usage_bytes().saturating_add(skipped)
+                > self.memory_limit_bytes * 80 / 100
     }
 
     pub fn is_memory_pressure(&self) -> bool {
@@ -1390,8 +1422,11 @@ impl StreamingColumnCollection {
     /// into the estimator, so the merged duplicate count is withheld rather
     /// than reported wrong.
     pub fn merge(&mut self, other: StreamingColumnCollection) {
-        let self_rows = self.row_tracker.rows_seen();
-        let other_rows = other.row_tracker.rows_seen();
+        let self_rows = self.rows_seen;
+        let other_rows = other.rows_seen;
+        assert_eq!(self.row_signature.is_some(), other.row_signature.is_some());
+        assert_eq!(self.include_patterns, other.include_patterns);
+        assert_eq!(self.include_value_quality, other.include_value_quality);
 
         assert_eq!(
             self.null_values, other.null_values,
@@ -1410,7 +1445,7 @@ impl StreamingColumnCollection {
             timeliness_window,
             timeliness_clock_mode,
             temporal_pairs,
-            row_dates: _,
+            ..
         } = other;
 
         if self_rows == 0 && self.columns.is_empty() && self.unique_count_exact_limits.is_empty() {
@@ -1474,6 +1509,7 @@ impl StreamingColumnCollection {
         self.completeness_tracker.merge(&completeness_tracker);
         self.typed_completeness_tracker
             .merge(&typed_completeness_tracker);
+        self.rows_seen += other_rows;
         self.row_tracker.merge(&row_tracker);
         if self_rows == 0 && !self.composite_keys.is_enabled() {
             self.composite_keys = composite_keys;

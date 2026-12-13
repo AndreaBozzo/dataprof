@@ -201,12 +201,10 @@ impl DecimalScaleHistogram {
         (total, dominant_scale, dominant)
     }
 
+    const ENTRY_BYTES: usize = size_of::<usize>() * 2 + 16;
+
     fn heap_bytes(&self) -> usize {
-        if self.overflow.is_empty() {
-            0
-        } else {
-            self.overflow.len() * (std::mem::size_of::<usize>() * 2 + 16)
-        }
+        self.overflow.len() * Self::ENTRY_BYTES
     }
 }
 
@@ -524,6 +522,18 @@ impl LexicalTally {
     /// Count one value that has already survived null classification.
     #[doc(hidden)]
     pub fn record_present(&mut self, value: &str) -> LexicalClass {
+        self.record_present_for_packs(value, true, true)
+    }
+
+    /// Keep type and date statistics independent of the optional packs.
+    /// The caller must use the same selection throughout a scan.
+    #[doc(hidden)]
+    pub fn record_present_for_packs(
+        &mut self,
+        value: &str,
+        patterns: bool,
+        quality: bool,
+    ) -> LexicalClass {
         let trimmed = value.trim();
         let Classified {
             class,
@@ -536,19 +546,29 @@ impl LexicalTally {
             numeric_token,
             NumericToken::IntegerI64(_) | NumericToken::IntegerU64
         );
-        self.patterns.record(trimmed, parsed_integer, None);
+        if patterns {
+            self.patterns.record(trimmed, parsed_integer, None);
+        }
         match class {
             LexicalClass::Numeric => {
+                self.integers += usize::from(parsed_integer);
+                if is_zero_padded_digits(trimmed) {
+                    self.zero_padded += 1;
+                }
+                if is_compact_date_token(trimmed) {
+                    self.compact_dates += 1;
+                }
+                if !quality {
+                    return class;
+                }
                 match numeric_token {
                     NumericToken::IntegerI64(n) => {
-                        self.integers += 1;
                         // Integer tokens are finite ASCII digits with optional sign
                         // (never `.`, `,`, or non-ASCII) and effective scale 0.
                         self.quality.decimal_scales.record(0);
                         self.quality.rule_regions[classify_rule_region_i64(n)] += 1;
                     }
                     NumericToken::IntegerU64 => {
-                        self.integers += 1;
                         self.quality.decimal_scales.record(0);
                         self.quality.rule_regions[classify_rule_region_u64()] += 1;
                     }
@@ -569,12 +589,6 @@ impl LexicalTally {
                     }
                     NumericToken::None => unreachable!("Numeric class always carries a token"),
                 }
-                if is_zero_padded_digits(trimmed) {
-                    self.zero_padded += 1;
-                }
-                if is_compact_date_token(trimmed) {
-                    self.compact_dates += 1;
-                }
             }
             // The inferred forms are a subset of the date class: a value in
             // them has a separator, so it never parses as a number first.
@@ -582,6 +596,10 @@ impl LexicalTally {
                 self.inferred_dates += usize::from(inferred_date);
                 let parsed = extract_year(value).is_some();
                 self.quality.temporal_hint_matches += usize::from(parsed);
+                // Date invalid_count uses the raw parse count even without quality.
+                if !quality {
+                    return class;
+                }
                 self.quality.invalid_date_shapes += usize::from(!parsed);
                 if let Some(index) = date_format {
                     self.quality.date_formats[index] += 1;
@@ -611,8 +629,10 @@ impl LexicalTally {
                 if may_be_locale_number(trimmed) && LOCALE_NUMBER_REGEX.is_match(trimmed) {
                     self.locale_numbers += 1;
                 }
-                self.quality.slash_order.record_other(trimmed);
-                self.quality.record_separators_and_encoding(trimmed);
+                if quality {
+                    self.quality.slash_order.record_other(trimmed);
+                    self.quality.record_separators_and_encoding(trimmed);
+                }
                 if extract_year(value).is_some() {
                     self.quality.temporal_hint_matches += 1;
                 }
@@ -640,6 +660,23 @@ impl LexicalTally {
         self.locale_numbers += other.locale_numbers;
         self.quality.merge(&other.quality);
         self.patterns.merge(&other.patterns);
+    }
+
+    // A conservative bound for replaying a budgeted scan. At most one
+    // overflow scale per non-integer numeric token.
+    #[doc(hidden)]
+    pub fn skipped_heap_bound(&self, patterns: bool, quality: bool) -> usize {
+        let scales = if !quality {
+            (self.forms.numeric - self.integers).saturating_mul(DecimalScaleHistogram::ENTRY_BYTES)
+        } else {
+            0
+        };
+        let patterns = if !patterns {
+            super::patterns::PatternTallies::MAX_HEAP_BYTES
+        } else {
+            0
+        };
+        scales.saturating_add(patterns)
     }
 
     /// Heap memory held by decimal-scale and pattern counters.
