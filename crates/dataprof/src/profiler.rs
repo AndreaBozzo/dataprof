@@ -7,6 +7,7 @@ use dataprof_core::{
     Locale, MetricPack, ProgressEvent, ProgressSink, QualityDimension, SamplingStrategy,
     SemanticHints, StopCondition,
 };
+use dataprof_csv::{CsvEncoding, CsvTextReader, validate_csv_syntax};
 use dataprof_engines::adaptive::AdaptiveProfiler;
 use dataprof_runtime::{ProfileReport, QualityPolicy, SourceIdentity};
 
@@ -39,6 +40,8 @@ pub struct ProfilerConfig {
     pub csv_delimiter: Option<u8>,
     /// Allow ragged CSV rows (None = use parser default).
     pub csv_flexible: Option<bool>,
+    /// Explicit CSV encoding. When unset, use UTF-8.
+    pub csv_encoding: Option<CsvEncoding>,
     /// How JSON/JSONL malformed records are handled (default: skip and count).
     pub json_error_policy: dataprof_json::JsonErrorPolicy,
     /// Which quality dimensions to compute. `None` = all (default).
@@ -104,6 +107,7 @@ impl Default for ProfilerConfig {
             null_values: Default::default(),
             csv_delimiter: None,
             csv_flexible: None,
+            csv_encoding: None,
             json_error_policy: dataprof_json::JsonErrorPolicy::default(),
             quality_dimensions: None,
             metric_packs: None,
@@ -227,6 +231,12 @@ impl Profiler {
     /// Set whether to allow ragged CSV rows. None = use parser default.
     pub fn csv_flexible(mut self, flexible: bool) -> Self {
         self.config.csv_flexible = Some(flexible);
+        self
+    }
+
+    /// Decode CSV with an explicit encoding and record it on the report.
+    pub fn csv_encoding(mut self, encoding: CsvEncoding) -> Self {
+        self.config.csv_encoding = Some(encoding);
         self
     }
 
@@ -480,6 +490,7 @@ impl Profiler {
         }
 
         let format = self.resolve_format(path);
+        self.validate_encoding_format(&format)?;
         // A binary file bound for a text reader fails here with what it is,
         // before every engine fails on it with parsing advice (#893).
         if !matches!(format, FileFormat::Parquet) {
@@ -512,6 +523,16 @@ impl Profiler {
             result.map_err(|err| map_csv_encoding_error(path, err))?
         } else {
             result?
+        };
+        let report = if let Some(encoding) = self.config.csv_encoding {
+            let metadata = report
+                .data_source
+                .csv_metadata()
+                .cloned()
+                .map(|metadata| metadata.with_encoding(Some(encoding)));
+            with_csv_metadata(report, metadata)
+        } else {
+            report
         };
         let report = self.apply_source_version(report);
         self.validate_semantic_hints(&options, &report)?;
@@ -583,6 +604,20 @@ impl Profiler {
     #[cfg(feature = "parquet")]
     fn parquet_content_digest(&self) -> bool {
         self.config.content_digest.unwrap_or(false)
+    }
+
+    fn validate_encoding_format(&self, format: &FileFormat) -> Result<(), DataProfilerError> {
+        if self.config.csv_encoding.is_some() && *format != FileFormat::Csv {
+            return Err(DataProfilerError::invalid_config(
+                "The encoding option applies only to CSV input.",
+                "Select CSV format or omit the encoding option.",
+            ));
+        }
+        validate_csv_syntax(
+            self.config.csv_encoding,
+            self.config.csv_delimiter.unwrap_or(b','),
+            b'"',
+        )
     }
 
     fn validate_source_version(&self) -> Result<(), DataProfilerError> {
@@ -795,8 +830,9 @@ impl Profiler {
         let Ok(file) = std::fs::File::open(file_path) else {
             return Ok((config, None));
         };
-        let (detection, _) =
-            dataprof_csv::detect_delimiter_detailed_with_head(&mut std::io::BufReader::new(file))?;
+        let mut reader =
+            CsvTextReader::new(std::io::BufReader::new(file), self.config.csv_encoding);
+        let (detection, _) = dataprof_csv::detect_delimiter_detailed_with_head(&mut reader)?;
         let delimiter = dataprof_csv::detection_byte(&detection);
         Ok((
             config.with_delimiter(delimiter),
@@ -953,9 +989,10 @@ impl Profiler {
             ),
             None => {
                 (&file).rewind()?;
-                let (detection, _) = dataprof_csv::detect_delimiter_detailed_with_head(
-                    &mut std::io::BufReader::new(&file),
-                )?;
+                let mut reader =
+                    CsvTextReader::new(std::io::BufReader::new(&file), self.config.csv_encoding);
+                let (detection, _) =
+                    dataprof_csv::detect_delimiter_detailed_with_head(&mut reader)?;
                 let delimiter = dataprof_csv::detection_byte(&detection);
                 (
                     self.csv_parser_config().with_delimiter(delimiter),
@@ -982,6 +1019,7 @@ impl Profiler {
             .progress(self.progress_sink.clone(), self.config.progress_interval)
             .analysis_options(options.clone())
             .csv_config(csv_config)
+            .csv_encoding(self.config.csv_encoding)
             .content_digest(self.text_content_digest());
         match self.config.memory_limit_mb {
             Some(mb) => profiler.memory_limit_mb(mb),
@@ -1002,6 +1040,7 @@ impl Profiler {
         let profiler = dataprof_engines::columnar::ArrowProfiler::new()
             .analysis_options(options.clone())
             .csv_config(csv_config.max_rows(self.stop_max_rows()))
+            .csv_encoding(self.config.csv_encoding)
             .progress(self.progress_sink.clone(), self.config.progress_interval)
             .stop_condition(self.config.stop_condition.clone())
             .content_digest(self.text_content_digest());

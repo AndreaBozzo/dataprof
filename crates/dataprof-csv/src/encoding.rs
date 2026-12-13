@@ -1,6 +1,128 @@
-//! Encoding diagnosis for text input that failed UTF-8 decoding.
+//! Explicit CSV decoding and diagnosis for text that failed UTF-8 decoding.
 
+use dataprof_core::{CsvEncoding, DataProfilerError};
+use std::io::{self, BufRead, Read};
 use std::path::Path;
+
+/// A byte-oriented CSV parser needs syntax bytes that survive decoding.
+pub fn validate_csv_syntax(
+    encoding: Option<CsvEncoding>,
+    delimiter: u8,
+    quote: u8,
+) -> Result<(), DataProfilerError> {
+    if encoding.is_some_and(CsvEncoding::is_legacy) && (!delimiter.is_ascii() || !quote.is_ascii())
+    {
+        return Err(DataProfilerError::invalid_config(
+            "CSV delimiter and quote must be ASCII for Latin-1 or Windows-1252.",
+            "Choose an ASCII delimiter and quote for the selected encoding.",
+        ));
+    }
+    Ok(())
+}
+
+fn decode_legacy_byte(encoding: CsvEncoding, byte: u8) -> char {
+    // Preserve the five unassigned Windows-1252 bytes as their C1 controls.
+    const C1: [char; 32] = [
+        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž',
+        '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}',
+        'ž', 'Ÿ',
+    ];
+    if encoding == CsvEncoding::Windows1252 && (0x80..=0x9f).contains(&byte) {
+        C1[usize::from(byte - 0x80)]
+    } else {
+        char::from(byte)
+    }
+}
+
+/// Translate a decoded UTF-8 offset relative to the reader's current position
+/// to the corresponding source-byte offset.
+///
+/// With a legacy encoding this consumes the bytes before the returned offset.
+/// A position inside an expanded character leaves its original byte unread.
+/// An offset beyond the decoded stream returns the source length at EOF.
+/// For UTF-8 the offset is returned unchanged and the reader is untouched.
+pub fn raw_csv_byte_offset(
+    mut source: impl BufRead,
+    encoding: CsvEncoding,
+    mut decoded_offset: u64,
+) -> io::Result<u64> {
+    if !encoding.is_legacy() {
+        return Ok(decoded_offset);
+    }
+
+    let mut raw_offset = 0;
+    while decoded_offset != 0 {
+        let chunk = source.fill_buf()?;
+        if chunk.is_empty() {
+            break;
+        }
+        for (index, &byte) in chunk.iter().enumerate() {
+            let width = decode_legacy_byte(encoding, byte).len_utf8() as u64;
+            if decoded_offset < width {
+                source.consume(index);
+                return Ok(raw_offset + index as u64);
+            }
+            decoded_offset -= width;
+        }
+        let count = chunk.len();
+        source.consume(count);
+        raw_offset += count as u64;
+    }
+    Ok(raw_offset)
+}
+
+/// Normalize opted-in single-byte CSV to UTF-8 in bounded chunks.
+/// UTF-8 and unset only forward the original read, including its errors.
+pub struct CsvTextReader<R> {
+    inner: R,
+    legacy: Option<LegacyBuffer>,
+}
+
+struct LegacyBuffer {
+    encoding: CsvEncoding,
+    input: Box<[u8]>,
+    output: Vec<u8>,
+    start: usize,
+}
+
+impl<R> CsvTextReader<R> {
+    pub fn new(inner: R, encoding: Option<CsvEncoding>) -> Self {
+        let legacy = encoding
+            .filter(|value| value.is_legacy())
+            .map(|encoding| LegacyBuffer {
+                encoding,
+                input: vec![0; 8192].into_boxed_slice(),
+                output: Vec::with_capacity(3 * 8192),
+                start: 0,
+            });
+        Self { inner, legacy }
+    }
+}
+
+impl<R: Read> Read for CsvTextReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let Some(legacy) = &mut self.legacy else {
+            return self.inner.read(buf);
+        };
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if legacy.start == legacy.output.len() {
+            let n = self.inner.read(&mut legacy.input)?;
+            legacy.output.clear();
+            legacy.start = 0;
+            for &byte in &legacy.input[..n] {
+                let mut scratch = [0; 4];
+                let utf8 = decode_legacy_byte(legacy.encoding, byte).encode_utf8(&mut scratch);
+                legacy.output.extend_from_slice(utf8.as_bytes());
+            }
+        }
+        let count = buf.len().min(legacy.output.len() - legacy.start);
+        buf[..count].copy_from_slice(&legacy.output[legacy.start..legacy.start + count]);
+        legacy.start += count;
+        Ok(count)
+    }
+}
 
 /// What [`diagnose_non_utf8`] found about a file that failed UTF-8 decoding.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,6 +272,49 @@ mod tests {
         f.write_all(bytes).unwrap();
         f.flush().unwrap();
         f
+    }
+
+    #[test]
+    fn csv_encoding_refills_and_drains_partial_utf8_characters() {
+        for (encoding, tail, expected) in [
+            (CsvEncoding::Latin1, b"\xe9\xe8;1\n", "éè;1\n"),
+            (CsvEncoding::Windows1252, b"\xe9\x80;1\n", "é€;1\n"),
+        ] {
+            // The é ends the first 8 KiB refill and the next character starts the second.
+            let mut input = vec![b'a'; 8191];
+            input.extend_from_slice(tail);
+            let mut reader = CsvTextReader::new(input.as_slice(), Some(encoding));
+            let mut decoded = Vec::new();
+            let mut byte = [0];
+            while reader.read(&mut byte).unwrap() != 0 {
+                decoded.push(byte[0]);
+            }
+            assert_eq!(
+                decoded,
+                format!("{}{expected}", "a".repeat(8191)).as_bytes(),
+                "{encoding:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn csv_encoding_raw_offset_advances_to_the_source_byte() {
+        let input = b"a\x80b\xe9c";
+        for (decoded_offset, raw_offset) in [(0, 0), (2, 1), (3, 1), (4, 2), (6, 3), (8, 5), (9, 5)]
+        {
+            let mut reader = io::BufReader::with_capacity(2, input.as_slice());
+            assert_eq!(
+                raw_csv_byte_offset(&mut reader, CsvEncoding::Windows1252, decoded_offset).unwrap(),
+                raw_offset as u64
+            );
+            let mut remaining = Vec::new();
+            reader.read_to_end(&mut remaining).unwrap();
+            assert_eq!(
+                remaining,
+                &input[raw_offset..],
+                "UTF-8 byte {decoded_offset}"
+            );
+        }
     }
 
     #[test]

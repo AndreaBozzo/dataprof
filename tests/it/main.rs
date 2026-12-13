@@ -30,6 +30,7 @@ mod csv_bom_chunks;
 mod csv_configured_quote;
 mod csv_delimiter_header;
 mod csv_delimiter_signal;
+mod csv_encoding;
 mod csv_flexible_delimiter;
 mod csv_without_records;
 mod date_age_gate;

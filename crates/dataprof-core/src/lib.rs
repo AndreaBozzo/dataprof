@@ -76,7 +76,7 @@ pub use quality::{
 pub use sampling::{ChunkSize, ReservoirSampler, RowSampler, SamplingStrategy};
 pub use semantic::{SemanticHintBinding, SemanticHintKind, SemanticHints};
 pub use source::{
-    CsvSourceMetadata, DataFrameLibrary, DataSource, DelimiterDetection, FileFormat,
+    CsvEncoding, CsvSourceMetadata, DataFrameLibrary, DataSource, DelimiterDetection, FileFormat,
     JsonErrorPolicy, ParquetMetadata, QueryEngine, StreamSourceSystem, detect_format,
 };
 pub use stop_condition::{

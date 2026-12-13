@@ -81,6 +81,7 @@ pub fn dataprof(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Core analysis
     m.add_function(wrap_pyfunction!(analyze_file, m)?)?;
     m.add_function(wrap_pyfunction!(profile_parquet_bytes, m)?)?;
+    m.add_function(wrap_pyfunction!(analysis::decode_csv_text, m)?)?;
     m.add_function(wrap_pyfunction!(analysis::detect_csv_delimiter, m)?)?;
     m.add_function(wrap_pyfunction!(analysis::jsonl_line_error, m)?)?;
     m.add_function(wrap_pyfunction!(report_delta_json, m)?)?;

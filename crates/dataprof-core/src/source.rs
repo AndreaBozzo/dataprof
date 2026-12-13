@@ -166,6 +166,59 @@ pub struct ParquetMetadata {
     pub uncompressed_size_bytes: Option<u64>,
 }
 
+/// A caller-selected CSV encoding. UTF-8 also remains the implicit default.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+)]
+pub enum CsvEncoding {
+    #[default]
+    #[serde(rename = "utf-8")]
+    Utf8,
+    #[serde(rename = "latin-1")]
+    Latin1,
+    #[serde(rename = "windows-1252")]
+    Windows1252,
+}
+
+impl std::str::FromStr for CsvEncoding {
+    type Err = String;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        match name.to_ascii_lowercase().as_str() {
+            "utf-8" => Ok(Self::Utf8),
+            "latin-1" | "latin1" | "iso-8859-1" => Ok(Self::Latin1),
+            "windows-1252" | "cp1252" => Ok(Self::Windows1252),
+            _ => Err(format!(
+                "Unsupported CSV encoding {name:?}; choose utf-8, latin-1 or windows-1252."
+            )),
+        }
+    }
+}
+
+impl CsvEncoding {
+    /// Canonical name recorded in the source metadata.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Utf8 => "utf-8",
+            Self::Latin1 => "latin-1",
+            Self::Windows1252 => "windows-1252",
+        }
+    }
+
+    /// Is this encoding single-byte rather than UTF-8?
+    pub const fn is_legacy(self) -> bool {
+        !matches!(self, Self::Utf8)
+    }
+}
+
 /// How a CSV source was split into fields.
 #[derive(
     Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
@@ -178,6 +231,9 @@ pub struct CsvSourceMetadata {
     /// explicitly, so detection did not run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delimiter_detection: Option<DelimiterDetection>,
+    /// Canonical encoding explicitly selected by the caller. Absent for the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<CsvEncoding>,
 }
 
 impl CsvSourceMetadata {
@@ -186,6 +242,7 @@ impl CsvSourceMetadata {
         Self {
             delimiter: char::from(delimiter).to_string(),
             delimiter_detection: None,
+            encoding: None,
         }
     }
 
@@ -196,6 +253,7 @@ impl CsvSourceMetadata {
         Self {
             delimiter: delimiter.to_string(),
             delimiter_detection: None,
+            encoding: None,
         }
     }
 
@@ -204,7 +262,14 @@ impl CsvSourceMetadata {
         Self {
             delimiter: detection.delimiter.clone(),
             delimiter_detection: Some(detection),
+            encoding: None,
         }
+    }
+
+    /// Record an explicitly selected encoding.
+    pub fn with_encoding(mut self, encoding: Option<CsvEncoding>) -> Self {
+        self.encoding = encoding;
+        self
     }
 }
 
@@ -532,6 +597,19 @@ pub fn format_system_time_rfc3339_secs(time: std::time::SystemTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn csv_encoding_aliases_use_canonical_report_names() {
+        for (alias, canonical) in [
+            ("latin1", "latin-1"),
+            ("iso-8859-1", "latin-1"),
+            ("cp1252", "windows-1252"),
+        ] {
+            let encoding = alias.parse::<CsvEncoding>().unwrap();
+            assert_eq!(encoding.name(), canonical);
+            assert_eq!(serde_json::to_value(encoding).unwrap(), canonical);
+        }
+    }
 
     #[test]
     fn test_data_source_file_identifier() {

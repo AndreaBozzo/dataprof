@@ -638,6 +638,15 @@
       ],
       "description": "One parameter value of a [`QualityContribution`]'s rule."
     },
+    "CsvEncoding": {
+      "description": "A caller-selected CSV encoding. UTF-8 also remains the implicit default.",
+      "enum": [
+        "utf-8",
+        "latin-1",
+        "windows-1252"
+      ],
+      "type": "string"
+    },
     "CsvSourceMetadata": {
       "description": "How a CSV source was split into fields.",
       "properties": {
@@ -655,6 +664,17 @@
             }
           ],
           "description": "How detection chose the delimiter. `None` when the delimiter was set\nexplicitly, so detection did not run."
+        },
+        "encoding": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CsvEncoding"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Canonical encoding explicitly selected by the caller. Absent for the default."
         }
       },
       "required": [

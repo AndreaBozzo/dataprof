@@ -880,6 +880,14 @@ def _read_csv_metadata(document: dict[str, Any]) -> dict[str, Any] | None:
             f"got {metadata!r}."
         )
     read: dict[str, Any] = {"delimiter": metadata["delimiter"]}
+    encoding = metadata.get("encoding")
+    if encoding is not None:
+        if not isinstance(encoding, str) or encoding not in ("utf-8", "latin-1", "windows-1252"):
+            raise ValueError(
+                "from_dict(): 'csv_metadata.encoding' must be 'utf-8', 'latin-1', "
+                f"or 'windows-1252', got {encoding!r}."
+            )
+        read["encoding"] = encoding
     detection = metadata.get("delimiter_detection")
     if detection is None:
         return read

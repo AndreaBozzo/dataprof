@@ -29,7 +29,11 @@ mod quote_state;
 #[doc(hidden)]
 pub mod row_count;
 
-pub use encoding::{EncodingDiagnostic, diagnose_non_utf8, diagnose_non_utf8_at};
+pub use dataprof_core::CsvEncoding;
+pub use encoding::{
+    CsvTextReader, EncodingDiagnostic, diagnose_non_utf8, diagnose_non_utf8_at,
+    raw_csv_byte_offset, validate_csv_syntax,
+};
 pub use memmap_reader::MemoryMappedCsvReader;
 pub use quote_state::{QuoteOutcome, QuoteTrackingReader, unterminated_quote_error};
 

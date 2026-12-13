@@ -8,7 +8,7 @@ use dataprof_core::{
     SamplingStrategy, SchemaStabilityTracker, SemanticHints, StopCondition, StopEvaluator,
     content_digest::ContentHasher,
 };
-use dataprof_csv::{CsvParserConfig, MemoryMappedCsvReader};
+use dataprof_csv::{CsvEncoding, CsvParserConfig, MemoryMappedCsvReader};
 use dataprof_runtime::{
     MemoryConfig, ProfileReport, ReportAssembler, SourceIdentity, StreamingColumnCollection,
     profile_builder,
@@ -27,6 +27,7 @@ pub struct IncrementalProfiler {
     memory: MemoryConfig,
     stop_condition: StopCondition,
     csv_config: Option<CsvParserConfig>,
+    csv_encoding: Option<CsvEncoding>,
     /// The caller's analysis selection, held whole so a new option reaches
     /// this engine without a field of its own here (#717).
     options: AnalysisOptions,
@@ -44,6 +45,7 @@ impl IncrementalProfiler {
             memory: MemoryConfig::default(),
             stop_condition: StopCondition::Never,
             csv_config: None,
+            csv_encoding: None,
             options: AnalysisOptions::default(),
             content_digest: true,
         }
@@ -133,6 +135,11 @@ impl IncrementalProfiler {
         self
     }
 
+    pub fn csv_encoding(mut self, encoding: Option<CsvEncoding>) -> Self {
+        self.csv_encoding = encoding;
+        self
+    }
+
     pub fn locale(self, locale: Locale) -> Self {
         self.update_options(|options| options.with_locale(Some(locale)))
     }
@@ -167,7 +174,7 @@ impl IncrementalProfiler {
     ) -> Result<(ProfileReport, StreamingColumnCollection), DataProfilerError> {
         self.options.null_values().validate()?;
         let start = std::time::Instant::now();
-        let reader = MemoryMappedCsvReader::new(file_path)?;
+        let reader = MemoryMappedCsvReader::new(file_path)?.encoding(self.csv_encoding);
         self.scan_file(file_path, &reader, start)
     }
 
@@ -359,7 +366,10 @@ impl IncrementalProfiler {
                         if strict {
                             return Err(ragged_record_error(
                                 records_read,
-                                offset + record.position().map_or(0, |pos| pos.byte()),
+                                reader.raw_byte_offset(
+                                    offset,
+                                    record.position().map_or(0, csv::Position::byte),
+                                ),
                                 record.len(),
                                 header_names.len(),
                             ));
@@ -447,7 +457,10 @@ impl IncrementalProfiler {
                         Some((csv::ErrorKind::UnequalLengths { pos, len, .. }, header)) => {
                             ragged_record_error(
                                 records_read + 1,
-                                offset + pos.as_ref().map_or(0, csv::Position::byte),
+                                reader.raw_byte_offset(
+                                    offset,
+                                    pos.as_ref().map_or(0, csv::Position::byte),
+                                ),
                                 *len as usize,
                                 header.len(),
                             )

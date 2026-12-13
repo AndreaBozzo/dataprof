@@ -1961,6 +1961,9 @@ impl PyProfileReport {
         };
         let dict = PyDict::new(py);
         dict.set_item("delimiter", &metadata.delimiter)?;
+        if let Some(encoding) = metadata.encoding {
+            dict.set_item("encoding", encoding.name())?;
+        }
         if let Some(detection) = &metadata.delimiter_detection {
             let detected = PyDict::new(py);
             detected.set_item("delimiter", &detection.delimiter)?;

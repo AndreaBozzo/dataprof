@@ -3,13 +3,16 @@ use memmap2::Mmap;
 use std::fs::File;
 use std::path::Path;
 
-use crate::CsvParserConfig;
+use crate::{
+    CsvEncoding, CsvParserConfig, CsvTextReader, raw_csv_byte_offset, validate_csv_syntax,
+};
 
 /// Memory-mapped CSV reader for efficient processing of large files.
 pub struct MemoryMappedCsvReader {
     mmap: Mmap,
     file_size: u64,
     modified_at: Option<String>,
+    encoding: Option<CsvEncoding>,
 }
 
 impl MemoryMappedCsvReader {
@@ -28,7 +31,14 @@ impl MemoryMappedCsvReader {
             mmap,
             file_size,
             modified_at,
+            encoding: None,
         })
+    }
+
+    /// Decode from an explicit encoding while retaining raw byte offsets.
+    pub fn encoding(mut self, encoding: Option<CsvEncoding>) -> Self {
+        self.encoding = encoding;
+        self
     }
 
     /// Get file size in bytes.
@@ -49,6 +59,23 @@ impl MemoryMappedCsvReader {
             .min(self.mmap.len());
         let end = start.saturating_add(len).min(self.mmap.len());
         &self.mmap[start..end]
+    }
+
+    /// Map a UTF-8 parser position within a chunk to an offset in the source file.
+    /// The prefix is rescanned only when a caller needs to report an error.
+    pub fn raw_byte_offset(&self, chunk_start: u64, decoded_offset: u64) -> u64 {
+        let Some(encoding) = self.encoding.filter(|encoding| encoding.is_legacy()) else {
+            return chunk_start + decoded_offset;
+        };
+        // Each source byte decodes to at least one UTF-8 byte.
+        let limit = usize::try_from(decoded_offset).unwrap_or(usize::MAX);
+        chunk_start
+            + raw_csv_byte_offset(
+                self.chunk_bytes(chunk_start, limit),
+                encoding,
+                decoded_offset,
+            )
+            .expect("reading a byte slice cannot fail")
     }
 
     /// Parse CSV records from memory-mapped data in chunks.
@@ -96,6 +123,7 @@ impl MemoryMappedCsvReader {
         let delimiter = csv_config
             .and_then(|config| config.delimiter)
             .unwrap_or(b',');
+        validate_csv_syntax(self.encoding, delimiter, quote)?;
         let mut end = self.csv_record_boundary(start, chunk_size.max(1), quote, delimiter);
 
         // A chunk containing only leading record terminators makes the csv
@@ -133,7 +161,7 @@ impl MemoryMappedCsvReader {
                 builder.trim(csv::Trim::All);
             }
         }
-        let mut reader = builder.from_reader(chunk_data);
+        let mut reader = builder.from_reader(CsvTextReader::new(chunk_data, self.encoding));
 
         let headers = if has_headers && offset == 0 {
             Some(reader.headers()?.clone())
@@ -170,7 +198,12 @@ impl MemoryMappedCsvReader {
         let delimiter = csv_config
             .and_then(|config| config.delimiter)
             .unwrap_or(b',');
-        crate::quote_state::ends_inside_quotes(&self.mmap[start..], delimiter, quote, start == 0)
+        crate::quote_state::ends_inside_quotes(
+            &self.mmap[start..],
+            delimiter,
+            quote,
+            start == 0 && !self.encoding.is_some_and(CsvEncoding::is_legacy),
+        )
     }
 
     /// Return a byte boundary that never splits an RFC 4180 record.
@@ -274,7 +307,9 @@ impl MemoryMappedCsvReader {
     /// Length of a UTF-8 BOM at the start of the file, which the CSV decoder
     /// strips; 0 when there is none.
     fn leading_bom_len(&self) -> usize {
-        if self.mmap.starts_with(b"\xEF\xBB\xBF") {
+        if !self.encoding.is_some_and(CsvEncoding::is_legacy)
+            && self.mmap.starts_with(b"\xEF\xBB\xBF")
+        {
             3
         } else {
             0
@@ -297,7 +332,9 @@ impl MemoryMappedCsvReader {
             .and_then(|config| config.delimiter)
             .unwrap_or(b',');
         let quote = csv_config.map_or(b'"', |config| config.quote_char);
-        let count = crate::row_count::csv_record_count(&self.mmap[..], delimiter, quote)?;
+        validate_csv_syntax(self.encoding, delimiter, quote)?;
+        let source = CsvTextReader::new(&self.mmap[..], self.encoding);
+        let count = crate::row_count::csv_record_count(source, delimiter, quote)?;
         Ok(usize::try_from(count).unwrap_or(usize::MAX))
     }
 }

@@ -1189,6 +1189,7 @@ dialect carries it as `data_source.csv_metadata` on a `file`, `bytes` or
 | field | values | meaning |
 | --- | --- | --- |
 | `delimiter` | one character | the delimiter the reader split records on |
+| `encoding` | `utf-8`, `latin-1`, or `windows-1252` | CSV encoding explicitly selected by the caller |
 | `delimiter_detection` | object | present when detection chose the delimiter; absent when the caller set it (`csv_delimiter`) |
 | `delimiter_detection.delimiter` | one character | the delimiter detection chose |
 | `delimiter_detection.header_fields` | integer | fields the chosen delimiter splits the header into: 1 when no candidate splits it, 0 when the sampled source holds no header record |
