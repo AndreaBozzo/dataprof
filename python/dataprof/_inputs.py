@@ -198,8 +198,8 @@ def _is_typed_scalar(value: object) -> bool:
     ``null_values=["true"]``, ``["1900-01-01"]`` or ``["inf"]`` off it, as on
     the typed Arrow paths, while the same string still matches. A finite
     number needs no marker: its text is a decimal, which only a numeric marker
-    can name, by value, on either path. ``NaT`` stays unlisted: it is a missing
-    value spelled as text.
+    can name, by value, on either path. ``NaT`` stays unlisted because
+    `_cell_to_str` emits a null for it.
     """
     if isinstance(value, bool) or _is_infinite(value):
         return True
@@ -221,8 +221,8 @@ def _column(name: str, values: _Any) -> _Column:
 def _cell_to_str(value: object) -> str | None:
     """Render one Python cell as the string the core will type-infer.
 
-    ``None`` and NaN (float, NumPy float, ``Decimal``) become nulls here, as a
-    typed NaN is on the Arrow paths; the core additionally treats
+    ``None``, NaN (float, NumPy float, ``Decimal``), pandas ``NA`` and pandas or
+    NumPy ``NaT`` become nulls here. The core additionally treats
     null-like tokens (``""``, ``"null"``, ``"nan"``, ``"NA"``, ``"None"``, ...) as
     missing, so the result matches what the CSV and Arrow paths report for the
     same data.
@@ -231,11 +231,14 @@ def _cell_to_str(value: object) -> str | None:
         return None
     if isinstance(value, bool):
         return "true" if value else "false"
+    cls = type(value)
+    if cls.__name__ in ("NAType", "NaTType") and cls.__module__.startswith("pandas."):
+        return None
     if isinstance(value, float) and _math.isnan(value):
         return None
     if isinstance(value, _decimal.Decimal) and value.is_nan():
         return None
-    if _numpy_kind(value) == "f" and value != value:  # NaN is the only self-unequal float
+    if _numpy_kind(value) in ("f", "M", "m") and value != value:  # NumPy NaN or NaT
         return None
     if isinstance(value, str):
         return value

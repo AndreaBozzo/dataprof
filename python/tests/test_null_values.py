@@ -241,8 +241,8 @@ def test_a_mixed_column_keeps_typed_scalars_and_matches_their_spellings(route):
 
 
 @pytest.mark.parametrize("route", ["dict", "rows"])
-def test_missing_time_spelled_as_text_still_matches(route):
-    """NaT is not a typed scalar here, so a marker naming it still applies."""
+def test_numpy_nat_with_text_marker(route):
+    """A text marker naming NaT leaves the typed null count unchanged."""
     np = pytest.importorskip("numpy")
     cells = [np.datetime64("NaT", "D"), np.datetime64("2024-05-01")]
     source: Any = {"a": cells} if route == "dict" else [{"a": cell} for cell in cells]
