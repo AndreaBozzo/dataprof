@@ -877,6 +877,7 @@ fn analyze_json_from_reader_full<R: BufRead>(
 > {
     let semantic_hints = options.semantic_hints();
     let mut column_stats = StreamingColumnCollection::new()
+        .with_metric_packs(options)
         .with_duplicate_rows_exact_limit(options.duplicate_rows_exact_limit())
         .with_null_values(options.null_values().clone())
         .with_unique_count_exact_limits(options.unique_count_exact_limits())

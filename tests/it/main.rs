@@ -147,6 +147,8 @@ mod row_estimation;
 mod sampled_outlier_fences;
 mod sampled_score_estimate;
 mod sampling_strategies;
+#[cfg(feature = "arrow")]
+mod scan_packs;
 mod schema_rules;
 mod score_drop_intervals;
 mod score_weights_recorded;

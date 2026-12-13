@@ -168,7 +168,15 @@ impl IncrementalProfiler {
         self.options.null_values().validate()?;
         let start = std::time::Instant::now();
         let reader = MemoryMappedCsvReader::new(file_path)?;
+        self.scan_file(file_path, &reader, start)
+    }
 
+    fn scan_file(
+        &self,
+        file_path: &Path,
+        reader: &MemoryMappedCsvReader,
+        start: std::time::Instant,
+    ) -> Result<(ProfileReport, StreamingColumnCollection), DataProfilerError> {
         let file_size_bytes = reader.file_size();
         let _file_size_mb = file_size_bytes as f64 / 1_048_576.0;
         let source_has_header = self
@@ -195,6 +203,7 @@ impl IncrementalProfiler {
 
         // Initialize streaming statistics collection
         let mut column_stats = StreamingColumnCollection::memory_limit(self.memory.limit_mb)
+            .with_metric_packs(&self.options)
             .with_duplicate_rows_exact_limit(self.options.duplicate_rows_exact_limit())
             .with_null_values(self.options.null_values().clone())
             .with_unique_count_exact_limits(self.options.unique_count_exact_limits())
@@ -574,9 +583,6 @@ impl IncrementalProfiler {
             options.semantic_hints(),
         );
 
-        // Calculate quality metrics from sample data
-        let sample_columns = profile_builder::quality_check_samples(&column_stats);
-
         let scan_time_ms = start.elapsed().as_millis();
         let num_columns = column_profiles.len();
 
@@ -634,7 +640,7 @@ impl IncrementalProfiler {
             assembler = assembler.record_analysis_settings(options).skip_quality();
         } else {
             assembler = assembler
-                .with_quality_data(sample_columns)
+                .with_quality_data(profile_builder::quality_check_samples(&column_stats))
                 .with_lexical_tallies(column_stats.lexical_tallies())
                 .with_timeliness_tallies(column_stats.timeliness_tallies())
                 .with_row_duplicates(column_stats.row_duplicate_summary())
