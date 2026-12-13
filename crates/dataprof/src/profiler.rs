@@ -481,6 +481,13 @@ impl Profiler {
                 self.config.format_override.as_ref(),
             )?;
         }
+        // An extension no reader claims is refused rather than read as CSV:
+        // the caller names the reader with `.format()` when the file is one.
+        if self.config.format_override.is_none()
+            && let FileFormat::Unknown(extension) = &format
+        {
+            return Err(DataProfilerError::unsupported_format(extension));
+        }
         let is_csv = matches!(format, FileFormat::Csv);
 
         // The columnar CSV engine reports progress as it reads; every other
