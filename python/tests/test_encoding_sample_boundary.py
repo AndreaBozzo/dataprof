@@ -7,6 +7,10 @@ from pathlib import Path
 
 import dataprof as dp
 
+# The \xff after 1 MiB less one byte of header and padding, the two-byte "é"
+# that straddles the 1 MiB sample boundary and its newline.
+TRUE_OFFSET = 1024 * 1024 + 2
+
 
 def test_valid_utf8_at_the_sample_boundary_preserves_the_later_error(tmp_path: Path):
     path = tmp_path / "late-utf8.csv"
@@ -18,7 +22,12 @@ def test_valid_utf8_at_the_sample_boundary_preserves_the_later_error(tmp_path: P
             dp.profile(path, engine=engine)
         except Exception as error:
             message = str(error).lower()
-            if "latin" in message or "windows-1252" in message:
+            # An error that carries an encoding guess must name the true fault,
+            # never the valid boundary sequence. The incremental engine's own
+            # parse error carries no guess and stays allowed.
+            if ("latin" in message or "windows-1252" in message) and (
+                f"offset {TRUE_OFFSET}" not in message
+            ):
                 wrong.append(f"[{engine}] {error}")
         else:
             wrong.append(f"[{engine}] invalid UTF-8 accepted")
