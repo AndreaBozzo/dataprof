@@ -269,7 +269,7 @@ def test_a_producer_carrying_the_schema_itself_keeps_its_columns():
     ``test_dataframe_chunk_parity.py`` always has batches and never reaches the
     schema lookup at all.
     """
-    from dataprof.interop import profile_dataframe
+    from dataprof._dataprof import profile_dataframe
 
     class Table:
         """Named ``Table`` because the importer matches on the type name.
@@ -307,7 +307,7 @@ def test_a_producer_with_no_batches_and_no_schema_is_still_refused():
     analyzed. Keeping it an error is what stops the fix from inventing a
     zero-column profile for a source whose schema simply failed to arrive.
     """
-    from dataprof.interop import profile_dataframe
+    from dataprof._dataprof import profile_dataframe
 
     class Schemaless:
         def to_batches(self):

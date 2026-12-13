@@ -11,7 +11,6 @@ from typing import Any
 
 import dataprof as dp
 import pytest
-from dataprof import interop
 from dataprof._inputs import _pandas_native_types, _pandas_to_pyarrow_table
 
 pd = pytest.importorskip("pandas", reason="pandas is required for pandas index tests")
@@ -201,11 +200,7 @@ def _routes() -> dict[str, Any]:
     return {
         "profile": lambda df: dp.profile(df),
         "Profiler.profile": lambda df: dp.Profiler().profile(df),
-        "interop.profile_dataframe": lambda df: dp.ProfileReport(interop.profile_dataframe(df)),
         "profile(subclass)": lambda df: dp.profile(_UserDataFrame(df)),
-        "interop.profile_dataframe(subclass)": lambda df: dp.ProfileReport(
-            interop.profile_dataframe(_UserDataFrame(df))
-        ),
     }
 
 
@@ -287,30 +282,13 @@ def test_duplicate_column_labels_still_rejected_with_non_range_index() -> None:
 
 
 def test_pandas_subclass_and_series_never_leak_index_via_arrow_stream() -> None:
-    df = pd.DataFrame({"amount": [12, 12]}, index=pd.Index([90, 91], name="row_id"))
-    sub = _UserDataFrame(df)
     series = pd.Series([12, 12], name="amount", index=pd.Index([90, 91], name="row_id"))
 
     wrong: list[str] = []
-    # interop.profile_arrow refuses DataFrames (including subclasses) instead of
-    # falling back to pandas 3's __arrow_c_stream__, which carries the index.
-    for label, source in (("DataFrame", df), ("subclass", sub)):
-        try:
-            interop.profile_arrow(source)
-        except TypeError:
-            pass
-        except Exception as exc:
-            wrong.append(f"profile_arrow({label}): expected TypeError, got {type(exc).__name__}")
-        else:
-            wrong.append(f"profile_arrow({label}): unexpectedly accepted DataFrame")
 
     # Series is not accepted as a tabular source on any entry point.
     if hasattr(pd.Series, "__arrow_c_stream__"):
-        for label, call in (
-            ("profile(Series)", lambda: dp.profile(series)),
-            ("profile_dataframe(Series)", lambda: interop.profile_dataframe(series)),
-            ("profile_arrow(Series)", lambda: interop.profile_arrow(series)),
-        ):
+        for label, call in (("profile(Series)", lambda: dp.profile(series)),):
             try:
                 call()
             except TypeError:

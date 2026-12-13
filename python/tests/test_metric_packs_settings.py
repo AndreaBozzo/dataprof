@@ -160,7 +160,11 @@ def test_a_database_query_records_its_packs(tmp_path: Path) -> None:
 
     cases = [
         ("default", run(), EVERY),
-        ("quality only", run(config=dp.ProfilerConfig(metrics=["quality"])), ["schema", "quality"]),
+        (
+            "quality only",
+            run(config=_dataprof.ProfilerConfig(metrics=["quality"])),
+            ["schema", "quality"],
+        ),
         ("calculate_quality=False", run(calculate_quality=False), EVERY[:3]),
     ]
     wrong = [f"{label}: {_packs(r)!r}" for label, r, want in cases if _packs(r) != want]

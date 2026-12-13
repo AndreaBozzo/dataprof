@@ -205,8 +205,8 @@ def test_a_set_limit_survives_the_memory_budget(tmp_path: Path) -> None:
 
 
 def test_the_config_reads_back_and_refuses_a_limit_that_counts_nothing() -> None:
-    assert dp.ProfilerConfig(duplicate_rows_exact_limit=7).duplicate_rows_exact_limit == 7
-    assert dp.ProfilerConfig().duplicate_rows_exact_limit is None
+    assert dp._dataprof.ProfilerConfig(duplicate_rows_exact_limit=7).duplicate_rows_exact_limit == 7
+    assert dp._dataprof.ProfilerConfig().duplicate_rows_exact_limit is None
     with pytest.raises(ValueError, match="duplicate_rows_exact_limit must be at least 1"):
         dp.profile({"a": [1]}, duplicate_rows_exact_limit=0)
     with pytest.raises(ValueError, match="duplicate_rows_exact_limit must be an integer"):

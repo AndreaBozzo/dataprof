@@ -18,7 +18,7 @@ except ImportError:
 
 class TestProfilerConfig:
     def test_basic_config(self):
-        cfg = dataprof.ProfilerConfig()
+        cfg = dataprof._dataprof.ProfilerConfig()
         assert cfg.engine == "auto"
         assert cfg.chunk_size is None
         assert cfg.max_rows is None
@@ -35,7 +35,7 @@ class TestProfilerConfig:
     )
     def test_engine_override(self, engine, canonical):
         for spelling in (engine, engine.upper()):
-            cfg = dataprof.ProfilerConfig(engine=spelling)
+            cfg = dataprof._dataprof.ProfilerConfig(engine=spelling)
             assert cfg.engine == canonical
 
     @pytest.mark.parametrize("entry_point", ["profile", "profile_file", "builder"])
@@ -59,7 +59,7 @@ class TestProfilerConfig:
         assert report.to_dict()["execution"]["engine"] == report.engine
 
     def test_semantic_hint_config(self):
-        cfg = dataprof.ProfilerConfig(
+        cfg = dataprof._dataprof.ProfilerConfig(
             positive_columns=["pressure"],
             identifier_columns=["order_id", "customer_id"],
             temporal_columns=["observed_on"],
@@ -71,7 +71,7 @@ class TestProfilerConfig:
     def test_positional_order_remains_backward_compatible(self):
         # `columns` was added after this positional surface already existed.
         # Keep every established slot stable and append new options at the end.
-        cfg = dataprof.ProfilerConfig(
+        cfg = dataprof._dataprof.ProfilerConfig(
             "auto",
             None,
             None,
@@ -125,7 +125,7 @@ class TestProfilerConfig:
         path.write_text("value\n1\n", encoding="utf-8")
         with pytest.raises(ValueError) as excinfo:
             if entry_point == "config":
-                dataprof.ProfilerConfig(engine="invalid")
+                dataprof._dataprof.ProfilerConfig(engine="invalid")
             elif entry_point == "builder":
                 dataprof.Profiler().engine("invalid").profile(path)
             else:
@@ -137,7 +137,7 @@ class TestProfilerConfig:
 
     def test_max_rows_and_stop_condition_conflict(self):
         with pytest.raises(ValueError, match="Cannot specify both"):
-            dataprof.ProfilerConfig(
+            dataprof._dataprof.ProfilerConfig(
                 max_rows=100,
                 stop_condition=dataprof.StopCondition.max_rows(200),
             )

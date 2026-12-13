@@ -776,11 +776,9 @@ import json
 import dataprof as dp
 
 report = dp.profile("data.csv")
-payload = dp.column_to_dict(report["amount"])
+payload = next(c for c in report.to_dict()["columns"] if c["name"] == "amount")
 print(json.dumps(payload, indent=2))
 ```
-
-The shape is identical to one element of ``report.to_dict()["columns"]``.
 
 ### Profile before and after a cleaning step
 

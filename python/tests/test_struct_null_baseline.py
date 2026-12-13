@@ -7,7 +7,6 @@ from pathlib import Path
 
 import dataprof as dp
 import pytest
-from dataprof import interop
 from jsonschema import Draft202012Validator
 
 pa = pytest.importorskip("pyarrow")
@@ -106,11 +105,6 @@ def test_struct_null_drift_respects_baseline_definitions(tmp_path):
         for dialect, baseline in baselines:
             _equal(wrong, f"{dialect}/released null count", baseline["v"].null_count, 0)
             _drift(wrong, f"{route}/{dialect}", baseline, current, affected=True)
-    for label, raw in [
-        ("interop/profile_arrow", interop.profile_arrow(data)),
-        ("interop/profile_dataframe", interop.profile_dataframe(data)),
-    ]:
-        _equal(wrong, label, raw.struct_parent_null_columns, ["v"])
 
     # These producers already flattened the struct mask before export.
     batch = pa.RecordBatch.from_struct_array(data)

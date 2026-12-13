@@ -15,7 +15,12 @@ from typing import Any
 import dataprof as dp
 import pytest
 from _provenance import without_native_type
-from dataprof import interop
+from dataprof._dataprof import (
+    ProfilerConfig,
+    analyze_file as _analyze_file,
+    profile_arrow as _profile_arrow,
+    profile_dataframe as _profile_dataframe,
+)
 from dataprof.agent import AgentGuard, SandboxPolicy
 from dataprof.check import __main__ as command
 
@@ -78,9 +83,6 @@ def test_files_rows_and_builder(case, csv_path):
     assert _metrics(dp.Profiler().null_values(options).profile(csv_path)) == expected
     guard = AgentGuard(SandboxPolicy(roots=csv_path.parent))
     assert _metrics(guard.profile(csv_path, null_values=options)) == expected
-    config = dp.ProfilerConfig(null_values=options)
-    assert _metrics(interop.analyze_file(csv_path, config)) == expected
-    assert _metrics(interop.analyze_file(csv_path, null_values=options)) == expected
 
 
 @pytest.mark.parametrize("fmt", ["csv", "json", "jsonl", "parquet"])
@@ -103,13 +105,10 @@ def test_files_and_bytes(case, csv_path, fmt):
         report = asyncio.run(dp.asyncio.profile_bytes(raw, format=fmt, null_values=options))
         assert _metrics(report) == expected
     if fmt in ("csv", "parquet"):
-        pa = pytest.importorskip("pyarrow")
-        export = interop.analyze_csv_to_arrow if fmt == "csv" else interop.analyze_parquet_to_arrow
-        batch = pa.record_batch(export(path, null_values=options)).to_pydict()
-        assert batch["null_count"] == [
-            expected[1][name]["null_count"] for name in batch["column_name"]
-        ]
-        assert batch["mean"][batch["column_name"].index("n")] == 10.5
+        pytest.importorskip("pyarrow")
+        table = dp.profile(path, null_values=options).to_arrow().to_pydict()
+        assert table["null_count"] == [expected[1][name]["null_count"] for name in table["name"]]
+        assert table["mean"][table["name"].index("n")] == 10.5
 
 
 @pytest.mark.skipif(not dp.capabilities().url_profiling, reason="URL profiling unavailable")
@@ -135,7 +134,6 @@ def test_frames_and_streams(case, route):
     if route == "pandas":
         pytest.importorskip("pyarrow")
         source = pytest.importorskip("pandas").DataFrame(DATA)
-        assert _metrics(interop.profile_dataframe(source, null_values=options)) == expected
     elif route in ("polars", "narwhals"):
         source = pytest.importorskip("polars").DataFrame(DATA)
         if route == "narwhals":
@@ -145,11 +143,7 @@ def test_frames_and_streams(case, route):
         if route == "duckdb":
             source = pytest.importorskip("duckdb").from_arrow(source)
         elif route == "stream":
-            config = dp.ProfilerConfig(null_values=options)
-            assert _metrics(interop.profile_arrow(source.to_reader(), config=config)) == expected
             source = source.to_reader()
-        else:
-            assert _metrics(interop.profile_arrow(source, null_values=options)) == expected
     assert _metrics(dp.profile(source, null_values=options)) == expected
 
 
@@ -293,7 +287,7 @@ def test_sqlite(case, driver, tmp_path):
             pytest.skip("SQLite connector not compiled")
         report = asyncio.run(dp.analyze_database_async(str(path), query, null_values=options))
         assert _metrics(report) == expected
-        config = dp.ProfilerConfig(null_values=options)
+        config = ProfilerConfig(null_values=options)
         report = asyncio.run(dp.analyze_database_async(str(path), query, config=config))
     else:
         pytest.importorskip("pyarrow")
@@ -309,7 +303,7 @@ def test_rule_snapshot_and_equality():
     rule = dp.NullValues.add(tokens)
     columns: dict[str, Sequence[str] | dp.NullValues] = {"event": tokens}
     builder = dp.Profiler().null_values(columns)
-    config = dp.ProfilerConfig(null_values=columns)
+    config = ProfilerConfig(null_values=columns)
     tokens.clear()
     columns.clear()
     assert "add" in repr(rule) and "ND" in repr(rule)
@@ -332,8 +326,6 @@ def test_typed_only_and_columnar_refusal(csv_path):
         assert dp.profile(csv_path, null_values=v)["event"].null_count == 0
         with pytest.raises(ValueError, match="Columnar CSV"):
             dp.profile_file(csv_path, engine="columnar", null_values=v)
-        with pytest.raises(ValueError, match="Columnar CSV"):
-            interop.analyze_csv_to_arrow(csv_path, null_values=v)
 
 
 def test_named_lists_replace_the_fallback_and_keep_common_markers():
@@ -405,9 +397,6 @@ def test_invalid_before_io(tmp_path, bad):
         dp.profile,
         dp.profile_file,
         guard.profile,
-        interop.analyze_file,
-        interop.analyze_csv_to_arrow,
-        interop.analyze_parquet_to_arrow,
     ):
         with pytest.raises((TypeError, ValueError), match="null_values"):
             fn(missing, null_values=bad)
@@ -419,10 +408,10 @@ def test_invalid_before_io(tmp_path, bad):
 
 
 def test_conflicts_before_io(tmp_path):
-    config = dp.ProfilerConfig(null_values=[])
-    for fn in (interop.analyze_file, interop.profile_arrow, interop.profile_dataframe):
+    config = ProfilerConfig(null_values=[])
+    for fn in (_analyze_file, _profile_arrow, _profile_dataframe):
         with pytest.raises(ValueError, match="null_values.*config"):
-            fn(tmp_path / "missing.csv", config=config, null_values=[])
+            fn(str(tmp_path / "missing.csv"), config=config, null_values=[])
     if dp.capabilities().database:
         with pytest.raises(ValueError, match="null_values.*config"):
             asyncio.run(

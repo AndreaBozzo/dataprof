@@ -208,8 +208,8 @@ def test_invalid_requests_use_column_names_in_errors(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="id.*excluded from profiling"):
         dp.profile(data, columns=["label"], unique_count_exact_limits={"id": 10})
     with pytest.raises(ValueError, match="at least 1"):
-        dp.ProfilerConfig(unique_count_exact_limits={"id": 0})
-    config = dp.ProfilerConfig(unique_count_exact_limits={"id": 1})
+        dp._dataprof.ProfilerConfig(unique_count_exact_limits={"id": 0})
+    config = dp._dataprof.ProfilerConfig(unique_count_exact_limits={"id": 1})
     assert config.unique_count_exact_limits == {"id": 1}
     # JSON keys can arrive after the first record, including after a fieldless object.
     jsonl = tmp_path / "late.jsonl"

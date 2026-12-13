@@ -177,31 +177,6 @@ def test_multi_chunk_struct_stream_matches_combined_record_batch():
     assert stream_report.to_dict()["columns"] == table_report.to_dict()["columns"]
 
 
-def test_direct_interop_entrypoints_mask_struct_null_rows():
-    """Low-level interop.profile_arrow and interop.profile_dataframe apply the parent mask."""
-    from dataprof import interop
-
-    st = _nonzero_garbage_under_null_parent()
-    chunked = pa.chunked_array([st])
-
-    failures: list[str] = []
-    for label, fn, source in [
-        ("profile_arrow/struct", interop.profile_arrow, st),
-        ("profile_dataframe/struct", interop.profile_dataframe, st),
-        ("profile_arrow/chunked", interop.profile_arrow, chunked),
-        ("profile_dataframe/chunked", interop.profile_dataframe, chunked),
-    ]:
-        try:
-            raw = fn(source)
-            col = raw.column_profiles[0]
-            if (col.null_count, col.min) != (1, 10.0):
-                failures.append(f"{label}: got ({col.null_count}, {col.min}), expected (1, 10.0)")
-        except Exception as exc:
-            failures.append(f"{label}: raised {type(exc).__name__}: {exc}")
-
-    assert not failures, "\n".join(failures)
-
-
 def test_zero_row_and_zero_field_structs():
     """Zero-row structs keep schema; zero-field structs with nulls keep row count (#723)."""
     zero_row = pa.array([], type=pa.struct([("amount", pa.int64())]))

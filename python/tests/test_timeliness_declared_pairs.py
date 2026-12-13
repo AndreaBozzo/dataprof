@@ -206,5 +206,5 @@ def test_an_entry_that_is_not_two_names_is_rejected(tmp_path: Path, pair: list[s
 
 
 def test_config_reports_the_declared_pairs():
-    config = dp.ProfilerConfig(temporal_pairs=[(START, END)])
+    config = dp._dataprof.ProfilerConfig(temporal_pairs=[(START, END)])
     assert config.temporal_pairs == [(START, END)]

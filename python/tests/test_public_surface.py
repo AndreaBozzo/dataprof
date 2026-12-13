@@ -44,12 +44,10 @@ EXPECTED_SURFACE: dict[str, frozenset[str]] = {
             "ProgressEvent",
             "ProfileReport",
             "Profiler",
-            "ProfilerConfig",
             "QualityCheck",
             "QualityGateResult",
             "GATE_RESULT_SCHEMA_VERSION",
             "REPORT_SCHEMA_VERSION",
-            "RecordBatch",
             "RowCountEstimate",
             "SamplingStrategy",
             "SchemaResult",
@@ -61,7 +59,6 @@ EXPECTED_SURFACE: dict[str, frozenset[str]] = {
             "analyze_structure",
             "asyncio",
             "capabilities",
-            "column_to_dict",
             "combine_verdicts",
             "count_table_rows_async",
             "get_table_schema_async",
@@ -90,21 +87,6 @@ EXPECTED_SURFACE: dict[str, frozenset[str]] = {
             "profile_file",
             "profile_url",
             "quick_row_count_stream",
-        }
-    ),
-    "dataprof.interop": frozenset(
-        {
-            "ColumnProfile",
-            "DataQualityMetrics",
-            "ProfileReport",
-            "ProfilerConfig",
-            "RecordBatch",
-            "analyze_csv_to_arrow",
-            "analyze_file",
-            "analyze_parquet_to_arrow",
-            "column_to_dict",
-            "profile_arrow",
-            "profile_dataframe",
         }
     ),
 }
@@ -248,17 +230,16 @@ def test_future_annotations_stay_enabled_under_the_private_alias(name):
     )
 
 
-def test_column_to_dict_is_public_and_consistent():
-    """``column_to_dict`` was documented but undeclared; it is now exported.
-
-    The stub declared it, ``docs/guides/examples.md`` uses it, and the changelog
-    announced it — so the consistent resolution was to export it rather than
-    make a documented name private.
-    """
+def test_removed_public_duplicates_are_not_exposed():
+    """#511 surface cut: removed duplicates are absent from dataprof and interop is gone."""
     import dataprof
 
-    assert "column_to_dict" in dataprof.__all__
-    assert callable(dataprof.column_to_dict)
+    for name in ("interop", "ProfilerConfig", "column_to_dict", "RecordBatch"):
+        assert name not in dataprof.__all__
+        assert not hasattr(dataprof, name)
+
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module("dataprof.interop")
 
 
 def test_star_import_yields_exactly_the_declared_surface():
@@ -308,7 +289,6 @@ assert dataprof.ProfileReport.from_dict(report.to_dict()).to_dict() == report.to
         "quick_row_count",
         "analyze_structure",
         "list_patterns",
-        "column_to_dict",
         "combine_verdicts",
     ],
 )

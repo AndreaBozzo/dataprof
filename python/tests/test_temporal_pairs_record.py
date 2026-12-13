@@ -162,7 +162,9 @@ def test_a_database_query_records_no_pairs(tmp_path: Path) -> None:
         dp.analyze_database_async(
             str(path),
             "SELECT * FROM t",
-            config=dp.ProfilerConfig(temporal_pairs=[("beta", "gamma"), ("alpha", "beta")]),
+            config=dp._dataprof.ProfilerConfig(
+                temporal_pairs=[("beta", "gamma"), ("alpha", "beta")]
+            ),
         )
     )
     assert _pairs(hinted) == [AB, BG]

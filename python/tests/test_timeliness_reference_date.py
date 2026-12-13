@@ -158,9 +158,9 @@ def test_compare_lists_the_clock_from_either_dialect(tmp_path: Path) -> None:
 
 
 def test_profiler_config_reads_back_the_date() -> None:
-    assert dp.ProfilerConfig(reference_date="2026-06-10").reference_date == FIXED
-    assert dp.ProfilerConfig(reference_date=FIXED).reference_date == FIXED
-    assert dp.ProfilerConfig().reference_date is None
+    assert dp._dataprof.ProfilerConfig(reference_date="2026-06-10").reference_date == FIXED
+    assert dp._dataprof.ProfilerConfig(reference_date=FIXED).reference_date == FIXED
+    assert dp._dataprof.ProfilerConfig().reference_date is None
 
 
 @pytest.mark.parametrize(
@@ -179,7 +179,7 @@ def test_a_value_that_is_not_one_calendar_date_is_refused(
     value: Any, error: type[Exception]
 ) -> None:
     with pytest.raises(error, match="reference_date"):
-        dp.ProfilerConfig(reference_date=value)
+        dp._dataprof.ProfilerConfig(reference_date=value)
 
 
 @pytest.mark.parametrize(

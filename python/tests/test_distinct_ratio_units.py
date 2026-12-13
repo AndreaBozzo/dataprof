@@ -228,26 +228,6 @@ def test_distinct_value_ratios_count_over_non_null_values_on_every_route(tmp_pat
                         f"want {expected_ratio!r}"
                     )
 
-        # Direct Rust-to-Arrow profile export (`profiles_to_record_batch`).
-        if has_pyarrow:
-            import dataprof.interop as interop
-            import pyarrow as pa
-
-            csv_path = _write_csv(tmp_path / "direct_export.csv", table)
-            pq_path = _write_parquet(tmp_path / "direct_export.parquet", table)
-            for export_label, batch_obj in [
-                ("analyze_csv_to_arrow", interop.analyze_csv_to_arrow(str(csv_path))),
-                ("analyze_parquet_to_arrow", interop.analyze_parquet_to_arrow(str(pq_path))),
-            ]:
-                batch = pa.record_batch(batch_obj)
-                idx = batch.column("column_name").to_pylist().index("note")
-                ratio = batch.column("uniqueness_ratio").to_pylist()[idx]
-                if not _ratio_matches(ratio, expected_ratio):
-                    wrong.append(
-                        f"[{export_label}] {name}: uniqueness_ratio={ratio!r}, "
-                        f"want {expected_ratio!r}"
-                    )
-
         # `analyze_structure` on CSV, JSON, JSONL (and Parquet has None).
         struct_files = [
             ("structure_csv", _write_csv(tmp_path / "struct.csv", table)),
