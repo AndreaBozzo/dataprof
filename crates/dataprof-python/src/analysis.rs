@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
 
-use dataprof::{Locale, Profiler, list_patterns as dataprof_list_patterns};
+use dataprof::{Locale, list_patterns as dataprof_list_patterns};
 
 use super::config::PyProfilerConfig;
 use super::errors::analysis_error_to_py;
@@ -18,16 +18,14 @@ use super::types::PyProfileReport;
 /// The GIL is released during profiling so that progress callbacks
 /// (which re-acquire the GIL) can execute on the profiling thread.
 #[pyfunction]
-#[pyo3(signature = (path, config=None))]
+#[pyo3(signature = (path, config=None, *, null_values=None))]
 pub fn analyze_file(
     py: Python<'_>,
     path: &str,
-    config: Option<&PyProfilerConfig>,
+    config: Option<PyProfilerConfig>,
+    null_values: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<PyProfileReport> {
-    let profiler = match config {
-        Some(cfg) => cfg.to_profiler(),
-        None => Profiler::new(),
-    };
+    let profiler = PyProfilerConfig::resolve(config, null_values)?.to_profiler();
 
     let path = path.to_string();
     let report = py

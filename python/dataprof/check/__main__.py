@@ -545,6 +545,23 @@ def _parser(argv: list[str] | None = None) -> _CheckArgumentParser:
         help="explicit input format; inferred from the path by default",
     )
     parser.add_argument(
+        "--null-value",
+        action="append",
+        metavar="TOKEN",
+        help=(
+            "null marker for all sources (repeatable). Use Python for per-column rules. "
+            "Use --null-value=-200 for a negative marker or --null-value= for blanks"
+        ),
+    )
+    parser.add_argument(
+        "--null-values-mode",
+        choices=("add", "replace"),
+        help=(
+            "add to common markers (default) or replace them. Replace without "
+            "--null-value counts only typed missing values"
+        ),
+    )
+    parser.add_argument(
         "--max-rows",
         type=_non_negative_int,
         help="cap the number of profiled rows",
@@ -1061,6 +1078,7 @@ def _profile_for_policy(
         engine=args.engine,
         format=args.format,
         max_rows=args.max_rows,
+        null_values=args.null_values,
         metrics=args.metrics,
         reference_date=args.reference_date,
         identifier_columns=args.identifier_columns,
@@ -1392,6 +1410,20 @@ def main(argv: list[str] | None = None) -> int:
     """
     parser = _parser(argv)
     args = parser.parse_args(argv)
+    if args.null_values_mode == "add" and not args.null_value:
+        parser.error("--null-values-mode add requires at least one --null-value")
+    args.null_values = None
+    try:
+        if args.null_values_mode == "replace":
+            args.null_values = dataprof.NullValues.replace(args.null_value or [])
+        elif args.null_value:
+            args.null_values = dataprof.NullValues.add(args.null_value)
+    except ValueError as exc:
+        parser.error(str(exc))
+    except TypeError:
+        # Arguments are always str here, so only an undecodable byte, carried
+        # as a lone surrogate, fails the conversion to Rust text.
+        parser.error("--null-value must be UTF-8 text")
     if args.reference_date is not None or args.temporal_pairs is not None:
         # Use the API's date and pair validation before opening any source.
         # Column names and value bindings are validated during profiling.

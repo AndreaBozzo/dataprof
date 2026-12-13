@@ -365,7 +365,7 @@ def test_fallback_container_markers_align_without_index() -> None:
         },
         index=idx,
     )
-    table, markers = _pandas_to_pyarrow_table(df, pa, container_markers=True)
+    table, markers, _ = _pandas_to_pyarrow_table(df, pa, container_markers=True)
     assert table.column_names == ["native", "payload"]
     assert markers == {1: [True, True, False]}
 

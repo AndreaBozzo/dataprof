@@ -10,6 +10,7 @@ use dataprof::{
     Profiler, QualityDimension, SemanticHints, StopCondition,
 };
 
+use super::null_values::PyNullValues;
 use super::progress::py_callback_to_sink;
 use super::sampling::PySamplingStrategy;
 use super::stop_condition::PyStopCondition;
@@ -18,8 +19,9 @@ use super::stop_condition::PyStopCondition;
 ///
 /// Maps Python kwargs to Rust `ProfilerConfig` fields with validation.
 #[pyclass(name = "ProfilerConfig", from_py_object)]
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct PyProfilerConfig {
+    null_values: Option<PyNullValues>,
     pub(crate) engine: EngineType,
     pub(crate) chunk_size: Option<usize>,
     pub(crate) memory_limit_mb: Option<usize>,
@@ -80,6 +82,8 @@ impl PyProfilerConfig {
         unique_keys_exact_limit = None,
         content_digest = None,
         encoding = None,
+        *,
+        null_values = None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -110,6 +114,7 @@ impl PyProfilerConfig {
         unique_keys_exact_limit: Option<usize>,
         content_digest: Option<bool>,
         encoding: Option<&str>,
+        null_values: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         if unique_keys_exact_limit == Some(0) {
             return Err(PyValueError::new_err(
@@ -213,6 +218,7 @@ impl PyProfilerConfig {
             .transpose()?;
 
         Ok(Self {
+            null_values: null_values.map(PyNullValues::parse).transpose()?,
             engine,
             chunk_size,
             memory_limit_mb,
@@ -241,6 +247,11 @@ impl PyProfilerConfig {
             temporal_pairs,
             content_digest,
         })
+    }
+
+    #[getter]
+    fn null_values(&self) -> Option<PyNullValues> {
+        self.null_values.clone()
     }
 
     /// Engine type as string
@@ -395,10 +406,31 @@ impl PyProfilerConfig {
 }
 
 impl PyProfilerConfig {
+    // Direct interop and database calls accept both a config and a keyword.
+    // Preserve explicit [] so that it also participates in conflict checks.
+    pub(crate) fn resolve(
+        config: Option<Self>,
+        null_values: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        let mut config = config.unwrap_or_default();
+        if let Some(value) = null_values {
+            if config.null_values.is_some() {
+                return Err(PyValueError::new_err(
+                    "null_values cannot be set in both config and the keyword argument",
+                ));
+            }
+            config.null_values = Some(PyNullValues::parse(value)?);
+        }
+        Ok(config)
+    }
+
     /// Build a configured `Profiler` from this config.
     pub(crate) fn to_profiler(&self) -> Profiler {
         let mut profiler = Profiler::new().engine(self.engine);
 
+        if let Some(values) = &self.null_values {
+            profiler = profiler.null_values(values.inner.clone());
+        }
         if let Some(n) = self.chunk_size {
             profiler = profiler.chunk_size(ChunkSize::Fixed(n));
         }
@@ -492,6 +524,12 @@ impl PyProfilerConfig {
     /// same `metrics=`, `quality_dimensions=`, and `locale=`.
     pub(crate) fn analysis_options(&self) -> AnalysisOptions {
         AnalysisOptions::default()
+            .with_null_values(
+                self.null_values
+                    .as_ref()
+                    .map(|v| v.inner.clone())
+                    .unwrap_or_default(),
+            )
             .with_columns(self.columns.clone())
             .with_metric_packs(self.metric_packs.clone())
             .with_quality_dimensions(self.quality_dimensions.clone())

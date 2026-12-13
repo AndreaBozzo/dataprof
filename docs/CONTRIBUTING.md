@@ -478,11 +478,14 @@ nearby, open a follow-up issue or separate PR.
 Opening a pull request fills the body in from
 [`.github/pull_request_template.md`](../.github/pull_request_template.md), so
 there is nothing to copy by hand. It asks for what changed, the related issue,
-and the commands you ran to verify it.
+and the commands you ran to verify it. Keep the description short: a few
+sentences, and a before/after example when the change shows in the API. The
+verification goes in the template's collapsed `<details>` block, and longer
+notes in a PR comment.
 
 Run the checks that match what you touched rather than the whole workspace. The
-template collapses the usual ones per area into a `<details>` block, drawn from
-the lint and format commands in [Build & Test](#build--test) above.
+`<details>` block lists the usual ones per area, drawn from the lint and format
+commands in [Build & Test](#build--test) above.
 
 When the issue lists acceptance criteria, the template asks for one line per
 criterion: where the PR meets it, or why it leaves it out. Leaving one for a

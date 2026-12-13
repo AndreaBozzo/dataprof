@@ -4,6 +4,7 @@ from __future__ import annotations as _annotations
 
 from typing import Any as _Any
 
+from ._arguments import _NullValuesInput
 from ._report import ProfileReport, _check_source_version
 
 # Database helpers are compiled in only when the extension is built with the
@@ -44,6 +45,7 @@ try:
         calculate_quality: bool | None = None,
         config: _Any | None = None,
         *,
+        null_values: _NullValuesInput | None = None,
         source_version: str | None = None,
     ) -> ProfileReport:
         """Profile the rows returned by ``query``.
@@ -62,7 +64,7 @@ try:
         """
         _check_source_version(source_version)
         rust_report = await _analyze_database_async(
-            connection_string, query, batch_size, calculate_quality, config
+            connection_string, query, batch_size, calculate_quality, config, null_values=null_values
         )
         return ProfileReport(rust_report)._record_source_version(source_version)
 

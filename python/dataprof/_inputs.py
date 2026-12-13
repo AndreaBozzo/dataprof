@@ -3,6 +3,8 @@
 from __future__ import annotations as _annotations
 
 import csv as _csv
+import datetime as _datetime
+import decimal as _decimal
 import io as _io
 import json as _json
 import math as _math
@@ -160,11 +162,12 @@ def _strict_json_loads(text: str) -> _Any:
 # optional strings, which the Rust core types and profiles directly. Keeping
 # these off pandas is what lets the base wheel honour its documented contract.
 
-#: One column handed to the core: its name, its cells (`None` for null), and
-#: the ascending row indices of the cells that were a dict or a list. A
-#: container crosses as JSON text; the indices are what tell the core it was
-#: not a string, so a column of containers profiles as ``nested`` (#637).
-_Column = tuple[str, list[str | None], list[int]]
+#: One column handed to the core: its name, its cells (`None` for null), the
+#: ascending row indices of the cells that were a dict or a list, and those of
+#: the cells that were a typed scalar (see `_is_typed_scalar`). A container
+#: crosses as JSON text; the indices are what tell the core it was not a
+#: string, so a column of containers profiles as ``nested`` (#637).
+_Column = tuple[str, list[str | None], list[int], list[int]]
 
 
 def _is_container(value: object) -> bool:
@@ -172,17 +175,54 @@ def _is_container(value: object) -> bool:
     return isinstance(value, (dict, list))
 
 
+def _numpy_kind(value: object) -> str | None:
+    """The dtype kind of a NumPy scalar, without importing NumPy."""
+    dtype = getattr(value, "dtype", None)
+    if dtype is None or getattr(value, "ndim", None) != 0:
+        return None
+    kind = getattr(dtype, "kind", None)
+    return kind if isinstance(kind, str) else None
+
+
+def _is_infinite(value: object) -> bool:
+    """Whether a cell is an infinite float, NumPy float or ``Decimal``."""
+    if isinstance(value, float) or _numpy_kind(value) == "f":
+        return _math.isinf(value)  # ty: ignore[invalid-argument-type]
+    return isinstance(value, _decimal.Decimal) and value.is_infinite()
+
+
+def _is_typed_scalar(value: object) -> bool:
+    """Whether a cell is a boolean, temporal or infinite value rather than text.
+
+    It renders as text, so listing its row keeps a text null vocabulary such as
+    ``null_values=["true"]``, ``["1900-01-01"]`` or ``["inf"]`` off it, as on
+    the typed Arrow paths, while the same string still matches. A finite
+    number needs no marker: its text is a decimal, which only a numeric marker
+    can name, by value, on either path. ``NaT`` stays unlisted because
+    `_cell_to_str` emits a null for it.
+    """
+    if isinstance(value, bool) or _is_infinite(value):
+        return True
+    if isinstance(value, (_datetime.date, _datetime.time, _datetime.timedelta)) or _numpy_kind(
+        value
+    ) in ("b", "M", "m"):
+        return bool(value == value)
+    return False
+
+
 def _column(name: str, values: _Any) -> _Column:
-    """Render one column's cells and record which of them were containers."""
+    """Render one column's cells and record which were containers or typed scalars."""
     values = list(values)
     containers = [row for row, value in enumerate(values) if _is_container(value)]
-    return (name, [_cell_to_str(v) for v in values], containers)
+    scalars = [row for row, value in enumerate(values) if _is_typed_scalar(value)]
+    return (name, [_cell_to_str(v) for v in values], containers, scalars)
 
 
 def _cell_to_str(value: object) -> str | None:
     """Render one Python cell as the string the core will type-infer.
 
-    ``None`` and float NaN become nulls here; the core additionally treats
+    ``None``, NaN (float, NumPy float, ``Decimal``), pandas ``NA`` and pandas or
+    NumPy ``NaT`` become nulls here. The core additionally treats
     null-like tokens (``""``, ``"null"``, ``"nan"``, ``"NA"``, ``"None"``, ...) as
     missing, so the result matches what the CSV and Arrow paths report for the
     same data.
@@ -191,7 +231,14 @@ def _cell_to_str(value: object) -> str | None:
         return None
     if isinstance(value, bool):
         return "true" if value else "false"
+    cls = type(value)
+    if cls.__name__ in ("NAType", "NaTType") and cls.__module__.startswith("pandas."):
+        return None
     if isinstance(value, float) and _math.isnan(value):
+        return None
+    if isinstance(value, _decimal.Decimal) and value.is_nan():
+        return None
+    if _numpy_kind(value) in ("f", "M", "m") and value != value:  # NumPy NaN or NaT
         return None
     if isinstance(value, str):
         return value
@@ -207,7 +254,9 @@ def _cell_to_str(value: object) -> str | None:
     return str(value)
 
 
-def _pandas_to_pyarrow_table(df: _Any, pyarrow: _Any, *, container_markers: bool = False) -> _Any:
+def _pandas_to_pyarrow_table(  # noqa: C901
+    df: _Any, pyarrow: _Any, *, container_markers: bool = False
+) -> _Any:
     """Convert a pandas DataFrame to a pyarrow Table, handling mixed object columns.
 
     Profiles ``df.columns`` only (``preserve_index=False``): the DataFrame index
@@ -221,9 +270,10 @@ def _pandas_to_pyarrow_table(df: _Any, pyarrow: _Any, *, container_markers: bool
     booleans/dates), converts their cells via ``_cell_to_str`` into string arrays
     so they can be profiled with ``type_homogeneity`` rather than aborting (#976).
 
-    When requested, return the table and container flags collected during that
-    same fallback conversion. Flags use original column positions and cover all
-    source rows; native analysis applies its row cap and column projection.
+    When requested, return the table, the container flags and the typed scalar
+    flags (see `_is_typed_scalar`) collected during that same fallback
+    conversion. Flags use original column positions and cover all source rows;
+    native analysis applies its row cap and column projection.
     """
     try:
         table = pyarrow.Table.from_pandas(df, preserve_index=False)
@@ -233,7 +283,7 @@ def _pandas_to_pyarrow_table(df: _Any, pyarrow: _Any, *, container_markers: bool
             # from its length alone so no per-row object is allocated.
             rows = pyarrow.Array.from_buffers(pyarrow.struct([]), len(df), [None], children=[])
             table = pyarrow.Table.from_batches([pyarrow.RecordBatch.from_struct_array(rows)])
-        return (table, {}) if container_markers else table
+        return (table, {}, {}) if container_markers else table
     except (pyarrow.ArrowInvalid, pyarrow.ArrowTypeError):
         # If columns have duplicate labels, pyarrow Table.from_pandas fails with
         # ValueError; duplicate column frames cannot be converted.
@@ -258,19 +308,24 @@ def _pandas_to_pyarrow_table(df: _Any, pyarrow: _Any, *, container_markers: bool
 
         df_fixed = df.copy(deep=False)
         markers: dict[int, list[bool]] = {}
+        scalar_markers: dict[int, list[bool]] = {}
         for index, name in failing_cols.items():
             col = df[name]
             try:
                 cells = zip(col.isna(), col) if hasattr(col, "isna") else ((False, v) for v in col)
                 rendered = []
                 flags = []
+                scalar_flags = []
                 for is_missing, value in cells:
                     rendered.append(None if is_missing else _cell_to_str(value))
                     if container_markers:
                         flags.append(not is_missing and _is_container(value))
+                        scalar_flags.append(not is_missing and _is_typed_scalar(value))
                 df_fixed[name] = rendered
                 if any(flags):
                     markers[index] = flags
+                if any(scalar_flags):
+                    scalar_markers[index] = scalar_flags
             except Exception as exc:
                 raise ValueError(
                     f"pandas DataFrame: column {name!r} could not be converted for profiling: {exc}"
@@ -278,7 +333,7 @@ def _pandas_to_pyarrow_table(df: _Any, pyarrow: _Any, *, container_markers: bool
 
         try:
             table = pyarrow.Table.from_pandas(df_fixed, preserve_index=False)
-            return (table, markers) if container_markers else table
+            return (table, markers, scalar_markers) if container_markers else table
         except Exception as exc:
             for name in failing_cols.values():
                 try:
@@ -324,9 +379,9 @@ def _columns_from_dict(source: dict[_Any, _Any]) -> list[_Column]:
             )
         columns.append(_column(name, values))
 
-    lengths = {len(cells) for _, cells, _ in columns}
+    lengths = {len(cells) for _, cells, _, _ in columns}
     if len(lengths) > 1:
-        widths = ", ".join(f"{n}={len(c)}" for n, c, _ in columns)
+        widths = ", ".join(f"{n}={len(c)}" for n, c, _, _ in columns)
         raise ValueError(f"dict input: columns have differing lengths ({widths}).")
     return columns
 
@@ -546,7 +601,7 @@ def _parse_csv_bytes(
         else:
             for column in cells:
                 column.append(None)
-    return [(str(name), cells[i], []) for i, name in enumerate(header)], source
+    return [(str(name), cells[i], [], []) for i, name in enumerate(header)], source
 
 
 def _json_kind(value: object) -> str:

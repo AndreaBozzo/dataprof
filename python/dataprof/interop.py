@@ -21,6 +21,7 @@ from dataprof._dataprof import (  # type: ignore[import-not-found]
     profile_dataframe,
 )
 
+from ._arguments import _NullValuesInput
 from ._columns import column_to_dict
 from ._report import _check_source_version
 
@@ -39,20 +40,30 @@ def analyze_file(
     path: str | _os.PathLike[str],
     config: ProfilerConfig | None = None,
     source_version: str | None = None,
+    *,
+    null_values: _NullValuesInput | None = None,
 ) -> ProfileReport:
     _check_source_version(source_version)
-    report = _analyze_file(_normalize_pathlike(path), config)
+    report = _analyze_file(_normalize_pathlike(path), config, null_values=null_values)
     if source_version is not None:
         report._record_source_version(source_version)
     return report
 
 
-def analyze_csv_to_arrow(path: str | _os.PathLike[str]) -> RecordBatch:
-    return _analyze_csv_to_arrow(_normalize_pathlike(path))
+def analyze_csv_to_arrow(
+    path: str | _os.PathLike[str],
+    *,
+    null_values: _NullValuesInput | None = None,
+) -> RecordBatch:
+    return _analyze_csv_to_arrow(_normalize_pathlike(path), null_values=null_values)
 
 
-def analyze_parquet_to_arrow(path: str | _os.PathLike[str]) -> RecordBatch:
-    return _analyze_parquet_to_arrow(_normalize_pathlike(path))
+def analyze_parquet_to_arrow(
+    path: str | _os.PathLike[str],
+    *,
+    null_values: _NullValuesInput | None = None,
+) -> RecordBatch:
+    return _analyze_parquet_to_arrow(_normalize_pathlike(path), null_values=null_values)
 
 
 __all__ = [

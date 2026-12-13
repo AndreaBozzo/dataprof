@@ -35,7 +35,11 @@ from ._api import (
     analyze_structure as _analyze_structure,
     profile as _profile,
 )
-from ._dataprof import StopCondition as _StopCondition, StructureReport as _StructureReport
+from ._dataprof import (
+    ProfilerConfig as _ProfilerConfig,
+    StopCondition as _StopCondition,
+    StructureReport as _StructureReport,
+)
 from ._report import ProfileReport as _ProfileReport
 
 __all__ = [
@@ -399,6 +403,8 @@ class AgentGuard:
         Raises:
             AgentSecurityError: The source or arguments violate the policy.
         """
+        if kwargs.get("null_values") is not None:
+            kwargs["null_values"] = _ProfilerConfig(null_values=kwargs["null_values"]).null_values
         path = self.resolve_path(source)
         for reserved in ("stop_condition", "max_rows", "source"):
             if reserved in kwargs:

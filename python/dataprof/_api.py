@@ -12,7 +12,7 @@ from collections.abc import Callable as _Callable
 from datetime import date as _date
 from typing import Any as _Any
 
-from ._arguments import _check_profile_options
+from ._arguments import _check_profile_options, _NullValuesInput
 from ._dataprof import (
     ProfilerConfig,
     ProgressEvent,
@@ -130,6 +130,7 @@ def profile_file(
     unique_count_exact_limits: dict[str, int] | None = None,
     unique_keys: list[list[str]] | None = None,
     unique_keys_exact_limit: int | None = None,
+    null_values: _NullValuesInput | None = None,
     source_version: str | None = None,
     content_digest: bool | None = None,
 ) -> ProfileReport:
@@ -222,6 +223,8 @@ def profile_file(
             score moves as the calendar does; a fixed date makes it
             reproducible. The report records which one it used under
             ``quality.timeliness["clock"]``.
+        null_values: A sequence of markers to add, NullValues.replace(...) to
+            replace them, or a dict of complete rules with "*" as fallback.
         unique_keys: Ordered groups of columns whose repeat counts and samples
             should be recorded. Rows with every key cell null are skipped.
         unique_keys_exact_limit: Distinct keys to retain per requested group,
@@ -274,7 +277,6 @@ def profile_file(
         }
     )
     _check_source_version(source_version)
-    normalized_path = _normalize_existing_file(path, arg_name="path")
     config = ProfilerConfig(
         engine=engine,
         chunk_size=chunk_size,
@@ -300,10 +302,12 @@ def profile_file(
         reference_date=reference_date,
         duplicate_rows_exact_limit=duplicate_rows_exact_limit,
         unique_count_exact_limits=unique_count_exact_limits,
+        null_values=null_values,
         unique_keys=unique_keys,
         unique_keys_exact_limit=unique_keys_exact_limit,
         content_digest=content_digest,
     )
+    normalized_path = _normalize_existing_file(path, arg_name="path")
     rust_report = _analyze_file(normalized_path, config)
     return ProfileReport(rust_report)._record_source_version(source_version)
 
@@ -338,6 +342,7 @@ def profile(
     unique_count_exact_limits: dict[str, int] | None = None,
     unique_keys: list[list[str]] | None = None,
     unique_keys_exact_limit: int | None = None,
+    null_values: _NullValuesInput | None = None,
     source_version: str | None = None,
     content_digest: bool | None = None,
 ) -> ProfileReport:
@@ -443,6 +448,8 @@ def profile(
             score moves as the calendar does; a fixed date makes it
             reproducible. The report records which one it used under
             ``quality.timeliness["clock"]``.
+        null_values: A sequence of markers to add, NullValues.replace(...) to
+            replace them, or a dict of complete rules with "*" as fallback.
         unique_keys: Ordered groups of columns whose repeat counts and samples
             should be recorded. Rows with every key cell null are skipped.
         unique_keys_exact_limit: Distinct keys to retain per requested group,
@@ -524,6 +531,7 @@ def profile(
             reference_date=reference_date,
             duplicate_rows_exact_limit=duplicate_rows_exact_limit,
             unique_count_exact_limits=unique_count_exact_limits,
+            null_values=null_values,
             unique_keys=unique_keys,
             unique_keys_exact_limit=unique_keys_exact_limit,
             source_version=source_version,
@@ -549,6 +557,7 @@ def profile(
                 reference_date,
                 duplicate_rows_exact_limit,
                 unique_count_exact_limits,
+                null_values,
                 unique_keys,
                 unique_keys_exact_limit,
             )
@@ -567,10 +576,13 @@ def profile(
                 reference_date=reference_date,
                 duplicate_rows_exact_limit=duplicate_rows_exact_limit,
                 unique_count_exact_limits=unique_count_exact_limits,
+                null_values=null_values,
                 unique_keys=unique_keys,
                 unique_keys_exact_limit=unique_keys_exact_limit,
             )
         return None
+
+    memory_config = _df_config()
 
     # Warn about file-only kwargs that are ignored for DataFrame/Arrow sources
     _file_only_kwargs = {
@@ -607,7 +619,7 @@ def profile(
             )
 
     def _profile_python_dataframe(df: object, default_name: str) -> ProfileReport:
-        rust_report = _profile_dataframe(df, name or default_name, max_rows, _df_config())
+        rust_report = _profile_dataframe(df, name or default_name, max_rows, memory_config)
         return ProfileReport(rust_report)._record_source_version(source_version)
 
     def _profile_python_columns(
@@ -626,7 +638,7 @@ def profile(
             columns,
             name or default_name,
             max_rows,
-            _df_config(csv_encoding),
+            _df_config(csv_encoding) if csv_encoding is not None else memory_config,
             error_count,
             row_count,
             source_type,
@@ -752,7 +764,7 @@ def profile(
                     buffer.getvalue(),
                     name or "parquet_bytes",
                     max_rows,
-                    _df_config(),
+                    memory_config,
                 )
             )._record_source_version(source_version)
         else:
@@ -811,13 +823,13 @@ def profile(
             )
         _resolve_memory_controls()
         return ProfileReport(
-            _profile_arrow(source, name or "arrow_stream", max_rows, _df_config())
+            _profile_arrow(source, name or "arrow_stream", max_rows, memory_config)
         )._record_source_version(source_version)
 
     # PyArrow objects (Table, RecordBatch) or any Arrow PyCapsule-compatible object
     if source_module.startswith("pyarrow") or hasattr(source, "__arrow_c_array__"):
         _warn_if_config_ignored()
-        rust_report = _profile_arrow(source, name or "arrow_data", max_rows, _df_config())
+        rust_report = _profile_arrow(source, name or "arrow_data", max_rows, memory_config)
         return ProfileReport(rust_report)._record_source_version(source_version)
 
     if invalid_row_type is not None:
