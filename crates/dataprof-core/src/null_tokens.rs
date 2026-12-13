@@ -985,7 +985,7 @@ pub fn is_null_like_token(value: &str) -> bool {
 }
 
 mod values;
-pub use values::{ColumnNullMatcher, NullValues};
+pub use values::{ColumnNullMatcher, NullValues, is_nan_spelling};
 
 #[cfg(test)]
 mod tests {

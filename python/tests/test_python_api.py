@@ -435,11 +435,15 @@ class TestProfileAdHocInputs:
         from dataprof import _dataprof
 
         with pytest.raises(ValueError, match="same number of cells"):
-            _dataprof.profile_columns([("a", ["1", "2"], []), ("b", ["1"], [])], "x", None, None)
+            _dataprof.profile_columns(
+                [("a", ["1", "2"], [], []), ("b", ["1"], [], [])], "x", None, None
+            )
 
         # A short *first* column must raise too, not silently truncate the rest.
         with pytest.raises(ValueError, match="same number of cells"):
-            _dataprof.profile_columns([("a", ["1"], []), ("b", ["1", "2"], [])], "x", None, None)
+            _dataprof.profile_columns(
+                [("a", ["1"], [], []), ("b", ["1", "2"], [], [])], "x", None, None
+            )
 
     def test_raw_extension_rejects_container_indices_outside_the_rows(self):
         # Unordered or repeated indices would inflate the container count, and
@@ -448,7 +452,7 @@ class TestProfileAdHocInputs:
 
         for containers in ([1, 0], [0, 0], [2]):
             with pytest.raises(ValueError, match="container cells"):
-                _dataprof.profile_columns([("a", ["[1]", "[2]"], containers)], "x", None, None)
+                _dataprof.profile_columns([("a", ["[1]", "[2]"], containers, [])], "x", None, None)
 
     def test_raw_extension_carries_a_row_count_without_columns(self):
         """`row_count` is how a fieldless-record source states its row count.
@@ -467,7 +471,7 @@ class TestProfileAdHocInputs:
         from dataprof import _dataprof
 
         with pytest.raises(ValueError, match="row_count is 5"):
-            _dataprof.profile_columns([("a", ["1", "2"], [])], "x", None, None, 0, 5)
+            _dataprof.profile_columns([("a", ["1", "2"], [], [])], "x", None, None, 0, 5)
 
     @pytest.mark.parametrize(
         "profile", [dataprof.profile, dataprof.Profiler().profile], ids=["function", "builder"]
@@ -566,7 +570,7 @@ class TestProfileAdHocInputs:
 
         with pytest.raises(ValueError, match="[Dd]uplicate column name"):
             _dataprof.profile_columns(
-                [("x", ["1", "3"], []), ("x", ["2", "4"], [])], "t", None, None
+                [("x", ["1", "3"], [], []), ("x", ["2", "4"], [], [])], "t", None, None
             )
 
     def test_json_bytes_accept_columns_or_records(self):
@@ -786,6 +790,7 @@ class TestNamespace:
             "profile_file",
             "Profiler",
             "ProfileReport",
+            "NullValues",
             "ProfilerConfig",
             "Finding",
             "FindingsResult",
@@ -902,6 +907,7 @@ class TestNamespace:
             "unique_count_exact_limits",
             "unique_keys",
             "unique_keys_exact_limit",
+            "null_values",
             "source_version",
             "content_digest",
         }

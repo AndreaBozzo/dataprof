@@ -855,7 +855,7 @@ fn masks_counted_value(
     row_nulls: &NullBuffer,
     matcher: &dataprof_core::ColumnNullMatcher,
 ) -> std::result::Result<bool, ArrowError> {
-    let (values, _) = nulls::classify(child, matcher, None)?;
+    let (values, _) = nulls::classify(child, matcher, None, None)?;
     Ok(row_nulls
         .iter()
         .enumerate()
@@ -941,11 +941,12 @@ impl RecordBatchAnalyzer {
         self.initialize_projected_schema(schema)
     }
 
-    // Parquet has already validated named overrides against its full schema.
-    pub(crate) fn initialize_projected_schema(
-        &mut self,
-        schema: &arrow::datatypes::Schema,
-    ) -> Result<()> {
+    /// Seeds the analyzer from a projected schema without checking named
+    /// null rules against it: the caller has already validated them against
+    /// the full source schema, where an override may name a column the
+    /// projection leaves out.
+    #[doc(hidden)]
+    pub fn initialize_projected_schema(&mut self, schema: &arrow::datatypes::Schema) -> Result<()> {
         let names: Vec<String> = schema
             .fields()
             .iter()
@@ -1040,29 +1041,50 @@ impl RecordBatchAnalyzer {
         batch: &RecordBatch,
         container_markers: &[Option<&[bool]>],
     ) -> Result<()> {
-        anyhow::ensure!(
-            container_markers.is_empty() || container_markers.len() == batch.num_columns(),
-            "container markers must match the batch's column count"
-        );
-        for (column_index, markers) in container_markers.iter().enumerate() {
-            if let Some(markers) = markers {
-                anyhow::ensure!(
-                    markers.len() == batch.num_rows(),
-                    "container markers for column {column_index} must match the batch's row count"
-                );
-                anyhow::ensure!(
-                    sampling_can_decide_type(&logical_arrow_type(
-                        batch.column(column_index).data_type()
-                    )),
-                    "container markers for column {column_index} require a string column"
-                );
+        self.process_batch_with_markers(batch, container_markers, &[])
+    }
+
+    /// [`Self::process_batch_with_container_markers`], plus typed scalar
+    /// markers in the same layout. A true flag tags a non-null cell as a value
+    /// that was a boolean, temporal or infinite number before it became text,
+    /// so a configured text null vocabulary leaves it present, as it leaves a
+    /// typed Arrow value. Nothing else reads them.
+    #[doc(hidden)]
+    pub fn process_batch_with_markers(
+        &mut self,
+        batch: &RecordBatch,
+        container_markers: &[Option<&[bool]>],
+        scalar_markers: &[Option<&[bool]>],
+    ) -> Result<()> {
+        for (label, layout) in [("container", container_markers), ("scalar", scalar_markers)] {
+            anyhow::ensure!(
+                layout.is_empty() || layout.len() == batch.num_columns(),
+                "{label} markers must match the batch's column count"
+            );
+            for (column_index, markers) in layout.iter().enumerate() {
+                if let Some(markers) = markers {
+                    anyhow::ensure!(
+                        markers.len() == batch.num_rows(),
+                        "{label} markers for column {column_index} must match the batch's row count"
+                    );
+                    anyhow::ensure!(
+                        sampling_can_decide_type(&logical_arrow_type(
+                            batch.column(column_index).data_type()
+                        )),
+                        "{label} markers for column {column_index} require a string column"
+                    );
+                }
             }
         }
         if !self.schema_initialized {
             self.initialize_schema(batch.schema().as_ref())?;
         }
-        let (classified, missing) =
-            classify_batch(batch, self.options.null_values(), container_markers)?;
+        let (classified, missing) = classify_batch(
+            batch,
+            self.options.null_values(),
+            container_markers,
+            scalar_markers,
+        )?;
         if self.key_tracker.is_enabled() {
             self.observe_key_batch(batch, &classified, container_markers)?;
         }
@@ -1533,7 +1555,7 @@ impl ColumnAnalyzer {
         } else {
             arrow::compute::cast(array, &self.data_type)?
         };
-        let (classified, missing) = nulls::classify(&decoded, &self.matcher, None)?;
+        let (classified, missing) = nulls::classify(&decoded, &self.matcher, None, None)?;
         self.process_decoded_array(classified.as_ref(), missing)
     }
 

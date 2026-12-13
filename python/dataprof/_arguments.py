@@ -11,8 +11,13 @@ does.
 from __future__ import annotations as _annotations
 
 import sys as _sys
-from collections.abc import Mapping as _Mapping
+from collections.abc import Mapping as _Mapping, Sequence as _Sequence
 from typing import Any as _Any
+
+from ._dataprof import NullValues as _NullValues
+
+_NullRule = _Sequence[str] | _NullValues
+_NullValuesInput = _NullRule | dict[str, _NullRule]
 
 _U64_MAX = 2**64 - 1
 _USIZE_MAX = _sys.maxsize * 2 + 1

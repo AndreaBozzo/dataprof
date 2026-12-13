@@ -303,6 +303,46 @@ assert_eq!(loaded.execution.rows_processed, report.execution.rows_processed);
 # }
 ```
 
+## Choose what counts as null
+
+By default a cell is null when it is a source null, NaN, empty or blank,
+`null` or `nan` in any case, or one of [`NULL_MARKERS`]. Set a
+[`NullValues`] with [`Profiler::null_values`] (or
+[`AnalysisOptions::with_null_values`]) when a source uses other markers.
+[`NullValues::add`] extends the defaults, [`NullValues::replace`] replaces
+them, and [`NullValues::typed_only`] keeps every present string.
+[`NullValues::from_columns`] takes a `"*"` rule for every column and complete
+rules for named columns. A numeric token such as `-200` matches by decimal
+value, so `-200.0` and a typed `-200` are nulls too, and it leaves every
+statistic.
+
+The report records the vocabulary in `metric_semantics.null_tokens`. A report
+profiled with a different vocabulary is not comparable with it: comparison
+withholds the affected deltas and change rules come out inconclusive.
+
+```rust
+use dataprof::{NullTokenSet, NullValues, Profiler, QualityPolicy, Verdict};
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let path = std::env::temp_dir().join("dataprof-guide-null-values.csv");
+std::fs::write(&path, "supplier,region,temp\nacme,NA,12\nND,EU,-200\n")?;
+let rules = NullValues::from_columns([
+    ("*", NullValues::add(["ND"])),
+    ("region", NullValues::replace([""])),
+    ("temp", NullValues::add(["-200"])),
+]);
+let report = Profiler::new().null_values(rules).analyze_file(&path)?;
+let nulls: Vec<usize> = report.column_profiles.iter().map(|c| c.null_count).collect();
+assert_eq!(nulls, [1, 0, 1]);
+let gate = QualityPolicy::new().max_null_count("supplier", 0).evaluate(&report)?;
+assert_eq!(gate.verdict, Verdict::Fail);
+let recorded = report.metric_semantics.as_ref().and_then(|s| s.null_tokens.as_ref());
+assert!(matches!(recorded, Some(NullTokenSet::Custom(_))));
+# std::fs::remove_file(&path)?;
+# Ok(())
+# }
+```
+
 ## Gate data with a policy
 
 Start with the columns your downstream code relies on. For example, require

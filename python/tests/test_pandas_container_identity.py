@@ -264,10 +264,11 @@ def test_arrow_compatible_containers_keep_native_types_without_fallback_markers(
     from dataprof._inputs import _pandas_to_pyarrow_table
 
     df = pd.DataFrame({"payload": pd.Series([[1, 2], [3, 4]], dtype=object)})
-    table, markers = _pandas_to_pyarrow_table(df, pa, container_markers=True)
+    table, markers, scalars = _pandas_to_pyarrow_table(df, pa, container_markers=True)
 
     assert pa.types.is_list(table.schema.field("payload").type)
     assert markers == {}
+    assert scalars == {}
     assert isinstance(_pandas_to_pyarrow_table(df, pa), pa.Table)
 
 
@@ -281,12 +282,13 @@ def test_fallback_metadata_uses_original_column_positions_and_missing_values():
             "payload": pd.Series([{"x": 1}, '{"x":1}', [1, 2], pd.NA], dtype=object),
         }
     )
-    table, markers = _pandas_to_pyarrow_table(df, pa, container_markers=True)
+    table, markers, scalars = _pandas_to_pyarrow_table(df, pa, container_markers=True)
 
     assert table.column_names == list(df.columns)
     assert pa.types.is_integer(table.schema.field("native").type)
     assert table["payload"].to_pylist() == ['{"x":1}', '{"x":1}', "[1,2]", None]
     assert markers == {2: [True, False, True, False]}
+    assert scalars == {}
     assert df["payload"].iloc[0] == {"x": 1}
     assert df["mixed"].iloc[0] == 1
 

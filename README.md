@@ -122,7 +122,7 @@ choose features for readers, Arrow batches, and database queries.
 
 ## Status
 
-Beta, moving toward a stable 1.0 contract. Known narrow spots: numbers with a decimal comma are flagged but not parsed, and only empty, `null`, `nan` and a fixed set of markers such as `NA`, `N/A` and `\N` count as null, so `-` or `-999` is still a value. The [release notes](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/release-notes.md) list what changed.
+Beta, moving toward a stable 1.0 contract. Known narrow spot: numbers with a decimal comma are flagged but not parsed. The [release notes](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/release-notes.md) list what changed.
 
 Found something wrong? [Open an issue](https://github.com/AndreaBozzo/dataprof/issues). A file that profiles badly is the most useful bug report there is.
 
