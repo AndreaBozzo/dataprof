@@ -5,7 +5,7 @@ from __future__ import annotations as _annotations
 from dataclasses import dataclass as _dataclass
 from importlib import util as _importlib_util
 
-from ._dataprof import __version__, _build_commit, _build_dirty, _compiled_capabilities
+from ._dataprof import __version__, _build_commit, _build_dirty
 
 
 @_dataclass(frozen=True, slots=True)
@@ -25,9 +25,6 @@ class Capabilities:
     polars_installed: bool
     arrow_interop: bool
     pyarrow_installed: bool
-    async_streaming: bool
-    url_profiling: bool
-    remote_parquet: bool
     #: The full git hash this build was compiled from. A development build
     #: carries the version of the release it follows, so this is what tells
     #: them apart. None where the build did not record it, as from an sdist.
@@ -48,11 +45,8 @@ def _dependency_installed(module_name: str) -> bool:
 def capabilities() -> Capabilities:
     """Return a side-effect-free snapshot of installed dataprof capabilities.
 
-    Optional Python packages are discovered without importing them. Compiled
-    async support reflects the feature flags of the native module.
+    Optional Python packages are discovered without importing them.
     """
-    async_streaming = bool(_compiled_capabilities.get("async_streaming", False))
-
     return Capabilities(
         version=__version__,
         local_csv=True,
@@ -65,9 +59,6 @@ def capabilities() -> Capabilities:
         polars_installed=_dependency_installed("polars"),
         arrow_interop=True,
         pyarrow_installed=_dependency_installed("pyarrow"),
-        async_streaming=async_streaming,
-        url_profiling=async_streaming,
-        remote_parquet=bool(_compiled_capabilities.get("parquet_async", False)),
         commit=_build_commit,
         dirty=_build_dirty,
     )

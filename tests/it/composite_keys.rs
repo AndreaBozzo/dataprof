@@ -200,28 +200,6 @@ fn composite_keys_agree_over_whole_rows() {
         ));
     }
 
-    #[cfg(feature = "async-streaming")]
-    {
-        use dataprof::{AsyncSourceInfo, BytesSource, FileFormat};
-
-        let runtime = runtime();
-        reports.push((
-            "async CSV file",
-            runtime.block_on(profiler().profile_file(csv_path.path())),
-        ));
-        for (route, format, contents) in [
-            ("async CSV reader", FileFormat::Csv, csv),
-            ("async JSON reader", FileFormat::Json, json),
-            ("async JSONL reader", FileFormat::Jsonl, jsonl),
-        ] {
-            let source = BytesSource::new(
-                bytes::Bytes::from(contents),
-                AsyncSourceInfo::new(route, format),
-            );
-            reports.push((route, runtime.block_on(profiler().profile_stream(source))));
-        }
-    }
-
     let mut wrong = Vec::new();
     let wanted = expected();
     let policy = QualityPolicy::new().unique_keys(groups());
@@ -403,14 +381,6 @@ fn unique_key_gate_decides_bounded_counts_from_witnesses() {
     let repeats = check.key.as_ref().unwrap().repeats.as_ref().unwrap();
     assert_eq!(repeats.distinct_repeated_keys, 1);
     assert!(!repeats.is_exact);
-}
-
-#[cfg(feature = "async-streaming")]
-fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
 }
 
 #[test]

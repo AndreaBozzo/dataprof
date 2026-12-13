@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import importlib.util
 import json
 from collections.abc import Callable
@@ -11,7 +10,6 @@ from pathlib import Path
 from typing import Any
 
 import dataprof as dp
-import dataprof.asyncio as dpa
 import pytest
 from dataprof.check import __main__ as entrypoint
 
@@ -292,50 +290,6 @@ def test_float_spellings_match_across_sync_routes_and_cli(
                         f"got {payload['verdict']}"
                     )
 
-    assert not wrong, "\n".join(wrong)
-
-
-def test_async_routes_normalize_float_spellings(tmp_path: Path) -> None:
-    wrong: list[str] = []
-
-    async def verify() -> None:
-        for index, case in enumerate(CASES):
-            label = case["label"]
-            rows: list[tuple[str, str]] = case["rows"]
-            csv_text = _csv_text(rows)
-            json_text, jsonl_text = _json_texts(rows, numeric_v=case["json_numeric"])
-            csv_path = tmp_path / f"async_{index}.csv"
-            csv_path.write_text(csv_text, encoding="utf-8")
-            routes = {
-                "async CSV file": lambda p=csv_path: dpa.profile_file(p, unique_keys=GROUPS),
-                "async CSV bytes": lambda b=csv_text.encode(): dpa.profile_bytes(
-                    b, format="csv", unique_keys=GROUPS
-                ),
-                "async JSON bytes": lambda b=json_text.encode(): dpa.profile_bytes(
-                    b, format="json", unique_keys=GROUPS
-                ),
-                "async JSONL bytes": lambda b=jsonl_text.encode(): dpa.profile_bytes(
-                    b, format="jsonl", unique_keys=GROUPS
-                ),
-            }
-            for route_name, run in routes.items():
-                try:
-                    report = await run()
-                except Exception as exc:
-                    wrong.append(f"{route_name} [{label}]: raised {exc!r}")
-                    continue
-                _check_report(
-                    route_name,
-                    label,
-                    report,
-                    distinct=case["distinct"],
-                    repeated=case["repeated"],
-                    sample=case["sample"],
-                    verdict=case["verdict"],
-                    wrong=wrong,
-                )
-
-    asyncio.run(verify())
     assert not wrong, "\n".join(wrong)
 
 

@@ -2,29 +2,18 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 from pathlib import Path
 from typing import Any
 
 import dataprof
 import pytest
-from dataprof import asyncio as dpa
 
-requires_async = pytest.mark.skipif(
-    not dataprof.capabilities().async_streaming,
-    reason="Async streaming not compiled. Build with --features "
-    "'python,python-async,async-streaming'.",
-)
 ROUTES = [
     "file.auto",
     "file.incremental",
     "file.columnar",
     "bytes",
-    pytest.param("async_bytes.1", marks=requires_async),
-    pytest.param("async_bytes.64", marks=requires_async),
-    pytest.param("async_file.1", marks=requires_async),
-    pytest.param("async_file.64", marks=requires_async),
 ]
 
 
@@ -43,14 +32,8 @@ def _profile(
     path = tmp_path / f"records.{fmt}"
     path.write_bytes(data)
     source, option = route.split(".")
-    if source == "file":
-        return dataprof.profile(path, format=fmt, engine=option, max_rows=max_rows)
-    if source == "async_bytes":
-        return asyncio.run(
-            dpa.profile_bytes(data, format=fmt, chunk_size=int(option), max_rows=max_rows)
-        )
-    assert source == "async_file"
-    return asyncio.run(dpa.profile_file(path, chunk_size=int(option), max_rows=max_rows))
+    assert source == "file"
+    return dataprof.profile(path, format=fmt, engine=option, max_rows=max_rows)
 
 
 def _measured(report: dataprof.ProfileReport) -> dict[str, Any]:

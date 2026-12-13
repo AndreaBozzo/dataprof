@@ -308,36 +308,3 @@ fn every_csv_reaches_the_arrow_engine_through_the_selector() {
     assert_eq!(engine("csv-wide"), "columnar");
     assert_eq!(engine("csv"), "columnar");
 }
-
-#[cfg(feature = "async-streaming")]
-#[test]
-fn every_async_route_honours_every_analysis_option() {
-    use dataprof::{AsyncSourceInfo, BytesSource, FileFormat};
-
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let mut wrong = Vec::new();
-    for (label, file) in fixtures() {
-        check(
-            &mut wrong,
-            &format!("profile_file {label}"),
-            runtime.block_on(configured().profile_file(file.path())),
-        );
-        let format = match label {
-            "json" => FileFormat::Json,
-            "jsonl" => FileFormat::Jsonl,
-            "parquet" => FileFormat::Parquet,
-            _ => FileFormat::Csv,
-        };
-        let bytes = std::fs::read(file.path()).unwrap();
-        let source = BytesSource::new(bytes.into(), AsyncSourceInfo::new(label, format));
-        check(
-            &mut wrong,
-            &format!("profile_stream {label}"),
-            runtime.block_on(configured().profile_stream(source)),
-        );
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}

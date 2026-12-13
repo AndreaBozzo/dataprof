@@ -41,9 +41,9 @@ caps = dp.capabilities()
 ```
 
 Fields include `local_csv`, `local_json`, `local_jsonl`, `local_parquet`,
-`pandas_interop`, `polars_interop`, `arrow_interop`, `async_streaming`,
-`url_profiling`, and `remote_parquet`. Check the one you need before
-profiling Parquet or a URL; a database query result read through an ADBC
+`pandas_interop`, `polars_interop`, `arrow_interop`, `pandas_installed`,
+`polars_installed`, and `pyarrow_installed`. Check the one you need before
+profiling Parquet or a DataFrame; a database query result read through an ADBC
 driver (`profile(cursor.fetch_record_batch())`) or DuckDB
 (`profile(conn.sql(...).arrow())`) needs only `arrow_interop` and
 `pyarrow_installed`. Otherwise skip this step.

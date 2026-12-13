@@ -255,26 +255,25 @@ print(history[["source", "rows", "quality_score", "completeness"]])
 
 ```python
 import asyncio
-from dataprof.asyncio import profile_file
+import dataprof as dp
 
 async def main():
-    report = await profile_file("data.csv", max_rows=10000)
+    report = await asyncio.to_thread(dp.profile, "data.csv", max_rows=10000)
     print(f"{report.rows} rows")
 
 asyncio.run(main())
 ```
 
-### Async URL profiling
+### URL profiling via HTTP client
 
 ```python
-import asyncio
-from dataprof.asyncio import profile_url
+import dataprof as dp
+import httpx
 
-async def main():
-    report = await profile_url("https://example.com/data.csv", format="csv")
-    print(f"{report.rows} rows from remote source")
-
-asyncio.run(main())
+response = httpx.get("https://example.com/data.csv")
+response.raise_for_status()
+report = dp.profile(response.content, format="csv")
+print(f"{report.rows} rows from remote source")
 ```
 
 ### Schema-only profile
@@ -886,8 +885,9 @@ print(f"{report.rows} rows, {report.columns} columns, {report.execution_time_ms}
 ### Async profiling in a FastAPI endpoint
 
 ```python
+import asyncio
 from fastapi import FastAPI, UploadFile
-from dataprof.asyncio import profile_bytes
+import dataprof as dp
 
 app = FastAPI()
 
@@ -895,7 +895,7 @@ app = FastAPI()
 async def profile_upload(file: UploadFile):
     data = await file.read()
     fmt = "csv" if file.filename.endswith(".csv") else "json"
-    report = await profile_bytes(data, format=fmt, max_rows=100_000)
+    report = await asyncio.to_thread(dp.profile, data, format=fmt, max_rows=100_000)
     return {
         "rows": report.rows,
         "columns": report.columns,
@@ -1036,49 +1036,5 @@ use dataprof::quick_quality_check;
 match quick_quality_check("data.csv")? {
     Some(score) => println!("Quality: {score:.1}%"),
     None => println!("Quality: not assessed"),
-}
-```
-
-### Async stream profiling
-
-Enable `async-streaming` for CSV and JSON byte streams, and add `bytes` directly:
-
-```toml
-[dependencies]
-dataprof = { version = "0.14", features = ["async-streaming"] }
-bytes = "1.10"
-```
-
-```rust
-use dataprof::{Profiler, BytesSource, AsyncSourceInfo, FileFormat};
-
-async fn profile_upload() -> Result<(), dataprof::DataProfilerError> {
-    let csv_bytes = bytes::Bytes::from_static(b"name,score\nada,100\n");
-    let source = BytesSource::new(csv_bytes, AsyncSourceInfo::new("upload.csv", FileFormat::Csv));
-
-    let report = Profiler::new().profile_stream(source).await?;
-    println!("Profiled {} rows", report.execution.rows_processed);
-    Ok(())
-}
-```
-
-### Async URL profiling
-
-Remote Parquet needs `parquet-async`, which also enables `async-streaming`:
-
-```toml
-[dependencies]
-dataprof = { version = "0.14", features = ["parquet-async"] }
-```
-
-```rust
-use dataprof::Profiler;
-
-async fn profile_remote() -> Result<(), dataprof::DataProfilerError> {
-    let report = Profiler::new()
-        .profile_url("https://example.com/data.parquet")
-        .await?;
-    println!("Profiled {} rows", report.execution.rows_processed);
-    Ok(())
 }
 ```

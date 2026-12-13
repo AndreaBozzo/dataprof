@@ -29,7 +29,7 @@ pip install dataprof
 # dataprof = "0.15"
 ```
 
-The published Python wheels cover the package API for local files, DataFrames, and Arrow objects, and the async helpers in `dataprof.asyncio`, URL profiling included. dataprof's own database helpers are not in the wheels: build the extension from source with the corresponding Rust features, or profile a query result on the wheel through the [ADBC route](../python/README.md#database-query-results-through-adbc).
+The published Python wheels cover the package API for local files, DataFrames, Arrow objects, and in-memory bytes/records. dataprof's own database helpers are not in the wheels: build the extension from source with the corresponding Rust features, or profile a query result on the wheel through the [ADBC route](../python/README.md#database-query-results-through-adbc).
 
 Options marked 0.14 or 0.15 below need that release or later.
 
@@ -432,7 +432,6 @@ consistency rather than a domain requirement.
 | polars DataFrame | `dp.profile(frame)` | Install polars and pyarrow for its `to_arrow()` conversion; no pandas required |
 | Arrow table, batch, C array or C stream producer | `dp.profile(source)` | Install the producer, such as pyarrow; Rust `arrow` is enabled by default through `parquet` |
 | Dicts, lists of records, bytes, BytesIO | `dp.profile(source)` | Base wheel; bytes and BytesIO require `format=` |
-| Async files, bytes and HTTP URLs | `dataprof.asyncio.profile_file`, `profile_bytes`, `profile_url` | Base wheel; Rust `async-streaming`, plus `parquet-async` for remote Parquet |
 | Database query through ADBC or DuckDB | `dp.profile(cursor.fetch_record_batch())` / `dp.profile(conn.sql(...).arrow())` | Base wheel; install pyarrow and the driver (e.g. `adbc-driver-postgresql` or `duckdb`) |
 
 ### CSV
@@ -453,8 +452,7 @@ asks for `csv_delimiter`.
 
 In a CSV file, rows with another number of fields than the header are read by
 default and reported: `report.ragged_row_count` and the `ragged_rows` finding count them.
-CSV bytes given to `profile()` refuse such a row; `profile_bytes()` in
-`dataprof.asyncio` reads it. `csv_flexible=False` refuses such a file instead:
+CSV bytes given to `profile()` refuse such a row; `csv_flexible=False` refuses such a file instead:
 
 ```python
 report = dp.profile("messy.csv", csv_flexible=False)  # raises on a ragged row
@@ -494,8 +492,8 @@ the input holds two documents. Both are reported rather than profiled, because
 a concatenation that silently reads as clean data is the failure a profiler
 exists to catch.
 
-Every transport applies the same rule: file paths, byte buffers, and the async
-entry points all agree on what a record is.
+Every transport applies the same rule: file paths and byte buffers
+all agree on what a record is.
 
 ### Parquet
 
@@ -554,9 +552,8 @@ read in full and `reservoir(n)` holds `n` rows in memory. To read less, use a
 [stop condition](#stop-conditions) — the two compose.
 
 Row sampling works for CSV files on the `auto` and `incremental` engines (`auto`
-reads a sampled CSV on the incremental engine) and
-for CSV, JSON and JSONL inputs in `dataprof.asyncio`. Columnar CSV, synchronous
-JSON/JSONL, every Parquet reader and synchronous in-memory routes reject
+reads a sampled CSV on the incremental engine). Columnar CSV, JSON/JSONL,
+every Parquet reader and in-memory routes reject
 nontrivial sampling requests. `SamplingStrategy.none()` is accepted.
 
 ### Stop Conditions
@@ -578,49 +575,26 @@ let report = Profiler::new()
     .analyze_file("huge.csv")?;
 ```
 
-## Async and Streaming
+## Async Callers and URLs
 
-When embedding dataprof in a web service or processing live streams, use the async API:
-
-### Python
-
-These helpers ship in the published wheels; `pip install dataprof` is enough.
-Use `await` inside an `async` function or a notebook:
+When embedding dataprof in an `async` application, offload `dp.profile()` with `asyncio.to_thread()`:
 
 ```python
-from dataprof.asyncio import profile_file, profile_url
+import asyncio
+import dataprof as dp
 
-# Profile a local file asynchronously
-report = await profile_file("data.csv")
-
-# Profile a remote file over HTTP
-report = await profile_url("https://example.com/data.parquet")
+report = await asyncio.to_thread(dp.profile, "data.csv")
 ```
 
-### Rust
+To profile remote data, fetch it with your HTTP client (`httpx`, `requests`, `urllib`) and pass the downloaded bytes (`format=...`) or local file path to `dp.profile()`:
 
-Enable `async-streaming` and add `bytes` as a direct dependency:
+```python
+import dataprof as dp
+import httpx
 
-```toml
-[dependencies]
-dataprof = { version = "0.14", features = ["async-streaming"] }
-bytes = "1.10"
-```
-
-```rust
-use bytes::Bytes;
-use dataprof::{Profiler, BytesSource, AsyncSourceInfo, FileFormat};
-
-async fn profile_upload() -> Result<(), dataprof::DataProfilerError> {
-    // Profile an async byte stream
-    let bytes = Bytes::from("name,score\nada,100\n");
-    let info = AsyncSourceInfo::new("upload", FileFormat::Csv)
-        .size_hint(Some(bytes.len() as u64));
-    let source = BytesSource::new(bytes, info);
-    let report = Profiler::new().profile_stream(source).await?;
-    println!("Profiled {} rows", report.execution.rows_processed);
-    Ok(())
-}
+response = httpx.get("https://example.com/data.csv")
+response.raise_for_status()
+report = dp.profile(response.content, format="csv")
 ```
 
 ## Database Profiling

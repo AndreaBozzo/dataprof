@@ -56,8 +56,8 @@ pub struct ProfilerConfig {
     /// `None` = no locale preference (default).
     ///
     /// Applies everywhere patterns are detected: every file format (CSV,
-    /// JSON/JSONL, Parquet), DataFrame and Arrow sources, and the async streaming
-    /// entry points. A locale ranks the same patterns whichever path read the data.
+    /// JSON/JSONL, Parquet), and DataFrame and Arrow sources.
+    /// A locale ranks the same patterns whichever path read the data.
     pub locale: Option<Locale>,
     /// The date timeliness measures against. `None` (the default) reads
     /// today's UTC date when the run starts, so an unchanged source's
@@ -197,10 +197,6 @@ impl Profiler {
     /// rows: a byte limit can overshoot by one batch. Every other condition
     /// is fully evaluated by `EngineType::Incremental`, which `EngineType::Auto`
     /// routes to when one is set.
-    #[cfg_attr(
-        feature = "async-streaming",
-        doc = "It is also fully evaluated by [`Profiler::profile_stream`]."
-    )]
     ///
     /// The JSON/Parquet parsers cannot evaluate a condition per chunk, so they
     /// honour a plain row limit ([`StopCondition::MaxRows`]) and reject richer
@@ -455,19 +451,6 @@ impl Profiler {
         self
     }
 
-    /// Set an async channel for progress events (requires `async-streaming` feature).
-    ///
-    /// Intermediate events (such as [`ProgressEvent::ChunkProcessed`]) are best-effort
-    /// and dropped if the channel is full rather than blocking profiling.
-    /// The terminal [`ProgressEvent::Finished`] event uses a slot reserved up front via
-    /// `try_reserve_owned()`, guaranteeing delivery without blocking even when the consumer
-    /// drains the channel only after profiling completes.
-    #[cfg(feature = "async-streaming")]
-    pub fn progress_channel(mut self, tx: tokio::sync::mpsc::Sender<ProgressEvent>) -> Self {
-        self.progress_sink = ProgressSink::Channel(tx);
-        self
-    }
-
     /// Set a source-wide or per-column null vocabulary.
     pub fn null_values(mut self, values: dataprof_core::NullValues) -> Self {
         self.config.null_values = values;
@@ -511,12 +494,6 @@ impl Profiler {
         // read; every other route is bracketed here, so a sink always sees a
         // run start and finish.
         let bracket = self.progress_sink.is_active() && !is_csv;
-        #[cfg(feature = "async-streaming")]
-        let terminal_permit = if bracket {
-            self.progress_sink.reserve_terminal()
-        } else {
-            None
-        };
         let source_bytes = metadata.ok().map(|meta| meta.len());
         let started = std::time::Instant::now();
         if bracket {
@@ -555,13 +532,6 @@ impl Profiler {
                 elapsed: started.elapsed(),
                 truncated: !execution.source_exhausted,
             };
-            #[cfg(feature = "async-streaming")]
-            if let Some(permit) = terminal_permit {
-                permit.send(event);
-            } else {
-                self.progress_sink.emit(event);
-            }
-            #[cfg(not(feature = "async-streaming"))]
             self.progress_sink.emit(event);
         }
         Ok(report)
@@ -575,21 +545,6 @@ impl Profiler {
             DataSource::File { path, .. } => self.analyze_file(Path::new(path)),
             _ => Err(DataProfilerError::UnsupportedDataSource {
                 message: "Only File DataSource is supported.".to_string(),
-            }),
-        }
-    }
-
-    /// Analyze a DataSource asynchronously.
-    ///
-    /// Supports `DataSource::File`.
-    pub async fn analyze_source_async(
-        &self,
-        source: &DataSource,
-    ) -> Result<ProfileReport, DataProfilerError> {
-        match source {
-            DataSource::File { path, .. } => self.analyze_file(Path::new(path)),
-            _ => Err(DataProfilerError::UnsupportedDataSource {
-                message: "Unsupported DataSource variant for this configuration.".to_string(),
             }),
         }
     }
@@ -682,7 +637,7 @@ impl Profiler {
     ///
     /// Built in one place and passed whole, so a path cannot pick up the
     /// dimensions and hints while quietly dropping the metric packs or the
-    /// locale — which is exactly how JSON, Parquet, and the async pipeline came
+    /// locale — which is exactly how JSON and Parquet came
     /// to compute work the caller had deselected. This is the only place that
     /// reads the analysis fields of [`ProfilerConfig`]: a new option added here
     /// reaches every parser and engine a `Profiler` entry point runs (#717).
@@ -1083,380 +1038,6 @@ fn with_csv_metadata(
 impl Default for Profiler {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Async streaming API (feature-gated)
-// ---------------------------------------------------------------------------
-
-#[cfg(feature = "async-streaming")]
-impl Profiler {
-    /// Profile data from any async byte stream.
-    ///
-    /// With `async-streaming`, this method consumes CSV, JSON, or JSONL
-    /// incrementally and returns a [`ProfileReport`]. The streaming path
-    /// ignores [`EngineType`].
-    ///
-    /// With `parquet` also enabled, a fully materialized [`crate::BytesSource`]
-    /// can provide the random access Parquet needs. For paths use
-    /// [`Self::profile_file`]. HTTP Parquet uses [`Self::profile_url`] with
-    /// `parquet-async`.
-    ///
-    /// See the [byte-buffer example](crate#profile-bytes) for the direct
-    /// `bytes` and `tokio` dependencies.
-    pub async fn profile_stream(
-        &self,
-        source: impl dataprof_engines::streaming::AsyncDataSource,
-    ) -> Result<ProfileReport, DataProfilerError> {
-        self.profile_stream_with_digest(source, false).await
-    }
-
-    async fn profile_stream_with_digest(
-        &self,
-        source: impl dataprof_engines::streaming::AsyncDataSource,
-        content_digest: bool,
-    ) -> Result<ProfileReport, DataProfilerError> {
-        use dataprof_engines::streaming::AsyncStreamingProfiler;
-
-        self.validate_source_version()?;
-        let source_info = source.source_info();
-        // A fully materialized byte buffer supports random access: route it to
-        // the same blocking Parquet reader the sync path uses, so
-        // `profile_bytes(..., format="parquet")` stops being refused (gh #551).
-        // A Parquet source that is a true stream is handed back unconsumed and
-        // reaches the streaming profiler below, which refuses it by name.
-        let source = if source_info.format == FileFormat::Parquet {
-            match source.take_bytes() {
-                Ok(data) => {
-                    return self.profile_parquet_buffer(data, &source_info.label).await;
-                }
-                Err(unconsumed) => unconsumed,
-            }
-        } else {
-            source
-        };
-
-        let mut profiler = AsyncStreamingProfiler::new()
-            .chunk_size(self.config.chunk_size.clone())
-            .sampling(self.config.sampling.clone())
-            .stop_condition(self.config.stop_condition.clone())
-            .json_error_policy(self.config.json_error_policy)
-            .progress(self.progress_sink.clone(), self.config.progress_interval)
-            .content_digest(content_digest);
-
-        if let Some(mb) = self.config.memory_limit_mb {
-            profiler = profiler.memory_limit_mb(mb);
-        }
-        if let Some(flexible) = self.config.csv_flexible {
-            profiler = profiler.csv_flexible(flexible);
-        }
-        if let Some(delimiter) = self.config.csv_delimiter {
-            profiler = profiler.csv_delimiter(delimiter);
-        }
-        let options = self.analysis_options();
-        profiler = profiler.analysis_options(options.clone());
-
-        let report = self.apply_source_version(profiler.analyze_stream(source).await?);
-        self.validate_semantic_hints(&options, &report)?;
-        Ok(report)
-    }
-
-    /// Profile a materialized Parquet buffer on the blocking reader.
-    ///
-    /// Split out of [`profile_stream`](Self::profile_stream) so the feature gate
-    /// lives in one place instead of inside a match arm that must still yield a
-    /// source on the other branch.
-    async fn profile_parquet_buffer(
-        &self,
-        data: bytes::Bytes,
-        label: &str,
-    ) -> Result<ProfileReport, DataProfilerError> {
-        #[cfg(feature = "parquet")]
-        {
-            self.ensure_batch_reader("the async Parquet reader")?;
-            let name = label.to_string();
-            let options = self.analysis_options();
-            let task_options = options.clone();
-            let parquet_config = self.parquet_config_for_stop();
-            let report = tokio::task::spawn_blocking(move || {
-                dataprof_parquet::analyze_parquet_bytes_with_options(
-                    data,
-                    &name,
-                    &parquet_config,
-                    &task_options,
-                )
-            })
-            .await
-            // A JoinError means the blocking task panicked or was cancelled;
-            // nothing the caller can change about the call avoids it.
-            .map_err(|e| {
-                DataProfilerError::streaming_error(&format!("Blocking task failed: {e}"))
-            })??;
-            let report = self.apply_source_version(report);
-            self.validate_semantic_hints(&options, &report)?;
-            Ok(report)
-        }
-        #[cfg(not(feature = "parquet"))]
-        {
-            let _ = (data, label);
-            Err(DataProfilerError::UnsupportedFormat {
-                format: "parquet (enable the `parquet` feature)".to_string(),
-            })
-        }
-    }
-
-    /// Profile a local file asynchronously.
-    ///
-    /// Detects the format from the file extension (override with [`.format()`](Self::format)).
-    /// All formats are supported, including Parquet (handled via `spawn_blocking`).
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// use dataprof::Profiler;
-    ///
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let report = Profiler::new().profile_file("data.csv").await?;
-    /// println!("Rows: {}", report.execution.rows_processed);
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub async fn profile_file<P: AsRef<Path>>(
-        &self,
-        file_path: P,
-    ) -> Result<ProfileReport, DataProfilerError> {
-        use dataprof_engines::streaming::async_source::AsyncSourceInfo;
-
-        self.validate_source_version()?;
-        let path = file_path.as_ref();
-        let metadata = tokio::fs::metadata(path).await;
-        DataProfilerError::reject_directory(path, metadata.as_ref().ok())?;
-        let format = self.resolve_format(path);
-        if !matches!(format, FileFormat::Parquet) {
-            dataprof_core::binary_input::reject_binary_input_with_format(
-                path,
-                self.config.format_override.as_ref(),
-            )?;
-        }
-
-        match format {
-            FileFormat::Parquet => {
-                #[cfg(feature = "parquet")]
-                {
-                    self.ensure_batch_reader("the async Parquet parser")?;
-                    // Parquet requires seeking — delegate to sync parser on a blocking thread.
-                    let path = path.to_path_buf();
-                    let options = self.analysis_options();
-                    let task_options = options.clone();
-                    let parquet_config = self.parquet_config_for_stop();
-                    let report = tokio::task::spawn_blocking(move || {
-                        dataprof_parquet::analyze_parquet_with_options(
-                            &path,
-                            &parquet_config,
-                            &task_options,
-                        )
-                    })
-                    .await
-                    .map_err(|e| {
-                        // A JoinError means the blocking task panicked or was
-                        // cancelled; there is nothing the caller can change
-                        // about the call to avoid it, so offer no remedy —
-                        // the same answer the other JoinError sites give.
-                        DataProfilerError::streaming_error(&format!("Blocking task failed: {e}"))
-                    })??;
-                    let report = self.apply_source_version(report);
-                    self.validate_semantic_hints(&options, &report)?;
-                    Ok(report)
-                }
-                #[cfg(not(feature = "parquet"))]
-                {
-                    Err(DataProfilerError::UnsupportedFormat {
-                        format: "parquet (enable the `parquet` feature)".to_string(),
-                    })
-                }
-            }
-            FileFormat::Csv | FileFormat::Json | FileFormat::Jsonl => {
-                let file = tokio::fs::File::open(path).await.map_err(|e| {
-                    DataProfilerError::io_with_source(format!("{}: {e}", path.display()), e)
-                })?;
-                // From the handle that is read and hashed, so size and mtime
-                // describe the same file even if the path is replaced meanwhile.
-                let metadata = file.metadata().await.map_err(|e| {
-                    DataProfilerError::io_with_source(format!("{}: {e}", path.display()), e)
-                })?;
-                let path_str = path.display().to_string();
-                let size_bytes = metadata.len();
-                let modified_at = dataprof_core::source::file_modified_at(&metadata);
-                let info = AsyncSourceInfo::new(path_str.clone(), format.clone())
-                    .size_hint(Some(size_bytes));
-                let mut report = self
-                    .profile_stream_with_digest((file, info), self.text_content_digest())
-                    .await?;
-                report.data_source = DataSource::File {
-                    path: path_str,
-                    format,
-                    size_bytes,
-                    modified_at,
-                    parquet_metadata: None,
-                    csv_metadata: report.data_source.csv_metadata().cloned(),
-                };
-                Ok(report)
-            }
-            FileFormat::Unknown(ref ext) => Err(DataProfilerError::UnsupportedDataSource {
-                message: format!(
-                    "Unknown file format '.{ext}'. Use .format() to override detection."
-                ),
-            }),
-            // `Arrow` names an Arrow C stream, which a file path never is.
-            other => Err(DataProfilerError::UnsupportedDataSource {
-                message: format!(
-                    "The {other} format has no file reader. \
-                     Use .format() with csv, json, jsonl or parquet."
-                ),
-            }),
-        }
-    }
-}
-
-#[cfg(feature = "async-streaming")]
-impl Profiler {
-    /// Profile data from a remote URL.
-    ///
-    /// Supports CSV, JSON, and JSONL when `async-streaming` is enabled. Remote
-    /// Parquet additionally requires the `parquet-async` feature so the footer
-    /// can be fetched via HTTP Range requests without downloading the entire
-    /// file.
-    ///
-    /// Format is detected from the URL path extension. Use [`.format()`](Self::format)
-    /// to override when the URL has no extension (e.g., API endpoints).
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// use dataprof::{Profiler, FileFormat};
-    ///
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let report = Profiler::new()
-    ///     .format(FileFormat::Csv)
-    ///     .profile_url("https://example.com/api/data")
-    ///     .await?;
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub async fn profile_url(&self, url: &str) -> Result<ProfileReport, DataProfilerError> {
-        use dataprof_engines::streaming::async_source::{AsyncSourceInfo, ReqwestSource};
-
-        self.validate_source_version()?;
-        // Validate URL shape up-front so callers get a clear error instead of
-        // reqwest's opaque "builder error" when the scheme is missing or wrong.
-        if !(url.starts_with("http://") || url.starts_with("https://")) {
-            return Err(DataProfilerError::UnsupportedDataSource {
-                message: format!(
-                    "Invalid URL '{}': expected an http:// or https:// scheme. \
-                     For local files use `analyze_file()` instead.",
-                    dataprof_core::redact_url(url)
-                ),
-            });
-        }
-
-        // Detect format from URL path, respecting format_override.
-        // Extract the last path segment to avoid OS-specific Path parsing issues
-        // (e.g., Windows treating "https:" as a drive prefix).
-        let format = self.resolve_format(Path::new(url_last_path_segment(url)));
-
-        match format {
-            FileFormat::Parquet => {
-                #[cfg(feature = "parquet-async")]
-                {
-                    self.ensure_batch_reader("the remote Parquet reader")?;
-                    let options = self.analysis_options();
-                    let report = dataprof_parquet::analyze_parquet_async_http_with_options(
-                        url,
-                        &self.parquet_config_for_stop(),
-                        &options,
-                    )
-                    .await?;
-                    let report = self.apply_source_version(report);
-                    self.validate_semantic_hints(&options, &report)?;
-                    Ok(report)
-                }
-
-                #[cfg(not(feature = "parquet-async"))]
-                {
-                    Err(DataProfilerError::UnsupportedDataSource {
-                        message: "Remote Parquet profiling requires the 'parquet-async' feature. Rebuild with 'parquet-async' to read Parquet over HTTP.".to_string(),
-                    })
-                }
-            }
-            FileFormat::Csv | FileFormat::Json | FileFormat::Jsonl => {
-                let response = reqwest::get(url).await.map_err(|e| {
-                    // The error prints the requested URL with its query.
-                    let e = e.without_url();
-                    DataProfilerError::streaming_with_source(
-                        format!(
-                            "HTTP request failed: {e} for url ({})",
-                            dataprof_core::redact_url(url)
-                        ),
-                        "Check the URL and network connectivity",
-                        e,
-                    )
-                })?;
-
-                let status = response.status();
-                if !status.is_success() {
-                    return Err(DataProfilerError::streaming_with_suggestion(
-                        format!("HTTP {status} for {}", dataprof_core::redact_url(url)),
-                        "Check that the URL is public and the server is up",
-                    ));
-                }
-
-                let size_hint = response.content_length();
-                let source = ReqwestSource::new(
-                    response,
-                    AsyncSourceInfo::new(dataprof_core::redact_url(url), format)
-                        .size_hint(size_hint)
-                        .source_system(dataprof_core::StreamSourceSystem::Http),
-                );
-                self.profile_stream(source).await
-            }
-            // The URL, not the extension, names what failed: an extension read
-            // from a malformed URL can hold part of a password.
-            FileFormat::Unknown(_) => Err(DataProfilerError::UnsupportedDataSource {
-                message: format!(
-                    "Cannot tell the data format of {} from its path. \
-                     Use .format() to specify the data format.",
-                    dataprof_core::redact_url(url)
-                ),
-            }),
-            // `Arrow` names an Arrow C stream, which a URL body never is.
-            other => Err(DataProfilerError::UnsupportedDataSource {
-                message: format!(
-                    "The {other} format has no URL reader. \
-                     Use .format() with csv, json, jsonl or parquet."
-                ),
-            }),
-        }
-    }
-}
-
-/// The last segment of a URL's path: never the user name, password, host,
-/// query or fragment. A URL without a path gives the empty string.
-#[cfg(feature = "async-streaming")]
-fn url_last_path_segment(url: &str) -> &str {
-    let location = &url[..url.find(['?', '#']).unwrap_or(url.len())];
-    let after_scheme = location
-        .find("://")
-        .map_or(location, |index| &location[index + 3..]);
-    // URL parsers skip extra slashes before the authority and read a backslash
-    // as a slash, as `redact_url` does.
-    let after_scheme = after_scheme.trim_start_matches(['/', '\\']);
-    match after_scheme.find(['/', '\\']) {
-        Some(path_start) => after_scheme[path_start..]
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or(""),
-        None => "",
     }
 }
 

@@ -9,12 +9,10 @@ counts and nothing measured on a serialisation, identically on every path.
 
 from __future__ import annotations
 
-import asyncio
 import json
 from pathlib import Path
 
 import dataprof as dp
-import dataprof.asyncio as dp_async
 import pytest
 from _provenance import without_native_type
 
@@ -51,7 +49,6 @@ def _profiles(tmp_path: Path) -> dict[str, dp.ProfileReport]:
     parquet = tmp_path / "records.parquet"
     pq.write_table(_table(), parquet)
 
-    jsonl_bytes = jsonl.read_bytes()
     profiles = {
         "pyarrow table": dp.profile(_table()),
         "list of dicts": dp.profile(RECORDS),
@@ -59,10 +56,6 @@ def _profiles(tmp_path: Path) -> dict[str, dp.ProfileReport]:
         "jsonl file": dp.profile(str(jsonl)),
         "parquet file": dp.profile(str(parquet)),
         "parquet bytes": dp.profile(parquet.read_bytes(), format="parquet"),
-        "async jsonl bytes": asyncio.run(dp_async.profile_bytes(jsonl_bytes, format="jsonl")),
-        "async json bytes": asyncio.run(
-            dp_async.profile_bytes(json.dumps(RECORDS).encode(), format="json")
-        ),
     }
     try:
         import pandas as pd
@@ -111,17 +104,3 @@ def test_a_vector_column_is_nested_until_it_is_profiled_as_one():
     report = dp.profile(pa.table({"id": [1, 2, 3], "emb": vectors}))
     assert report["emb"].data_type == "nested"
     assert report["emb"].unique_count is None
-
-
-def test_a_sampled_async_stream_keeps_nested_columns_nested():
-    # A fixed-size sample holds rows until the stream ends. Their container
-    # positions have to come back with exactly the rows that were kept, or the
-    # column is decided on rows that were never analyzed.
-    records = [{"id": i, "address": {"n": i}, "tags": [i]} for i in range(50)]
-    payload = "".join(json.dumps(record) + "\n" for record in records).encode()
-    report = asyncio.run(
-        dp_async.profile_bytes(payload, format="jsonl", sampling=dp.SamplingStrategy.reservoir(10))
-    )
-    for column in ("address", "tags"):
-        assert report[column].data_type == "nested"
-        assert report[column].total_count == 10

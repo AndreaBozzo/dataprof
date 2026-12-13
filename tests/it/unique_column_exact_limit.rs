@@ -99,27 +99,6 @@ fn reports(
         reports.push(("Parquet".into(), profiler().analyze_file(parquet.path())));
     }
 
-    #[cfg(feature = "async-streaming")]
-    {
-        use dataprof::{AsyncSourceInfo, BytesSource, FileFormat};
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        reports.push((
-            "async file".into(),
-            rt.block_on(profiler().profile_file(csv_file.path())),
-        ));
-        for (name, format, data) in [
-            ("async CSV", FileFormat::Csv, csv),
-            ("async JSON", FileFormat::Json, json_text),
-            ("async JSONL", FileFormat::Jsonl, jsonl_text),
-        ] {
-            let source =
-                BytesSource::new(bytes::Bytes::from(data), AsyncSourceInfo::new(name, format));
-            reports.push((name.into(), rt.block_on(profiler().profile_stream(source))));
-        }
-    }
     reports
 }
 

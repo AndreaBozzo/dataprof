@@ -10,7 +10,6 @@ raises ``ValueError`` naming the format and the way forward.
 
 from __future__ import annotations
 
-import asyncio
 import gzip
 import io
 import os
@@ -26,7 +25,6 @@ import pytest
 
 try:
     import dataprof as dp
-    import dataprof.asyncio as dpa
 except ImportError:
     pytest.skip(
         "dataprof native extension not built. Run: maturin develop",
@@ -86,7 +84,6 @@ ROUTES: list[tuple[str, Callable[[Path], Any]]] = [
     ("profile", lambda p: dp.profile(p)),
     ("profile columnar", lambda p: dp.profile(p, engine="columnar")),
     ("profile_file", lambda p: dp.profile_file(p)),
-    ("asyncio.profile_file", lambda p: asyncio.run(dpa.profile_file(p))),
 ]
 
 

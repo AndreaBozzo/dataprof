@@ -13,33 +13,15 @@ readme = "README.md"
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
-[features]
-default = []
-async-streaming = [
-	"dep:async-trait",
-	"dep:bytes",
-	"dep:futures",
-	"dep:reqwest",
-	"dep:tokio",
-	"dep:tokio-util",
-]
-parquet-async = ["async-streaming"]
-
 [dependencies]
-async-trait = { workspace = true, optional = true }
-bytes = { workspace = true, optional = true }
 chrono = { workspace = true }
 dataprof-core = { workspace = true }
 dataprof-metrics = { workspace = true }
-futures = { workspace = true, optional = true }
 log = { workspace = true }
 rand = { workspace = true }
-reqwest = { workspace = true, optional = true }
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true, features = ["full"], optional = true }
-tokio-util = { workspace = true, optional = true }
 uuid = { workspace = true }
 
 [dev-dependencies]

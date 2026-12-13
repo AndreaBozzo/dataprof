@@ -424,22 +424,6 @@ fn explicit_columnar_engine_is_recorded() {
     assert_eq!(report.execution.engine.as_deref(), Some("columnar"));
 }
 
-#[cfg(feature = "async-streaming")]
-#[test]
-fn async_streaming_facade_reexports_compile() {
-    use dataprof::{AsyncSourceInfo, AsyncStreamingProfiler, BytesSource};
-    use dataprof_engines::streaming::{IncrementalProfiler, MemoryMappedCsvReader};
-
-    let info = AsyncSourceInfo::new("inline", FileFormat::Csv).size_hint(Some(4));
-    let _source = BytesSource::new(bytes::Bytes::from_static(b"a\n1\n"), info);
-    let _profiler = AsyncStreamingProfiler::new();
-    let _incremental = IncrementalProfiler::new()
-        .chunk_size(ChunkSize::Fixed(256))
-        .sampling(SamplingStrategy::None)
-        .stop_condition(StopCondition::Never);
-    let _reader_type_size = std::mem::size_of::<MemoryMappedCsvReader>();
-}
-
 /// The quality-gate types are `#[non_exhaustive]` (#894): callers outside the
 /// crate match them with a wildcard arm and destructure them with `..`. This
 /// names every variant, and every field of `Check`, `CheckBounds` and

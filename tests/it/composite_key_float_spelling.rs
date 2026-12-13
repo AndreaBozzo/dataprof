@@ -54,14 +54,6 @@ fn json_text(rows: &[(&str, &str)], numeric_v: bool) -> (String, String) {
     (format!("[{}]", objects.join(",")), objects.join("\n"))
 }
 
-#[cfg(feature = "async-streaming")]
-fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-}
-
 struct Expected {
     distinct: usize,
     repeated: usize,
@@ -370,28 +362,6 @@ fn float_spellings_agree_across_every_route() {
                         &options,
                     ),
                 ));
-            }
-        }
-
-        #[cfg(feature = "async-streaming")]
-        {
-            use dataprof::{AsyncSourceInfo, BytesSource, FileFormat};
-
-            let rt = runtime();
-            reports.push((
-                "async CSV file",
-                rt.block_on(profiler().profile_file(csv_file.path())),
-            ));
-            for (route, format, contents) in [
-                ("async CSV bytes", FileFormat::Csv, csv.clone()),
-                ("async JSON bytes", FileFormat::Json, json.clone()),
-                ("async JSONL bytes", FileFormat::Jsonl, jsonl.clone()),
-            ] {
-                let source = BytesSource::new(
-                    bytes::Bytes::from(contents),
-                    AsyncSourceInfo::new(route, format),
-                );
-                reports.push((route, rt.block_on(profiler().profile_stream(source))));
             }
         }
 

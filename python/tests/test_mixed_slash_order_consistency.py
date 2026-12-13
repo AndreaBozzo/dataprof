@@ -11,7 +11,6 @@ serialized numbers.
 
 from __future__ import annotations
 
-import asyncio
 import importlib.util
 import json
 from collections.abc import Callable
@@ -206,31 +205,6 @@ def test_example_column_fails_1_of_10_on_every_sync_route(tmp_path: Path) -> Non
                 f"[{label}] summary disagreed with [{first_snapshot[0]}]: "
                 f"{snapshot!r} != {first_snapshot[1]!r}"
             )
-
-    assert not wrong, "\n".join(wrong)
-
-
-def test_async_file_routes(tmp_path: Path) -> None:
-    """Async file and bytes routes."""
-    wrong: list[str] = []
-    csv_path = tmp_path / "async_example.csv"
-    csv_path.write_text(_csv_text(EXAMPLE_VALUES), encoding="utf-8")
-
-    async def _run_async() -> list[tuple[str, dp.ProfileReport]]:
-        out: list[tuple[str, dp.ProfileReport]] = []
-        out.append(("async_file", await dp.asyncio.profile_file(str(csv_path))))
-        out.append(
-            (
-                "async_bytes",
-                await dp.asyncio.profile_bytes(
-                    _csv_text(EXAMPLE_VALUES).encode("utf-8"), format="csv"
-                ),
-            )
-        )
-        return out
-
-    for label, report in asyncio.run(_run_async()):
-        wrong.extend(_check_example_report(label, report))
 
     assert not wrong, "\n".join(wrong)
 

@@ -123,42 +123,6 @@ fn nested_columns_are_named_on_every_file_route() {
     assert!(wrong.is_empty(), "wrong lists:\n{}", wrong.join("\n"));
 }
 
-/// The async route, unsampled and sampled. A reservoir sample takes the
-/// assembler's other branch, which files each dimension as exact or sampled.
-#[cfg(feature = "async-streaming")]
-#[tokio::test]
-async fn nested_columns_are_named_on_the_async_route() {
-    use dataprof::{AsyncSourceInfo, BytesSource, FileFormat, MetricConfidence, SamplingStrategy};
-
-    let text = jsonl();
-    let mut wrong = Vec::new();
-    for (route, sampling) in [
-        ("async jsonl", SamplingStrategy::None),
-        (
-            "async jsonl sampled",
-            SamplingStrategy::Reservoir { size: 10 },
-        ),
-    ] {
-        let sampled = !matches!(sampling, SamplingStrategy::None);
-        let source = BytesSource::new(
-            bytes::Bytes::from(text.clone()),
-            AsyncSourceInfo::new("records", FileFormat::Jsonl).size_hint(Some(text.len() as u64)),
-        );
-        let report = Profiler::new()
-            .sampling(sampling)
-            .profile_stream(source)
-            .await
-            .unwrap_or_else(|e| panic!("[{route}] {e}"));
-        let mixed = matches!(
-            report.quality.as_ref().map(|quality| &quality.confidence),
-            Some(MetricConfidence::Mixed { .. })
-        );
-        assert_eq!(mixed, sampled, "[{route}] took the wrong assembler branch");
-        check(route, &report, &mut wrong);
-    }
-    assert!(wrong.is_empty(), "wrong lists:\n{}", wrong.join("\n"));
-}
-
 /// Every column checked is an empty list, which a reader tells apart from a
 /// report that does not say.
 #[test]

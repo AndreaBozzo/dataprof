@@ -1,6 +1,5 @@
 """Counts from sketches leave a gate inconclusive under both scopes (#1381)."""
 
-import asyncio
 import json
 import subprocess
 import sys
@@ -9,7 +8,6 @@ from pathlib import Path
 
 import dataprof as dp
 import pytest
-from dataprof.asyncio import _HAS_ASYNC, profile_bytes, profile_file, profile_url
 
 SCOPES = ("full_source", "observed")
 DISTINCT = 128
@@ -138,45 +136,6 @@ def test_duplicate_ceiling_requires_exact_counts(csv_path: Path, tmp_path: Path)
             pa.RecordBatchReader.from_batches(table.schema, table.to_batches(max_chunksize=40)),
             duplicate_rows_exact_limit=limit,
         )
-
-    assert not (wrong := _wrong_routes(routes)), "\n".join(wrong)
-
-
-@pytest.mark.skipif(not _HAS_ASYNC, reason="native async support is unavailable")
-def test_async_duplicate_ceiling_requires_exact_counts(csv_path: Path, tmp_path: Path) -> None:
-    def profile_stream(contents: bytes, fmt: str) -> Callable[[int], dp.ProfileReport]:
-        return lambda limit: asyncio.run(
-            profile_bytes(contents, format=fmt, duplicate_rows_exact_limit=limit)
-        )
-
-    routes = {
-        "async CSV file": lambda limit: asyncio.run(
-            profile_file(csv_path, duplicate_rows_exact_limit=limit)
-        ),
-        "async CSV bytes": profile_stream(CSV.encode(), "csv"),
-        "async JSON bytes": profile_stream(JSON.encode(), "json"),
-        "async JSONL bytes": profile_stream(JSONL.encode(), "jsonl"),
-    }
-    try:
-        import pyarrow as pa
-        import pyarrow.parquet as pq
-    except ImportError:
-        pass
-    else:
-        parquet = tmp_path / "rows.parquet"
-        pq.write_table(pa.table({"id": IDS, "label": LABELS}), parquet)
-        routes["async Parquet file"] = lambda limit: asyncio.run(
-            profile_file(parquet, duplicate_rows_exact_limit=limit)
-        )
-        routes["async Parquet bytes"] = profile_stream(parquet.read_bytes(), "parquet")
-        if dp.capabilities().remote_parquet:
-            from test_remote_parquet_versions import _swap_server
-
-            def http_parquet(limit: int) -> dp.ProfileReport:
-                with _swap_server(sys.maxsize, "etag_only", first=parquet.read_bytes()) as (url, _):
-                    return asyncio.run(profile_url(url, duplicate_rows_exact_limit=limit))
-
-            routes["async HTTP Parquet"] = http_parquet
 
     assert not (wrong := _wrong_routes(routes)), "\n".join(wrong)
 

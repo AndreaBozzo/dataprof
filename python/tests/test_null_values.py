@@ -2,14 +2,10 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import sqlite3
-import threading
 from collections import UserDict
 from collections.abc import Sequence
-from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 import dataprof as dp
@@ -100,32 +96,11 @@ def test_files_and_bytes(case, csv_path, fmt):
     assert _metrics(dp.profile_file(path, null_values=options)) == expected
     raw = path.read_bytes()
     assert _metrics(dp.profile(raw, format=fmt, null_values=options)) == expected
-    if dp.capabilities().async_streaming:
-        assert _metrics(asyncio.run(dp.asyncio.profile_file(path, null_values=options))) == expected
-        report = asyncio.run(dp.asyncio.profile_bytes(raw, format=fmt, null_values=options))
-        assert _metrics(report) == expected
     if fmt in ("csv", "parquet"):
         pytest.importorskip("pyarrow")
         table = dp.profile(path, null_values=options).to_arrow().to_pydict()
         assert table["null_count"] == [expected[1][name]["null_count"] for name in table["name"]]
         assert table["mean"][table["name"].index("n")] == 10.5
-
-
-@pytest.mark.skipif(not dp.capabilities().url_profiling, reason="URL profiling unavailable")
-def test_async_url(case, csv_path):
-    options, expected = case
-    handler = partial(SimpleHTTPRequestHandler, directory=str(csv_path.parent))
-    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
-        worker = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
-        worker.start()
-        try:
-            url = f"http://127.0.0.1:{server.server_port}/{csv_path.name}"
-            assert (
-                _metrics(asyncio.run(dp.asyncio.profile_url(url, null_values=options))) == expected
-            )
-        finally:
-            server.shutdown()
-            worker.join()
 
 
 @pytest.mark.parametrize("route", ["pandas", "polars", "narwhals", "arrow", "stream", "duckdb"])
@@ -391,9 +366,6 @@ def test_invalid_before_io(tmp_path, bad):
     ):
         with pytest.raises((TypeError, ValueError), match="null_values"):
             fn(missing, null_values=bad)
-    if dp.capabilities().async_streaming:
-        with pytest.raises((TypeError, ValueError), match="null_values"):
-            asyncio.run(dp.asyncio.profile_file(missing, null_values=bad))
     with pytest.raises((TypeError, ValueError), match="null_values"):
         dp.Profiler().null_values(bad)
 

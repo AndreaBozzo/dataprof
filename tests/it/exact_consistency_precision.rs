@@ -182,20 +182,6 @@ fn all_route_reports(cols: &FixtureColumns) -> Vec<(String, ProfileReport)> {
         reports.push((label.to_string(), report));
     }
 
-    #[cfg(feature = "async-streaming")]
-    {
-        let bytes = std::fs::read(csv.path()).unwrap();
-        let info = dataprof::AsyncSourceInfo::new("data.csv", dataprof::FileFormat::Csv);
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let report = rt
-            .block_on(
-                dataprof::AsyncStreamingProfiler::new()
-                    .analyze_stream(dataprof::BytesSource::new(bytes.into(), info)),
-            )
-            .expect("async CSV");
-        reports.push(("async_csv".to_string(), report));
-    }
-
     reports
 }
 

@@ -23,9 +23,6 @@ pub mod sampling;
 pub mod stop_condition;
 pub mod types;
 
-#[cfg(all(feature = "python-async", feature = "async-streaming"))]
-pub mod async_streaming;
-
 // Re-exports for module registration
 pub use analysis::{analyze_file, profile_parquet_bytes};
 pub use arrow_export::{profile_arrow, profile_dataframe};
@@ -40,7 +37,7 @@ pub use types::{
 };
 
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyModule};
+use pyo3::types::PyModule;
 use pyo3::wrap_pyfunction;
 
 /// Python module definition
@@ -66,16 +63,6 @@ pub fn dataprof(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let generator = dataprof_runtime::ReportGenerator::current();
     m.add("_build_commit", generator.commit)?;
     m.add("_build_dirty", generator.dirty)?;
-
-    // Private build metadata consumed by the public Python capabilities()
-    // snapshot. Keep this side-effect free: it reports compile-time flags only.
-    let compiled_capabilities = PyDict::new(m.py());
-    compiled_capabilities.set_item(
-        "async_streaming",
-        cfg!(all(feature = "python-async", feature = "async-streaming")),
-    )?;
-    compiled_capabilities.set_item("parquet_async", cfg!(feature = "parquet-async"))?;
-    m.add("_compiled_capabilities", compiled_capabilities)?;
 
     // Configuration
     m.add_class::<null_values::PyNullValues>()?;
@@ -108,14 +95,6 @@ pub fn dataprof(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     // Dependency-free columnar profiling (dict, list-of-dicts, decoded bytes)
     m.add_function(wrap_pyfunction!(profile_columns, m)?)?;
-
-    // Async streaming functions (feature-gated)
-    #[cfg(all(feature = "python-async", feature = "async-streaming"))]
-    {
-        m.add_function(wrap_pyfunction!(async_streaming::profile_bytes_async, m)?)?;
-        m.add_function(wrap_pyfunction!(async_streaming::profile_file_async, m)?)?;
-        m.add_function(wrap_pyfunction!(async_streaming::profile_url_async, m)?)?;
-    }
 
     Ok(())
 }

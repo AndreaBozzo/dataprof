@@ -17,7 +17,6 @@ rustdoc-args = ["--cfg", "docsrs"]
 default = []
 arrow = ["dep:arrow", "dep:csv", "dep:dataprof-csv", "dataprof-core/arrow", "dataprof-metrics/arrow"]
 parquet = ["dep:parquet", "dep:bytes", "arrow"]
-parquet-async = ["parquet", "parquet/async", "dep:bytes", "dep:futures", "dep:reqwest"]
 
 [dependencies]
 chrono = { workspace = true }
@@ -29,13 +28,10 @@ dataprof-core = { workspace = true }
 dataprof-csv = { workspace = true, optional = true }
 dataprof-metrics = { workspace = true }
 dataprof-runtime = { workspace = true }
-futures = { workspace = true, optional = true }
 parquet = { workspace = true, optional = true }
-reqwest = { workspace = true, optional = true }
 
 [dev-dependencies]
 # Compares whole column profiles structurally, so a new field is covered by the
 # file/bytes parity test without anyone remembering to list it.
 serde_json = { workspace = true }
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

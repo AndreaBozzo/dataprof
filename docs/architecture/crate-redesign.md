@@ -145,8 +145,6 @@ validation:
 | always-on | CSV plus JSON/JSONL parsing through lightweight workspace crates |
 | `arrow` | Columnar engine internals, not the whole public facade |
 | `parquet` | Parquet reader plus Arrow-backed dependencies |
-| `async-streaming` | Tokio-based async profiling and streaming runtime support |
-| `parquet-async` | Async HTTP Parquet support layered on `parquet` and `async-streaming` |
 
 The facade crate now optimizes for `dataprof = "0.14"` as a Rust dependency. A
 CLI could return later as a separate product if it becomes useful, but it is
@@ -237,7 +235,7 @@ Completed for the extracted reader crates in the current workspace:
 - Version bump 0.8.0 across workspace crates and README installation snippets.
 - Run explicit facade feature checks before release:
    `cargo check --no-default-features`,
-   `cargo check --no-default-features --features async-streaming`,
+   `cargo check --no-default-features --features arrow`,
    `cargo test --test public_api_facade --no-default-features`, and
    `cargo test --test public_api_facade --all-features`.
 

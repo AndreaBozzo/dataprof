@@ -92,53 +92,8 @@ fn reports(limit: usize) -> Vec<(&'static str, Result<ProfileReport, DataProfile
         let path = dir.path().join("rows.parquet");
         write_parquet(&path);
         reports.push(("Parquet", profiler(limit).analyze_file(&path)));
-        #[cfg(feature = "parquet-async")]
-        {
-            let runtime = runtime();
-            reports.push((
-                "async Parquet file",
-                runtime.block_on(profiler(limit).profile_file(&path)),
-            ));
-            let url = super::remote_parquet_versions::serve_parquet(fs::read(&path).unwrap());
-            reports.push((
-                "async HTTP Parquet",
-                runtime.block_on(profiler(limit).profile_url(&url)),
-            ));
-        }
-    }
-    #[cfg(feature = "async-streaming")]
-    {
-        use dataprof::{AsyncSourceInfo, BytesSource, FileFormat};
-
-        let runtime = runtime();
-        reports.push((
-            "async CSV file",
-            runtime.block_on(profiler(limit).profile_file(&csv_path)),
-        ));
-        for (route, format, contents) in [
-            ("async CSV reader", FileFormat::Csv, csv),
-            ("async JSON reader", FileFormat::Json, json),
-            ("async JSONL reader", FileFormat::Jsonl, jsonl),
-        ] {
-            let source = BytesSource::new(
-                bytes::Bytes::from(contents),
-                AsyncSourceInfo::new(route, format),
-            );
-            reports.push((
-                route,
-                runtime.block_on(profiler(limit).profile_stream(source)),
-            ));
-        }
     }
     reports
-}
-
-#[cfg(feature = "async-streaming")]
-fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
 }
 
 #[test]

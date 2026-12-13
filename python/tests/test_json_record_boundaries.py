@@ -17,20 +17,8 @@ never visible from any single one.
 
 from __future__ import annotations
 
-import asyncio
-
 import dataprof as dp
 import pytest
-from dataprof.asyncio import (
-    profile_bytes as profile_bytes_async,
-    profile_file as profile_file_async,
-)
-
-requires_async = pytest.mark.skipif(
-    not dp.capabilities().async_streaming,
-    reason="Async streaming not compiled. Build with --features "
-    "'python,python-async,async-streaming'.",
-)
 
 #: Sentinel for "this input is rejected", so an error compares equal across
 #: transports without depending on each one's message.
@@ -56,11 +44,6 @@ def _all_transports(payload: bytes, fmt: str, tmp_path, **kwargs) -> dict[str, O
         "file": lambda: dp.profile(path, **kwargs),
         "bytes": lambda: dp.profile(payload, format=fmt, **kwargs),
     }
-    if dp.capabilities().async_streaming:
-        transports["async file"] = lambda: asyncio.run(profile_file_async(path, **kwargs))
-        transports["async bytes"] = lambda: asyncio.run(
-            profile_bytes_async(payload, format=fmt, **kwargs)
-        )
     return {name: _outcome(call) for name, call in transports.items()}
 
 
@@ -257,12 +240,3 @@ def test_the_json_grammar_error_points_at_the_jsonl_option(tmp_path):
     with pytest.raises(ValueError) as excinfo:
         dp.profile(path)
     assert "jsonl" in str(excinfo.value).lower(), str(excinfo.value)
-
-
-@requires_async
-def test_async_and_sync_agree_on_a_large_jsonl_stream(tmp_path):
-    # Chunk boundaries are where a line-based reader would most plausibly split a
-    # record; profile enough rows to cross several.
-    payload = b"".join(b'{"id":%d,"name":"row-%d"}\n' % (i, i) for i in range(5_000))
-    results = _all_transports(payload, "jsonl", tmp_path)
-    assert _agree(results) == (5_000, 0)

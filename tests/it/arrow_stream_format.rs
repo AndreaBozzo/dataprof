@@ -121,17 +121,6 @@ fn the_arrow_format_is_stored_as_arrow() {
     );
 }
 
-/// `None` when `result` is an error whose message contains `expected`,
-/// otherwise what the route returned instead.
-#[cfg(feature = "async-streaming")]
-fn refusal<T>(result: Result<T, dataprof::DataProfilerError>, expected: &str) -> Option<String> {
-    match result {
-        Ok(_) => Some("accepted".to_string()),
-        Err(error) if error.to_string().contains(expected) => None,
-        Err(error) => Some(error.to_string()),
-    }
-}
-
 #[test]
 fn no_file_route_reads_an_arrow_override() {
     let csv = file(".csv", NO_NOTE_CSV);
@@ -156,59 +145,6 @@ fn no_file_route_reads_an_arrow_override() {
             }
         }
         Err(error) => wrong.push(format!("analyze_file: {error}")),
-    }
-    assert!(
-        wrong.is_empty(),
-        "routes that did not refuse arrow: {wrong:#?}"
-    );
-}
-
-#[cfg(feature = "async-streaming")]
-#[test]
-fn no_async_route_reads_an_arrow_override() {
-    use dataprof::{AsyncSourceInfo, BytesSource};
-
-    let csv = file(".csv", NO_NOTE_CSV);
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let profiler = Profiler::new().format(FileFormat::Arrow);
-    let bytes = || {
-        BytesSource::new(
-            bytes::Bytes::from_static(NO_NOTE_CSV.as_bytes()),
-            AsyncSourceInfo::new("pipe", FileFormat::Arrow),
-        )
-    };
-    let mut wrong = Vec::new();
-    for (route, outcome) in [
-        (
-            "profile_file",
-            refusal(
-                rt.block_on(profiler.profile_file(csv.path())),
-                "The arrow format has no file reader",
-            ),
-        ),
-        // Refused before any request is sent: a connection error to this
-        // closed port would not name the format.
-        (
-            "profile_url",
-            refusal(
-                rt.block_on(profiler.profile_url("http://127.0.0.1:9/data.csv")),
-                "The arrow format has no URL reader",
-            ),
-        ),
-        (
-            "profile_stream",
-            refusal(
-                rt.block_on(Profiler::new().profile_stream(bytes())),
-                "does not support Arrow format",
-            ),
-        ),
-    ] {
-        if let Some(outcome) = outcome {
-            wrong.push(format!("{route}: {outcome}"));
-        }
     }
     assert!(
         wrong.is_empty(),

@@ -10,14 +10,12 @@ on every route.
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 
 import pytest
 
 try:
     import dataprof as dp
-    from dataprof.asyncio import profile_bytes, profile_file
 except ImportError:
     pytest.skip(
         "dataprof native extension not built. Run: maturin develop",
@@ -56,8 +54,6 @@ def test_negative_zero_profiles_alike_on_every_route(tmp_path: Path, fmt: str, l
     routes = {
         "file": _summary(dp.profile(path)),
         "bytes": _summary(dp.profile(data, format=fmt)),
-        "async file": _summary(asyncio.run(profile_file(path))),
-        "async bytes": _summary(asyncio.run(profile_bytes(data, format=fmt))),
     }
 
     assert len(set(routes.values())) == 1, routes
@@ -71,8 +67,6 @@ def test_negative_zero_in_a_single_object_document(tmp_path: Path, data: bytes) 
     routes = {
         "file": dp.profile(path),
         "bytes": dp.profile(data, format="json"),
-        "async file": asyncio.run(profile_file(path)),
-        "async bytes": asyncio.run(profile_bytes(data, format="json")),
     }
     columns = {name: r.to_dict()["columns"] for name, r in routes.items()}
     assert all(c == columns["bytes"] for c in columns.values()), columns

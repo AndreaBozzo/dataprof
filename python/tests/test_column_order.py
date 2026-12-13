@@ -12,19 +12,10 @@ The fixture field names are deliberately non-alphabetical — sorting them yield
 
 from __future__ import annotations
 
-import asyncio
 import json
 
 import dataprof
 import pytest
-from dataprof.asyncio import profile_bytes, profile_file
-
-_HAS_ASYNC = dataprof.capabilities().async_streaming
-requires_async = pytest.mark.skipif(
-    not _HAS_ASYNC,
-    reason="Async streaming not compiled. Build with --features "
-    "'python,python-async,async-streaming'.",
-)
 
 SOURCE_ORDER = ["id", "amount", "active", "date"]
 
@@ -82,17 +73,6 @@ def test_file_and_bytes_transports_agree_on_column_order(fmt, tmp_path):
     from_file = dataprof.profile(_write(tmp_path, fmt))
     from_bytes = dataprof.profile(PAYLOADS[fmt], format=fmt)
     assert list(from_file) == list(from_bytes)
-
-
-@requires_async
-@pytest.mark.parametrize("fmt", ["csv", "json", "jsonl"])
-def test_async_transports_preserve_source_column_order(fmt, tmp_path):
-    path = _write(tmp_path, fmt)
-    from_file = asyncio.run(profile_file(path))
-    from_bytes = asyncio.run(profile_bytes(PAYLOADS[fmt], format=fmt))
-
-    assert list(from_file) == SOURCE_ORDER, f"{fmt}: async file"
-    assert list(from_bytes) == SOURCE_ORDER, f"{fmt}: async bytes"
 
 
 def test_to_dict_export_keeps_report_column_order(tmp_path):

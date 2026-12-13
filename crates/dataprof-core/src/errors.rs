@@ -89,40 +89,6 @@ pub fn redact_credentials(input: &str) -> String {
     out
 }
 
-/// The form of a URL that a report or an error may carry: no user name or
-/// password, and neither the query nor the fragment, where signed URLs and API
-/// tokens put theirs. A removed part leaves `***`, so a label still shows that
-/// the request had one. The scheme, host and path stay.
-///
-/// Text without a scheme is read as a URL whose scheme is missing.
-pub fn redact_url(url: &str) -> String {
-    let end = url.find(['?', '#']).unwrap_or(url.len());
-    let (location, rest) = url.split_at(end);
-    let scheme_end = location.find("://").map_or(0, |index| index + 3);
-    let (scheme, tail) = location.split_at(scheme_end);
-    // URL parsers skip extra slashes before the authority and read a backslash
-    // as a slash.
-    let tail = tail.trim_start_matches(['/', '\\']);
-    let authority_end = tail.find(['/', '\\']).unwrap_or(tail.len());
-    let (authority, path) = tail.split_at(authority_end);
-    let (mask, host) = match authority.rfind('@') {
-        Some(at) => ("***", &authority[at..]),
-        // Not a host and port, or an '@' past the authority: a password whose
-        // `/`, `?` or `#` was not encoded.
-        None if !is_host_and_port(authority)
-            || (names_a_port(authority) && (path.contains('@') || rest.contains('@'))) =>
-        {
-            return format!("{scheme}***");
-        }
-        None => ("", authority),
-    };
-    let suffix = match rest.chars().next() {
-        Some(mark) => format!("{mark}***"),
-        None => String::new(),
-    };
-    format!("{scheme}{mask}{host}{path}{suffix}")
-}
-
 /// Whether an authority without an '@' has a `:` outside an IPv6 literal: a
 /// port, or the start of a password whose '/', '?' or '#' was not encoded.
 /// `u:1234/pw@host` reads as host `u`, port `1234` and a path, so a later '@'
@@ -132,14 +98,6 @@ pub fn redact_url(url: &str) -> String {
 /// `[u:pw/x@host`, so it counts as naming one too.
 fn names_a_port(authority: &str) -> bool {
     after_address(authority).is_none_or(|rest| rest.contains(':'))
-}
-
-fn is_host_and_port(authority: &str) -> bool {
-    match after_address(authority).map(|rest| rest.split_once(':')) {
-        Some(Some((_, port))) => port.bytes().all(|byte| byte.is_ascii_digit()),
-        Some(None) => true,
-        None => false,
-    }
 }
 
 /// The part of an authority where a `:` names a port: all of it, or what
@@ -258,18 +216,6 @@ pub enum DataProfilerError {
         path: String,
         /// What the signature says the file is, e.g. `gzip-compressed`.
         detected: String,
-        suggestion: String,
-    },
-
-    /// A remote object changed between the ranged reads of one profile, so
-    /// the bytes read do not all come from one version of it (#865). Built
-    /// with [`DataProfilerError::source_changed`].
-    #[error("Source changed during the read: {path}: {detail}\n{suggestion}")]
-    #[non_exhaustive]
-    SourceChanged {
-        path: String,
-        /// What showed the change, e.g. the server answering 412 to `If-Match`.
-        detail: String,
         suggestion: String,
     },
 
@@ -492,16 +438,6 @@ impl DataProfilerError {
             detected: signature.description().to_string(),
             suggestion: signature.suggestion_for(&path, explicit_format),
             path,
-        }
-    }
-
-    /// The object at `path` changed while it was being read; `detail` says
-    /// how that showed.
-    pub fn source_changed(path: &str, detail: impl Into<String>) -> Self {
-        DataProfilerError::SourceChanged {
-            path: path.to_string(),
-            detail: detail.into(),
-            suggestion: "Profile it again once writes to it have finished, or profile a copy that is not being rewritten.".to_string(),
         }
     }
 
@@ -752,7 +688,6 @@ impl DataProfilerError {
             | DataProfilerError::InvalidConfiguration { suggestion, .. }
             | DataProfilerError::InvalidSemanticHint { suggestion, .. }
             | DataProfilerError::BinaryInput { suggestion, .. }
-            | DataProfilerError::SourceChanged { suggestion, .. }
             | DataProfilerError::DatabaseConnectionError { suggestion, .. } => {
                 Some(suggestion.clone())
             }
@@ -788,7 +723,6 @@ impl DataProfilerError {
             DataProfilerError::UnsupportedFormat { .. } => "unsupported_format",
             DataProfilerError::EncodingError { .. } => "encoding",
             DataProfilerError::BinaryInput { .. } => "binary_input",
-            DataProfilerError::SourceChanged { .. } => "source_changed",
             DataProfilerError::InvalidConfiguration { .. } => "configuration",
             DataProfilerError::InvalidSemanticHint { .. } => "semantic_hint",
             DataProfilerError::StreamingError { .. } => "streaming",
@@ -1050,117 +984,6 @@ mod tests {
         assert!(err.suggestion().is_some());
         let hint = DataProfilerError::streaming_error("reader task panicked");
         assert!(hint.suggestion().is_none());
-    }
-
-    #[test]
-    fn redact_url_keeps_only_scheme_host_and_path() {
-        for (url, expected) in [
-            ("https://example.com/a.csv", "https://example.com/a.csv"),
-            (
-                "https://u:p@example.com:8443/a.csv",
-                "https://***@example.com:8443/a.csv",
-            ),
-            ("https://token@example.com", "https://***@example.com"),
-            (
-                "https://u:p@ss@example.com/a.csv",
-                "https://***@example.com/a.csv",
-            ),
-            (
-                "https:///u:p@example.com/a.csv",
-                "https://***@example.com/a.csv",
-            ),
-            (
-                "https://u:p@example.com\\a.csv",
-                "https://***@example.com\\a.csv",
-            ),
-            (
-                "https://example.com/a.csv?sig=s",
-                "https://example.com/a.csv?***",
-            ),
-            (
-                "https://example.com/a.csv?sig=s#t",
-                "https://example.com/a.csv?***",
-            ),
-            (
-                "https://example.com/a.csv#t",
-                "https://example.com/a.csv#***",
-            ),
-            (
-                "https://example.com?next=https://u:p@h/",
-                "https://example.com?***",
-            ),
-            (
-                "https://example.com/@team/a.csv",
-                "https://example.com/@team/a.csv",
-            ),
-            ("u:p@example.com/a.csv?sig=s", "***@example.com/a.csv?***"),
-            ("data.csv", "data.csv"),
-            ("https://u:p/w@example.com/a.csv", "https://***"),
-            ("https://u:p?w@example.com/a.csv", "https://***"),
-            ("https://[::1]:8080/a.csv", "https://[::1]:8080/a.csv"),
-            // A password holding an unencoded '/', '?' or '#' behind a
-            // user name and a `:`: the authority alone looks like a host.
-            ("http://user:1234/pw@localhost:9/data.xyz", "http://***"),
-            ("http://user:123456/pw@localhost:9", "http://***"),
-            ("http://user:/pw@localhost:9", "http://***"),
-            ("http://user:p]a/pw@localhost:9", "http://***"),
-            (
-                "http://user:p]a@localhost:9/a.csv",
-                "http://***@localhost:9/a.csv",
-            ),
-            ("http://user:12?pw@localhost:9/a.csv", "http://***"),
-            ("http://user:12#pw@localhost:9/a.csv", "http://***"),
-            ("http://[::1]:8080/@team/a.csv", "http://***"),
-            // No `:`, so no password: an '@' later on stays a path or query.
-            (
-                "https://cdn.example.net/npm/pkg@2/data.json",
-                "https://cdn.example.net/npm/pkg@2/data.json",
-            ),
-            (
-                "https://example.com/a.csv?to=a@b.example",
-                "https://example.com/a.csv?***",
-            ),
-        ] {
-            assert_eq!(redact_url(url), expected, "{url}");
-        }
-    }
-
-    /// Brackets around something other than an IPv6 address belong to a user
-    /// name or a password (#1508): `[u:pw/x@host` once read as an unclosed
-    /// literal, so its `:` went unseen and the URL printed whole.
-    #[test]
-    fn redact_url_reads_brackets_as_an_address_only_around_one() {
-        for (url, expected) in [
-            ("http://[u:pw/word@localhost:9/data.xyz", "http://***"),
-            ("http://[u:1234/word@localhost:9/data.xyz", "http://***"),
-            ("http://[u:pw?word@localhost:9/data.xyz", "http://***"),
-            ("http://[u:p]w/x@localhost:9/data.xyz", "http://***"),
-            ("http://[ab:cd]/pw@localhost:9/data.xyz", "http://***"),
-            ("http://[::1]x/pw@localhost:9/data.xyz", "http://***"),
-            ("http://[::1]:9/pw@localhost:9/data.xyz", "http://***"),
-            (
-                "http://[u:pw@localhost:9/a.csv",
-                "http://***@localhost:9/a.csv",
-            ),
-            ("http://[v1.x]/a.csv", "http://***"),
-            // An IPv6 literal, with or without a port or zone, stays.
-            ("http://[::1]/a.csv", "http://[::1]/a.csv"),
-            ("http://[::1]:8080/a.csv?t=1", "http://[::1]:8080/a.csv?***"),
-            (
-                "http://[fe80::1%25eth0]:8080/a.csv",
-                "http://[fe80::1%25eth0]:8080/a.csv",
-            ),
-            (
-                "http://[::ffff:192.0.2.1]/a.csv",
-                "http://[::ffff:192.0.2.1]/a.csv",
-            ),
-            (
-                "http://[::1]/npm/pkg@2/a.csv",
-                "http://[::1]/npm/pkg@2/a.csv",
-            ),
-        ] {
-            assert_eq!(redact_url(url), expected, "{url}");
-        }
     }
 
     #[test]

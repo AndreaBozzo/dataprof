@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import importlib.util
 import json
 from collections.abc import Callable
@@ -47,15 +46,6 @@ def _routes(tmp_path: Path) -> dict[str, Callable[[Data], dp.ProfileReport]]:
     def jsonl(data: Data) -> str:
         return "".join(json.dumps(row) + "\n" for row in _rows(data))
 
-    def async_file(data: Data) -> dp.ProfileReport:
-        path = tmp_path / "async.csv"
-        path.write_text(_csv(data), encoding="utf-8")
-        return asyncio.run(dp.asyncio.profile_file(str(path), unique_keys=[GROUP]))
-
-    def async_bytes(data: Data) -> dp.ProfileReport:
-        body = _csv(data).encode()
-        return asyncio.run(dp.asyncio.profile_bytes(body, format="csv", unique_keys=[GROUP]))
-
     routes: dict[str, Callable[[Data], dp.ProfileReport]] = {
         "dict": _profile,
         "records": lambda data: _profile(_rows(data)),
@@ -65,8 +55,6 @@ def _routes(tmp_path: Path) -> dict[str, Callable[[Data], dp.ProfileReport]]:
         "csv bytes": lambda data: _profile(_csv(data).encode(), format="csv"),
         "json": file("a.json", lambda data: json.dumps(_rows(data))),
         "jsonl": file("a.jsonl", jsonl),
-        "async file": async_file,
-        "async bytes": async_bytes,
     }
     if importlib.util.find_spec("pandas") is not None:
         import pandas as pd

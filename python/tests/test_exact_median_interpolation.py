@@ -7,7 +7,6 @@ C stream, Parquet bytes (sync and async), and a dict of Python ints.
 
 from __future__ import annotations
 
-import asyncio
 import io
 from collections.abc import Callable
 from decimal import Decimal
@@ -16,7 +15,6 @@ from typing import Any
 
 import dataprof as dp
 import pytest
-from dataprof.asyncio import profile_bytes
 
 pa = pytest.importorskip("pyarrow")
 pq = pytest.importorskip("pyarrow.parquet")
@@ -86,9 +84,6 @@ ROUTES: dict[str, Callable[[Any], dp.ProfileReport]] = {
     "arrow table": dp.profile,
     "arrow c stream": lambda table: dp.profile(_Stream(table)),
     "parquet bytes": lambda table: dp.profile(_parquet(table), format="parquet"),
-    "async parquet bytes": lambda table: asyncio.run(
-        profile_bytes(_parquet(table), format="parquet")
-    ),
     "dict of python values": lambda table: dp.profile(table.to_pydict()),
 }
 

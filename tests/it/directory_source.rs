@@ -67,29 +67,3 @@ fn sync_file_routes_report_directory() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
-
-#[cfg(feature = "async-streaming")]
-#[tokio::test]
-async fn async_file_routes_report_directory() {
-    let directory = tempfile::tempdir().unwrap();
-    let mut wrong = Vec::new();
-    for name in ["parts", "parts.csv", "parts.parquet"] {
-        let path = directory.path().join(name);
-        std::fs::create_dir(&path).unwrap();
-        let profiler = Profiler::new();
-        let source = file_source(&path);
-        for (route, result) in [
-            (
-                "Profiler::profile_file",
-                profiler.profile_file(&path).await.map(|_| ()),
-            ),
-            (
-                "Profiler::analyze_source_async",
-                profiler.analyze_source_async(&source).await.map(|_| ()),
-            ),
-        ] {
-            check_error(&mut wrong, route, &path, result);
-        }
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}

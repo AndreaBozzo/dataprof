@@ -112,8 +112,7 @@ That script is the `MSRV Compile Gate` job in CI and a release gate in
 `rust-version`, asserts the running toolchain *is* that version — a gate run on
 a newer compiler proves nothing — and then runs `cargo check --locked --lib`
 over each published feature graph: the facade with no default features, with
-defaults, with `async-streaming`, with `parquet-async`, with all features
-(which covers `database` and the three connectors), and the
+defaults (which include `parquet`), with all features, and the
 `dataprof-python` extension crate, since a source install builds that from an
 sdist on the user's own toolchain.
 

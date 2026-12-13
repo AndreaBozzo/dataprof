@@ -2,8 +2,7 @@
 //!
 //! Most callers use the [`dataprof` facade](https://docs.rs/dataprof) to
 //! choose an engine. This crate provides [`adaptive::AdaptiveProfiler`]
-//! and [`streaming::IncrementalProfiler`]. The facade's `async-streaming`
-//! feature re-exports the async streaming profiler and source types.
+//! and [`streaming::IncrementalProfiler`].
 //! Its `arrow` and `parquet` features enable engine support here.
 
 #![cfg_attr(docsrs, feature(doc_cfg))]

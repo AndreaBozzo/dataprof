@@ -30,8 +30,6 @@ implementation crates change.
 | Feature | Exports |
 | --- | --- |
 | `parquet` | `ParquetConfig`, `analyze_parquet_with_config`, `analyze_parquet_with_quality`, `is_parquet_file` |
-| `async-streaming` | `AsyncDataSource`, `AsyncSourceInfo`, `AsyncStreamingProfiler`, `BytesSource`, `ReqwestSource` |
-| `parquet-async` | `HttpParquetReader`, `analyze_parquet_async_http` |
 
 ## Internal-Only Candidates
 
@@ -93,10 +91,8 @@ Public API compile coverage should exercise:
 - default facade imports and builder methods
 - parser and metrics top-level re-exports
 - `--no-default-features`
-- `--no-default-features --features async-streaming`
+- `--no-default-features --features arrow`
 - `--features parquet`
-- `--features async-streaming`
-- `--features parquet-async`
 
 The coverage should prove that paths compile. Behavioral tests can remain
 focused on the owning crates and the end-to-end facade workflows.
@@ -119,18 +115,16 @@ implementation modules and their dependency boundaries behind this surface.
 
 | Module | Exports |
 | --- | --- |
-| `dataprof` | `Capabilities`, `capabilities`, `GATE_RESULT_SCHEMA_VERSION`, `REPORT_SCHEMA_VERSION`, `profile`, `profile_file`, `Profiler`, `ProfileReport`, `ColumnProfile`, `DataQualityMetrics`, `SamplingStrategy`, `StopCondition`, `ProgressEvent`, `asyncio`, `__version__` |
+| `dataprof` | `Capabilities`, `capabilities`, `GATE_RESULT_SCHEMA_VERSION`, `REPORT_SCHEMA_VERSION`, `profile`, `profile_file`, `Profiler`, `ProfileReport`, `ColumnProfile`, `DataQualityMetrics`, `SamplingStrategy`, `StopCondition`, `ProgressEvent`, `__version__` |
 | `dataprof.agent` | `AgentGuard`, `AgentSecurityError`, `AgentTimeoutError`, `PathNotAllowedError`, `ResourceLimitExceededError`, `SandboxPolicy` |
-| `dataprof.asyncio` | `profile_bytes`, `profile_file`, `profile_url` |
 
 ### Not Public
 
 Everything the implementation imports for its own use is bound under a private
 alias — `import os as _os`, `from typing import Any as _Any` — so it does not
 land in the package namespace. Before this was enforced, `dataprof.os`,
-`dataprof.json` and `dataprof.pathlib` were all importable, and
-`dataprof.asyncio` declared no `__all__` at all.
+`dataprof.json` and `dataprof.pathlib` were all importable.
 
-The package's own submodules (`dataprof.agent`, `dataprof.asyncio`) become
+The package's own submodules (`dataprof.agent`) become
 attributes of `dataprof` once imported anywhere in the process. That is normal
 package behaviour rather than a leak, and the guard ignores it.

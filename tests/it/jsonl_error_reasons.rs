@@ -110,36 +110,3 @@ fn file_reader_names_the_decoders_reason() {
         wrong.join("\n")
     );
 }
-
-#[cfg(feature = "async-streaming")]
-mod async_route {
-    use super::{CASES, expected, input, matches};
-    use dataprof::{AsyncSourceInfo, BytesSource, FileFormat, JsonErrorPolicy, Profiler};
-
-    #[tokio::test]
-    async fn async_reader_names_the_decoders_reason() {
-        let mut wrong = Vec::new();
-        for (label, line, tail) in CASES {
-            let data = input(line);
-            let size = data.len() as u64;
-            let source = BytesSource::new(
-                bytes::Bytes::from(data),
-                AsyncSourceInfo::new("jsonl-reasons", FileFormat::Jsonl).size_hint(Some(size)),
-            );
-            let result = Profiler::new()
-                .json_error_policy(JsonErrorPolicy::Strict)
-                .profile_stream(source)
-                .await;
-            match result {
-                Err(error) if matches(&error.to_string(), &expected(tail)) => {}
-                Err(error) => wrong.push(format!("[{label}] async: {error}")),
-                Ok(_) => wrong.push(format!("[{label}] async: profiled instead of refusing")),
-            }
-        }
-        assert!(
-            wrong.is_empty(),
-            "wrong strict JSONL errors:\n{}",
-            wrong.join("\n")
-        );
-    }
-}

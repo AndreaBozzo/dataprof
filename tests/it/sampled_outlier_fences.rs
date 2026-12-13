@@ -186,17 +186,6 @@ fn routes(values: &[i128]) -> Vec<(String, ProfileReport)> {
             .unwrap_or_else(|e| panic!("[{label}] {e}"));
         reports.push((label.to_string(), report));
     }
-    #[cfg(feature = "async-streaming")]
-    {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let report = runtime
-            .block_on(Profiler::new().profile_file(csv.path()))
-            .expect("async CSV");
-        reports.push(("async csv".to_string(), report));
-    }
     reports
 }
 

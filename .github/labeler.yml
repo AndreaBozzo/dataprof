@@ -43,9 +43,6 @@
   - changed-files:
       - any-glob-to-any-file:
           - "crates/dataprof-engines/src/streaming/**"
-          - "python/dataprof/asyncio.py"
-          - "python/dataprof/asyncio.pyi"
-          - "tests/it/async_streaming.rs"
 
 "area: testing":
   - changed-files:

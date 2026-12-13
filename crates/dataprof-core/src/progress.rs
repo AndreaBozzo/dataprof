@@ -19,8 +19,7 @@ pub enum ProgressEvent {
         percentage: Option<f64>,
     },
     /// Column schema has been detected: emitted after the first chunk, and
-    /// again with the full list whenever a later column joins (an async JSON
-    /// key first seen after the first chunk). Each list extends the last.
+    /// again with the full list whenever a later column joins. Each list extends the last.
     SchemaDetected { column_names: Vec<String> },
     /// Profiling has finished (successfully or via early stop).
     Finished {
@@ -35,7 +34,7 @@ pub enum ProgressEvent {
 
 /// How progress events are delivered to the consumer.
 ///
-/// All variants are cheaply cloneable (`Arc` / channel `Sender`).
+/// All variants are cheaply cloneable (`Arc`).
 #[derive(Clone, Default)]
 pub enum ProgressSink {
     /// No progress reporting.
@@ -43,9 +42,6 @@ pub enum ProgressSink {
     None,
     /// Synchronous callback (for Python bindings, tests, embedding, etc.)
     Callback(Arc<dyn Fn(ProgressEvent) + Send + Sync>),
-    /// Async channel sender (requires `async-streaming` feature).
-    #[cfg(feature = "async-streaming")]
-    Channel(tokio::sync::mpsc::Sender<ProgressEvent>),
 }
 
 impl ProgressSink {
@@ -54,26 +50,11 @@ impl ProgressSink {
         !matches!(self, Self::None)
     }
 
-    /// Reserve channel capacity for a terminal event without changing the
-    /// public shape of the Channel variant.
-    #[doc(hidden)]
-    #[cfg(feature = "async-streaming")]
-    pub fn reserve_terminal(&self) -> Option<tokio::sync::mpsc::OwnedPermit<ProgressEvent>> {
-        match self {
-            Self::Channel(tx) => tx.clone().try_reserve_owned().ok(),
-            _ => None,
-        }
-    }
-
-    /// Deliver one event. A full channel drops it rather than block profiling.
+    /// Deliver one event.
     pub fn emit(&self, event: ProgressEvent) {
         match self {
             Self::None => {}
             Self::Callback(callback) => callback(event),
-            #[cfg(feature = "async-streaming")]
-            Self::Channel(tx) => {
-                let _ = tx.try_send(event);
-            }
         }
     }
 }
@@ -83,8 +64,6 @@ impl fmt::Debug for ProgressSink {
         match self {
             Self::None => write!(f, "ProgressSink::None"),
             Self::Callback(_) => write!(f, "ProgressSink::Callback(..)"),
-            #[cfg(feature = "async-streaming")]
-            Self::Channel(_) => write!(f, "ProgressSink::Channel(..)"),
         }
     }
 }
@@ -97,8 +76,6 @@ impl fmt::Debug for ProgressSink {
 #[doc(hidden)]
 pub struct ProgressTracker {
     sink: ProgressSink,
-    #[cfg(feature = "async-streaming")]
-    terminal_permit: Option<tokio::sync::mpsc::OwnedPermit<ProgressEvent>>,
     start_time: Instant,
     last_update: Instant,
     update_interval: Duration,
@@ -115,12 +92,8 @@ pub struct ProgressTracker {
 impl ProgressTracker {
     pub fn new(sink: ProgressSink, interval: Duration) -> Self {
         let now = Instant::now();
-        #[cfg(feature = "async-streaming")]
-        let terminal_permit = sink.reserve_terminal();
         Self {
             sink,
-            #[cfg(feature = "async-streaming")]
-            terminal_permit,
             start_time: now,
             last_update: now,
             update_interval: interval,
@@ -230,11 +203,6 @@ impl ProgressTracker {
             elapsed,
             truncated,
         };
-        #[cfg(feature = "async-streaming")]
-        if let Some(permit) = self.terminal_permit.take() {
-            permit.send(event);
-            return;
-        }
         self.emit(event);
     }
 

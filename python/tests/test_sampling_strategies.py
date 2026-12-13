@@ -1,8 +1,8 @@
 """Every sampling strategy actually samples, on every path that accepts one (#459).
 
 Previously the documented default call — ``dp.profile(path, sampling=...)`` —
-dropped the strategy and profiled everything, while forcing the incremental or
-async engine returned all rows, no rows, or an arbitrary subset depending on the
+dropped the strategy and profiled everything, while forcing the incremental
+engine returned all rows, no rows, or an arbitrary subset depending on the
 strategy. Two contracts are checked here:
 
 1. **No silent ignore.** A path applies the strategy or refuses it before
@@ -13,13 +13,12 @@ strategy. Two contracts are checked here:
    source as unexhausted.
 
 Run after building the extension:
-    maturin develop --features python,python-async,async-streaming
+    maturin develop
     pytest python/tests/test_sampling_strategies.py -v
 """
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 
 import dataprof as dp
@@ -27,13 +26,6 @@ import pytest
 
 ROWS = 100
 GROUPS = 5
-
-_HAS_ASYNC = dp.capabilities().async_streaming
-requires_async = pytest.mark.skipif(
-    not _HAS_ASYNC,
-    reason="Async streaming not compiled. Build with --features "
-    "'python,python-async,async-streaming'.",
-)
 
 S = dp.SamplingStrategy
 
@@ -68,15 +60,6 @@ def _assert_sampled(report, expected_rows: int, label: str) -> None:
     assert report.truncation_reason is None, f"{label}"
 
 
-def _async_bytes(**kwargs):
-    from dataprof.asyncio import profile_bytes
-
-    async def _inner():
-        return await profile_bytes(_csv_text().encode(), format="csv", **kwargs)
-
-    return asyncio.run(_inner())
-
-
 # --- Every strategy samples, on every engine that accepts one ---------------
 
 
@@ -93,21 +76,6 @@ def test_engines_agree(csv_path, name, factory, expected):
     incremental = dp.profile(csv_path, engine="incremental", sampling=factory())
     assert auto.rows == incremental.rows == expected, name
     assert auto.sampling_ratio == incremental.sampling_ratio, name
-
-
-@requires_async
-@pytest.mark.parametrize(("name", "factory", "expected"), _strategies())
-def test_async_bytes_sample(name, factory, expected):
-    report = _async_bytes(sampling=factory())
-    _assert_sampled(report, expected, f"async/{name}")
-
-
-@requires_async
-@pytest.mark.parametrize(("name", "factory", "expected"), _strategies())
-def test_async_agrees_with_file(csv_path, name, factory, expected):
-    from_file = dp.profile(csv_path, sampling=factory())
-    from_async = _async_bytes(sampling=factory())
-    assert from_async.rows == from_file.rows == expected, name
 
 
 # --- Provenance -------------------------------------------------------------
@@ -194,7 +162,7 @@ def test_sync_bytes_reject_sampling():
         dp.profile(_csv_text().encode(), format="csv", sampling=S.reservoir(10))
     message = str(excinfo.value)
     assert "sampling" in message
-    assert "asyncio" in message, "the error must point at the path that samples bytes"
+    assert "file" in message, "the error must point at the path that samples"
 
 
 def test_sync_bytes_accept_an_explicit_no_op_strategy():
