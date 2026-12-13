@@ -23,7 +23,6 @@ from typing import Any
 import dataprof as dp
 import dataprof.asyncio as dpa
 import pytest
-from dataprof import interop
 
 ROWS = {"id": [1, 2, 3]}
 VERSION = "snapshot 7883168378056080943 "
@@ -709,30 +708,6 @@ def test_parquet_content_digest_is_opt_in_including_gzip_compressed_and_check_cl
             )
 
     assert wrong == []
-
-
-def test_interop_analyze_file_records_and_validates_source_version(tmp_path: Path):
-    csv = tmp_path / "interop.csv"
-    csv.write_bytes(b"id\n1\n2\n")
-    csv_sha = _sha256(csv)
-
-    raw_default = interop.analyze_file(csv)
-    assert raw_default.source_identity == {"content_sha256": csv_sha}
-
-    raw_ver = interop.analyze_file(csv, source_version=VERSION)
-    assert raw_ver.source_identity == {"version": VERSION, "content_sha256": csv_sha}
-
-    raw_disabled = interop.analyze_file(
-        csv,
-        interop.ProfilerConfig(content_digest=False),
-        source_version=VERSION,
-    )
-    assert raw_disabled.source_identity == {"version": VERSION}
-
-    missing = tmp_path / "missing_interop.csv"
-    for bad_value, err_type in (("", ValueError), ("  \t", ValueError), (42, TypeError)):
-        with pytest.raises(err_type, match="source_version"):
-            interop.analyze_file(missing, source_version=bad_value)  # ty: ignore[invalid-argument-type]
 
 
 def test_arrow_c_stream_label_says_all_and_loads_legacy_batch_zero():

@@ -17,7 +17,8 @@ import dataprof as dp
 import jsonschema
 import pytest
 from _profile_routes import _routes
-from dataprof import interop
+from dataprof._columns import column_to_dict
+from dataprof._dataprof import analyze_file
 from dataprof.check import __main__ as check_cli
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -87,10 +88,10 @@ def test_to_dict_carries_canonical_date_stats_and_roundtrips(
         ):
             assert getattr(saved_col, attr) == getattr(live_col, attr), f"{col_name}.{attr}"
 
-    # Native interop.column_to_dict matches report.to_dict().
-    raw = interop.analyze_file(path)
+    # Internal _columns.column_to_dict matches report.to_dict() on native columns.
+    raw = analyze_file(str(path), None)
     for raw_col, exported in zip(raw.column_profiles, summary["columns"], strict=True):
-        assert interop.column_to_dict(raw_col) == exported
+        assert column_to_dict(raw_col) == exported
 
     # Mutating returned date stat containers does not affect the report.
     for target in (report, restored):

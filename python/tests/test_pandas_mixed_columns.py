@@ -104,26 +104,6 @@ def test_unconvertible_column_raises_value_error_naming_column():
         dp.profile(df)
 
 
-def test_interop_profile_dataframe_mixed_columns():
-    """Verify that lower-level interop.profile_dataframe also handles mixed columns."""
-    from dataprof.interop import profile_dataframe
-
-    df = pd.DataFrame(
-        {
-            "c": pd.Series([1.5, "unknown", 2.0], dtype=object),
-        }
-    )
-    raw_report = profile_dataframe(df)
-    report = dp.ProfileReport(raw_report)
-    assert report["c"].data_type == "string"
-    assert report["c"].type_homogeneity == {
-        "boolean": 0,
-        "date": 0,
-        "numeric": 2,
-        "text": 1,
-    }
-
-
 def test_pandas_multiindex_columns_with_mixed_objects():
     """Verify that DataFrames with tuple/MultiIndex columns and mixed objects profile."""
     df = pd.DataFrame(

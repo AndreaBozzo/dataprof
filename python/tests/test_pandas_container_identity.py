@@ -16,12 +16,8 @@ pa = pytest.importorskip("pyarrow", reason="pyarrow is required for Arrow import
 
 def _report(entrypoint: str, values: Sequence[object]) -> dp.ProfileReport:
     df = pd.DataFrame({"c": pd.Series(values, dtype=object)})
-    if entrypoint == "profile":
-        return dp.profile(df)
-
-    from dataprof.interop import profile_dataframe
-
-    return dp.ProfileReport(profile_dataframe(df))
+    assert entrypoint == "profile"
+    return dp.profile(df)
 
 
 def _uniqueness(report: dp.ProfileReport):
@@ -32,7 +28,7 @@ def _uniqueness(report: dp.ProfileReport):
     return uniqueness
 
 
-@pytest.mark.parametrize("entrypoint", ["profile", "interop"])
+@pytest.mark.parametrize("entrypoint", ["profile"])
 def test_container_and_json_spelling_are_distinct_rows(entrypoint: str):
     values = [{"x": 1}, '{"x":1}', [1, 2], "[1,2]"]
 
@@ -41,7 +37,7 @@ def test_container_and_json_spelling_are_distinct_rows(entrypoint: str):
     assert _uniqueness(report)["duplicate_rows"] == 0
 
 
-@pytest.mark.parametrize("entrypoint", ["profile", "interop"])
+@pytest.mark.parametrize("entrypoint", ["profile"])
 def test_equal_containers_and_equal_strings_still_duplicate(entrypoint: str):
     values = [{"x": 1}, {"x": 1}, '{"x":1}', '{"x":1}']
 
@@ -118,7 +114,7 @@ def test_container_identity_spill_preserves_provenance_and_certified_bounds():
     )
 
 
-@pytest.mark.parametrize("entrypoint", ["profile", "interop"])
+@pytest.mark.parametrize("entrypoint", ["profile"])
 @pytest.mark.parametrize("max_rows", [None, 2])
 @pytest.mark.parametrize(
     "neighbors",
@@ -152,9 +148,7 @@ def test_fallback_preserves_native_neighbor_row_identity(entrypoint, max_rows, n
     if entrypoint == "profile":
         report = dp.profile(df, max_rows=max_rows)
     else:
-        from dataprof.interop import profile_dataframe
-
-        report = dp.ProfileReport(profile_dataframe(df, max_rows=max_rows))
+        raise AssertionError(entrypoint)
 
     assert _uniqueness(report)["duplicate_rows"] == 1
     assert _uniqueness(report)["rows_checked"] == (max_rows or 3)
@@ -193,7 +187,7 @@ def test_fallback_markers_do_not_collide_with_source_columns():
 
 
 @pytest.mark.skipif(sys.maxsize < (1 << 63) - 1, reason="requires a 64-bit native row cap")
-@pytest.mark.parametrize("entrypoint", ["profile", "interop"])
+@pytest.mark.parametrize("entrypoint", ["profile"])
 def test_fallback_accepts_row_caps_larger_than_arrow_slice_length(entrypoint):
     # The native binding accepts usize, while Arrow slice lengths use signed
     # int64. A cap beyond the input still means analyze the entire small frame.
@@ -201,15 +195,13 @@ def test_fallback_accepts_row_caps_larger_than_arrow_slice_length(entrypoint):
     if entrypoint == "profile":
         report = dp.profile(df, max_rows=1 << 63)
     else:
-        from dataprof.interop import profile_dataframe
-
-        report = dp.ProfileReport(profile_dataframe(df, max_rows=1 << 63))
+        raise AssertionError(entrypoint)
 
     assert report.rows == 2
     assert _uniqueness(report)["duplicate_rows"] == 0
 
 
-@pytest.mark.parametrize("entrypoint", ["profile", "interop"])
+@pytest.mark.parametrize("entrypoint", ["profile"])
 def test_mixed_frame_serializes_fallback_cells_once(entrypoint):
     rendered = []
 
@@ -222,9 +214,7 @@ def test_mixed_frame_serializes_fallback_cells_once(entrypoint):
     if entrypoint == "profile":
         report = dp.profile(df)
     else:
-        from dataprof.interop import profile_dataframe
-
-        report = dp.ProfileReport(profile_dataframe(df))
+        raise AssertionError(entrypoint)
 
     assert _uniqueness(report)["duplicate_rows"] == 0
     assert rendered == ["scalar"]

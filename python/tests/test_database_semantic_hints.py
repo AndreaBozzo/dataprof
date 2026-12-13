@@ -118,7 +118,7 @@ def _run_query(
     calculate_quality: bool | None = None,
     **config_kwargs: Any,
 ) -> dp.ProfileReport:
-    config = dp.ProfilerConfig(**config_kwargs) if config_kwargs else None
+    config = dp._dataprof.ProfilerConfig(**config_kwargs) if config_kwargs else None
     return asyncio.run(
         dp.analyze_database_async(
             url,

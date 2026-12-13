@@ -74,8 +74,8 @@ def test_an_unknown_tag_never_returns_an_emptier_report():
 
 def test_a_stray_separator_is_tolerated():
     """A trailing separator is a typo for the tag, not a different one."""
-    assert dp.ProfilerConfig(locale="IT-").locale == "IT"
-    assert dp.ProfilerConfig(locale="_it_").locale == "IT"
+    assert dp._dataprof.ProfilerConfig(locale="IT-").locale == "IT"
+    assert dp._dataprof.ProfilerConfig(locale="_it_").locale == "IT"
 
 
 def test_a_blank_tag_means_no_locale():
@@ -89,12 +89,12 @@ def test_a_blank_tag_means_no_locale():
 
 def test_config_rejects_and_normalises_at_construction():
     with pytest.raises(ValueError, match="Unknown locale"):
-        dp.ProfilerConfig(locale="it-IT-u-ca-gregory")
+        dp._dataprof.ProfilerConfig(locale="it-IT-u-ca-gregory")
 
-    assert dp.ProfilerConfig(locale="it-IT").locale == "IT"
-    assert dp.ProfilerConfig(locale="ita").locale == "IT"
-    assert dp.ProfilerConfig(locale="").locale is None
-    assert dp.ProfilerConfig().locale is None
+    assert dp._dataprof.ProfilerConfig(locale="it-IT").locale == "IT"
+    assert dp._dataprof.ProfilerConfig(locale="ita").locale == "IT"
+    assert dp._dataprof.ProfilerConfig(locale="").locale is None
+    assert dp._dataprof.ProfilerConfig().locale is None
 
 
 def test_builder_rejects_an_unknown_tag():

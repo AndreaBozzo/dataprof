@@ -6,7 +6,7 @@ from pathlib import Path
 
 import dataprof as dp
 import pytest
-from dataprof import asyncio as async_dp, interop
+from dataprof import asyncio as async_dp
 from dataprof.check import __main__ as entrypoint
 
 
@@ -27,7 +27,6 @@ def test_sync_file_routes_report_directory(tmp_path: Path):
             ("profile", dp.profile),
             ("profile_file", dp.profile_file),
             ("Profiler.profile", dp.Profiler().profile),
-            ("interop.analyze_file", interop.analyze_file),
             ("infer_schema", dp.infer_schema),
             ("quick_row_count", dp.quick_row_count),
             ("analyze_structure", dp.analyze_structure),

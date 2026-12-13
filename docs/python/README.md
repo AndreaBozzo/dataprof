@@ -180,8 +180,7 @@ report = dp.profile(
 assert report.source_identity == {"version": str(version)}
 ```
 
-`dp.profile_file()`, `dp.Profiler().source_version(...)`,
-`dataprof.interop.analyze_file(..., source_version=...)`, the async
+`dp.profile_file()`, `dp.Profiler().source_version(...)`, the async
 `profile_bytes()`, `profile_file()` and `profile_url()`, and
 `python -m dataprof.check --source-version` take it too.
 
@@ -252,10 +251,9 @@ formats therefore does not reshuffle the report.
 
 **Column projection** narrows a profile to the columns you name. `columns`
 takes a list of source column names and is accepted by `dp.profile()`,
-`dp.profile_file()`, `dp.Profiler().columns([...])`, and every
-`dataprof.asyncio` entry point — `profile_file()`, `profile_bytes()` and
-`profile_url()` forward it through `ProfilerConfig`, which also carries it into
-`analyze_database_async()`:
+`dp.profile_file()`, `dp.Profiler().columns([...])`, `analyze_database_async()`,
+and every `dataprof.asyncio` entry point (`profile_file()`, `profile_bytes()`,
+and `profile_url()`):
 
 ```python
 report = dp.profile("orders.csv", columns=["amount_eur", "city"])
@@ -391,17 +389,14 @@ identifier column can have a different rule from a measurement column.
 
 `dp.NullValues.typed_only()` is shorthand for `dp.NullValues.replace([])`.
 It keeps every present string, including blanks. Source nulls, missing fields
-and typed NaNs always count as missing. For CSV files, `engine="columnar"`
-and `interop.analyze_csv_to_arrow` refuse rules that keep blanks on a
+and typed NaNs always count as missing. For CSV files, `engine="columnar"` refuses rules that keep blanks on a
 selected column. Use `"auto"` (which chooses incremental in this case) or
 `"incremental"`. Partial calls such as `infer_schema`, `infer_schema_stream`
 and `analyze_structure` reject `null_values=`. Use a full profile instead.
 
-The same keyword works on `profile_file`, the async profiling functions,
-`analyze_database_async` and the interop profiling functions. Use
-`dp.Profiler().null_values(rules)` on the builder. Where a call accepts
-`config=`, set the vocabulary either in `dp.ProfilerConfig(null_values=rules)`
-or on the call. Reusable rules and configurations snapshot their inputs.
+The same keyword works on `profile_file`, the async profiling functions, and
+`analyze_database_async`. Use `dp.Profiler().null_values(rules)` on the builder.
+Reusable rules snapshot their inputs.
 
 `report.metric_semantics["null_tokens"]` records `"common_markers"` for
 the default or a versioned object with the effective tokens, matching rules
@@ -703,39 +698,6 @@ It has one method per option of `profile()` except `jsonl_on_error`, and
 `dp.list_patterns(locale=None)` lists the pattern detectors as dicts with
 `name`, `category`, `locale`, `regex` and `min_threshold`. With a locale it
 returns the universal detectors and that locale's own.
-
-### `ProfilerConfig`
-
-Reusable configuration object accepted by `dataprof.analyze_database_async()`
-and `dataprof.interop.analyze_file()`:
-
-```python
-config = dp.ProfilerConfig(
-    engine="incremental",
-    chunk_size=65536,                # bytes per chunk
-    memory_limit_mb=512,
-    max_rows=100000,
-    csv_delimiter=";",
-    quality_dimensions=["completeness", "uniqueness"],
-    positive_columns=["pressure"],
-    identifier_columns=["order_id", "customer_id"],
-)
-
-import dataprof.interop as dp_interop
-
-report = dp_interop.analyze_file("data.csv", config=config)
-```
-
-`dataprof.analyze_database_async()` needs a build with database support. It
-honours `metrics`, `quality_dimensions`, `locale`, `columns`, `reference_date`,
-`positive_columns`, `identifier_columns`, `temporal_columns`, and
-`temporal_pairs` the way file paths do. It does not apply `max_rows`: put a
-`LIMIT` in the query instead.
-
-The synchronous `dp.profile()` and `dp.profile_file()` functions, and the
-`dataprof.asyncio.profile_file()`, `dataprof.asyncio.profile_bytes()`, and
-`dataprof.asyncio.profile_url()` functions, do not accept a `config=` object.
-Pass individual configuration options directly as keyword arguments instead.
 
 ### `SamplingStrategy`
 
@@ -2793,23 +2755,10 @@ interface carries producer error text, which is retained as `__cause__`, rather
 than the original Python exception object. Existing Table, C Array, pandas
 DataFrame, and polars DataFrame adapters retain their behavior.
 
-`dataprof.RecordBatch` holds column statistics, one row per profiled column. It supports zero-copy exchange via the [Arrow PyCapsule interface](https://arrow.apache.org/docs/format/CDataInterface/PyCapsuleInterface.html):
+To export column statistics to Arrow, use `report.to_arrow()`:
 
 ```python
-import dataprof.interop as dp_interop
+import dataprof as dp
 
-batch = dp_interop.analyze_csv_to_arrow("data.csv")
-
-# RecordBatch properties
-batch.num_rows
-batch.num_columns
-batch.column_names
-
-# Convert to other formats
-df = batch.to_pandas()
-pl_df = batch.to_polars()
-
-# PyCapsule protocol for zero-copy exchange
-schema_capsule = batch.__arrow_c_schema__()
-array_capsule = batch.__arrow_c_array__()
+table = dp.profile("data.csv").to_arrow()
 ```

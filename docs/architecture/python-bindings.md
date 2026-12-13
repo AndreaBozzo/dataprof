@@ -38,8 +38,7 @@ helpers. The accessor module depends only on typing and the native extension,
 so these imports do not create a cycle.
 
 `dataprof.asyncio` returns the same high-level `ProfileReport` as synchronous
-profiling. `dataprof.interop` continues to expose the raw native types for
-advanced callers. `dataprof.agent` applies its policy around the shared profiling
+profiling. `dataprof.agent` applies its policy around the shared profiling
 and report implementations. These entry points add neither a second profiler
 nor a dependency from the core reporting modules back to the facade.
 

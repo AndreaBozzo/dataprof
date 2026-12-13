@@ -16,7 +16,6 @@ from ._api import (
     quick_row_count as quick_row_count,
 )
 from ._capabilities import Capabilities as Capabilities, capabilities as capabilities
-from ._columns import column_to_dict as column_to_dict
 from ._database import (
     analyze_database_async as analyze_database_async,
     count_table_rows_async as count_table_rows_async,
@@ -25,9 +24,7 @@ from ._database import (
 )
 from ._dataprof import (
     NullValues as NullValues,
-    ProfilerConfig as ProfilerConfig,
     ProgressEvent as ProgressEvent,
-    RecordBatch as RecordBatch,
     RowCountEstimate as RowCountEstimate,
     SamplingStrategy as SamplingStrategy,
     SchemaResult as SchemaResult,
@@ -71,7 +68,6 @@ __all__ = [
     "QualityGateResult",
     "combine_verdicts",
     "NullValues",
-    "ProfilerConfig",
     "ColumnProfile",
     "DataQualityMetrics",
     "SamplingStrategy",
@@ -85,8 +81,6 @@ __all__ = [
     "RowCountEstimate",
     "StructureColumnSummary",
     "StructureReport",
-    "RecordBatch",
-    "column_to_dict",
     "asyncio",
     "__version__",
 ]

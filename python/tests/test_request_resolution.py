@@ -225,7 +225,7 @@ def test_analyze_database_honours_every_analysis_option(tmp_path: Path) -> None:
             dp.analyze_database_async(
                 str(db_path),
                 "SELECT * FROM t",
-                config=dp.ProfilerConfig(**OPTIONS),
+                config=dp._dataprof.ProfilerConfig(**OPTIONS),
             )
         ),
     )

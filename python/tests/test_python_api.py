@@ -220,45 +220,21 @@ class TestProfileDataFrame:
 
 
 class TestInterop:
-    def test_analyze_file_path_object(self):
-        import dataprof.interop as interop
-
-        report = interop.analyze_file(Path(CSV_FILE))
-        assert report.rows_processed > 0
-        assert report.columns_detected > 0
-
-    def test_analyze_csv_to_arrow_path_object(self):
-        import dataprof.interop as interop
-
-        batch = interop.analyze_csv_to_arrow(Path(CSV_FILE))
-        assert batch.num_rows > 0
-        assert batch.num_columns > 0
-
     def test_arrow_uniqueness_ratio_is_unit_scale(self):
         # uniqueness_ratio must be a 0..1 ratio, matching
         # ColumnProfile.uniqueness_ratio and the docs — not a 0..100 percentage.
-        pa = pytest.importorskip("pyarrow")
-        import dataprof.interop as interop
+        pytest.importorskip("pyarrow")
 
-        batch = pa.record_batch(interop.analyze_csv_to_arrow(CSV_FILE))
-        uniq = batch.column("unique_count").to_pylist()
-        totals = batch.column("total_count").to_pylist()
-        nulls = batch.column("null_count").to_pylist()
-        ratios = batch.column("uniqueness_ratio").to_pylist()
+        table = dataprof.profile(CSV_FILE).to_arrow()
+        uniq = table.column("unique_count").to_pylist()
+        totals = table.column("total_count").to_pylist()
+        nulls = table.column("null_count").to_pylist()
+        ratios = table.column("uniqueness_ratio").to_pylist()
         for uc, tot, nc, ratio in zip(uniq, totals, nulls, ratios):
             if ratio is None:
                 continue
             assert 0.0 <= ratio <= 1.0
             assert ratio == pytest.approx(uc / (tot - nc), abs=1e-9)
-
-    def test_analyze_parquet_to_arrow_path_object(self):
-        import dataprof.interop as interop
-
-        if not os.path.exists(PARQUET_FILE):
-            pytest.skip("fixture missing")
-        batch = interop.analyze_parquet_to_arrow(Path(PARQUET_FILE))
-        assert batch.num_rows > 0
-        assert batch.num_columns > 0
 
     def test_polars(self, monkeypatch):
         pl = pytest.importorskip("polars")
@@ -791,7 +767,6 @@ class TestNamespace:
             "Profiler",
             "ProfileReport",
             "NullValues",
-            "ProfilerConfig",
             "Finding",
             "FindingsResult",
             "QualityCheck",
@@ -810,8 +785,6 @@ class TestNamespace:
             "RowCountEstimate",
             "StructureColumnSummary",
             "StructureReport",
-            "RecordBatch",
-            "column_to_dict",
             "asyncio",
             "__version__",
             # Database helpers: exported unconditionally. Without a `database`

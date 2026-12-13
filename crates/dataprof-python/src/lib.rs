@@ -32,9 +32,7 @@ pub mod async_streaming;
 
 // Re-exports for module registration
 pub use analysis::{analyze_file, list_patterns, profile_parquet_bytes};
-pub use arrow_export::{
-    PyRecordBatch, analyze_csv_to_arrow, analyze_parquet_to_arrow, profile_arrow, profile_dataframe,
-};
+pub use arrow_export::{profile_arrow, profile_dataframe};
 pub use columns::profile_columns;
 pub use config::PyProfilerConfig;
 pub use partial::{
@@ -112,9 +110,6 @@ pub fn dataprof(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyColumnProfile>()?;
     m.add_class::<PyDataQualityMetrics>()?;
 
-    // Arrow interop
-    m.add_class::<PyRecordBatch>()?;
-
     // Partial analysis types
     m.add_class::<PySchemaResult>()?;
     m.add_class::<PyRowCountEstimate>()?;
@@ -144,10 +139,6 @@ pub fn dataprof(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     // Dependency-free columnar profiling (dict, list-of-dicts, decoded bytes)
     m.add_function(wrap_pyfunction!(profile_columns, m)?)?;
-
-    // Arrow export
-    m.add_function(wrap_pyfunction!(analyze_csv_to_arrow, m)?)?;
-    m.add_function(wrap_pyfunction!(analyze_parquet_to_arrow, m)?)?;
 
     // Partial analysis
     m.add_function(wrap_pyfunction!(infer_schema, m)?)?;
