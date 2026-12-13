@@ -585,6 +585,9 @@ pub struct RowSignature {
 }
 
 impl RowSignature {
+    /// Largest buffer kept between rows; a bigger one is freed after its row.
+    const RETAINED_CAPACITY: usize = 64 * 1024;
+
     /// Append one field. An absent field is the empty string, the same
     /// representation [`StreamingColumnCollection::process_record`] gives a
     /// missing trailing value and an Arrow null.
@@ -721,7 +724,14 @@ impl RowUniquenessTracker {
         self.rows_seen += 1;
         self.distinct
             .insert(&signature.buffer[..signature.len_through_last_present]);
-        signature.buffer.clear();
+        // Reuse the buffer across ordinary rows, but do not keep the
+        // allocation of one oversized record for the rest of the scan: the
+        // memory budget does not count it.
+        if signature.buffer.capacity() > RowSignature::RETAINED_CAPACITY {
+            signature.buffer = String::new();
+        } else {
+            signature.buffer.clear();
+        }
         signature.len_through_last_present = 0;
     }
 
@@ -2071,6 +2081,24 @@ mod row_tracker_tests {
 mod tests {
     use super::*;
     use dataprof_metrics::HyperLogLog;
+
+    #[test]
+    fn row_signature_frees_an_oversized_buffer_and_reuses_a_small_one() {
+        let mut tracker = RowUniquenessTracker::default();
+        let mut signature = RowSignature::default();
+
+        signature.buffer.push_str("1:a");
+        signature.len_through_last_present = signature.buffer.len();
+        tracker.observe_buffer(&mut signature);
+        let small = signature.buffer.capacity();
+        assert!(small > 0, "an ordinary row keeps its buffer for reuse");
+
+        signature.buffer = "x".repeat(RowSignature::RETAINED_CAPACITY + 1);
+        signature.len_through_last_present = signature.buffer.len();
+        tracker.observe_buffer(&mut signature);
+        assert!(signature.buffer.capacity() <= RowSignature::RETAINED_CAPACITY);
+        assert_eq!(tracker.rows_seen(), 2);
+    }
 
     #[test]
     fn test_streaming_statistics() {
