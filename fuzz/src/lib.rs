@@ -190,7 +190,7 @@ pub fn parity(data: &[u8]) {
     let columns = |report: dataprof::ProfileReport| {
         serde_json::to_value(&report.column_profiles).expect("serialize column profiles")
     };
-    let outcomes = vec![
+    let outcomes = [
         (
             "standard",
             dataprof::analyze_csv_file(file.path(), &dataprof::CsvParserConfig::default())
