@@ -22,7 +22,7 @@ except ImportError:
 
 
 @pytest.mark.parametrize("name", ["engine", "chunk_size", "sampling"])
-@pytest.mark.parametrize("value", ["auto", "columnar", "incremental", 1024, "random"])
+@pytest.mark.parametrize("value", [None, "auto", "columnar", "incremental", 1024, "random"])
 @pytest.mark.parametrize("entry", ["profile", "profile_file", "config"])
 def test_a_removed_keyword_raises_whatever_its_value(name, value, entry):
     message = rf"^{name}= was removed in 0\.16: .*Drop the argument\.$"

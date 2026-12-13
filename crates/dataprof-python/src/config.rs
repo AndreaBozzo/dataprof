@@ -47,19 +47,36 @@ pub struct PyProfilerConfig {
     pub(crate) content_digest: Option<bool>,
 }
 
+/// An argument removed with the incremental engine. Any value given for it,
+/// `None` included, is an error, so extraction accepts every object and only
+/// records that one was passed.
+#[derive(Clone, Copy)]
+pub(crate) enum RemovedArg {
+    Absent,
+    Given,
+}
+
+impl<'a, 'py> FromPyObject<'a, 'py> for RemovedArg {
+    type Error = std::convert::Infallible;
+
+    fn extract(_obj: Borrowed<'a, 'py, PyAny>) -> Result<Self, Self::Error> {
+        Ok(Self::Given)
+    }
+}
+
 #[pymethods]
 impl PyProfilerConfig {
     #[new]
     #[pyo3(signature = (
-        engine = None,
-        chunk_size = None,
+        engine = RemovedArg::Absent,
+        chunk_size = RemovedArg::Absent,
         memory_limit_mb = None,
         format = None,
         max_rows = None,
         csv_delimiter = None,
         csv_flexible = None,
         jsonl_on_error = None,
-        sampling = None,
+        sampling = RemovedArg::Absent,
         stop_condition = None,
         on_progress = None,
         progress_interval_ms = None,
@@ -83,15 +100,15 @@ impl PyProfilerConfig {
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
-        engine: Option<&Bound<'_, PyAny>>,
-        chunk_size: Option<&Bound<'_, PyAny>>,
+        engine: RemovedArg,
+        chunk_size: RemovedArg,
         memory_limit_mb: Option<usize>,
         format: Option<&str>,
         max_rows: Option<u64>,
         csv_delimiter: Option<&str>,
         csv_flexible: Option<bool>,
         jsonl_on_error: Option<&str>,
-        sampling: Option<&Bound<'_, PyAny>>,
+        sampling: RemovedArg,
         stop_condition: Option<PyStopCondition>,
         on_progress: Option<Py<PyAny>>,
         progress_interval_ms: Option<u64>,
@@ -117,7 +134,7 @@ impl PyProfilerConfig {
             ("chunk_size", chunk_size),
             ("sampling", sampling),
         ] {
-            if value.is_some() {
+            if matches!(value, RemovedArg::Given) {
                 return Err(removed_option(name));
             }
         }

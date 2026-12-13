@@ -31,29 +31,21 @@ class TestProfilerConfig:
         assert cfg.identifier_columns == ["order_id", "customer_id"]
         assert cfg.temporal_columns == ["observed_on"]
 
-    def test_positional_order_remains_backward_compatible(self):
-        # `columns` was added after this positional surface already existed.
-        # Keep every established slot stable and append new options at the end.
+    def test_the_removed_positional_slots_refuse_any_value(self):
+        # `engine` and `chunk_size` were the first two positional slots; they
+        # stay in place so no later slot moves, and any value there raises.
+        with pytest.raises(ValueError, match=r"^engine= was removed in 0\.16"):
+            dataprof._dataprof.ProfilerConfig(None)
+        with pytest.raises(ValueError, match=r"^chunk_size= was removed in 0\.16"):
+            dataprof._dataprof.ProfilerConfig(chunk_size=None)
+
+    def test_keyword_options_after_the_removed_ones(self):
         cfg = dataprof._dataprof.ProfilerConfig(
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            "it-IT",
-            ["pressure"],
-            ["order_id"],
-            ["observed_on"],
-            ["amount"],
+            locale="it-IT",
+            positive_columns=["pressure"],
+            identifier_columns=["order_id"],
+            temporal_columns=["observed_on"],
+            columns=["amount"],
         )
 
         assert cfg.locale == "IT"

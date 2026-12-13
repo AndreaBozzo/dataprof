@@ -26,6 +26,7 @@ mod complete_records_ratio;
 mod composite_key_float_spelling;
 mod composite_keys;
 mod cross_engine_consistency;
+#[cfg(feature = "arrow")]
 mod csv_blank_vocabulary;
 mod csv_bom_chunks;
 mod csv_configured_quote;

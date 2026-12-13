@@ -32,15 +32,15 @@ class ProfilerConfig:
 
     def __init__(
         self,
-        engine: object | None = None,
-        chunk_size: object | None = None,
+        engine: object = ...,
+        chunk_size: object = ...,
         memory_limit_mb: int | None = None,
         format: str | None = None,
         max_rows: int | None = None,
         csv_delimiter: str | None = None,
         csv_flexible: bool | None = None,
         jsonl_on_error: str | None = None,
-        sampling: object | None = None,
+        sampling: object = ...,
         stop_condition: StopCondition | None = None,
         on_progress: Callable[[ProgressEvent], None] | None = None,
         progress_interval_ms: int | None = None,
