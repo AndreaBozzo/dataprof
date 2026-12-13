@@ -1,7 +1,16 @@
 ## What changed
 
-<!-- The behaviour or problem, in a sentence or two. What does a user get that
-     they did not have before, or what stops going wrong? -->
+<!-- Two or three sentences: what a user gets, or what stops going wrong.
+     Keep the whole description short; several people read it. -->
+
+<!-- If the change shows in the API, a short before/after example says it
+     faster than prose. Delete it otherwise.
+
+```python
+dp.profile(...).to_dict()["columns"][0]["null_count"]
+# before: 0   after: 1
+```
+-->
 
 **Related issue:** Closes #
 
@@ -15,81 +24,53 @@
 
 ## Acceptance criteria
 
-<!-- One line per acceptance criterion of the issue: where it is met (the file,
-     function or test), or that this PR leaves it out and why. Delete this
-     section if the issue has no criteria. -->
+<!-- One line per criterion of the issue: met in which file or test, or left
+     out and why. Delete this section if the issue has none. -->
 
-- [ ] Criterion: met in `path/to/file` / left for a follow-up because ...
+- [ ] ...
 
 ## Class of defect
 
-<!-- For a fix: the class the reported case belongs to, and how much of it
-     this PR covers. List the neighbouring values (other extremes, zero,
-     empty, null), the input routes (sync and async, file and bytes, each
-     engine, Python in-memory) and the report forms (the Rust document and the
-     flat summary) the same code serves. Mark each one covered, with its test,
-     or left out, with the reason. Name the earlier fix on the same lines, if
-     any. Delete this section for a feature or a docs change. -->
+<!-- For a fix: neighbouring values (extremes, zero, empty, null), input
+     routes (sync/async, file/bytes, each engine, Python in-memory) and report
+     forms (Rust document, flat summary) the same code serves. A few words
+     each. Delete this section for a feature or docs change. -->
 
 - Covered: ...
 - Left out: ...
 
-## How it was verified
+**Behaviour change:** <!-- one line: what moves in default reports, and what
+a user re-baselines. Delete if nothing moves. -->
 
-<!-- Replace the example below with the commands you actually ran and what they
-     reported. Run the checks that match what you touched; a docs change does
-     not need the workspace. -->
+<details>
+<summary>Verification</summary>
+
+<!-- The commands you ran and what they reported. Run what matches what you
+     touched; a docs change does not need the workspace. -->
 
 ```console
 $ cargo test -p dataprof-core
 test result: ok. 156 passed; 0 failed
 ```
 
-<details>
-<summary>Commands by area (expand for the usual ones)</summary>
+Usual commands:
 
-**Rust** — `rust-toolchain.toml` pins the toolchain CI uses, and rustup applies it locally:
-
-```bash
-cargo test -p <crate-you-changed>
-cargo fmt --all
-cargo clippy --all --all-targets -- -D warnings
-```
-
-**Python:**
-
-```bash
-uv run --no-sync maturin develop
-uv run --no-sync pytest python/tests/<file-you-changed>.py -q
-uv run --no-sync ruff format python/ .github/scripts/ .claude/skills/dataprof/scripts/
-uv run --no-sync ruff check python/ .github/scripts/ .claude/skills/dataprof/scripts/
-uv run --no-sync ty check python/
-```
-
-**Docs or examples** — build the examples you touched; CI runs them:
-
-```bash
-cargo run --example <example-you-changed>
-```
-
-**Serialized report schema** — only if you changed a `ProfileReport` field or its
-Serde attributes. See the
-[report schema release checklist](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/CONTRIBUTING.md#report-schema-release-checklist):
-
-```bash
-cargo run --example generate_profile_schema
-cargo test --test it profile_report_schema::
-```
+- Rust: `cargo test -p <crate>`, `cargo fmt --all`, `cargo clippy --all --all-targets -- -D warnings`
+  (`rust-toolchain.toml` pins the toolchain CI uses).
+- Python: `uv run --no-sync maturin develop`, `uv run --no-sync pytest python/tests/<file>.py -q`,
+  `uv run --no-sync ruff format python/ .github/scripts/ .claude/skills/dataprof/scripts/`,
+  `uv run --no-sync ruff check python/ .github/scripts/ .claude/skills/dataprof/scripts/`,
+  `uv run --no-sync ty check python/`.
+- Examples you touched: `cargo run --example <name>` (CI runs them).
+- Report schema, only if a `ProfileReport` field or its Serde attributes changed:
+  `cargo run --example generate_profile_schema`, `cargo test --test it profile_report_schema::`.
+  See the [report schema release checklist](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/CONTRIBUTING.md#report-schema-release-checklist).
 
 </details>
 
-## Anything reviewers should know
-
-<!-- Delete the lines that do not apply. -->
-
-- **Breaking change:** what breaks, and what a user does instead.
-- **Feature flags:** which flags gate this, and what happens without them.
-- **Generated schema:** the regenerated artifact is included in this PR.
+<!-- Only if they apply: **Breaking change:** what breaks and what to do
+     instead. **Feature flags:** which gate this. **Generated schema:** the
+     regenerated artifact is included. Longer notes go in a PR comment. -->
 
 ---
 
