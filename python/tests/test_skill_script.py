@@ -102,17 +102,13 @@ def test_column_mode_reports_pattern_names() -> None:
     assert '"Email"' in result.stdout
 
 
-def test_structure_mode_scales_null_ratio_to_a_percentage() -> None:
-    """null_ratio is 0..1; printing it with a % sign would be wrong by 100x.
-
-    inventory_before.csv has 3 of 6 price values missing.
-    """
+def test_structure_mode_prints_null_percentage_and_row_count() -> None:
+    """null_percentage is 0..100; inventory_before.csv has 3 of 6 price values missing."""
     result = run(str(FIXTURES / "inventory_before.csv"), "--structure-only")
 
     assert result.returncode == 0, result.stderr
     assert "price: float nulls=50.0%" in result.stdout
-    assert "rows: 6" in result.stdout  # not the RowCountEstimate repr
-    assert "RowCountEstimate" not in result.stdout
+    assert "rows: 6" in result.stdout
 
 
 def test_empty_input_reports_quality_as_unassessed(tmp_path: Path) -> None:

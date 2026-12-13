@@ -5,12 +5,8 @@ from __future__ import annotations as _annotations
 from . import asyncio as asyncio
 from ._accessors import ColumnProfile as ColumnProfile, DataQualityMetrics as DataQualityMetrics
 from ._api import (
-    analyze_structure as analyze_structure,
-    infer_schema as infer_schema,
-    list_patterns as list_patterns,
     profile as profile,
     profile_file as profile_file,
-    quick_row_count as quick_row_count,
 )
 from ._capabilities import Capabilities as Capabilities, capabilities as capabilities
 from ._database import (
@@ -22,12 +18,8 @@ from ._database import (
 from ._dataprof import (
     NullValues as NullValues,
     ProgressEvent as ProgressEvent,
-    RowCountEstimate as RowCountEstimate,
     SamplingStrategy as SamplingStrategy,
-    SchemaResult as SchemaResult,
     StopCondition as StopCondition,
-    StructureColumnSummary as StructureColumnSummary,
-    StructureReport as StructureReport,
     __version__ as __version__,
 )
 from ._findings import (
@@ -70,14 +62,6 @@ __all__ = [
     "SamplingStrategy",
     "StopCondition",
     "ProgressEvent",
-    "list_patterns",
-    "infer_schema",
-    "quick_row_count",
-    "analyze_structure",
-    "SchemaResult",
-    "RowCountEstimate",
-    "StructureColumnSummary",
-    "StructureReport",
     "asyncio",
     "__version__",
 ]

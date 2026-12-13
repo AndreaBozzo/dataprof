@@ -143,7 +143,7 @@ def _quality_block(report: Any) -> list[str]:
 
 
 def _profiler(args: argparse.Namespace, dataprof: Any) -> Any:
-    """Return something with .profile() and .analyze_structure(): guard or module.
+    """Return something with .profile(): guard or module.
 
     With --root, every read goes through AgentGuard, which resolves paths inside
     the sandbox and bounds the work. Without it, the caller is trusted.
@@ -270,60 +270,23 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.structure_only:
-            structure = runner.analyze_structure(args.source, **limit)
-            rows = structure.row_count
-            # RowCountEstimate carries whether the count is exact; its repr is
-            # not something to put in front of a user.
-            count = f"{rows.count}" + ("" if rows.exact else " (estimated)")
-            print(f"source: {structure.source}")
-            print(f"format: {structure.format}  rows: {count}")
-            # The row count comes from a full scan while the per-column numbers
-            # may come from a bounded head sample. Printing them adjacently
-            # without saying so invites reading a sample's distinct count as the
-            # dataset's — off by 5x on the first file this was tried on.
-            #
-            # Which numbers are sampled is per format, so the caveat is derived
-            # rather than assumed: a Parquet report's counts come from the file
-            # footer and describe every row, while only its types come from a
-            # sample. Telling a reader those counts are estimates would be as
-            # wrong as the omission this note exists to prevent.
-            truncated = structure.truncated or structure.source_exhausted is False
-            counted_from_sample = any(
-                column.unique_count is not None for column in structure.columns
-            )
-            if truncated and counted_from_sample:
-                print(
-                    f"  NOTE: per-column numbers below describe the first "
-                    f"{structure.rows_sampled} rows, not all {rows.count}. "
-                    f"Distinct counts are lower bounds. Null rates and inferred "
-                    f"types are sample estimates and can move either way: a "
-                    f"column typed numeric here can turn out to be text once the "
-                    f"remaining rows are read. Do not report any of these as "
-                    f"dataset values; run a full profile before you do."
+            report = runner.profile(args.source, metrics=["schema"], **limit)
+            fmt = report.source_format or "unknown"
+            print(f"source: {report.source}")
+            print(f"format: {fmt}  rows: {report.rows}")
+            for column in report.profiles:
+                nulls = (
+                    f"{column.null_percentage:.1f}%" if column.null_percentage is not None else "?"
                 )
-            elif truncated:
-                print(
-                    f"  NOTE: the types below were inferred from the first "
-                    f"{structure.rows_sampled} rows, not all {rows.count}: a "
-                    f"column typed numeric here can turn out to be text once the "
-                    f"remaining rows are read. The counts are the file's own and "
-                    f"cover every row; a column showing nulls=? could not be "
-                    f"counted for the whole file, so nothing is claimed for it."
-                )
-            for column in structure.columns:
-                # null_ratio is 0..1, not a percentage. Scaling it here rather
-                # than labelling a ratio with a % sign, which is wrong by 100x.
-                nulls = f"{column.null_ratio * 100:.1f}%" if column.null_ratio is not None else "?"
-                # "~" marks a distinct count the profiler itself calls approximate,
-                # which is a different caveat from the sampling one above.
-                approx = "~" if column.distinct_count_approximate else ""
-                scope = " (of sample)" if truncated and counted_from_sample else ""
+                approx = "~" if column.unique_count_is_approximate else ""
                 print(
                     f"  {column.name}: {column.data_type} "
-                    f"nulls={nulls} unique={approx}{column.unique_count}{scope}"
+                    f"nulls={nulls} unique={approx}{column.unique_count}"
                 )
-            for warning in structure.warnings or []:
-                print(f"  warning: {warning}")
+            caveats = _caveats(report)
+            if caveats:
+                print("\ncaveats (these numbers are not the whole dataset):")
+                print("\n".join(caveats))
             return 0
 
         report = runner.profile(args.source, **limit)

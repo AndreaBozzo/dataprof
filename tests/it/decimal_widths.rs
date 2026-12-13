@@ -190,11 +190,16 @@ fn wrong_against_decimal128(columns_of: &[Column]) -> Vec<String> {
                 ));
             }
         }
-        // The schema path types a column from its Arrow type alone.
-        for column in Profiler::new().infer_schema(file.path()).unwrap().columns {
+        // The schema-only path types a column from its Arrow type alone.
+        for column in Profiler::new()
+            .metric_packs(vec![dataprof::MetricPack::Schema])
+            .analyze_file(file.path())
+            .unwrap()
+            .column_profiles
+        {
             if column.data_type != DataType::Float {
                 wrong.push(format!(
-                    "[decimal{width} infer_schema] {}: {:?}",
+                    "[decimal{width} schema] {}: {:?}",
                     column.name, column.data_type
                 ));
             }

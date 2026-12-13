@@ -9,9 +9,7 @@ from pathlib import Path
 from ._arguments import _NullValuesInput
 from ._dataprof import (
     ProgressEvent,
-    RowCountEstimate,
     SamplingStrategy,
-    SchemaResult,
     StopCondition,
 )
 from ._report import ProfileReport
@@ -20,8 +18,6 @@ __all__ = [
     "profile_bytes",
     "profile_file",
     "profile_url",
-    "infer_schema_stream",
-    "quick_row_count_stream",
 ]
 
 # True when the extension was built with the corresponding feature flags.
@@ -124,13 +120,3 @@ async def profile_url(
     source_version: str | None = None,
     content_digest: bool | None = None,
 ) -> ProfileReport: ...
-async def infer_schema_stream(
-    data: bytes,
-    *,
-    format: str,
-) -> SchemaResult: ...
-async def quick_row_count_stream(
-    data: bytes,
-    *,
-    format: str,
-) -> RowCountEstimate: ...

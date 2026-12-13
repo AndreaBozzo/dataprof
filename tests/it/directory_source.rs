@@ -1,4 +1,4 @@
-use dataprof::{DataProfilerError, DataSource, FileFormat, Profiler};
+use dataprof::{DataProfilerError, DataSource, Profiler};
 
 use std::path::Path;
 
@@ -43,7 +43,6 @@ fn sync_file_routes_report_directory() {
         let path = directory.path().join(name);
         std::fs::create_dir(&path).unwrap();
         let profiler = Profiler::new();
-        let explicit = Profiler::new().format(FileFormat::Csv);
         let source = file_source(&path);
         for (route, result) in [
             (
@@ -61,39 +60,6 @@ fn sync_file_routes_report_directory() {
             (
                 "quick_quality_check_source",
                 dataprof::quick_quality_check_source(&source).map(|_| ()),
-            ),
-            ("infer_schema", dataprof::infer_schema(&path).map(|_| ())),
-            (
-                "quick_row_count",
-                dataprof::quick_row_count(&path).map(|_| ()),
-            ),
-            (
-                "analyze_structure",
-                dataprof::analyze_structure(&path, None).map(|_| ()),
-            ),
-            (
-                "Profiler::infer_schema",
-                profiler.infer_schema(&path).map(|_| ()),
-            ),
-            (
-                "Profiler::quick_row_count",
-                profiler.quick_row_count(&path).map(|_| ()),
-            ),
-            (
-                "Profiler::analyze_structure",
-                profiler.analyze_structure(&path, None).map(|_| ()),
-            ),
-            (
-                "Profiler::infer_schema with format",
-                explicit.infer_schema(&path).map(|_| ()),
-            ),
-            (
-                "Profiler::quick_row_count with format",
-                explicit.quick_row_count(&path).map(|_| ()),
-            ),
-            (
-                "Profiler::analyze_structure with format",
-                explicit.analyze_structure(&path, None).map(|_| ()),
             ),
         ] {
             check_error(&mut wrong, route, &path, result);

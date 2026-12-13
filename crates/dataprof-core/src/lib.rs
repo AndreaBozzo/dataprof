@@ -25,7 +25,6 @@ pub mod io;
 pub mod locale;
 pub mod memory_sampler;
 pub mod null_tokens;
-pub mod partial;
 pub mod pattern;
 pub mod profile;
 pub mod progress;
@@ -58,10 +57,6 @@ pub use null_tokens::{
     ColumnNullMatcher, NULL_MARKERS, NullTokenDefinition, NullTokenRule, NullTokenSet,
     NullTokensComparison, NullValues, NumericNullRule, TrimRule, TypedNullRule, is_null_like_token,
 };
-pub use partial::{
-    ColumnSchema, CountMethod, RowCountEstimate, SchemaResult, StructureColumnSummary,
-    StructureReport,
-};
 pub use pattern::{Pattern, PatternMatchCount};
 pub use profile::{
     BooleanStats, ColumnProfile, ColumnStats, DATE_GAP_YEAR_LIMIT, DateGap, DateTimeStats,
@@ -80,7 +75,7 @@ pub use sampling::{ChunkSize, ReservoirSampler, RowSampler, SamplingStrategy};
 pub use semantic::{SemanticHintBinding, SemanticHintKind, SemanticHints};
 pub use source::{
     CsvSourceMetadata, DataFrameLibrary, DataSource, DelimiterDetection, FileFormat,
-    JsonErrorPolicy, ParquetMetadata, QueryEngine, StreamSourceSystem,
+    JsonErrorPolicy, ParquetMetadata, QueryEngine, StreamSourceSystem, detect_format,
 };
 pub use stop_condition::{
     SchemaStabilityTracker, StopCondition, StopEvaluator, schema_stable_threshold,

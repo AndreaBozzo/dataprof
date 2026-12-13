@@ -18,11 +18,9 @@ from pathlib import Path
 import pytest
 from dataprof.asyncio import (
     _HAS_URL,
-    infer_schema_stream,
     profile_bytes,
     profile_file,
     profile_url,
-    quick_row_count_stream,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -221,16 +219,6 @@ class TestAsyncUrlProfiling:
         assert report.columns == 10
         assert report["coupon_code"].null_count == 14
         assert report["successful"].true_count == 19
-
-    def test_stream_utilities_with_dogfood_csv(self):
-        data = INCIDENTS_CSV.read_bytes()
-
-        schema = _run(infer_schema_stream, data, format="csv")
-        count = _run(quick_row_count_stream, data, format="csv")
-
-        assert schema.num_columns == 12
-        assert "ticket_id" in schema.column_names
-        assert count.count == 30
 
     def test_profile_csv_url(self, url_server):
         report = _run(profile_url, url_server["csv"])

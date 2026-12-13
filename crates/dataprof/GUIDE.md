@@ -10,8 +10,7 @@ enables and the main dependencies it adds beyond the base build.
 [`Profiler::analyze_file`] returns a [`ProfileReport`]. It uses the file
 extension to choose CSV, JSON, JSONL, or Parquet. Use [`Profiler::format`] to
 set the format explicitly, and [`Profiler::csv_delimiter`] when the separator
-is known. [`Profiler::infer_schema`] and [`Profiler::quick_row_count`] are
-available when you only need schema or row-count information.
+is known. Use [`Profiler::metric_packs`] with `MetricPack::Schema` when you only need row counts and column types.
 
 ```rust,no_run
 use dataprof::{FileFormat, Profiler};

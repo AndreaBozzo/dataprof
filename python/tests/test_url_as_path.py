@@ -22,7 +22,7 @@ def _async_profile_file(url: str) -> Any:
 
 @pytest.mark.parametrize(
     "call",
-    [dp.profile, dp.profile_file, dp.infer_schema, dp.quick_row_count, _async_profile_file],
+    [dp.profile, dp.profile_file, _async_profile_file],
     ids=lambda call: call.__name__,
 )
 def test_a_url_is_refused_with_the_function_that_reads_it(call: Callable[[str], Any]) -> None:

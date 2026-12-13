@@ -10,8 +10,8 @@ match, with nothing in the report saying the tag was not understood.
 
 The common spellings now normalise to the same locale, and anything left over
 raises ``ValueError`` naming the supported set. These tests cover every surface a
-tag can enter through: ``profile()``, ``ProfilerConfig``, the ``Profiler``
-builder, and ``list_patterns()``.
+tag can enter through: ``profile()``, ``ProfilerConfig``, and the ``Profiler``
+builder.
 """
 
 from __future__ import annotations
@@ -105,26 +105,3 @@ def test_builder_rejects_an_unknown_tag():
     names = {p.name for p in report.column_profiles["cap"].patterns or []}
     assert "CAP (IT)" in names
     assert "ZIP Code (US)" not in names
-
-
-def test_list_patterns_normalises_and_rejects():
-    catalogue = dp.list_patterns()
-    assert {p["locale"] for p in catalogue if p["locale"]} == set(SUPPORTED)
-
-    reference = dp.list_patterns("IT")
-    assert all(p["locale"] in {None, "IT"} for p in reference)
-    for tag in IT_SPELLINGS:
-        assert dp.list_patterns(tag) == reference, f"tag {tag!r} listed a different catalogue"
-
-    assert dp.list_patterns("") == catalogue
-    assert dp.list_patterns(None) == catalogue
-
-    for tag in UNKNOWN_TAGS:
-        with pytest.raises(ValueError, match="Unknown locale"):
-            dp.list_patterns(tag)
-
-
-def test_every_supported_locale_selects_its_own_patterns():
-    for locale in SUPPORTED:
-        specific = [p for p in dp.list_patterns(locale) if p["locale"] == locale]
-        assert specific, f"{locale} is accepted but selects no patterns"

@@ -31,14 +31,10 @@ from collections.abc import Callable as _Callable, Sequence as _Sequence
 from dataclasses import dataclass as _dataclass
 from typing import Any as _Any, TypeVar as _TypeVar, cast as _cast
 
-from ._api import (
-    analyze_structure as _analyze_structure,
-    profile as _profile,
-)
+from ._api import profile as _profile
 from ._dataprof import (
     ProfilerConfig as _ProfilerConfig,
     StopCondition as _StopCondition,
-    StructureReport as _StructureReport,
 )
 from ._report import ProfileReport as _ProfileReport
 
@@ -412,20 +408,6 @@ class AgentGuard:
                     f"{reserved!r} is fixed by the sandbox policy and cannot be overridden per call"
                 )
         return self.run(_profile, str(path), stop_condition=self.stop_condition(), **kwargs)
-
-    def analyze_structure(
-        self, source: str | _os.PathLike[str], max_rows: int | None = None
-    ) -> _StructureReport:
-        """Cheap structural first look at a sandboxed file.
-
-        ``max_rows`` is clamped to the policy ceiling rather than rejected, so
-        a model asking for more simply gets the ceiling.
-        """
-        path = self.resolve_path(source)
-        bounded = (
-            self._policy.max_rows if max_rows is None else min(max_rows, self._policy.max_rows)
-        )
-        return self.run(_analyze_structure, str(path), bounded)
 
     def llm_context(
         self, report: _ProfileReport, max_tokens: int = 1000, include_samples: bool = False

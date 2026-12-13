@@ -391,8 +391,7 @@ identifier column can have a different rule from a measurement column.
 It keeps every present string, including blanks. Source nulls, missing fields
 and typed NaNs always count as missing. For CSV files, `engine="columnar"` refuses rules that keep blanks on a
 selected column. Use `"auto"` (which chooses incremental in this case) or
-`"incremental"`. Partial calls such as `infer_schema`, `infer_schema_stream`
-and `analyze_structure` reject `null_values=`. Use a full profile instead.
+`"incremental"`.
 
 The same keyword works on `profile_file`, the async profiling functions, and
 `analyze_database_async`. Use `dp.Profiler().null_values(rules)` on the builder.
@@ -692,12 +691,6 @@ report = dp.Profiler().engine("incremental").max_rows(5000).profile("data.csv")
 
 It has one method per option of `profile()` except `jsonl_on_error`, and
 `.stop_when()` for a stop condition by name.
-
-### `list_patterns()`
-
-`dp.list_patterns(locale=None)` lists the pattern detectors as dicts with
-`name`, `category`, `locale`, `regex` and `min_threshold`. With a locale it
-returns the universal detectors and that locale's own.
 
 ### `SamplingStrategy`
 
@@ -2461,58 +2454,6 @@ report.save("report.html")      # HTML fragment (same as to_html())
 report.save("report.md")        # markdown table (same as to_markdown())
 ```
 
-## Partial Analysis
-
-Fast operations that don't require a full profile:
-
-### `infer_schema()`
-
-```python
-result = dp.infer_schema("data.csv")
-print(f"{result.num_columns} columns, {result.rows_sampled} rows sampled")
-for col in result.columns:
-    print(f"  {col['name']}: {col['data_type']}")
-```
-
-Every format runs the same inference `profile()` does. On a Parquet file that
-means the metadata answers for every column it types, and text columns are
-sampled: only their values say whether they hold dates, integers or booleans,
-which is what a writer that did not type its input leaves behind.
-`rows_sampled` reports what that cost -- `0` for a fully typed file.
-
-The sample is bounded in every format, so the type matches a full `profile()`
-whenever `schema_stable` is true -- nothing was left unread that could move it,
-either because the scan reached the end of the file or because the Parquet
-metadata typed every column and no scan was needed. Once inference stops at the
-cap, a later row can still move it.
-
-### `analyze_structure()`
-
-```python
-structure = dp.analyze_structure("data.parquet")
-for column in structure.columns:
-    print(f"{column.name}: {column.data_type} nulls={column.null_count} ({column.provenance})")
-```
-
-Every counter it reports describes the whole file or is absent -- it never
-returns a partial count. For CSV and JSON that means checking `truncated`; for
-Parquet the counts come from the file footer, so they cover every row even when
-the type sample stopped at `max_rows`. Distinct counts are absent for Parquet,
-which has no whole-file source for one.
-
-### `quick_row_count()`
-
-```python
-result = dp.quick_row_count("data.parquet")
-print(f"{result.count} rows ({'exact' if result.exact else 'estimated'})")
-print(f"Method: {result.method}, took {result.count_time_ms}ms")
-```
-
-CSV counts scan every logical record, including quoted multiline fields, and
-return `exact=True`, method `full_scan`, and no relative-error estimate. This
-costs a complete read even for large CSV files. Parquet uses footer metadata;
-large JSONL files retain their sampled density estimate.
-
 ## Async API
 
 The `dataprof.asyncio` module provides async variants for use in web frameworks, stream processors, and other async contexts. These helpers ship in the published wheels. Use `await` inside an `async` function or a notebook.
@@ -2555,15 +2496,6 @@ text reads) as synchronous `profile()` / `profile_file()` across CSV, JSON,
 JSONL, and Parquet. Local async Parquet profiling honors `max_rows` and
 row-limit stop conditions, and rejects stop conditions or sampling strategies
 the Parquet reader cannot apply.
-
-Additional async utilities:
-
-```python
-from dataprof.asyncio import infer_schema_stream, quick_row_count_stream
-
-schema = await infer_schema_stream(csv_bytes, format="csv")
-count = await quick_row_count_stream(csv_bytes, format="csv")
-```
 
 ## Database Query Results Through ADBC
 

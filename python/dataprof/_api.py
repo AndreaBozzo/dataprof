@@ -16,20 +16,13 @@ from ._arguments import _check_profile_options, _NullValuesInput
 from ._dataprof import (
     ProfilerConfig,
     ProgressEvent,
-    RowCountEstimate,
     SamplingStrategy,
-    SchemaResult,
     StopCondition,
-    StructureReport,
     analyze_file as _analyze_file,
-    analyze_structure as _analyze_structure,
-    infer_schema as _infer_schema,
-    list_patterns as _list_patterns,
     profile_arrow as _profile_arrow,
     profile_columns as _profile_columns,
     profile_dataframe as _profile_dataframe,
     profile_parquet_bytes as _profile_parquet_bytes,
-    quick_row_count as _quick_row_count,
 )
 from ._inputs import (
     _blank_outer_white_space,
@@ -60,45 +53,6 @@ def _is_pandas_dataframe(source: object, *, module_is_pandas: bool = False) -> b
         if isinstance(df_type, type):
             return isinstance(source, df_type)
     return module_is_pandas and type(source).__name__ == "DataFrame"
-
-
-def infer_schema(path: str | _os.PathLike[str]) -> SchemaResult:
-    """Infer a file schema from a string path or path-like object."""
-    return _infer_schema(_normalize_existing_file(path))
-
-
-def quick_row_count(path: str | _os.PathLike[str]) -> RowCountEstimate:
-    """Estimate or count rows from a string path or path-like object."""
-    return _quick_row_count(_normalize_existing_file(path))
-
-
-def analyze_structure(
-    path: str | _os.PathLike[str],
-    max_rows: int | None = None,
-) -> StructureReport:
-    """Analyze file structure with a bounded, lightweight pass."""
-    _check_profile_options({"max_rows": max_rows})
-    return _analyze_structure(_normalize_existing_file(path), max_rows)
-
-
-def list_patterns(locale: str | None = None) -> list[dict[str, _Any]]:
-    """List supported pattern detectors.
-
-    Args:
-        locale: Optional locale. When provided, the result includes universal
-            patterns plus the patterns specific to that locale. Supported:
-            "CA", "DE", "FR", "GB", "IT", "US". Case, the ISO 3166-1 alpha-3
-            spelling ("ITA") and the BCP 47 / POSIX forms ("it-IT", "it_IT")
-            all normalise; an empty string means no locale.
-
-    Returns:
-        A list of dicts with ``name``, ``regex``, ``category``, ``locale``, and
-        ``min_threshold`` keys, in detector order.
-
-    Raises:
-        ValueError: If ``locale`` names no supported locale.
-    """
-    return _list_patterns(locale)
 
 
 def profile_file(
@@ -841,9 +795,5 @@ def profile(
 
 
 # Preserve the public import path for introspection and pickled API objects.
-infer_schema.__module__ = "dataprof"
-quick_row_count.__module__ = "dataprof"
-analyze_structure.__module__ = "dataprof"
-list_patterns.__module__ = "dataprof"
 profile_file.__module__ = "dataprof"
 profile.__module__ = "dataprof"

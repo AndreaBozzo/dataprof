@@ -503,12 +503,11 @@ entry points all agree on what a record is.
 
 ### Parquet
 
-Parquet is the most efficient format to profile. Row counting reads only the file metadata, and so does schema inference for every column the metadata types. Text columns are the exception: a writer that did not type its input leaves dates, integers and booleans in string columns, so `infer_schema()` reads a bounded sample of those columns and types them through the same inference `profile()` runs. `rows_sampled` says how many rows that cost, and `schema_stable` says whether the sample reached the end of the file -- once it stops at the cap, a later row can still move a type, exactly as for CSV and JSON.
+Parquet is the most efficient format to profile. Schema-only runs (`metrics=["schema"]`) read column types from metadata for natively typed columns and sample text columns through the same inference `profile()` runs; full profiling reads row groups.
 
 ```python
-schema = dp.infer_schema("data.parquet")      # metadata, plus a bounded sample of text columns
-rows = dp.quick_row_count("data.parquet")     # instant row count from metadata
-report = dp.profile("data.parquet")           # full profiling reads row groups
+schema_report = dp.profile("data.parquet", metrics=["schema"])  # row count and column types
+report = dp.profile("data.parquet")                              # full profiling reads row groups
 ```
 
 ## Scaling Up: Sampling and Stop Conditions

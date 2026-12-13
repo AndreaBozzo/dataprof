@@ -136,9 +136,9 @@ def test_parquet_file_and_schema(tmp_path: Path):
     for width in WIDTHS:
         path = tmp_path / f"decimal{width}.parquet"
         pq.write_table(_table(width, COLUMNS), path)
-        for column in dp.infer_schema(str(path)).columns:
-            if column["data_type"] != "float":
-                wrong[f"decimal{width} infer_schema {column['name']}"] = column["data_type"]
+        for column in dp.profile(str(path), metrics=["schema"]).profiles:
+            if column.data_type != "float":
+                wrong[f"decimal{width} schema {column.name}"] = column.data_type
     assert not wrong, wrong
 
 

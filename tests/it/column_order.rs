@@ -13,8 +13,8 @@
 use std::io::Write;
 
 use dataprof::{
-    CsvParserConfig, JsonParserConfig, ProfileReport, analyze_csv_file, analyze_json_file,
-    analyze_structure, infer_schema,
+    CsvParserConfig, JsonParserConfig, MetricPack, ProfileReport, Profiler, analyze_csv_file,
+    analyze_json_file,
 };
 use tempfile::NamedTempFile;
 
@@ -71,36 +71,17 @@ fn csv_json_and_jsonl_files_agree_on_column_order() {
 }
 
 #[test]
-fn infer_schema_reports_json_columns_in_source_order() {
+fn schema_pack_reports_columns_in_source_order() {
     for (label, file) in [
         ("csv", csv_fixture()),
         ("json", json_fixture()),
         ("jsonl", jsonl_fixture()),
     ] {
-        let schema = infer_schema(file.path()).unwrap();
-        let names: Vec<&str> = schema
-            .columns
-            .iter()
-            .map(|column| column.name.as_str())
-            .collect();
-        assert_eq!(names, SOURCE_ORDER, "{label}");
-    }
-}
-
-#[test]
-fn analyze_structure_reports_json_columns_in_source_order() {
-    for (label, file) in [
-        ("csv", csv_fixture()),
-        ("json", json_fixture()),
-        ("jsonl", jsonl_fixture()),
-    ] {
-        let structure = analyze_structure(file.path(), None).unwrap();
-        let names: Vec<&str> = structure
-            .columns
-            .iter()
-            .map(|column| column.name.as_str())
-            .collect();
-        assert_eq!(names, SOURCE_ORDER, "{label}");
+        let report = Profiler::new()
+            .metric_packs(vec![MetricPack::Schema])
+            .analyze_file(file.path())
+            .unwrap();
+        assert_eq!(column_names(&report), SOURCE_ORDER, "{label}");
     }
 }
 
@@ -157,7 +138,7 @@ fn parquet_agrees_with_csv_and_json_column_order() {
 mod async_transport {
     use super::*;
 
-    use dataprof::{AsyncSourceInfo, BytesSource, FileFormat, Profiler, infer_schema_stream};
+    use dataprof::{AsyncSourceInfo, BytesSource, FileFormat, MetricPack, Profiler};
 
     fn source(body: &str, format: FileFormat) -> BytesSource {
         let bytes = bytes::Bytes::from(body.to_string());
@@ -193,18 +174,15 @@ mod async_transport {
     }
 
     #[tokio::test]
-    async fn async_schema_inference_preserves_json_source_order() {
+    async fn async_schema_pack_preserves_json_source_order() {
         let body = format!("{RECORD_ONE}\n{RECORD_TWO}\n");
-        let schema = infer_schema_stream(source(&body, FileFormat::Jsonl))
+        let report = Profiler::new()
+            .metric_packs(vec![MetricPack::Schema])
+            .profile_stream(source(&body, FileFormat::Jsonl))
             .await
             .unwrap();
-        let names: Vec<&str> = schema
-            .columns
-            .iter()
-            .map(|column| column.name.as_str())
-            .collect();
 
-        assert_eq!(names, SOURCE_ORDER);
+        assert_eq!(column_names(&report), SOURCE_ORDER);
     }
 }
 

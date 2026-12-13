@@ -1,6 +1,6 @@
 //! Logical record counts and stopping fractions. Python twin: test_row_estimation.py.
 
-use dataprof::{ChunkSize, EngineType, Profiler, StopCondition, quick_row_count};
+use dataprof::{ChunkSize, EngineType, MetricPack, Profiler, StopCondition};
 use std::io::Write;
 
 fn fixtures() -> Vec<(&'static str, Vec<u8>, u64)> {
@@ -30,13 +30,17 @@ fn file(bytes: &[u8]) -> tempfile::NamedTempFile {
 }
 
 #[test]
-fn quick_count_uses_records_and_reports_exactness() {
+fn schema_pack_counts_logical_records_exactly() {
     let mut wrong = Vec::new();
     for (case, bytes, expected) in fixtures() {
         let file = file(&bytes);
-        let count = quick_row_count(file.path()).unwrap();
-        if count.count != expected || !count.exact || count.relative_error.is_some() {
-            wrong.push(format!("{case}: {count:?}, expected exact {expected}"));
+        let report = Profiler::new()
+            .metric_packs(vec![MetricPack::Schema])
+            .analyze_file(file.path())
+            .unwrap();
+        let rows = report.execution.rows_processed as u64;
+        if rows != expected || !report.execution.source_exhausted {
+            wrong.push(format!("{case}: {rows}, expected exact {expected}"));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));

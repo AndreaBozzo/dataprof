@@ -4,7 +4,7 @@
 //! No process-global filename can accidentally reuse stale or partially written data.
 
 use anyhow::Result;
-use dataprof::{CsvParserConfig, ProfileReport, analyze_csv_from_reader, quick_row_count};
+use dataprof::{CsvParserConfig, MetricPack, ProfileReport, Profiler, analyze_csv_from_reader};
 use std::io::{BufReader, BufWriter, Write};
 use std::path::Path;
 use tempfile::NamedTempFile;
@@ -109,6 +109,8 @@ pub fn analyze_full_report(path: &std::path::Path) -> Result<ProfileReport> {
 }
 
 pub fn count_rows_phase(path: &std::path::Path) -> Result<u64> {
-    let estimate = quick_row_count(path)?;
-    Ok(estimate.count)
+    let report = Profiler::new()
+        .metric_packs(vec![MetricPack::Schema])
+        .analyze_file(path)?;
+    Ok(report.execution.rows_processed as u64)
 }

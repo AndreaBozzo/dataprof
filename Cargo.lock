@@ -949,7 +949,6 @@ dependencies = [
  "dataprof-json",
  "dataprof-metrics",
  "dataprof-parquet",
- "dataprof-partial",
  "dataprof-runtime",
  "env_logger",
  "jsonschema",
@@ -1092,26 +1091,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
-]
-
-[[package]]
-name = "dataprof-partial"
-version = "0.15.1"
-dependencies = [
- "arrow",
- "bytes",
- "csv",
- "dataprof-core",
- "dataprof-csv",
- "dataprof-json",
- "dataprof-parquet",
- "dataprof-runtime",
- "parquet",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tokio-util",
 ]
 
 [[package]]

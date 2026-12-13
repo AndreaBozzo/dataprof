@@ -47,14 +47,14 @@ profiling Parquet, a URL, or a database through the built-in connectors; a
 query result read through an ADBC driver (`profile(cursor.fetch_record_batch())`)
 needs only `arrow_interop` and `pyarrow_installed`. Otherwise skip this step.
 
-### 2. Cheap structural pass
+### 2. Cheap schema-only pass
 
 ```python
-structure = dp.analyze_structure("data.csv")
+report = dp.profile("data.csv", metrics=["schema"])
 ```
 
 Use this first on an unfamiliar dataset. It answers "what shape is this?"
-without paying for full metrics.
+without paying for full statistics, pattern detection, or quality metrics.
 
 ### 3. Full profile
 
@@ -264,7 +264,7 @@ message is safe to hand back to a model verbatim.
 - `scripts/dp_context.py` — run it (see **Fast path**); `--help` lists the flags.
 - [reference/api.md](reference/api.md) — the full agent-relevant API surface:
   every field on `ProfileReport`, `ColumnProfile`, `DataQualityMetrics`,
-  `StructureReport`, and `Capabilities`; the `Profiler` builder; persistence;
+  and `Capabilities`; the `Profiler` builder; persistence;
   `SandboxPolicy` defaults.
 - [reference/interpretation.md](reference/interpretation.md) — what each signal
   means and does not mean, dimension by dimension.

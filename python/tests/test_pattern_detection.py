@@ -17,22 +17,19 @@ CASES = json.loads(
 def check(group: str, tmp_path: Path):
     wrong = []
     for index, case in enumerate(CASES[group]):
-        catalogue = {p["name"]: p for p in dp.list_patterns(case.get("locale"))}
-        if group == "complete_iso_datetime" and not catalogue["DateTime (ISO)"]["regex"].endswith(
-            "$"
-        ):
-            wrong.append("ISO datetime catalogue exposes an unanchored regex")
         serialized = None
         for route, run in _routes(tmp_path, locale=case.get("locale")).items():
             report = run(f"{group}-{index}", case["values"])
             patterns = {p.name: p for p in report["event"].patterns}
+            if group == "complete_iso_datetime" and not patterns["DateTime (ISO)"].regex.endswith(
+                "$"
+            ):
+                wrong.append(f"[{route}] ISO datetime exposes an unanchored regex")
             for name, count in case["expected"].items():
                 if name not in patterns:
                     wrong.append(f"[{route}] {group}/{index}: missing {name}: {patterns}")
                     continue
                 pattern = patterns[name]
-                if pattern.regex != catalogue[name]["regex"]:
-                    wrong.append(f"[{route}] {group}/{index}: catalogue regex differs for {name}")
                 percentage = count / len(case["values"]) * 100
                 if pattern.match_count != count or not math.isclose(
                     pattern.match_percentage, percentage, rel_tol=1e-9, abs_tol=1e-12

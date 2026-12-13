@@ -162,16 +162,6 @@ class TestProfileFile:
         with pytest.raises(TypeError, match="Unsupported source type"):
             dataprof.profile(42)
 
-    def test_unsupported_format_raises_value_error(self, tmp_path):
-        # A genuinely unknown extension is user error, not an internal failure:
-        # the lightweight entry points surface it as ValueError, and the
-        # supported-format list must match what this build can read.
-        bogus = tmp_path / "sheet.xlsx"
-        bogus.write_text("not really a spreadsheet")
-        with pytest.raises(ValueError, match="Unsupported file format") as excinfo:
-            dataprof.infer_schema(str(bogus))
-        assert "CSV" in str(excinfo.value)
-
     def test_narwhals_lazy_frame_error_hint(self):
         nw = pytest.importorskip("narwhals")
         pl = pytest.importorskip("polars")
@@ -652,10 +642,6 @@ class TestOptionErrors:
             assert str(caught.value).startswith(f"{option} must be an integer between 0 and ")
             assert str(caught.value).endswith(f", got {value}.")
 
-    def test_analyze_structure_rejects_a_negative_row_cap(self):
-        with pytest.raises(ValueError, match="^max_rows must be an integer between 0 and "):
-            dataprof.analyze_structure(CSV_FILE, -1)
-
     def test_zero_is_still_a_valid_row_cap(self):
         assert dataprof.profile(CSV_FILE, max_rows=0).rows == 0
 
@@ -742,10 +728,6 @@ class TestOptionErrors:
                 with pytest.raises(
                     TypeError, match=r"^max_rows must be an integer between 0 and .*, got float\.$"
                 ):
-                    dataprof.analyze_structure(CSV_FILE, value)  # ty: ignore[invalid-argument-type]
-                with pytest.raises(
-                    TypeError, match=r"^max_rows must be an integer between 0 and .*, got float\.$"
-                ):
                     dataprof.profile_file(CSV_FILE, max_rows=value)  # ty: ignore[invalid-argument-type]
         if option == "max_rows":
             numpy = pytest.importorskip("numpy")
@@ -777,14 +759,6 @@ class TestNamespace:
             "SamplingStrategy",
             "StopCondition",
             "ProgressEvent",
-            "list_patterns",
-            "infer_schema",
-            "quick_row_count",
-            "analyze_structure",
-            "SchemaResult",
-            "RowCountEstimate",
-            "StructureColumnSummary",
-            "StructureReport",
             "asyncio",
             "__version__",
             # Database helpers: exported unconditionally. Without a `database`
@@ -827,21 +801,6 @@ class TestNamespace:
     def test_asyncio_discoverable(self):
         assert hasattr(dataprof, "asyncio")
         assert dataprof.asyncio.__name__ == "dataprof.asyncio"
-
-    def test_list_patterns_shape_and_locale_filter(self):
-        patterns = dataprof.list_patterns()
-        assert len(patterns) == 35
-        assert set(patterns[0]) == {"name", "regex", "category", "locale", "min_threshold"}
-        assert patterns[0]["name"] == "Email"
-        assert patterns[0]["category"] == "contact"
-        assert patterns[0]["locale"] is None
-
-        it_patterns = dataprof.list_patterns(locale="it")
-        names = {pattern["name"] for pattern in it_patterns}
-        assert "Email" in names
-        assert "Phone (IT)" in names
-        assert "Phone (US)" not in names
-        assert all(pattern["locale"] in {None, "IT"} for pattern in it_patterns)
 
     def test_version(self):
         assert isinstance(dataprof.__version__, str)

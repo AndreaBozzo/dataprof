@@ -30,6 +30,21 @@ impl std::fmt::Display for FileFormat {
     }
 }
 
+/// Detect file format from extension.
+pub fn detect_format(file_path: &std::path::Path) -> FileFormat {
+    file_path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| match ext.to_ascii_lowercase().as_str() {
+            "csv" | "tsv" | "txt" => FileFormat::Csv,
+            "json" => FileFormat::Json,
+            "jsonl" | "ndjson" => FileFormat::Jsonl,
+            "parquet" => FileFormat::Parquet,
+            other => FileFormat::Unknown(other.to_string()),
+        })
+        .unwrap_or(FileFormat::Csv)
+}
+
 /// How JSON/JSONL parsing reacts to a malformed record.
 ///
 /// Shared across the file, in-memory, and async byte input paths so callers get
@@ -657,5 +672,31 @@ mod tests {
         let meta = std::fs::metadata(&path).unwrap();
         let expected = format_system_time_rfc3339_secs(meta.modified().unwrap());
         assert_eq!(file_modified_at(&meta).as_deref(), Some(expected.as_str()));
+    }
+
+    #[test]
+    fn test_detect_format_extensions() {
+        use std::path::Path;
+
+        assert_eq!(detect_format(Path::new("data.csv")), FileFormat::Csv);
+        assert_eq!(detect_format(Path::new("data.CSV")), FileFormat::Csv);
+        assert_eq!(detect_format(Path::new("data.tsv")), FileFormat::Csv);
+        assert_eq!(detect_format(Path::new("data.txt")), FileFormat::Csv);
+        assert_eq!(detect_format(Path::new("data.json")), FileFormat::Json);
+        assert_eq!(detect_format(Path::new("data.jsonl")), FileFormat::Jsonl);
+        assert_eq!(detect_format(Path::new("data.ndjson")), FileFormat::Jsonl);
+        assert_eq!(
+            detect_format(Path::new("data.parquet")),
+            FileFormat::Parquet
+        );
+        assert_eq!(
+            detect_format(Path::new("data.PARQUET")),
+            FileFormat::Parquet
+        );
+        assert_eq!(
+            detect_format(Path::new("data.arrow")),
+            FileFormat::Unknown("arrow".to_string())
+        );
+        assert_eq!(detect_format(Path::new("no_extension")), FileFormat::Csv);
     }
 }

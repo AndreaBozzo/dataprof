@@ -27,9 +27,6 @@ def test_sync_file_routes_report_directory(tmp_path: Path):
             ("profile", dp.profile),
             ("profile_file", dp.profile_file),
             ("Profiler.profile", dp.Profiler().profile),
-            ("infer_schema", dp.infer_schema),
-            ("quick_row_count", dp.quick_row_count),
-            ("analyze_structure", dp.analyze_structure),
         ):
             try:
                 profile(path)
