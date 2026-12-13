@@ -76,7 +76,7 @@ pub enum DataProfilerError {
     FileNotFound { path: String },
 
     #[error(
-        "Unsupported file format: {format}\nSupported formats: {}",
+        "Unsupported file format: {format}\nSupported formats: {}. A file that holds one of them under another extension can be read with format= in Python or .format() in Rust.",
         supported_formats_hint()
     )]
     UnsupportedFormat { format: String },
@@ -434,7 +434,7 @@ impl DataProfilerError {
                 Some("Check that the file exists and you have permission to read it.".to_string())
             }
             DataProfilerError::UnsupportedFormat { .. } => Some(format!(
-                "This build reads {}. Convert the input to one of these formats, or rebuild with the feature for the format you need.",
+                "This build reads {}. Convert the input to one of these formats, choose the reader with format= (Python) or .format() (Rust) if it already is one under another extension, or rebuild with the feature for the format you need.",
                 supported_formats_hint()
             )),
             DataProfilerError::EncodingError { path, guess, .. } => {

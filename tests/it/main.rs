@@ -165,6 +165,7 @@ mod unique_column_exact_limit;
 mod unique_columns_gate;
 mod uniqueness_bounds_past_a_million;
 mod unknown_component_coverage;
+mod unknown_extension;
 mod unlisted_component_coverage;
 mod unsettled_slash_order;
 mod unterminated_quote;
