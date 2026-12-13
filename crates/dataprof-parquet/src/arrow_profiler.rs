@@ -56,10 +56,34 @@ impl<R> Utf8CheckedReader<R> {
     }
 
     fn invalid(&self, at: u64) -> std::io::Error {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("CSV source is not valid UTF-8 at byte {at}"),
-        )
+        std::io::Error::new(std::io::ErrorKind::InvalidData, Utf8Fault { offset: at })
+    }
+}
+
+/// The fault [`Utf8CheckedReader`] found, kept as a type inside the `io::Error`
+/// so the decode path can turn it into the typed encoding error (#1567). The
+/// facade's own diagnosis reads a 1 MiB prefix and would miss a fault past it.
+#[derive(Debug)]
+struct Utf8Fault {
+    offset: u64,
+}
+
+impl std::fmt::Display for Utf8Fault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "CSV source is not valid UTF-8 at byte {}", self.offset)
+    }
+}
+
+impl std::error::Error for Utf8Fault {}
+
+/// The byte offset of a [`Utf8CheckedReader`] fault, when `error` is one.
+fn utf8_fault_offset(error: &arrow::error::ArrowError) -> Option<u64> {
+    match error {
+        arrow::error::ArrowError::IoError(_, io) => io
+            .get_ref()?
+            .downcast_ref::<Utf8Fault>()
+            .map(|fault| fault.offset),
+        _ => None,
     }
 }
 
@@ -1086,6 +1110,16 @@ fn classify_arrow_csv_error(file_path: &Path, error: arrow::error::ArrowError) -
 }
 
 fn map_arrow_csv_error(file_path: &Path, error: arrow::error::ArrowError) -> DataProfilerError {
+    if let Some(offset) = utf8_fault_offset(&error) {
+        // The same variant the facade builds for a fault inside its sniff
+        // window, so a fault anywhere in the file reports one way.
+        let diagnostic = dataprof_csv::diagnose_non_utf8_at(file_path, offset);
+        return DataProfilerError::EncodingError {
+            path: file_path.display().to_string(),
+            detail: diagnostic.detail(),
+            guess: diagnostic.guess.to_string(),
+        };
+    }
     let message = error.to_string();
 
     if is_field_count_error(&error) {

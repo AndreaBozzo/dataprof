@@ -625,3 +625,51 @@ fn a_byte_limit_counts_ragged_rows_among_the_rows_it_read() {
     // Ten short rows, the wide one and the first short one after it.
     assert_eq!(report.execution.ragged_row_count, Some(12));
 }
+
+/// A CSV of valid UTF-8 text, `pad` bytes of it before one latin-1 byte.
+fn csv_with_latin1_after(pad: usize) -> NamedTempFile {
+    let mut bytes = b"name,city\n".to_vec();
+    while bytes.len() < pad {
+        bytes.extend_from_slice(b"ada,rome\n");
+    }
+    bytes.extend_from_slice(b"Jos\xE9,Malaga\n");
+    csv_file(bytes)
+}
+
+/// A UTF-8 fault past the 1 MiB window the facade sniffs is the same encoding
+/// error as one inside it, on `auto` and on explicit `columnar`, with the byte
+/// offset kept in the message.
+#[test]
+fn a_utf8_fault_past_the_sniff_window_is_an_encoding_error() {
+    let early = csv_with_latin1_after(0);
+    let late = csv_with_latin1_after((1 << 20) + 4096);
+    // The latin-1 byte follows "Jos" in the last 12-byte row.
+    let offset = len(&late) - 12 + 3;
+
+    for engine in [EngineType::Auto, EngineType::Columnar] {
+        let run = |file: &NamedTempFile| {
+            Profiler::new()
+                .engine(engine)
+                .analyze_file(file.path())
+                .expect_err("invalid UTF-8 must not profile")
+        };
+        let (early_error, late_error) = (run(&early), run(&late));
+        assert!(
+            matches!(
+                early_error,
+                dataprof::DataProfilerError::EncodingError { .. }
+            ),
+            "{engine:?} early: {early_error}"
+        );
+        match &late_error {
+            dataprof::DataProfilerError::EncodingError { detail, guess, .. } => {
+                assert!(
+                    detail.contains(&format!("offset {offset}")),
+                    "{engine:?}: {detail}"
+                );
+                assert_eq!(guess, "latin-1", "{engine:?}");
+            }
+            other => panic!("{engine:?} late: expected an encoding error, got {other}"),
+        }
+    }
+}
