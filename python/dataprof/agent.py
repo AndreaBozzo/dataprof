@@ -48,6 +48,8 @@ __all__ = [
 ]
 
 _T = _TypeVar("_T")
+# Formats whose reader takes a row stop but refuses a byte stop.
+_NO_BYTE_STOP_FORMATS = frozenset({"json", "jsonl", "ndjson", "parquet"})
 
 # Schemes an LLM is most likely to hand us when it wants remote data. A source
 # naming any of these is refused unless the policy opts into network access;
@@ -130,7 +132,9 @@ class SandboxPolicy:
         max_file_bytes: Largest file the guard will open, checked before the
             engine reads anything.
         max_rows: Row ceiling handed to the engine as a stop condition.
-        max_bytes: Byte ceiling handed to the engine as a stop condition.
+        max_bytes: Byte ceiling handed to the CSV engine as a stop condition.
+            The JSON and Parquet readers cannot stop by bytes, so a file of
+            those formats larger than this is refused before the read.
         timeout_seconds: Per-call wall-clock deadline. See :meth:`AgentGuard.run`
             for what this does and does not guarantee.
         follow_symlinks: When false (the default), a symlink whose target
@@ -394,7 +398,9 @@ class AgentGuard:
         The row and byte ceilings are set from the policy and cannot be widened
         by the caller — an LLM-supplied argument must not be able to raise its
         own ceiling. They travel as a single ``stop_condition``, which the
-        underlying ``profile()`` refuses to accept alongside ``max_rows``.
+        underlying ``profile()`` refuses to accept alongside ``max_rows``. A
+        JSON or Parquet file gets the row ceiling only, and the byte ceiling is
+        checked against its size before the read.
 
         Raises:
             AgentSecurityError: The source or arguments violate the policy.
@@ -407,7 +413,29 @@ class AgentGuard:
                 raise ResourceLimitExceededError(
                     f"{reserved!r} is fixed by the sandbox policy and cannot be overridden per call"
                 )
-        return self.run(_profile, str(path), stop_condition=self.stop_condition(), **kwargs)
+        return self.run(
+            _profile, str(path), stop_condition=self._stop_condition_for(path, kwargs), **kwargs
+        )
+
+    def _stop_condition_for(self, path: _pathlib.Path, kwargs: dict[str, _Any]) -> _StopCondition:
+        """The ceilings the reader for ``path`` can honour.
+
+        Only the CSV reader stops at a byte count; the JSON and Parquet readers
+        refuse a byte stop. For them the row ceiling travels alone and the byte
+        ceiling is enforced here, before the read: such a file is read whole, so
+        one larger than ``max_bytes`` is refused.
+        """
+        fmt = kwargs.get("format")
+        name = str(fmt).lower() if fmt is not None else path.suffix.lower().lstrip(".")
+        if name not in _NO_BYTE_STOP_FORMATS:
+            return self.stop_condition()
+        size = path.stat().st_size
+        if size > self._policy.max_bytes:
+            raise ResourceLimitExceededError(
+                f"file is {size} bytes, over the {self._policy.max_bytes}-byte read limit, "
+                f"and the {name} reader cannot stop part way by bytes"
+            )
+        return _StopCondition.max_rows(self._policy.max_rows)
 
     def llm_context(
         self, report: _ProfileReport, max_tokens: int = 1000, include_samples: bool = False
