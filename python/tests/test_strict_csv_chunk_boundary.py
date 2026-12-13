@@ -1,9 +1,10 @@
 """Strict CSV parsing refuses a ragged record wherever a chunk boundary falls (#1202).
 
-The incremental engine reads a file in chunks, and the ``csv`` crate's strict
-mode compares a record only with the previous record of the same chunk, so a
-ragged record that started a chunk was profiled. Flexible parsing still
-recovers and counts every ragged row on the same chunk sizes.
+The ``csv`` crate's strict mode compares a record only with the previous
+record it read, so a reader that restarted it per chunk profiled a ragged
+record that started a chunk. The columnar engine reads one batch at a time and
+refuses the same records. Flexible parsing still recovers and counts every
+ragged row.
 
 ``tests/it/strict_csv_chunk_boundary.rs`` is the Rust twin.
 """
@@ -39,26 +40,12 @@ SOURCES = [
     ("run of one wrong width", _RUN, 40),
 ]
 
-#: One-record chunks, the issue's 20 bytes, and the adaptive default, which
-#: reads these small files in one chunk.
-CHUNK_SIZES: list[int | None] = [1, 20, None]
-
 
 def _strict_routes(path: Path) -> dict[str, Callable[[], dp.ProfileReport]]:
-    routes: dict[str, Callable[[], dp.ProfileReport]] = {
-        f"incremental, chunk_size={size}": (
-            lambda size=size: dp.profile(
-                path, engine="incremental", csv_flexible=False, chunk_size=size
-            )
-        )
-        for size in CHUNK_SIZES
-    }
-    for engine in ("auto", "columnar"):
-        routes[engine] = lambda engine=engine: dp.profile(path, engine=engine, csv_flexible=False)
-    return routes
+    return {"columnar": lambda: dp.profile(path, csv_flexible=False)}
 
 
-def test_strict_parsing_refuses_a_ragged_record_on_every_chunk_size(tmp_path: Path) -> None:
+def test_strict_parsing_refuses_a_ragged_record(tmp_path: Path) -> None:
     wrong = []
     for case, data, _ in SOURCES:
         path = tmp_path / "ragged.csv"
@@ -76,19 +63,13 @@ def test_strict_parsing_refuses_a_ragged_record_on_every_chunk_size(tmp_path: Pa
     assert not wrong, "\n".join(wrong)
 
 
-def test_flexible_parsing_counts_every_ragged_record_on_every_chunk_size(
-    tmp_path: Path,
-) -> None:
+def test_flexible_parsing_counts_every_ragged_record(tmp_path: Path) -> None:
     wrong = []
     for case, data, ragged in SOURCES:
         path = tmp_path / "ragged.csv"
         path.write_bytes(data)
         rows = data.count(b"\n") - 1
-        for size in CHUNK_SIZES:
-            report = dp.profile(path, engine="incremental", csv_flexible=True, chunk_size=size)
-            if (report.rows, report.ragged_row_count) != (rows, ragged):
-                wrong.append(
-                    f"chunk_size={size}, {case}: rows {report.rows}, "
-                    f"ragged {report.ragged_row_count}"
-                )
+        report = dp.profile(path, csv_flexible=True)
+        if (report.rows, report.ragged_row_count) != (rows, ragged):
+            wrong.append(f"{case}: rows {report.rows}, ragged {report.ragged_row_count}")
     assert not wrong, "\n".join(wrong)

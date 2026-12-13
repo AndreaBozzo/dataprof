@@ -1,7 +1,7 @@
 use std::io::Write;
 
-use dataprof::{ColumnStats, DataProfilerError, DataType, EngineType, MetricPack, Profiler};
-use dataprof::{SamplingStrategy, StopCondition};
+use dataprof::StopCondition;
+use dataprof::{ColumnStats, DataProfilerError, DataType, MetricPack, Profiler};
 use tempfile::NamedTempFile;
 
 fn write_csv(content: &str) -> NamedTempFile {
@@ -38,7 +38,6 @@ fn positive_columns_drive_negative_values_in_positive() {
     let csv = write_csv("pressure,temperature_delta\n101325,1\n-500,-2\n100900,3\n");
 
     let without_hint = Profiler::new()
-        .engine(EngineType::Incremental)
         .analyze_file(csv.path())
         .expect("profile should succeed");
     assert_eq!(
@@ -52,7 +51,6 @@ fn positive_columns_drive_negative_values_in_positive() {
     );
 
     let with_hint = Profiler::new()
-        .engine(EngineType::Incremental)
         .positive_columns(vec!["pressure".to_string()])
         .analyze_file(csv.path())
         .expect("profile should succeed");
@@ -72,7 +70,6 @@ fn identifier_columns_are_semantic_strings_and_excluded_from_outliers() {
     let csv = write_csv("order_id\n1\n2\n3\n10000\n");
 
     let without_hint = Profiler::new()
-        .engine(EngineType::Incremental)
         .analyze_file(csv.path())
         .expect("profile should succeed");
     let plain_id = without_hint
@@ -93,7 +90,6 @@ fn identifier_columns_are_semantic_strings_and_excluded_from_outliers() {
     );
 
     let with_hint = Profiler::new()
-        .engine(EngineType::Incremental)
         .identifier_columns(vec!["order_id".to_string()])
         .analyze_file(csv.path())
         .expect("profile should succeed");
@@ -115,7 +111,6 @@ fn identifier_columns_drive_key_uniqueness_without_name_guessing() {
     let csv = write_csv("invoice_number\nA\nB\nB\nC\n");
 
     let without_hint = Profiler::new()
-        .engine(EngineType::Incremental)
         .analyze_file(csv.path())
         .expect("profile should succeed");
     let without_uniqueness = without_hint
@@ -127,7 +122,6 @@ fn identifier_columns_drive_key_uniqueness_without_name_guessing() {
     assert_eq!(without_uniqueness.key_uniqueness, None);
 
     let with_hint = Profiler::new()
-        .engine(EngineType::Incremental)
         .identifier_columns(vec!["invoice_number".to_string()])
         .analyze_file(csv.path())
         .expect("profile should succeed");
@@ -145,7 +139,6 @@ fn inferred_date_columns_are_assessed_without_a_hint() {
     let csv = write_csv("observed_on,value\n2020-01-01,1\n2021-01-01,2\n2022-01-01,3\n");
 
     let without_hint = Profiler::new()
-        .engine(EngineType::Incremental)
         .analyze_file(csv.path())
         .expect("profile should succeed");
     assert!(
@@ -159,7 +152,6 @@ fn inferred_date_columns_are_assessed_without_a_hint() {
     );
 
     let with_hint = Profiler::new()
-        .engine(EngineType::Incremental)
         .temporal_columns(vec!["observed_on".to_string()])
         .analyze_file(csv.path())
         .expect("profile should succeed");
@@ -182,7 +174,6 @@ fn invalid_calendar_date_is_visible_and_lowers_consistency() {
     );
 
     let report = Profiler::new()
-        .engine(EngineType::Incremental)
         .analyze_file(csv.path())
         .expect("mostly valid date column should profile");
     let column = report
@@ -221,7 +212,6 @@ fn date_invalid_count_covers_values_beyond_stream_reservoir() {
     let csv = write_csv(&csv);
 
     let report = Profiler::new()
-        .engine(EngineType::Incremental)
         .analyze_file(csv.path())
         .expect("date stream should profile");
     let column = report
@@ -242,7 +232,6 @@ fn date_invalid_count_covers_values_beyond_stream_reservoir() {
 fn unknown_positive_hint_name_is_rejected() {
     let csv = write_csv("pressure\n101325\n100900\n");
     let result = Profiler::new()
-        .engine(EngineType::Incremental)
         .positive_columns(vec!["presure".to_string()])
         .analyze_file(csv.path());
     // Names the typo, the field it came from, and the columns that do exist.
@@ -253,7 +242,6 @@ fn unknown_positive_hint_name_is_rejected() {
 fn unknown_temporal_hint_name_is_rejected() {
     let csv = write_csv("observed_on\n2020-01-01\n2021-01-01\n");
     let result = Profiler::new()
-        .engine(EngineType::Incremental)
         .temporal_columns(vec!["not_a_column".to_string()])
         .analyze_file(csv.path());
     assert_hint_error(result, &["'not_a_column'", "temporal_columns"]);
@@ -263,7 +251,6 @@ fn unknown_temporal_hint_name_is_rejected() {
 fn unknown_identifier_hint_name_is_rejected() {
     let csv = write_csv("invoice_number\nA\nB\nC\n");
     let result = Profiler::new()
-        .engine(EngineType::Incremental)
         .identifier_columns(vec!["invoice_id".to_string()])
         .analyze_file(csv.path());
     assert_hint_error(result, &["'invoice_id'", "identifier_columns"]);
@@ -278,7 +265,6 @@ fn unknown_identifier_hint_name_is_rejected() {
 fn positive_hint_on_text_column_is_rejected_as_inert() {
     let csv = write_csv("name\nAlice\nBob\nCharlie\n");
     let result = Profiler::new()
-        .engine(EngineType::Incremental)
         .positive_columns(vec!["name".to_string()])
         .analyze_file(csv.path());
     assert_hint_error(result, &["'name'", "positive_columns", "0 of 3"]);
@@ -288,7 +274,6 @@ fn positive_hint_on_text_column_is_rejected_as_inert() {
 fn temporal_hint_on_non_date_column_is_rejected_as_inert() {
     let csv = write_csv("name\nAlice\nBob\nCharlie\n");
     let result = Profiler::new()
-        .engine(EngineType::Incremental)
         .temporal_columns(vec!["name".to_string()])
         .analyze_file(csv.path());
     assert_hint_error(result, &["'name'", "temporal_columns"]);
@@ -300,7 +285,6 @@ fn temporal_hint_binds_on_mixed_column_and_records_evidence() {
     // must bind (not error) and record how much it matched.
     let csv = write_csv("event,note\n2020-01-01,a\nnot-a-date,b\n2022-06-15,c\n");
     let report = Profiler::new()
-        .engine(EngineType::Incremental)
         .temporal_columns(vec!["event".to_string()])
         .analyze_file(csv.path())
         .expect("mixed temporal column should bind, not error");
@@ -320,7 +304,6 @@ fn temporal_hint_binds_on_mixed_column_and_records_evidence() {
 fn valid_positive_hint_records_binding_evidence() {
     let csv = write_csv("pressure\n101325\n-500\n100900\n");
     let report = Profiler::new()
-        .engine(EngineType::Incremental)
         .positive_columns(vec!["pressure".to_string()])
         .analyze_file(csv.path())
         .expect("numeric positive hint should bind");
@@ -340,7 +323,6 @@ fn identifier_hint_on_text_column_is_never_inert() {
     // column and are only rejected for an unknown name.
     let csv = write_csv("code\nX\nY\nZ\n");
     let report = Profiler::new()
-        .engine(EngineType::Incremental)
         .identifier_columns(vec!["code".to_string()])
         .analyze_file(csv.path())
         .expect("identifier hint on an existing column should succeed");
@@ -358,7 +340,6 @@ fn identifier_hint_on_text_column_is_never_inert() {
 fn multiple_unknown_hint_names_are_reported_together() {
     let csv = write_csv("pressure,observed_on\n101325,2020-01-01\n100900,2021-01-01\n");
     let result = Profiler::new()
-        .engine(EngineType::Incremental)
         .positive_columns(vec!["nope_a".to_string()])
         .temporal_columns(vec!["nope_b".to_string()])
         .analyze_file(csv.path());
@@ -374,7 +355,6 @@ fn inert_positive_hint_is_rejected_beyond_stream_reservoir() {
     let csv = write_csv(&csv);
 
     let result = Profiler::new()
-        .engine(EngineType::Incremental)
         .positive_columns(vec!["value".to_string()])
         .analyze_file(csv.path());
 
@@ -390,7 +370,6 @@ fn full_stream_match_prevents_false_inert_error() {
     let csv = write_csv(&csv);
 
     let report = Profiler::new()
-        .engine(EngineType::Incremental)
         .positive_columns(vec!["value".to_string()])
         .analyze_file(csv.path())
         .expect("one full-stream match must make the hint active");
@@ -409,7 +388,6 @@ fn full_stream_match_prevents_false_inert_error() {
 fn value_driven_hint_without_quality_is_rejected() {
     let csv = write_csv("value\n1\n2\n");
     let result = Profiler::new()
-        .engine(EngineType::Incremental)
         .metric_packs(vec![MetricPack::Schema])
         .positive_columns(vec!["value".to_string()])
         .analyze_file(csv.path());
@@ -421,7 +399,6 @@ fn value_driven_hint_without_quality_is_rejected() {
 fn identifier_hint_remains_usable_without_quality() {
     let csv = write_csv("code\n1\n2\n");
     let report = Profiler::new()
-        .engine(EngineType::Incremental)
         .metric_packs(vec![MetricPack::Schema])
         .identifier_columns(vec!["code".to_string()])
         .analyze_file(csv.path())
@@ -432,30 +409,9 @@ fn identifier_hint_remains_usable_without_quality() {
 }
 
 #[test]
-fn zero_match_on_row_sample_is_not_treated_as_proven_inert() {
-    let csv = write_csv("value\ntext\n1\nmore-text\n");
-    let report = Profiler::new()
-        .engine(EngineType::Incremental)
-        .sampling(SamplingStrategy::Systematic { interval: 2 })
-        .positive_columns(vec!["value".to_string()])
-        .analyze_file(csv.path())
-        .expect("unseen rows may contain a match");
-
-    let binding = report
-        .semantic_hint_bindings
-        .iter()
-        .find(|binding| binding.column == "value")
-        .expect("positive binding");
-    assert_eq!(binding.matched_values, 0);
-    assert!(!binding.exact);
-    assert!(!binding.is_proven_inert());
-}
-
-#[test]
 fn zero_match_before_early_stop_is_not_treated_as_proven_inert() {
     let csv = write_csv("value\ntext\nmore-text\n1\n");
     let report = Profiler::new()
-        .engine(EngineType::Incremental)
         .stop_when(StopCondition::MaxRows(2))
         .positive_columns(vec!["value".to_string()])
         .analyze_file(csv.path())

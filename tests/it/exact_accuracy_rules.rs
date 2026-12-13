@@ -12,7 +12,7 @@
 use std::io::Write;
 
 use dataprof::{
-    AnalysisOptions, CsvParserConfig, EngineType, ProfileReport, Profiler, SemanticHintBinding,
+    AnalysisOptions, CsvParserConfig, ProfileReport, Profiler, SemanticHintBinding,
     SemanticHintKind, SemanticHints, StopCondition, ValueFacts, analyze_csv_file_with_options,
 };
 use serde_json::Value;
@@ -201,18 +201,13 @@ fn all_route_reports(cols: &FixtureColumns) -> Vec<(String, ProfileReport)> {
         analyze_csv_file_with_options(csv.path(), &CsvParserConfig::default(), &options)
             .expect("standard CSV"),
     )];
-    for engine in [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ] {
+    {
         let report = Profiler::new()
-            .engine(engine)
             .positive_columns(cols.positive_columns.clone())
             .temporal_columns(cols.temporal_columns.clone())
             .analyze_file(csv.path())
-            .unwrap_or_else(|e| panic!("[{engine:?}] {e}"));
-        reports.push((format!("{engine:?}"), report));
+            .unwrap_or_else(|e| panic!("[columnar] {e}"));
+        reports.push(("columnar".to_string(), report));
     }
 
     let mut files = vec![("json", json_fixture(cols)), ("jsonl", jsonl_fixture(cols))];
@@ -396,7 +391,6 @@ fn truncated_csv_reports_exact_rules_for_read_rows_and_non_exact_hint_bindings()
     file.flush().unwrap();
 
     let report = Profiler::new()
-        .engine(EngineType::Incremental)
         .stop_when(StopCondition::MaxRows(10))
         .positive_columns(vec!["balance".to_string()])
         .analyze_file(file.path())
@@ -497,10 +491,7 @@ fn exact_rule_bounds_give_point_interval_when_quartiles_coincide() {
     }
     file.flush().unwrap();
 
-    let report = Profiler::new()
-        .engine(EngineType::Incremental)
-        .analyze_file(file.path())
-        .unwrap();
+    let report = Profiler::new().analyze_file(file.path()).unwrap();
     let quality = report.quality.as_ref().unwrap();
     let acc = quality.metrics.accuracy.as_ref().unwrap();
     assert_eq!(

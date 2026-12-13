@@ -13,8 +13,8 @@ def test_row_quality_with_short_and_long_records(tmp_path: Path, metrics: list[s
     columns = {"id": [1, 1, 1, 1, 2], "a": ["abc"] * 4 + [None], "b": ["x", None, None, "x", "y"]}
     for report in (
         dp.profile(columns, metrics=metrics),
-        dp.profile(path, engine="incremental", metrics=metrics),
-        dp.profile(path, engine="columnar", metrics=metrics),
+        dp.profile(path, metrics=metrics),
+        dp.profile(path, metrics=metrics),
     ):
         quality = report.to_dict()["quality"]
         assert quality["uniqueness"]["duplicate_rows"] == 2
@@ -33,17 +33,16 @@ def test_row_quality_with_short_and_long_records(tmp_path: Path, metrics: list[s
 def test_quality_without_patterns_counts_every_value(tmp_path: Path) -> None:
     path = tmp_path / "scales.csv"
     path.write_text("value,note\n" + "1.23,ok\n" * 12000 + "1.2345,CafÃ©\n", encoding="utf-8")
-    for engine in ("incremental", "columnar"):
-        report = dp.profile(path, engine=engine, metrics=["schema", "quality"])
-        quality = report.to_dict()["quality"]
-        for dimension, component in (
-            ("precision", "decimal_scale"),
-            ("consistency", "encoding_artifacts"),
-        ):
-            (entry,) = [
-                c
-                for c in quality[dimension]["contributions"]
-                if c["component"] == component
-                and c["column"] == ("value" if dimension == "precision" else "note")
-            ]
-            assert (entry["checked"], entry["failing"]) == (12001, 1)
+    report = dp.profile(path, metrics=["schema", "quality"])
+    quality = report.to_dict()["quality"]
+    for dimension, component in (
+        ("precision", "decimal_scale"),
+        ("consistency", "encoding_artifacts"),
+    ):
+        (entry,) = [
+            c
+            for c in quality[dimension]["contributions"]
+            if c["component"] == component
+            and c["column"] == ("value" if dimension == "precision" else "note")
+        ]
+        assert (entry["checked"], entry["failing"]) == (12001, 1)

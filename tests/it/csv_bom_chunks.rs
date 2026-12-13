@@ -12,7 +12,7 @@
 
 use std::io::Write;
 
-use dataprof::{ChunkSize, EngineType, ProfileReport, Profiler};
+use dataprof::{ProfileReport, Profiler};
 use serde_json::{Value, json};
 
 /// One file, and what every chunk size must read from it.
@@ -60,9 +60,9 @@ fn shape(report: &ProfileReport) -> Value {
     json!({ "columns": columns, "rows": report.execution.rows_processed })
 }
 
-/// Collects every wrong (file, engine, chunk size) before failing.
+/// Collects every wrong file before failing.
 #[test]
-fn every_chunk_size_reads_the_whole_header() {
+fn the_header_is_read_whole() {
     let mut wrong = Vec::new();
     for File {
         label,
@@ -78,23 +78,10 @@ fn every_chunk_size_reads_the_whole_header() {
             "columns": columns.iter().map(|(name, nulls)| json!([name, nulls])).collect::<Vec<_>>(),
             "rows": rows,
         });
-        for engine in [EngineType::Incremental, EngineType::Auto] {
-            for size in 1..=bytes.len() + 1 {
-                match Profiler::new()
-                    .engine(engine)
-                    .chunk_size(ChunkSize::Fixed(size))
-                    .analyze_file(file.path())
-                {
-                    Ok(report) if shape(&report) == expected => {}
-                    Ok(report) => wrong.push(format!(
-                        "[{label}] {engine:?} chunk {size}: {}",
-                        shape(&report)
-                    )),
-                    Err(error) => {
-                        wrong.push(format!("[{label}] {engine:?} chunk {size} failed: {error}"))
-                    }
-                }
-            }
+        match Profiler::new().analyze_file(file.path()) {
+            Ok(report) if shape(&report) == expected => {}
+            Ok(report) => wrong.push(format!("[{label}] columnar: {}", shape(&report))),
+            Err(error) => wrong.push(format!("[{label}] columnar failed: {error}")),
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));

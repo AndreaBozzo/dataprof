@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 
 use dataprof::{
-    AnalysisOptions, CheckStatus, EngineType, MetricValue, NotEvaluated, ProfileReport, Profiler,
+    AnalysisOptions, CheckStatus, MetricValue, NotEvaluated, ProfileReport, Profiler,
     QualityPolicy, analyze_csv_file_with_options, analyze_csv_from_reader_with_options,
     analyze_json_from_reader_with_options,
 };
@@ -54,24 +54,10 @@ fn reports(
             "CSV standard".into(),
             analyze_csv_file_with_options(csv_file.path(), &Default::default(), &options),
         ),
-        ("CSV auto".into(), profiler().analyze_file(csv_file.path())),
-        (
-            "CSV incremental".into(),
-            profiler()
-                .engine(EngineType::Incremental)
-                .analyze_file(csv_file.path()),
-        ),
+        ("CSV file".into(), profiler().analyze_file(csv_file.path())),
         ("JSON".into(), profiler().analyze_file(json_file.path())),
         ("JSONL".into(), profiler().analyze_file(jsonl_file.path())),
     ];
-
-    #[cfg(feature = "arrow")]
-    reports.push((
-        "CSV columnar".into(),
-        profiler()
-            .engine(EngineType::Columnar)
-            .analyze_file(csv_file.path()),
-    ));
 
     #[cfg(feature = "parquet")]
     {
@@ -217,16 +203,13 @@ fn direct_readers_honour_the_named_limit() {
 }
 
 #[test]
+#[cfg(feature = "arrow")]
 fn memory_pressure_spills_unnamed_columns_and_keeps_named_columns() {
     let csv = file(".csv", csv_text(90_000, REPEATED));
-    let mut engines = vec![EngineType::Incremental];
-    #[cfg(feature = "arrow")]
-    engines.push(EngineType::Columnar);
     let mut wrong = Vec::new();
-    for engine in engines {
+    {
         let run = |limits| {
             Profiler::new()
-                .engine(engine)
                 .memory_limit_mb(1)
                 .duplicate_rows_exact_limit(100_000)
                 .unique_count_exact_limits(limits)
@@ -242,7 +225,7 @@ fn memory_pressure_spills_unnamed_columns_and_keeps_named_columns() {
                     || (!approximate && column.unique_count != Some(90_000))
                 {
                     wrong.push(format!(
-                        "{engine:?} named={named_id}: {} has {:?}, approximate {:?}",
+                        "named={named_id}: {} has {:?}, approximate {:?}",
                         column.name, column.unique_count, column.unique_count_is_approximate
                     ));
                 }

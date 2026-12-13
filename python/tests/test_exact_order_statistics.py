@@ -89,9 +89,8 @@ def csv_path(tmp_path: Path) -> Path:
     return path
 
 
-@pytest.mark.parametrize("engine", ["auto", "incremental", "columnar"])
-def test_every_engine(csv_path: Path, engine: str):
-    _assert_integers(dp.profile(str(csv_path), engine=engine), engine)
+def test_every_engine(csv_path: Path):
+    _assert_integers(dp.profile(str(csv_path)), "columnar")
 
 
 def test_python_columns():
@@ -150,10 +149,7 @@ def test_extremes_cover_values_past_the_sample(tmp_path: Path):
     routes = {
         "dict": lambda: dp.profile({"v": values}),
         "bytes": lambda: dp.profile(path.read_bytes(), format="csv"),
-        **{
-            engine: (lambda engine=engine: dp.profile(str(path), engine=engine))
-            for engine in ("auto", "incremental", "columnar")
-        },
+        "file": lambda: dp.profile(str(path)),
     }
     wrong = {}
     for label, run in routes.items():

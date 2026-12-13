@@ -1,7 +1,7 @@
 //! One effective null decision from ingestion through serialized metrics (#846).
 use dataprof::{
-    AnalysisOptions, ColumnProfile, CsvParserConfig, EngineType, MetricPack, NullValues,
-    ProfileReport, Profiler, ReportDelta, ReportSide, analyze_csv_file_with_options,
+    AnalysisOptions, ColumnProfile, CsvParserConfig, MetricPack, NullValues, ProfileReport,
+    Profiler, ReportDelta, ReportSide, analyze_csv_file_with_options,
     analyze_csv_from_reader_with_options, analyze_json_from_reader_with_options,
 };
 use serde_json::{Value, json};
@@ -85,24 +85,12 @@ fn text_routes_share_one_population() {
             assert_eq!(column(&report.column_profiles[0]), expected);
             assert_eq!(metrics(&report), metrics(&oracle));
         }
-        for engine in [
-            EngineType::Auto,
-            EngineType::Incremental,
-            EngineType::Columnar,
-        ] {
-            if engine == EngineType::Columnar && !cfg!(feature = "arrow") {
-                continue;
-            }
-            let result = Profiler::new()
-                .engine(engine)
+        {
+            let report = Profiler::new()
                 .null_values(values.clone())
-                .analyze_file(csv_file.path());
-            if engine == EngineType::Columnar && values.keeps_blanks() {
-                assert!(result.unwrap_err().to_string().contains("empty"));
-                continue;
-            }
-            let report = result.unwrap();
-            assert_eq!(column(&report.column_profiles[0]), expected, "{engine:?}");
+                .analyze_file(csv_file.path())
+                .unwrap();
+            assert_eq!(column(&report.column_profiles[0]), expected, "columnar");
             assert_eq!(metrics(&report), metrics(&oracle));
         }
     }
@@ -319,16 +307,11 @@ fn materialized_slice_filters_before_numeric_statistics() {
 
 #[test]
 fn short_fields_keys_pairs_and_merge_keep_their_positions() {
-    use dataprof::{SamplingStrategy, StopCondition};
+    use dataprof::StopCondition;
     let f = file(".csv", "id,v\n1,\n1\n1,NA\n1,ND\n1,?\n");
-    for sampling in [
-        SamplingStrategy::None,
-        SamplingStrategy::Reservoir { size: 10 },
-    ] {
+    {
         let r = Profiler::new()
-            .engine(EngineType::Incremental)
             .csv_flexible(true)
-            .sampling(sampling)
             .stop_when(StopCondition::MaxRows(4))
             .null_values(NullValues::replace(["ND"]))
             .unique_keys(vec![vec!["v".into()]])
@@ -672,11 +655,10 @@ fn assert_rejected_before_rows(
 }
 
 #[test]
-fn incremental_csv_rejects_an_absent_override_at_the_header() {
+fn csv_rejects_an_absent_override_at_the_header() {
     let f = file(".csv", "v\nok\n");
     let (seen, callback) = progress_events();
     let error = Profiler::new()
-        .engine(EngineType::Incremental)
         .on_progress(callback)
         .null_values(absent_override())
         .analyze_file(f.path())

@@ -104,9 +104,7 @@ def test_composite_keys_match_sync_routes(sources):
     pd = pytest.importorskip("pandas")
     pl = pytest.importorskip("polars")
     routes = {
-        "CSV auto": lambda: dp.profile_file(csv, unique_keys=GROUPS),
-        "CSV incremental": lambda: dp.profile_file(csv, engine="incremental", unique_keys=GROUPS),
-        "CSV columnar": lambda: dp.profile_file(csv, engine="columnar", unique_keys=GROUPS),
+        "CSV columnar": lambda: dp.profile_file(csv, unique_keys=GROUPS),
         "CSV bytes": lambda: dp.profile(csv.read_bytes(), format="csv", unique_keys=GROUPS),
         "JSON": lambda: dp.profile(json_file, unique_keys=GROUPS),
         "JSONL": lambda: dp.profile(jsonl, unique_keys=GROUPS),

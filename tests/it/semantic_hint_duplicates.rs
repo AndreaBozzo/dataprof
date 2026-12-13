@@ -3,7 +3,7 @@
 
 use std::io::Write;
 
-use dataprof::{EngineType, Profiler, SemanticHintKind, SemanticHints};
+use dataprof::{Profiler, SemanticHintKind, SemanticHints};
 use tempfile::NamedTempFile;
 
 const CSV: &str = "z_old,a_new,value,code\n2001-01-01,2026-10-01,1,A\n2002-01-01,2026-10-02,-2,B\n2003-01-01,2026-10-03,3,C\n2026-10-01,2099-01-01,4,D\n";
@@ -39,14 +39,9 @@ fn repeated_hints_preserve_scores_and_bindings_on_every_csv_engine() {
     let mut csv = NamedTempFile::with_suffix(".csv").unwrap();
     write!(csv, "{CSV}").unwrap();
     csv.flush().unwrap();
-    for engine in [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ] {
+    {
         let profile = |temporal: &[&str], copies: usize| {
             Profiler::new()
-                .engine(engine)
                 .temporal_columns(names(temporal))
                 .positive_columns(vec!["value".to_string(); copies])
                 .identifier_columns(vec!["code".to_string(); copies])
@@ -63,7 +58,7 @@ fn repeated_hints_preserve_scores_and_bindings_on_every_csv_engine() {
             assert_eq!(
                 serde_json::to_value(&repeated.quality).unwrap(),
                 serde_json::to_value(&base.quality).unwrap(),
-                "{engine:?}: {temporal:?}"
+                "columnar: {temporal:?}"
             );
             assert_eq!(repeated.semantic_hint_bindings, base.semantic_hint_bindings);
             let temporal: Vec<_> = repeated

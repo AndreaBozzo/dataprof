@@ -112,8 +112,7 @@ def test_detected_delimiter_keeps_every_value(tmp_path: Path) -> None:
         routes: dict[str, dict[str, Any]] = {}
         if label not in STRICT_BYTES:
             routes["bytes"] = _shape(dp.profile(data, format="csv"))
-        for engine in ("auto", "incremental", "columnar"):
-            routes[engine] = _shape(dp.profile(path, engine=engine))
+        routes["columnar"] = _shape(dp.profile(path))
 
         expected = {"columns": columns, "duplicate_rows": duplicates}
         wrong.update(
@@ -155,10 +154,7 @@ def test_header_past_the_bound_is_refused_not_guessed(tmp_path: Path) -> None:
     path.write_bytes(data)
     routes = {
         "bytes": lambda: dp.profile(data, format="csv"),
-        **{
-            engine: (lambda e=engine: dp.profile(path, engine=e))
-            for engine in ("auto", "incremental", "columnar")
-        },
+        "file": lambda: dp.profile(path),
     }
     wrong = {}
     for route, run in routes.items():

@@ -10,9 +10,7 @@ import dataprof
 import pytest
 
 ROUTES = [
-    "file.auto",
-    "file.incremental",
-    "file.columnar",
+    "file",
     "bytes",
 ]
 
@@ -31,9 +29,8 @@ def _profile(
 
     path = tmp_path / f"records.{fmt}"
     path.write_bytes(data)
-    source, option = route.split(".")
-    assert source == "file"
-    return dataprof.profile(path, format=fmt, engine=option, max_rows=max_rows)
+    assert route == "file"
+    return dataprof.profile(path, format=fmt, max_rows=max_rows)
 
 
 def _measured(report: dataprof.ProfileReport) -> dict[str, Any]:
@@ -159,8 +156,8 @@ def test_all_fieldless_rows_keep_quality_unassessed(tmp_path, route, fmt):
 @pytest.mark.parametrize("fmt", ["json", "jsonl"])
 @pytest.mark.parametrize("max_rows", [1, 2, 3])
 def test_capped_fieldless_prefix_uses_only_consumed_rows(tmp_path, route, fmt, max_rows):
-    # A large first chunk contains the unread key, while chunk_size=1 discovers
-    # fields incrementally. Both must describe only the consumed prefix.
+    # A large first chunk contains the unread key. The report must describe
+    # only the consumed prefix.
     records = [{}, {"z": 7, "a": 9}, {"z": 7, "a": 9}, {"unread": 1}]
     data = _payload(records, fmt)
     report = _profile(tmp_path, data, fmt, route, max_rows=max_rows)

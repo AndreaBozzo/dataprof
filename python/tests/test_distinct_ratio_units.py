@@ -108,7 +108,7 @@ def _profile_routes(tmp_path: Path) -> dict[str, Route]:
     def csv_route(engine: str) -> Route:
         def run(table: Table, limits: dict[str, int] | None) -> Any:
             path = _write_csv(tmp_path / f"{engine}.csv", table)
-            return dp.profile(str(path), engine=engine, **kwargs(limits))
+            return dp.profile(str(path), **kwargs(limits))
 
         return run
 
@@ -138,8 +138,6 @@ def _profile_routes(tmp_path: Path) -> dict[str, Route]:
         )
 
     routes: dict[str, Route] = {
-        "csv_auto": csv_route("auto"),
-        "csv_incremental": csv_route("incremental"),
         "csv_columnar": csv_route("columnar"),
         "json": json_route,
         "jsonl": jsonl_route,

@@ -1,8 +1,8 @@
 """A progress callback hears from every file route, starting with the default one.
 
 The Python guide's example, ``dp.profile("data.csv", on_progress=...)``, runs
-the default engine, and it used to deliver no event at all: only
-``engine="incremental"`` reported progress.
+the default engine, and it used to deliver no event at all: only the
+incremental engine (removed in 0.16) reported progress.
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ def test_the_columnar_engine_reports_a_chunk_per_batch(tmp_path: Path):
     path = tmp_path / "long.csv"
     path.write_text("id,amount\n" + "".join(f"{i},{i % 97}\n" for i in range(20_000)))
 
-    report, kinds, events = _events(path, engine="columnar", progress_interval_ms=0)
+    report, kinds, events = _events(path, progress_interval_ms=0)
 
     assert report.engine == "columnar"
     assert kinds[0] == "started"

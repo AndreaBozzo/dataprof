@@ -79,9 +79,9 @@ participate in cross-engine metric comparisons.
 
 Each event contains `kind` (`engine_fallback` or `csv_auto_recovery`),
 `attempted` (the engine or parse strategy that failed), `retry` (the next engine
-or strategy), and `error` (diagnostic text). Engine names are `columnar` and
-`incremental`, matching `execution.engine`, which still identifies the engine
-that produced the report. Strategy names and error messages are diagnostics,
+or strategy), and `error` (diagnostic text). Reports written before 0.16 may name
+`incremental`; current builds emit no `engine_fallback` event, and
+`execution.engine` identifies the engine that produced the report. Strategy names and error messages are diagnostics,
 not stable codes. The last retry in a successful result succeeded; preceding
 retries may have failed and led to further events. Row-level error and ragged-row
 counts retain their existing meaning and are not incremented for failed attempts.

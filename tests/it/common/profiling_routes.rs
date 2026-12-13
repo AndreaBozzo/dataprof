@@ -1,5 +1,5 @@
 use dataprof::StopCondition;
-use dataprof::{CsvParserConfig, EngineType, Locale, ProfileReport, Profiler, analyze_csv_file};
+use dataprof::{CsvParserConfig, Locale, ProfileReport, Profiler, analyze_csv_file};
 use std::io::Write;
 use tempfile::NamedTempFile;
 const NAME: &str = "event";
@@ -95,16 +95,11 @@ fn reports_with(
             .expect("standard CSV"),
         ));
     }
-    for engine in [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ] {
+    {
         let report = profiler()
-            .engine(engine)
             .analyze_file(csv.path())
-            .unwrap_or_else(|e| panic!("[{engine:?}] {e}"));
-        reports.push((format!("{engine:?}"), report));
+            .unwrap_or_else(|e| panic!("[columnar] {e}"));
+        reports.push(("columnar".to_string(), report));
     }
 
     let records: Vec<String> = values

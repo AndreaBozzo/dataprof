@@ -9,9 +9,7 @@
 
 use std::io::Write;
 
-use dataprof::{
-    CsvParserConfig, EngineType, ProfileReport, Profiler, StopCondition, analyze_csv_file,
-};
+use dataprof::{CsvParserConfig, ProfileReport, Profiler, StopCondition, analyze_csv_file};
 use tempfile::NamedTempFile;
 
 /// Files with no record, by label. The first is the empty file every route
@@ -51,8 +49,8 @@ fn standard(path: &std::path::Path, read: Read) -> Result<ProfileReport, String>
     analyze_csv_file(path, &config).map_err(|error| error.to_string())
 }
 
-fn engine(path: &std::path::Path, engine: EngineType, read: Read) -> Result<ProfileReport, String> {
-    let profiler = Profiler::new().engine(engine);
+fn columnar(path: &std::path::Path, read: Read) -> Result<ProfileReport, String> {
+    let profiler = Profiler::new();
     let profiler = match read {
         Read::Default => profiler,
         Read::RowCap => profiler.stop_when(StopCondition::MaxRows(10)),
@@ -91,9 +89,7 @@ fn a_csv_without_records_profiles_empty_on_every_route() {
         for read in READS {
             let routes = [
                 ("standard", standard(path, read)),
-                ("auto", engine(path, EngineType::Auto, read)),
-                ("incremental", engine(path, EngineType::Incremental, read)),
-                ("columnar", engine(path, EngineType::Columnar, read)),
+                ("columnar", columnar(path, read)),
             ];
             let expected = match &routes[0].1 {
                 Ok(report) => summary(report),

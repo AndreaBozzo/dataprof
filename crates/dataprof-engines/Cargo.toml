@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Streaming and adaptive profiling engines for dataprof"
+description = "Columnar CSV profiling engine for dataprof"
 readme = "README.md"
 
 [package.metadata.docs.rs]
@@ -19,15 +19,5 @@ arrow = ["dep:dataprof-parquet", "dataprof-parquet/arrow"]
 parquet = ["arrow", "dataprof-parquet/parquet"]
 
 [dependencies]
-chrono = { workspace = true }
-csv = { workspace = true }
-dataprof-core = { workspace = true }
-dataprof-csv = { workspace = true }
 dataprof-parquet = { workspace = true, optional = true }
 dataprof-runtime = { workspace = true }
-log = { workspace = true }
-
-[dev-dependencies]
-anyhow = { workspace = true }
-arrow = { workspace = true }
-tempfile = { workspace = true }

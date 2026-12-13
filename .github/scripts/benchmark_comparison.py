@@ -35,7 +35,7 @@ THREAD_ENV = (
     "RAYON_NUM_THREADS",
 )
 WORKLOADS = {
-    "dataprof": 'profile(engine="auto", metrics=["schema", "statistics"])',
+    "dataprof": 'profile(metrics=["schema", "statistics"])',
     "pandas": 'read_csv + describe(include="all") + null counts',
     "polars": "read_csv + describe + null counts",
     "ydata-profiling": "pandas.read_csv + ProfileReport(minimal=True).description_set",
@@ -123,7 +123,7 @@ def operation(tool: str, path: Path, threads: int):
         import dataprof
 
         def run():
-            report = dataprof.profile(path, engine="auto", metrics=["schema", "statistics"])
+            report = dataprof.profile(path, metrics=["schema", "statistics"])
             return {
                 "rows": report.rows,
                 "columns": [column.name for column in report.profiles],

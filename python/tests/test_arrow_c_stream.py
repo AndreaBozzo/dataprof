@@ -146,8 +146,7 @@ def test_producer_first_line_is_visible_without_losing_full_cause():
         {"chunk_size": 10},
         {"metrics": ["bogus"]},
         {"locale": "bogus"},
-        {"stop_condition": dataprof.StopCondition.schema_stable(1)},
-        {"sampling": dataprof.SamplingStrategy.random(1)},
+        {"sampling": "random"},
         {"max_rows": 1, "stop_condition": dataprof.StopCondition.max_rows(1)},
     ],
 )
@@ -158,20 +157,10 @@ def test_invalid_controls_fail_before_export(kwargs):
     assert source.exports == 0
 
 
-@pytest.mark.parametrize("engine", ["auto", "AUTO", "columnar", "COLUMNAR", "arrow", "ArRoW"])
-def test_stream_accepts_documented_engine_spellings(engine):
+@pytest.mark.parametrize("engine", ["auto", "columnar", "incremental", "streaming", "bogus"])
+def test_stream_rejects_the_removed_engine_option_before_export(engine):
     source = StreamProducer(_batches()[0].schema, _batches())
-    report = dataprof.profile(source, engine=engine)
-    assert report.rows == 4
-    assert report.engine == "columnar"
-
-
-@pytest.mark.parametrize(
-    "engine", ["incremental", "INCREMENTAL", "streaming", "STREAMING", "bogus"]
-)
-def test_stream_rejects_unsupported_engines_before_export(engine):
-    source = StreamProducer(_batches()[0].schema, _batches())
-    with pytest.raises(ValueError, match="engine"):
+    with pytest.raises(ValueError, match="engine= was removed"):
         dataprof.profile(source, engine=engine)
     assert source.exports == 0
 
@@ -275,8 +264,9 @@ def test_pandas_dataframe_stays_dataframe_while_non_dataframe_stream_routes_by_p
     df = pd.DataFrame({"a": [1, 2, 3], "b": ["x", "y", "z"]})
     # pandas 3.x DataFrame implements __arrow_c_stream__ and has no to_arrow;
     # it must still take the pandas DataFrame route.
-    with pytest.warns(UserWarning, match="chunk_size"):
-        df_report = dataprof.profile(df, chunk_size=10)
+    with pytest.raises(ValueError, match="chunk_size= was removed"):
+        dataprof.profile(df, chunk_size=10)
+    df_report = dataprof.profile(df)
     assert df_report.source_type == "dataframe"
     assert df_report["a"].native_type == {"system": "pandas", "name": str(df["a"].dtype)}
 

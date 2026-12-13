@@ -9,8 +9,7 @@
 use std::io::Write;
 
 use dataprof::{
-    CsvParserConfig, EngineType, JsonParserConfig, ProfileReport, Profiler, analyze_csv_file,
-    analyze_json_file,
+    CsvParserConfig, JsonParserConfig, ProfileReport, Profiler, analyze_csv_file, analyze_json_file,
 };
 use tempfile::NamedTempFile;
 
@@ -64,23 +63,14 @@ fn complete_records_ratio_counts_rows_not_null_cells() {
 #[test]
 fn complete_records_ratio_agrees_across_engines() {
     let csv = co_occurring_nulls_csv();
-    let engines = [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ];
-
-    for engine in engines {
-        let report = Profiler::new()
-            .engine(engine)
-            .analyze_file(csv.path())
-            .unwrap_or_else(|error| panic!("{engine:?} analysis should succeed: {error}"));
-        let ratio = completeness_ratio(&report);
-        assert!(
-            (ratio - 30.0).abs() < 0.01,
-            "{engine:?} reported complete_records_ratio {ratio}, expected 30.0"
-        );
-    }
+    let report = Profiler::new()
+        .analyze_file(csv.path())
+        .unwrap_or_else(|error| panic!("analysis should succeed: {error}"));
+    let ratio = completeness_ratio(&report);
+    assert!(
+        (ratio - 30.0).abs() < 0.01,
+        "reported complete_records_ratio {ratio}, expected 30.0"
+    );
 }
 
 /// A record missing a field that only later records introduce is incomplete,

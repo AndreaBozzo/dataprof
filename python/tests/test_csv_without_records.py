@@ -41,8 +41,6 @@ READS: dict[str, dict[str, Any]] = {
     "flexible": {"csv_flexible": True},
 }
 
-ENGINES = ("auto", "incremental", "columnar")
-
 
 def _summary(report: dp.ProfileReport) -> dict[str, Any]:
     """What the engines must agree on; engine provenance is left out."""
@@ -57,10 +55,10 @@ def _summary(report: dp.ProfileReport) -> dict[str, Any]:
     }
 
 
-def test_a_csv_without_records_profiles_empty_on_every_engine(tmp_path: Path):
+def test_a_csv_without_records_profiles_empty(tmp_path: Path):
     reference_path = tmp_path / "reference.csv"
     reference_path.write_bytes(b"")
-    expected = _summary(dp.profile(str(reference_path), engine="incremental"))
+    expected = _summary(dp.profile(str(reference_path)))
     assert expected["rows_processed"] == 0
     assert expected["columns_detected"] == 0
 
@@ -69,12 +67,11 @@ def test_a_csv_without_records_profiles_empty_on_every_engine(tmp_path: Path):
         path = tmp_path / f"file_{index}.csv"
         path.write_bytes(content)
         for read, options in READS.items():
-            for engine in ENGINES:
-                try:
-                    found = _summary(dp.profile(str(path), engine=engine, **options))
-                except ValueError as error:
-                    wrong.append(f"[{label}, {read}] {engine} raised: {error}")
-                    continue
-                if found != expected:
-                    wrong.append(f"[{label}, {read}] {engine}: {found} != {expected}")
+            try:
+                found = _summary(dp.profile(str(path), **options))
+            except ValueError as error:
+                wrong.append(f"[{label}, {read}] columnar raised: {error}")
+                continue
+            if found != expected:
+                wrong.append(f"[{label}, {read}] columnar: {found} != {expected}")
     assert not wrong, "\n".join(wrong)

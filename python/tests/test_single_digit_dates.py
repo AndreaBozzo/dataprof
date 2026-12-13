@@ -46,7 +46,7 @@ ROUTES: dict[str, Callable[[str, list[str]], dp.ProfileReport]] = {
         _csv(name, cells), format="csv", reference_date=REF
     ),
     "csv bytes columnar": lambda name, cells: dp.profile(
-        _csv(name, cells), format="csv", engine="columnar", reference_date=REF
+        _csv(name, cells), format="csv", reference_date=REF
     ),
 }
 

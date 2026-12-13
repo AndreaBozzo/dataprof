@@ -5,8 +5,8 @@
 
 use std::io::Write;
 
+use dataprof::Profiler;
 use dataprof::{ColumnStats, CsvParserConfig, DataType, analyze_csv_file};
-use dataprof::{EngineType, Profiler};
 use tempfile::NamedTempFile;
 
 fn create_boolean_csv() -> NamedTempFile {
@@ -86,36 +86,9 @@ fn test_csv_parser_detects_boolean_columns() {
 }
 
 #[test]
-fn test_incremental_engine_detects_boolean_columns() {
-    let csv = create_boolean_csv();
-    let report = Profiler::new()
-        .engine(EngineType::Incremental)
-        .analyze_file(csv.path())
-        .expect("Incremental engine should succeed");
-
-    let active_col = report
-        .column_profiles
-        .iter()
-        .find(|c| c.name == "active")
-        .unwrap();
-    assert_eq!(
-        active_col.data_type,
-        DataType::Boolean,
-        "Incremental engine should detect boolean"
-    );
-    match &active_col.stats {
-        ColumnStats::Boolean(b) => {
-            assert_eq!(b.true_count + b.false_count, 100);
-        }
-        other => panic!("Expected Boolean stats, got {:?}", other),
-    }
-}
-
-#[test]
 fn test_columnar_engine_detects_boolean_columns() {
     let csv = create_boolean_csv();
     let report = Profiler::new()
-        .engine(EngineType::Columnar)
         .analyze_file(csv.path())
         .expect("Columnar engine should succeed");
 

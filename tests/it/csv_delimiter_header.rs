@@ -19,9 +19,7 @@
 
 use std::io::Write;
 
-use dataprof::{
-    CsvParserConfig, DataProfilerError, EngineType, ProfileReport, Profiler, analyze_csv_file,
-};
+use dataprof::{CsvParserConfig, DataProfilerError, ProfileReport, Profiler, analyze_csv_file};
 use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 
@@ -85,9 +83,8 @@ const CASES: [Case; 8] = [
     },
 ];
 
-fn engine(path: &std::path::Path, engine: EngineType) -> Result<ProfileReport, String> {
+fn columnar(path: &std::path::Path) -> Result<ProfileReport, String> {
     Profiler::new()
-        .engine(engine)
         .analyze_file(path)
         .map_err(|error| error.to_string())
 }
@@ -132,9 +129,7 @@ fn detected_delimiter_keeps_every_value_on_every_route() {
                 "standard",
                 analyze_csv_file(path, &CsvParserConfig::default()).map_err(|e| e.to_string()),
             ),
-            ("auto", engine(path, EngineType::Auto)),
-            ("incremental", engine(path, EngineType::Incremental)),
-            ("columnar", engine(path, EngineType::Columnar)),
+            ("columnar", columnar(path)),
         ];
         for (route, outcome) in routes {
             match outcome {
@@ -154,15 +149,13 @@ fn temp_csv(bytes: &[u8]) -> NamedTempFile {
     file
 }
 
-fn file_routes(path: &std::path::Path) -> [(&'static str, Result<ProfileReport, String>); 4] {
+fn file_routes(path: &std::path::Path) -> [(&'static str, Result<ProfileReport, String>); 2] {
     [
         (
             "standard",
             analyze_csv_file(path, &CsvParserConfig::default()).map_err(|e| e.to_string()),
         ),
-        ("auto", engine(path, EngineType::Auto)),
-        ("incremental", engine(path, EngineType::Incremental)),
-        ("columnar", engine(path, EngineType::Columnar)),
+        ("columnar", columnar(path)),
     ]
 }
 
@@ -208,16 +201,14 @@ fn header_past_the_bound_is_refused_not_guessed() {
     let bytes = format!("{};value\n1;2\n", "h".repeat((1 << 20) + 10)).into_bytes();
     let file = temp_csv(&bytes);
     let path = file.path();
-    let refused = |engine: EngineType| Profiler::new().engine(engine).analyze_file(path).err();
+    let refused = || Profiler::new().analyze_file(path).err();
 
     let outcomes = [
         (
             "standard",
             analyze_csv_file(path, &CsvParserConfig::default()).err(),
         ),
-        ("auto", refused(EngineType::Auto)),
-        ("incremental", refused(EngineType::Incremental)),
-        ("columnar", refused(EngineType::Columnar)),
+        ("columnar", refused()),
     ];
     let wrong: Vec<String> = outcomes
         .into_iter()

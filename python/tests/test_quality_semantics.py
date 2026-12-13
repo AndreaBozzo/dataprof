@@ -79,17 +79,14 @@ class TestQualityScoreMonotonicity:
         assert report.profiles[0].data_type == "string"
         assert _type_consistency(report) == 100.0
 
-    def test_engines_agree_on_type_consistency(self, tmp_path):
-        # Consistency is measured over reservoir samples, so the engines have to
-        # agree on the sample as well as on the arithmetic. Engine selection
-        # only applies to file sources, so this cannot use a buffer.
+    def test_file_and_buffer_agree_on_type_consistency(self, tmp_path):
+        # Consistency is measured over reservoir samples, so the file and the
+        # buffer path have to agree on the sample as well as on the arithmetic.
         path = tmp_path / "mixed.csv"
         path.write_bytes(_numeric_with_junk(50).getvalue())
         scores = {
-            engine: _type_consistency(
-                dataprof.Profiler().engine(engine).profile(path),
-            )
-            for engine in ("auto", "incremental", "columnar")
+            "file": _type_consistency(dataprof.Profiler().profile(path)),
+            "bytes": _type_consistency(dataprof.profile(path.read_bytes(), format="csv")),
         }
         assert set(scores.values()) == {75.0}, scores
 

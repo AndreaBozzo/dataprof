@@ -43,9 +43,7 @@ def _routes(tmp_path: Path, repeated: int) -> dict[str, Callable[..., dp.Profile
 
     routes: dict[str, Callable[..., dp.ProfileReport]] = {
         "profile_file": lambda **k: dp.profile_file(csv, **k),
-        "csv auto": lambda **k: dp.profile(csv, **k),
-        "csv incremental": lambda **k: dp.profile(csv, engine="incremental", **k),
-        "csv columnar": lambda **k: dp.profile(csv, engine="columnar", **k),
+        "csv columnar": lambda **k: dp.profile(csv, **k),
         "json": lambda **k: dp.profile(as_json, **k),
         "jsonl": lambda **k: dp.profile(jsonl, **k),
         "dict": lambda **k: dp.profile(columns, **k),

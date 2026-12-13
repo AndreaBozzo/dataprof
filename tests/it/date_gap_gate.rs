@@ -14,8 +14,8 @@
 use std::io::Write;
 
 use dataprof::{
-    CheckCode, CheckStatus, CsvParserConfig, EngineType, GateResult, NaiveDate, PolicyScope,
-    ProfileReport, Profiler, QualityPolicy, StopCondition, Verdict, analyze_csv_file,
+    CheckCode, CheckStatus, CsvParserConfig, GateResult, NaiveDate, PolicyScope, ProfileReport,
+    Profiler, QualityPolicy, StopCondition, Verdict, analyze_csv_file,
 };
 use serde_json::{Value, json};
 
@@ -111,16 +111,11 @@ fn routes(dates: &[String]) -> Vec<(String, ProfileReport)> {
         "standard".to_string(),
         analyze_csv_file(csv.path(), &CsvParserConfig::default()).expect("standard CSV"),
     )];
-    for engine in [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ] {
+    {
         let report = Profiler::new()
-            .engine(engine)
             .analyze_file(csv.path())
-            .unwrap_or_else(|e| panic!("[{engine:?}] {e}"));
-        reports.push((format!("csv {engine:?}"), report));
+            .unwrap_or_else(|e| panic!("[columnar] {e}"));
+        reports.push(("csv columnar".to_string(), report));
     }
     let records = records(dates);
     let jsonl: String = records.iter().map(|record| format!("{record}\n")).collect();
@@ -231,7 +226,7 @@ fn every_route_reports_the_same_gap_and_decision() {
             }
         }
     }
-    assert!(routes_run >= 4 * 6, "only {routes_run} route runs");
+    assert!(routes_run >= 5 * 4, "only {routes_run} route runs");
     assert!(wrong.is_empty(), "wrong decisions:\n{}", wrong.join("\n"));
 }
 
@@ -308,14 +303,9 @@ fn a_capped_scan_is_inconclusive_either_way() {
         (70, PolicyScope::Observed, "failed", 32),
     ];
     let mut wrong = Vec::new();
-    for engine in [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ] {
+    {
         for (cap, scope, expected, gap) in cases {
             let report = Profiler::new()
-                .engine(engine)
                 .stop_when(StopCondition::MaxRows(cap))
                 .analyze_file(csv.path())
                 .unwrap();
@@ -331,13 +321,10 @@ fn a_capped_scan_is_inconclusive_either_way() {
                 check["evidence"].clone(),
             );
             if got != (expected.to_string(), json!(gap), incomplete.clone()) {
-                wrong.push(format!("{engine:?} cap {cap} {scope:?}: {got:?}"));
+                wrong.push(format!("columnar cap {cap} {scope:?}: {got:?}"));
             }
             if scope == PolicyScope::FullSource && result.verdict != Verdict::Inconclusive {
-                wrong.push(format!(
-                    "{engine:?} cap {cap}: verdict {:?}",
-                    result.verdict
-                ));
+                wrong.push(format!("columnar cap {cap}: verdict {:?}", result.verdict));
             }
         }
     }

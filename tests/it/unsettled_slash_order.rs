@@ -2,9 +2,9 @@
 //! Python twin: `python/tests/test_unsettled_slash_order.py`.
 
 use dataprof::{
-    AnalysisOptions, CheckStatus, CsvParserConfig, DataProfilerError, EngineType, EvidenceGap,
-    FindingCode, MetricValue, NotEvaluated, PolicyScope, ProfileReport, Profiler, QualityPolicy,
-    StopCondition, Verdict, analyze_csv_file_with_options,
+    AnalysisOptions, CheckStatus, CsvParserConfig, DataProfilerError, EvidenceGap, FindingCode,
+    MetricValue, NotEvaluated, PolicyScope, ProfileReport, Profiler, QualityPolicy, StopCondition,
+    Verdict, analyze_csv_file_with_options,
 };
 use std::io::Write;
 
@@ -193,38 +193,14 @@ fn capped_slash_order_witnesses() {
                 ),
                 &mut wrong,
             );
-            for engine in [
-                EngineType::Auto,
-                EngineType::Incremental,
-                #[cfg(feature = "arrow")]
-                EngineType::Columnar,
-            ] {
-                verify(
-                    case,
-                    &format!("CSV {engine:?}"),
-                    cap,
-                    case.profiler(cap).engine(engine).analyze_file(file.path()),
-                    &mut wrong,
-                );
-            }
+            verify(
+                case,
+                "CSV",
+                cap,
+                case.profiler(cap).analyze_file(file.path()),
+                &mut wrong,
+            );
         }
-        let mut lines = case.csv.lines();
-        let header = lines.next().unwrap();
-        let rows: Vec<_> = lines.collect();
-        let mut sampled = tempfile::Builder::new().suffix(".csv").tempfile().unwrap();
-        writeln!(sampled, "{header}").unwrap();
-        for row in &rows[..case.cap] {
-            writeln!(sampled, "{row}\n{}", rows[case.cap]).unwrap();
-        }
-        verify(
-            case,
-            "systematic sample",
-            Some(case.cap),
-            case.profiler(None)
-                .sampling(dataprof::SamplingStrategy::Systematic { interval: 2 })
-                .analyze_file(sampled.path()),
-            &mut wrong,
-        );
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

@@ -40,8 +40,6 @@ def _routes(tmp_path: Path) -> dict[str, Any]:
     routes: dict[str, Any] = {
         "dict": ROWS,
         "rows": [{"id": 1}, {"id": 2}],
-        "csv auto": (str(csv), "auto"),
-        "csv incremental": (str(csv), "incremental"),
         "csv columnar": (str(csv), "columnar"),
         "json": str(json_file),
         "jsonl": str(jsonl),
@@ -75,8 +73,8 @@ def _profile(source: Any, **kwargs: Any) -> dp.ProfileReport:
         data, fmt = source
         return dp.profile(data, format=fmt, **kwargs)
     if isinstance(source, tuple):
-        path, engine = source
-        return dp.profile(path, engine=engine, **kwargs)
+        path, _ = source
+        return dp.profile(path, **kwargs)
     return dp.profile(source, **kwargs)
 
 
@@ -91,8 +89,6 @@ def _recorded(report: dp.ProfileReport) -> list[Any]:
 
 def _expected_default_identity(tmp_path: Path, name: str) -> dict[str, Any] | None:
     text_files = {
-        "csv auto": tmp_path / "ids.csv",
-        "csv incremental": tmp_path / "ids.csv",
         "csv columnar": tmp_path / "ids.csv",
         "json": tmp_path / "ids.json",
         "jsonl": tmp_path / "ids.jsonl",
@@ -229,8 +225,6 @@ def test_a_stored_identity_is_read_as_the_rust_reader_reads_it():
 def test_local_file_routes_record_modified_at_and_non_file_routes_omit_it(tmp_path: Path):
     routes = _routes(tmp_path)
     file_paths = {
-        "csv auto": tmp_path / "ids.csv",
-        "csv incremental": tmp_path / "ids.csv",
         "csv columnar": tmp_path / "ids.csv",
         "json": tmp_path / "ids.json",
         "jsonl": tmp_path / "ids.jsonl",
@@ -391,9 +385,7 @@ def test_content_sha256_matches_hashlib_and_withholds_when_stopped_disabled_or_i
     jsonl_sha = _sha256(jsonl)
 
     cases: list[tuple[str, dp.ProfileReport, str | None]] = [
-        ("profile csv auto", dp.profile(csv), csv_sha),
-        ("profile csv incremental", dp.profile(csv, engine="incremental"), csv_sha),
-        ("profile csv columnar", dp.profile(csv, engine="columnar"), csv_sha),
+        ("profile csv", dp.profile(csv), csv_sha),
         ("profile_file csv", dp.profile_file(csv), csv_sha),
         ("Profiler csv", dp.Profiler().profile(csv), csv_sha),
         ("profile json", dp.profile(json_file), json_sha),
@@ -401,16 +393,6 @@ def test_content_sha256_matches_hashlib_and_withholds_when_stopped_disabled_or_i
         ("profile csv disabled", dp.profile(csv, content_digest=False), None),
         ("Profiler csv disabled", dp.Profiler().content_digest(False).profile(csv), None),
         ("profile csv max_rows", dp.profile(csv, max_rows=1), None),
-        (
-            "profile csv columnar max_rows",
-            dp.profile(csv, engine="columnar", max_rows=1),
-            None,
-        ),
-        (
-            "profile csv incremental max_bytes",
-            dp.profile(csv, engine="incremental", stop_condition=dp.StopCondition.max_bytes(16)),
-            None,
-        ),
         (
             "profile csv max_bytes",
             dp.profile(long_csv, stop_condition=dp.StopCondition.max_bytes(16)),
@@ -551,7 +533,7 @@ def test_arrow_c_stream_label_says_all_and_loads_legacy_batch_zero():
 
 def test_file_routes_record_file_provenance(tmp_path: Path):
     csv = tmp_path / "parity.csv"
-    csv_lines = ["id,name,city\n", *(f"{i},Person{i},City{i}\n" for i in range(1, 51))]
+    csv_lines = ["id,name,city\n", *(f"{i},Person{i},City{i}\n" for i in range(1, 20_001))]
     csv.write_bytes("".join(csv_lines).encode("utf-8"))
     json_file = tmp_path / "parity.json"
     json_file.write_bytes(
@@ -587,8 +569,6 @@ def test_file_routes_record_file_provenance(tmp_path: Path):
         expected_path = str(path)
 
         kwargs: dict[str, Any] = {"max_rows": cap}
-        if cap is not None:
-            kwargs["chunk_size"] = 64
         report = dp.profile(path, **kwargs)
         route = label
         doc = json.loads(report.to_json())

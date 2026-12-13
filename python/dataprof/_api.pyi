@@ -10,7 +10,6 @@ from typing import Any
 from ._arguments import _NullValuesInput
 from ._dataprof import (
     ProgressEvent,
-    SamplingStrategy,
     StopCondition,
 )
 from ._report import ProfileReport
@@ -18,8 +17,8 @@ from ._report import ProfileReport
 def profile(
     source: Any,
     *,
-    engine: str = "auto",
-    chunk_size: int | None = None,
+    engine: object = ...,
+    chunk_size: object = ...,
     memory_limit_mb: int | None = None,
     format: str | None = None,
     max_rows: int | None = None,
@@ -28,7 +27,7 @@ def profile(
     csv_flexible: bool | None = None,
     encoding: str | None = None,
     jsonl_on_error: str = "skip",
-    sampling: SamplingStrategy | None = None,
+    sampling: object = ...,
     stop_condition: StopCondition | None = None,
     on_progress: Callable[[ProgressEvent], None] | None = None,
     progress_interval_ms: int | None = None,
@@ -55,8 +54,8 @@ def profile(
 def profile_file(
     path: str | PathLike[str],
     *,
-    engine: str = "auto",
-    chunk_size: int | None = None,
+    engine: object = ...,
+    chunk_size: object = ...,
     memory_limit_mb: int | None = None,
     format: str | None = None,
     max_rows: int | None = None,
@@ -64,7 +63,7 @@ def profile_file(
     csv_flexible: bool | None = None,
     encoding: str | None = None,
     jsonl_on_error: str = "skip",
-    sampling: SamplingStrategy | None = None,
+    sampling: object = ...,
     stop_condition: StopCondition | None = None,
     on_progress: Callable[[ProgressEvent], None] | None = None,
     progress_interval_ms: int | None = None,

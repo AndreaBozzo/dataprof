@@ -42,10 +42,9 @@ def test_in_memory_records_count_scalars() -> None:
     assert lengths(column) == (EXPECTED_MIN, EXPECTED_MAX, EXPECTED_AVG)
 
 
-@pytest.mark.parametrize("engine", ["auto", "incremental", "columnar", "streaming", "arrow"])
-def test_every_csv_engine_counts_scalars(tmp_path, engine: str) -> None:
-    path = write_csv(tmp_path, f"unicode_{engine}.csv", SAMPLE)
-    column = dataprof.profile(path, engine=engine)["text"]
+def test_every_csv_engine_counts_scalars(tmp_path) -> None:
+    path = write_csv(tmp_path, "unicode_columnar.csv", SAMPLE)
+    column = dataprof.profile(path)["text"]
     assert lengths(column) == (EXPECTED_MIN, EXPECTED_MAX, EXPECTED_AVG)
 
 
@@ -88,12 +87,11 @@ def test_arrow_input_counts_scalars() -> None:
     assert lengths(column) == (EXPECTED_MIN, EXPECTED_MAX, EXPECTED_AVG)
 
 
-@pytest.mark.parametrize("engine", ["auto", "incremental", "columnar"])
-def test_ascii_results_are_unchanged(tmp_path, engine: str) -> None:
+def test_ascii_results_are_unchanged(tmp_path) -> None:
     # The unit only moves for non-ASCII text, so an ASCII corpus must report
     # exactly what it did when lengths were byte counts.
-    path = write_csv(tmp_path, f"ascii_{engine}.csv", ASCII_SAMPLE)
-    column = dataprof.profile(path, engine=engine)["text"]
+    path = write_csv(tmp_path, "ascii_columnar.csv", ASCII_SAMPLE)
+    column = dataprof.profile(path)["text"]
     assert lengths(column) == (1, 4, pytest.approx(2.5))
 
 

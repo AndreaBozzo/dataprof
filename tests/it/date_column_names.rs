@@ -13,7 +13,7 @@
 
 use std::io::Write;
 
-use dataprof::{CsvParserConfig, EngineType, ProfileReport, Profiler, analyze_csv_file};
+use dataprof::{CsvParserConfig, ProfileReport, Profiler, analyze_csv_file};
 use tempfile::NamedTempFile;
 
 const PEOPLE: [&str; 6] = [
@@ -103,16 +103,11 @@ fn reports(names: &[&str], columns: &[&[&str]]) -> Vec<(String, ProfileReport)> 
         "standard".to_string(),
         analyze_csv_file(csv.path(), &CsvParserConfig::default()).expect("standard CSV"),
     )];
-    for engine in [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ] {
+    {
         let report = Profiler::new()
-            .engine(engine)
             .analyze_file(csv.path())
-            .unwrap_or_else(|e| panic!("[{engine:?}] {e}"));
-        reports.push((format!("{engine:?}"), report));
+            .unwrap_or_else(|e| panic!("[columnar] {e}"));
+        reports.push(("columnar".to_string(), report));
     }
 
     let records = json_records(names, columns);

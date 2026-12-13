@@ -14,7 +14,7 @@ use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 
-use dataprof::{EngineType, Profiler, analyze_column};
+use dataprof::{Profiler, analyze_column};
 use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 
@@ -51,18 +51,13 @@ fn moments(stats: &Value) -> Vec<Value> {
 #[test]
 fn large_magnitude_moments_serialize_alike_on_every_route() {
     let mut routes: Vec<(String, Vec<Value>)> = Vec::new();
-    for engine in [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ] {
+    {
         let report = Profiler::new()
-            .engine(engine)
             .analyze_file(fixture())
-            .unwrap_or_else(|e| panic!("[{engine:?}] {e}"));
+            .unwrap_or_else(|e| panic!("[columnar] {e}"));
         let document = serde_json::to_value(&report).unwrap();
         routes.push((
-            format!("{engine:?}"),
+            "columnar".to_string(),
             moments(&document["column_profiles"][0]["stats"]["Numeric"]),
         ));
     }

@@ -1,8 +1,7 @@
 use std::io::Write as _;
 
 use dataprof::{
-    AnalysisOptions, EngineType, PolicyScope, ProfileReport, Profiler, QualityPolicy,
-    SamplingStrategy, StopCondition, Verdict,
+    AnalysisOptions, PolicyScope, ProfileReport, Profiler, QualityPolicy, StopCondition, Verdict,
 };
 use serde_json::{Value, json};
 use tempfile::NamedTempFile;
@@ -120,24 +119,10 @@ fn composite_keys_agree_over_whole_rows() {
             "CSV standard",
             dataprof::analyze_csv_file_with_options(csv_path.path(), &Default::default(), &options),
         ),
-        ("CSV auto", profiler().analyze_file(csv_path.path())),
-        (
-            "CSV incremental",
-            profiler()
-                .engine(EngineType::Incremental)
-                .analyze_file(csv_path.path()),
-        ),
+        ("CSV file", profiler().analyze_file(csv_path.path())),
         ("JSON", profiler().analyze_file(json_path.path())),
         ("JSONL", profiler().analyze_file(jsonl_path.path())),
     ];
-
-    #[cfg(feature = "arrow")]
-    reports.push((
-        "CSV columnar",
-        profiler()
-            .engine(EngineType::Columnar)
-            .analyze_file(csv_path.path()),
-    ));
 
     #[cfg(feature = "parquet")]
     {
@@ -297,21 +282,11 @@ fn unique_key_gate_decides_partial_reads_by_scope() {
     );
     // A partial read, the verdict when it holds a repeat, and its evidence.
     type PartialRead = (fn() -> Profiler, Option<Verdict>, Value);
-    let partial_reads: [PartialRead; 4] = [
+    let partial_reads: [PartialRead; 2] = [
         (
             || Profiler::new().stop_when(StopCondition::MaxRows(2)),
             None,
             json!({"coverage": "incomplete", "reason": "truncated"}),
-        ),
-        (
-            || Profiler::new().stop_when(StopCondition::MaxBytes(29)),
-            None,
-            json!({"coverage": "incomplete", "reason": "truncated"}),
-        ),
-        (
-            || Profiler::new().sampling(SamplingStrategy::Systematic { interval: 3 }),
-            None,
-            json!({"coverage": "incomplete", "reason": "sampled"}),
         ),
         (
             || Profiler::new().stop_when(StopCondition::MaxRows(3)),
@@ -328,7 +303,6 @@ fn unique_key_gate_decides_partial_reads_by_scope() {
             .scope(scope);
         for (profiler, repeated, reason) in &partial_reads {
             let report = profiler()
-                .engine(EngineType::Incremental)
                 .unique_keys_from_policy(&policy)
                 .analyze_file(path.path())
                 .unwrap();

@@ -14,9 +14,7 @@
 
 use std::io::Write;
 
-use dataprof::{
-    EngineType, ProfileReport, Profiler, QualityDimension, QualityPolicy, ReportDelta, ReportSide,
-};
+use dataprof::{ProfileReport, Profiler, QualityDimension, QualityPolicy, ReportDelta, ReportSide};
 use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 
@@ -132,16 +130,11 @@ fn profiler(pairs: &[(String, String)]) -> Profiler {
 fn reports(pairs: &[(String, String)]) -> Vec<(String, ProfileReport)> {
     let csv = fixture(".csv", &csv_text());
     let mut reports = Vec::new();
-    for engine in [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ] {
+    {
         let report = profiler(pairs)
-            .engine(engine)
             .analyze_file(csv.path())
-            .unwrap_or_else(|e| panic!("[{engine:?}] {e}"));
-        reports.push((format!("{engine:?}"), report));
+            .unwrap_or_else(|e| panic!("[columnar] {e}"));
+        reports.push(("columnar".to_string(), report));
     }
     let mut files = vec![
         (

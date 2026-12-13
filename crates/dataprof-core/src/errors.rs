@@ -246,9 +246,6 @@ pub enum DataProfilerError {
     #[error("Unsupported data source: {message}")]
     UnsupportedDataSource { message: String },
 
-    #[error("All engines failed: {message}")]
-    AllEnginesFailed { message: String },
-
     #[error("Metrics calculation failed: {message}")]
     MetricsCalculationError { message: String },
 
@@ -731,7 +728,6 @@ impl DataProfilerError {
             DataProfilerError::ParquetError { .. } => "parquet",
             DataProfilerError::ArrowError { .. } => "arrow",
             DataProfilerError::UnsupportedDataSource { .. } => "unsupported_data_source",
-            DataProfilerError::AllEnginesFailed { .. } => "all_engines_failed",
             DataProfilerError::MetricsCalculationError { .. } => "metrics_calculation",
             DataProfilerError::DuplicateColumnName { .. } => "duplicate_column_name",
             DataProfilerError::ConfigValidationError { .. } => "config_validation",

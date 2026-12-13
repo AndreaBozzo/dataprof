@@ -9,10 +9,10 @@
 use std::io::Write;
 
 use dataprof::{
-    CheckCode, CheckStatus, ColumnProfile, ColumnStats, CsvParserConfig, DataType, EngineType,
-    EvidenceGap, ExecutionMetadata, Expectation, GateResult, MetricPack, MetricValue, NotEvaluated,
+    CheckCode, CheckStatus, ColumnProfile, ColumnStats, CsvParserConfig, DataType, EvidenceGap,
+    ExecutionMetadata, Expectation, GateResult, MetricPack, MetricValue, NotEvaluated,
     NumericStats, PolicyError, PolicyScope, ProfileReport, Profiler, QualityPolicy, ReportSide,
-    SamplingStrategy, StopCondition, Verdict, analyze_csv_file,
+    StopCondition, Verdict, analyze_csv_file,
 };
 use dataprof_runtime::ReportAssembler;
 use serde_json::{Value, json};
@@ -81,18 +81,8 @@ fn routes_for_string_column(header: &str, values: &[String]) -> Vec<(String, Pro
             analyze_csv_file(csv.path(), &CsvParserConfig::default()).unwrap(),
         ),
         (
-            "csv auto".to_string(),
-            Profiler::new()
-                .engine(EngineType::Auto)
-                .analyze_file(csv.path())
-                .unwrap(),
-        ),
-        (
-            "csv incremental".to_string(),
-            Profiler::new()
-                .engine(EngineType::Incremental)
-                .analyze_file(csv.path())
-                .unwrap(),
+            "csv file".to_string(),
+            Profiler::new().analyze_file(csv.path()).unwrap(),
         ),
         (
             "json".to_string(),
@@ -107,10 +97,7 @@ fn routes_for_string_column(header: &str, values: &[String]) -> Vec<(String, Pro
     #[cfg(feature = "arrow")]
     routes.push((
         "csv columnar".to_string(),
-        Profiler::new()
-            .engine(EngineType::Columnar)
-            .analyze_file(csv.path())
-            .unwrap(),
+        Profiler::new().analyze_file(csv.path()).unwrap(),
     ));
 
     #[cfg(feature = "parquet")]
@@ -478,10 +465,11 @@ fn partial_scan_respects_scope_and_validation_rejects_bad_thresholds() {
         .stop_when(StopCondition::MaxRows(50))
         .analyze_file(csv.path())
         .unwrap();
-    let sampled = Profiler::new()
-        .sampling(SamplingStrategy::Systematic { interval: 5 })
-        .analyze_file(csv.path())
-        .unwrap();
+    // CSV no longer samples rows. The gate reads only the recorded fact, so a whole
+    // read that records sampling stands in for a sampled report.
+    let mut sampled = Profiler::new().analyze_file(csv.path()).unwrap();
+    sampled.execution.sampling_applied = true;
+    sampled.execution.sampling_ratio = Some(0.2);
 
     for (label, report, expected_gap) in [
         ("truncated", &truncated, EvidenceGap::Truncated),

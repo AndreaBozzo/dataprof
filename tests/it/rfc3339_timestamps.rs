@@ -4,7 +4,7 @@
 
 use std::io::Write;
 
-use dataprof::{ColumnStats, DataType, EngineType, Profiler, QualityDimension};
+use dataprof::{ColumnStats, DataType, Profiler, QualityDimension};
 use tempfile::NamedTempFile;
 
 /// Mixed `Z` and numeric offsets, which is what a real export looks like once
@@ -17,12 +17,6 @@ const RFC3339_CSV: &str = "created_at\n\
 2024-01-16T09:00:00Z\n\
 2024-01-17T14:20:00.500Z\n";
 
-const EVERY_ENGINE: [EngineType; 3] = [
-    EngineType::Auto,
-    EngineType::Incremental,
-    EngineType::Columnar,
-];
-
 fn write_csv(content: &str) -> NamedTempFile {
     let mut file = NamedTempFile::with_suffix(".csv").unwrap();
     write!(file, "{content}").unwrap();
@@ -34,9 +28,8 @@ fn write_csv(content: &str) -> NamedTempFile {
 fn rfc3339_column_infers_as_a_date_column_on_every_engine() {
     let csv = write_csv(RFC3339_CSV);
 
-    for engine in EVERY_ENGINE {
+    {
         let report = Profiler::new()
-            .engine(engine)
             .analyze_file(csv.path())
             .expect("profile should succeed");
 
@@ -44,17 +37,17 @@ fn rfc3339_column_infers_as_a_date_column_on_every_engine() {
         assert_eq!(
             column.data_type,
             DataType::Date,
-            "{engine:?} profiled an RFC 3339 timestamp column as {:?}",
+            "columnar profiled an RFC 3339 timestamp column as {:?}",
             column.data_type
         );
         assert_eq!(
             column.invalid_count,
             Some(0),
-            "{engine:?} did not read every value as a well-formed instant"
+            "columnar did not read every value as a well-formed instant"
         );
         assert!(
             matches!(column.stats, ColumnStats::DateTime(_)),
-            "{engine:?} reported {:?} instead of temporal statistics",
+            "columnar reported {:?} instead of temporal statistics",
             column.stats
         );
     }
@@ -64,9 +57,8 @@ fn rfc3339_column_infers_as_a_date_column_on_every_engine() {
 fn timeliness_assesses_an_rfc3339_column_on_every_engine() {
     let csv = write_csv(RFC3339_CSV);
 
-    for engine in EVERY_ENGINE {
+    {
         let report = Profiler::new()
-            .engine(engine)
             .analyze_file(csv.path())
             .expect("profile should succeed");
 
@@ -76,7 +68,7 @@ fn timeliness_assesses_an_rfc3339_column_on_every_engine() {
                 .metrics
                 .assessed_dimensions()
                 .contains(&QualityDimension::Timeliness),
-            "{engine:?}: timeliness assessed nothing, dimensions were {:?}",
+            "columnar: timeliness assessed nothing, dimensions were {:?}",
             quality.metrics.assessed_dimensions()
         );
 
@@ -87,11 +79,11 @@ fn timeliness_assesses_an_rfc3339_column_on_every_engine() {
             .expect("timeliness evidence");
         assert_eq!(
             timeliness.date_values_checked, 6,
-            "{engine:?}: date_values_checked should equal the non-null count"
+            "columnar: date_values_checked should equal the non-null count"
         );
         assert_eq!(
             timeliness.invalid_date_values, 0,
-            "{engine:?}: no RFC 3339 value should count as unparseable"
+            "columnar: no RFC 3339 value should count as unparseable"
         );
     }
 }
@@ -108,27 +100,26 @@ fn offsets_are_normalized_to_utc_before_the_statistics() {
 2024-03-10T01:00:00+02:00\n",
     );
 
-    for engine in EVERY_ENGINE {
+    {
         let report = Profiler::new()
-            .engine(engine)
             .analyze_file(csv.path())
             .expect("profile should succeed");
 
         let ColumnStats::DateTime(stats) = &report.column_profiles[0].stats else {
-            panic!("{engine:?}: expected temporal statistics");
+            panic!("columnar: expected temporal statistics");
         };
 
         // 2024-03-09T23:00:00Z .. 2024-03-11T04:00:00Z
-        assert_eq!(stats.min_datetime, "2024-03-09", "{engine:?}: min");
-        assert_eq!(stats.max_datetime, "2024-03-11", "{engine:?}: max");
-        assert_eq!(stats.duration_days, 2.0, "{engine:?}: duration");
+        assert_eq!(stats.min_datetime, "2024-03-09", "columnar: min");
+        assert_eq!(stats.max_datetime, "2024-03-11", "columnar: max");
+        assert_eq!(stats.duration_days, 2.0, "columnar: duration");
 
         let hours = stats
             .hour_distribution
             .as_ref()
             .expect("values carry a time of day");
-        assert_eq!(hours.get(&4), Some(&1), "{engine:?}: 23:00-05:00 is 04Z");
-        assert_eq!(hours.get(&23), Some(&1), "{engine:?}: 01:00+02:00 is 23Z");
+        assert_eq!(hours.get(&4), Some(&1), "columnar: 23:00-05:00 is 04Z");
+        assert_eq!(hours.get(&23), Some(&1), "columnar: 01:00+02:00 is 23Z");
     }
 }
 
@@ -149,16 +140,15 @@ fn a_timestamp_shaped_value_no_parser_accepts_stays_text() {
     ] {
         let csv = write_csv(&format!("moment\n{value}\n{value}\n{value}\n"));
 
-        for engine in EVERY_ENGINE {
+        {
             let report = Profiler::new()
-                .engine(engine)
                 .analyze_file(csv.path())
                 .expect("profile should succeed");
 
             assert_eq!(
                 report.column_profiles[0].data_type,
                 DataType::String,
-                "{engine:?} typed {value:?} as a date, but no parser can read it"
+                "columnar typed {value:?} as a date, but no parser can read it"
             );
         }
     }
@@ -170,27 +160,17 @@ fn a_timestamp_shaped_value_no_parser_accepts_stays_text() {
 /// so a padded date column was `Date` on one engine and `String` on the other —
 /// the same cross-engine split the shared grammar exists to close.
 #[test]
-fn padding_does_not_change_which_engine_calls_a_column_temporal() {
+fn padding_does_not_change_whether_a_column_is_temporal() {
     for value in [" 2024-01-15T10:30:00Z ", "  2024-01-15"] {
         let csv = write_csv(&format!("moment\n{value}\n{value}\n{value}\n"));
 
-        let types: Vec<DataType> = EVERY_ENGINE
-            .iter()
-            .map(|engine| {
-                let report = Profiler::new()
-                    .engine(*engine)
-                    .analyze_file(csv.path())
-                    .expect("profile should succeed");
-                report.column_profiles[0].data_type.clone()
-            })
-            .collect();
+        let report = Profiler::new()
+            .analyze_file(csv.path())
+            .expect("profile should succeed");
+        let found = report.column_profiles[0].data_type.clone();
 
-        assert!(
-            types.iter().all(|found| *found == types[0]),
-            "engines disagreed on padded {value:?}: {types:?} for {EVERY_ENGINE:?}"
-        );
         assert_eq!(
-            types[0],
+            found,
             DataType::Date,
             "padding should not stop {value:?} from being temporal"
         );

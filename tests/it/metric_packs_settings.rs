@@ -13,8 +13,8 @@
 use std::io::Write;
 
 use dataprof::{
-    CsvParserConfig, EngineType, MetricPack, ProfileReport, Profiler, QualityDimension,
-    QualityPolicy, ReportDelta, ReportSide, analyze_csv_file,
+    CsvParserConfig, MetricPack, ProfileReport, Profiler, QualityDimension, QualityPolicy,
+    ReportDelta, ReportSide, analyze_csv_file,
 };
 use serde_json::{Value, json};
 use tempfile::NamedTempFile;
@@ -149,16 +149,11 @@ fn reports(selection: &Selection) -> Vec<(String, ProfileReport)> {
             analyze_csv_file(csv.path(), &CsvParserConfig::default()).expect("standard CSV"),
         ));
     }
-    for engine in [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ] {
+    {
         let report = profiler(selection)
-            .engine(engine)
             .analyze_file(csv.path())
-            .unwrap_or_else(|e| panic!("[{engine:?}] {e}"));
-        reports.push((format!("{engine:?}"), report));
+            .unwrap_or_else(|e| panic!("[columnar] {e}"));
+        reports.push(("columnar".to_string(), report));
     }
     let mut files = vec![
         (

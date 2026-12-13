@@ -8,9 +8,9 @@ use std::io::Write;
 
 use dataprof::{
     AnalysisOptions, CheckCode, CheckStatus, ColumnProfile, ColumnStats, CsvParserConfig, DataType,
-    EngineType, EvidenceGap, ExecutionMetadata, Expectation, GateResult, MetricPack, MetricValue,
-    NativeType, NotEvaluated, NumericStats, PolicyError, PolicyScope, ProfileReport, Profiler,
-    QualityPolicy, SamplingStrategy, StopCondition, Verdict, analyze_csv_file,
+    EvidenceGap, ExecutionMetadata, Expectation, GateResult, MetricPack, MetricValue, NativeType,
+    NotEvaluated, NumericStats, PolicyError, PolicyScope, ProfileReport, Profiler, QualityPolicy,
+    StopCondition, Verdict, analyze_csv_file,
 };
 use dataprof_metrics::analyze_declared_column;
 use dataprof_runtime::ReportAssembler;
@@ -242,10 +242,11 @@ fn partial_scan_fails_on_witnessed_violation_and_is_not_evaluated_when_within() 
         .stop_when(StopCondition::MaxRows(20))
         .analyze_file(csv.path())
         .unwrap();
-    let sampled = Profiler::new()
-        .sampling(SamplingStrategy::Systematic { interval: 5 })
-        .analyze_file(csv.path())
-        .unwrap();
+    // CSV no longer samples rows. The gate reads only the recorded fact, so a whole
+    // read that records sampling stands in for a sampled report.
+    let mut sampled = Profiler::new().analyze_file(csv.path()).unwrap();
+    sampled.execution.sampling_applied = true;
+    sampled.execution.sampling_ratio = Some(0.2);
 
     for (label, report, expected_gap) in [
         ("truncated", &truncated, EvidenceGap::Truncated),
@@ -536,17 +537,10 @@ fn every_rust_route_delivers_extremes_and_exact_strings() {
         "csv standard".into(),
         analyze_csv_file(csv.path(), &CsvParserConfig::default()).unwrap(),
     )];
-    for engine in [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ] {
+    {
         reports.push((
-            format!("csv {engine:?}"),
-            Profiler::new()
-                .engine(engine)
-                .analyze_file(csv.path())
-                .unwrap(),
+            "csv columnar".to_string(),
+            Profiler::new().analyze_file(csv.path()).unwrap(),
         ));
     }
     reports.push((

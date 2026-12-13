@@ -15,7 +15,6 @@ import dataprof as dp
 import pytest
 
 ISSUE_EXAMPLE = "start_date,end_date\n,2024-01-02\n2024-01-05,2024-01-06\n2024-01-10,2024-01-11\n"
-ENGINES = ("auto", "incremental", "columnar")
 
 
 def _pairs(report: dp.ProfileReport) -> tuple[int, int]:
@@ -30,11 +29,10 @@ def _codes(report: dp.ProfileReport) -> tuple[set[str], set[str]]:
     return {f.code for f in result.findings}, {r["code"] for r in result.not_evaluated}
 
 
-@pytest.mark.parametrize("engine", ENGINES)
-def test_a_pair_with_nulls_is_compared_row_by_row(tmp_path: Path, engine: str):
+def test_a_pair_with_nulls_is_compared_row_by_row(tmp_path: Path):
     path = tmp_path / "pairs.csv"
     path.write_text(ISSUE_EXAMPLE)
-    report = dp.profile_file(path, engine=engine)
+    report = dp.profile_file(path)
     assert _pairs(report) == (2, 0)
     found, not_evaluated = _codes(report)
     assert "temporal_order_violations" not in found

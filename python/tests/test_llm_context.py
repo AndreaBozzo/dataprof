@@ -264,23 +264,21 @@ class TestToLlmContext:
         for line in out.splitlines():
             assert not line.startswith("INJECTED"), f"injected line: {line!r}"
 
-    @pytest.mark.parametrize("engine", ["auto", "incremental", "columnar"])
-    def test_emits_caveat_when_scan_truncated(self, tmp_path, engine):
+    def test_emits_caveat_when_scan_truncated(self, tmp_path):
         """The default engine must honour max_rows and surface the caveat."""
         path = tmp_path / "many.csv"
         path.write_text("a\n" + "\n".join(str(i) for i in range(500)) + "\n", encoding="utf-8")
-        report = dataprof.profile(str(path), engine=engine, max_rows=50)
+        report = dataprof.profile(str(path), max_rows=50)
         assert report.rows == 50
         assert report.truncation_reason is not None
         assert not report.source_exhausted
         assert "caveat: scan stopped early" in report.to_llm_context()
 
-    @pytest.mark.parametrize("engine", ["auto", "incremental", "columnar"])
-    def test_no_caveat_when_cap_equals_row_count(self, tmp_path, engine):
+    def test_no_caveat_when_cap_equals_row_count(self, tmp_path):
         """A file holding exactly max_rows rows was read in full, not cut short."""
         path = tmp_path / "exact.csv"
         path.write_text("a\n" + "\n".join(str(i) for i in range(20)) + "\n", encoding="utf-8")
-        report = dataprof.profile(str(path), engine=engine, max_rows=20)
+        report = dataprof.profile(str(path), max_rows=20)
         assert report.rows == 20
         assert report.truncation_reason is None
         assert report.source_exhausted

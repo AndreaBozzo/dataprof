@@ -80,12 +80,13 @@ def test_nested_columns_are_named_on_every_path(tmp_path):
 
 
 def test_the_sampled_route_takes_the_mixed_branch(tmp_path):
-    csv_path = tmp_path / "rows.csv"
-    csv_path.write_text("id\n" + "\n".join(str(i) for i in range(50)) + "\n", encoding="utf-8")
-    report = dp.profile(csv_path, sampling=dp.SamplingStrategy.reservoir(10))
+    # A capped Parquet read is the one route that still samples.
+    parquet_path = tmp_path / "rows.parquet"
+    pq.write_table(pa.table({"id": list(range(50))}), parquet_path, row_group_size=10)
+    report = dp.profile(parquet_path, max_rows=10)
     confidence = json.loads(report.to_json())["quality"]["confidence"]
     assert isinstance(confidence, dict) and "Mixed" in confidence, (
-        f"the reservoir route must take the Mixed branch, got {confidence!r}"
+        f"the sampled Parquet route must take the Mixed branch, got {confidence!r}"
     )
 
 

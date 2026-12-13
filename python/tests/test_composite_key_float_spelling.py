@@ -161,13 +161,7 @@ def test_float_spellings_match_across_sync_routes_and_cli(
         jsonl_path.write_text(jsonl_text, encoding="utf-8")
 
         routes: dict[str, Callable[[], dp.ProfileReport]] = {
-            "CSV auto": lambda p=csv_path: dp.profile_file(p, unique_keys=GROUPS),
-            "CSV incremental": lambda p=csv_path: dp.profile_file(
-                p, engine="incremental", unique_keys=GROUPS
-            ),
-            "CSV columnar": lambda p=csv_path: dp.profile_file(
-                p, engine="columnar", unique_keys=GROUPS
-            ),
+            "CSV columnar": lambda p=csv_path: dp.profile_file(p, unique_keys=GROUPS),
             "CSV bytes": lambda b=csv_text.encode(): dp.profile(
                 b, format="csv", unique_keys=GROUPS
             ),

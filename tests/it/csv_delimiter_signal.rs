@@ -16,8 +16,7 @@
 use std::io::Write;
 
 use dataprof::{
-    CsvParserConfig, CsvSourceMetadata, EngineType, FindingCode, FindingPolicy, ProfileReport,
-    Profiler,
+    CsvParserConfig, CsvSourceMetadata, FindingCode, FindingPolicy, ProfileReport, Profiler,
 };
 
 /// `(case, source, delimiter used, header fields, runner-up, unlisted, codes)`.
@@ -129,22 +128,12 @@ fn check(report: &ProfileReport, case: &Case) -> Option<String> {
 }
 
 fn file_routes(path: &std::path::Path) -> Vec<(&'static str, Result<ProfileReport, String>)> {
-    let mut routes: Vec<_> = [
-        ("auto", EngineType::Auto),
-        ("incremental", EngineType::Incremental),
-        ("columnar", EngineType::Columnar),
-    ]
-    .into_iter()
-    .map(|(route, engine)| {
-        (
-            route,
-            Profiler::new()
-                .engine(engine)
-                .analyze_file(path)
-                .map_err(|e| e.to_string()),
-        )
-    })
-    .collect();
+    let mut routes = vec![(
+        "columnar",
+        Profiler::new()
+            .analyze_file(path)
+            .map_err(|e| e.to_string()),
+    )];
     routes.push((
         "analyze_csv_file",
         dataprof::analyze_csv_file(path, &CsvParserConfig::default()).map_err(|e| e.to_string()),
@@ -176,23 +165,13 @@ fn a_configured_delimiter_records_no_detection_and_no_finding() {
     let csv = write_csv(CASES[0].1);
     let mut wrong = Vec::new();
     let configured = CsvSourceMetadata::configured(b';');
-    let mut routes: Vec<_> = [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ]
-    .into_iter()
-    .map(|engine| {
-        (
-            format!("{engine:?}"),
-            Profiler::new()
-                .engine(engine)
-                .csv_delimiter(b';')
-                .analyze_file(csv.path())
-                .unwrap(),
-        )
-    })
-    .collect();
+    let mut routes = vec![(
+        "columnar".to_string(),
+        Profiler::new()
+            .csv_delimiter(b';')
+            .analyze_file(csv.path())
+            .unwrap(),
+    )];
     routes.push((
         "analyze_csv_file".to_string(),
         dataprof::analyze_csv_file(csv.path(), &CsvParserConfig::default().with_delimiter(b';'))

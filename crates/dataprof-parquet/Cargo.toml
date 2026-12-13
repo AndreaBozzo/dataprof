@@ -15,7 +15,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 default = []
-arrow = ["dep:arrow", "dep:csv", "dep:dataprof-csv", "dataprof-core/arrow", "dataprof-metrics/arrow"]
+arrow = ["dep:arrow", "dep:csv", "dep:dataprof-csv", "dep:regex", "dataprof-core/arrow", "dataprof-metrics/arrow"]
 parquet = ["dep:parquet", "dep:bytes", "arrow"]
 
 [dependencies]
@@ -29,6 +29,7 @@ dataprof-csv = { workspace = true, optional = true }
 dataprof-metrics = { workspace = true }
 dataprof-runtime = { workspace = true }
 parquet = { workspace = true, optional = true }
+regex = { workspace = true, optional = true }
 
 [dev-dependencies]
 # Compares whole column profiles structurally, so a new field is covered by the

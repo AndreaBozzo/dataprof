@@ -25,7 +25,7 @@
 use std::io::Write;
 
 use dataprof::{
-    ColumnProfile, ColumnStats, CsvParserConfig, EngineType, NumericStats, ProfileReport, Profiler,
+    ColumnProfile, ColumnStats, CsvParserConfig, NumericStats, ProfileReport, Profiler,
     analyze_column, analyze_csv_file,
 };
 use tempfile::NamedTempFile;
@@ -155,16 +155,11 @@ fn profiles() -> Vec<(String, Vec<ColumnProfile>)> {
         "standard".to_string(),
         analyze_csv_file(csv.path(), &CsvParserConfig::default()).expect("standard CSV"),
     )];
-    for engine in [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ] {
+    {
         let report = Profiler::new()
-            .engine(engine)
             .analyze_file(csv.path())
-            .unwrap_or_else(|e| panic!("[{engine:?}] {e}"));
-        reports.push((format!("{engine:?}"), report));
+            .unwrap_or_else(|e| panic!("[columnar] {e}"));
+        reports.push(("columnar".to_string(), report));
     }
 
     let records = json_records();

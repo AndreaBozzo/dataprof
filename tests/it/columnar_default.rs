@@ -1,23 +1,20 @@
-//! `auto` reads CSV on the columnar engine, which reports progress, honours
+//! The columnar engine is the one CSV engine: it reports progress, honours
 //! `MaxBytes` and records `bytes_consumed` (#1567).
 //!
 //! The incremental engine was the default for every CSV under 20 columns, and
 //! the only one that reported progress, evaluated a byte limit or recorded the
-//! bytes it read. The columnar engine now does all three, so `auto` picks it,
-//! and the report is the one the incremental engine returns for the same file,
-//! `execution` aside.
+//! bytes it read. The columnar engine does all three and the incremental one
+//! is gone.
 
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dataprof::{
-    CsvParserConfig, EngineType, NullValues, ProfileReport, Profiler, ProgressEvent,
-    SamplingStrategy, StopCondition, TruncationReason,
+    CsvParserConfig, NullValues, ProfileReport, Profiler, ProgressEvent, StopCondition,
+    TruncationReason,
 };
-use dataprof_engines::adaptive::AdaptiveProfiler;
 use dataprof_engines::columnar::ArrowProfiler;
-use dataprof_engines::streaming::IncrementalProfiler;
 use serde_json::Value;
 use tempfile::NamedTempFile;
 
@@ -30,17 +27,6 @@ fn csv_file(bytes: impl AsRef<[u8]>) -> NamedTempFile {
 
 fn len(file: &NamedTempFile) -> u64 {
     std::fs::metadata(file.path()).unwrap().len()
-}
-
-/// The report as JSON, without the `execution` block that names the engine and
-/// the identifier and clock every run draws afresh.
-fn without_execution(report: &ProfileReport) -> Value {
-    let mut doc = serde_json::to_value(report).unwrap();
-    let fields = doc.as_object_mut().unwrap();
-    for field in ["execution", "id", "timestamp"] {
-        fields.remove(field);
-    }
-    doc
 }
 
 /// Where two documents first differ, as a path and the two values.
@@ -123,45 +109,43 @@ fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
+/// The standard parser, which shares no code with the columnar engine, reads
+/// every fixture to the same rows, ragged count and column profiles.
 #[test]
-fn auto_reports_the_incremental_engines_profile_on_the_columnar_engine() {
+fn the_columnar_engine_reads_every_fixture_like_the_standard_parser() {
     let mut wrong = Vec::new();
     for (label, bytes) in fixtures() {
         let file = csv_file(&bytes);
-        let auto = Profiler::new().analyze_file(file.path()).unwrap();
-        let incremental = Profiler::new()
-            .engine(EngineType::Incremental)
-            .analyze_file(file.path())
-            .unwrap();
-        if auto.execution.engine.as_deref() != Some("columnar") {
-            wrong.push(format!("{label}: auto ran on {:?}", auto.execution.engine));
+        let columnar = Profiler::new().analyze_file(file.path()).unwrap();
+        let standard =
+            dataprof::analyze_csv_file(file.path(), &CsvParserConfig::default()).unwrap();
+        if columnar.execution.engine.as_deref() != Some("columnar") {
+            wrong.push(format!("{label}: ran on {:?}", columnar.execution.engine));
         }
-        if incremental.execution.engine.as_deref() != Some("incremental") {
+        let (columnar_columns, standard_columns) = (
+            serde_json::to_value(&columnar.column_profiles).unwrap(),
+            serde_json::to_value(&standard.column_profiles).unwrap(),
+        );
+        if columnar_columns != standard_columns {
             wrong.push(format!(
-                "{label}: incremental ran on {:?}",
-                incremental.execution.engine
+                "{label}: the column profiles differ at {}",
+                first_difference(&columnar_columns, &standard_columns)
             ));
         }
-        if without_execution(&auto) != without_execution(&incremental) {
-            wrong.push(format!(
-                "{label}: the reports differ at {}",
-                first_difference(&without_execution(&auto), &without_execution(&incremental))
-            ));
-        }
-        for (field, a, i) in [
+        for (field, a, s) in [
             (
                 "rows",
-                auto.execution.rows_processed,
-                incremental.execution.rows_processed,
+                columnar.execution.rows_processed,
+                standard.execution.rows_processed,
             ),
             (
                 "ragged",
-                auto.execution.ragged_row_count.unwrap_or(0),
-                incremental.execution.ragged_row_count.unwrap_or(0),
+                columnar.execution.ragged_row_count.unwrap_or(0),
+                standard.execution.ragged_row_count.unwrap_or(0),
             ),
         ] {
-            if a != i {
-                wrong.push(format!("{label}: {field} {a} vs {i}"));
+            if a != s {
+                wrong.push(format!("{label}: {field} {a} vs {s}"));
             }
         }
     }
@@ -169,160 +153,65 @@ fn auto_reports_the_incremental_engines_profile_on_the_columnar_engine() {
 }
 
 #[test]
-fn auto_and_incremental_agree_without_a_header_row() {
+fn the_columnar_engine_names_columns_without_a_header_row() {
     let file = csv_file("1,Ada,9.5\n2,Grace,8\n3,,7.25\n");
     let config = CsvParserConfig::default().has_header(false);
-    let incremental = IncrementalProfiler::new().csv_config(config.clone());
-    let expected = incremental.analyze_file(file.path()).unwrap();
-    let auto = AdaptiveProfiler::from_engines(incremental)
-        .with_arrow_engine(ArrowProfiler::new().csv_config(config))
+    let report = ArrowProfiler::new()
+        .csv_config(config)
         .analyze_csv_file(file.path())
         .unwrap();
 
-    assert_eq!(auto.execution.engine.as_deref(), Some("columnar"));
-    assert_eq!(auto.execution.rows_processed, 3);
-    assert_eq!(auto.column_profiles[0].name, "column_0");
-    assert_eq!(
-        first_difference(&without_execution(&auto), &without_execution(&expected)),
-        "equal"
-    );
+    assert_eq!(report.execution.engine.as_deref(), Some("columnar"));
+    assert_eq!(report.execution.rows_processed, 3);
+    assert_eq!(report.column_profiles[0].name, "column_0");
+    assert_eq!(report.column_profiles[2].null_count, 0);
+    assert_eq!(report.column_profiles[1].null_count, 1);
 }
 
 #[test]
-fn auto_and_incremental_agree_on_null_values_and_strict_parsing() {
+fn the_columnar_engine_applies_null_values_and_strict_parsing() {
     let file = csv_file("id,v\n1,NA\n2,-\n3,x\n4,\n");
-    let run = |engine| {
-        Profiler::new()
-            .engine(engine)
-            .null_values(NullValues::add(["NA", "-"]))
-            .analyze_file(file.path())
-            .unwrap()
-    };
-    let auto = run(EngineType::Auto);
-    assert_eq!(auto.execution.engine.as_deref(), Some("columnar"));
-    assert_eq!(auto.column_profiles[1].null_count, 3);
-    assert_eq!(
-        first_difference(
-            &without_execution(&auto),
-            &without_execution(&run(EngineType::Incremental))
-        ),
-        "equal"
-    );
+    let report = Profiler::new()
+        .null_values(NullValues::add(["NA", "-"]))
+        .analyze_file(file.path())
+        .unwrap();
+    assert_eq!(report.execution.engine.as_deref(), Some("columnar"));
+    assert_eq!(report.column_profiles[1].null_count, 3);
 
     let ragged = csv_file("a,b,c\n1,2,3\n4,5\n");
-    for engine in [EngineType::Auto, EngineType::Incremental] {
-        let error = Profiler::new()
-            .engine(engine)
-            .csv_flexible(false)
-            .analyze_file(ragged.path())
-            .expect_err("strict parsing refuses a short record");
-        assert!(error.to_string().contains("field"), "{engine:?}: {error}");
-    }
+    let error = Profiler::new()
+        .csv_flexible(false)
+        .analyze_file(ragged.path())
+        .expect_err("strict parsing refuses a short record");
+    assert!(error.to_string().contains("field"), "columnar: {error}");
 }
 
-/// A vocabulary that keeps blank fields as values is one the columnar engine
-/// cannot apply, so `auto` hands it to the incremental one.
+/// A vocabulary that keeps blank fields as values runs on the columnar engine:
+/// the blank is a value, `NA` is not.
 #[test]
-fn auto_keeps_a_vocabulary_that_counts_blanks_on_the_incremental_engine() {
+fn a_vocabulary_that_counts_blanks_runs_on_the_columnar_engine() {
     let file = csv_file("id,v\n1,NA\n2,\n3,x\n");
     let report = Profiler::new()
         .null_values(NullValues::replace(["NA"]))
         .analyze_file(file.path())
         .unwrap();
-    assert_eq!(report.execution.engine.as_deref(), Some("incremental"));
-}
-
-#[test]
-fn auto_sends_what_only_the_incremental_engine_applies_to_it() {
-    let file = long_csv();
-    for (label, profiler) in [
-        (
-            "sampling",
-            Profiler::new().sampling(SamplingStrategy::Systematic { interval: 2 }),
-        ),
-        (
-            "schema stability",
-            Profiler::new().stop_when(StopCondition::SchemaStable {
-                consecutive_stable_rows: 100,
-            }),
-        ),
-        (
-            "memory pressure",
-            Profiler::new().stop_when(StopCondition::MemoryPressure(0.9)),
-        ),
-        (
-            "an explicit chunk size",
-            Profiler::new().chunk_size(dataprof::ChunkSize::Fixed(4096)),
-        ),
-    ] {
-        let report = profiler.analyze_file(file.path()).unwrap();
-        assert_eq!(
-            report.execution.engine.as_deref(),
-            Some("incremental"),
-            "{label}"
-        );
-    }
-}
-
-#[test]
-fn the_columnar_engine_still_refuses_what_it_cannot_evaluate() {
-    let file = long_csv();
-    for (label, profiler) in [
-        (
-            "schema stability",
-            Profiler::new().stop_when(StopCondition::SchemaStable {
-                consecutive_stable_rows: 100,
-            }),
-        ),
-        (
-            "memory pressure",
-            Profiler::new().stop_when(StopCondition::MemoryPressure(0.9)),
-        ),
-        (
-            "a mixed condition",
-            Profiler::new().stop_when(StopCondition::Any(vec![
-                StopCondition::MaxBytes(10_000),
-                StopCondition::ConfidenceThreshold(0.5),
-            ])),
-        ),
-        (
-            "sampling",
-            Profiler::new().sampling(SamplingStrategy::Systematic { interval: 2 }),
-        ),
-    ] {
-        let error = profiler
-            .engine(EngineType::Columnar)
-            .analyze_file(file.path())
-            .expect_err(label);
-        assert!(
-            matches!(
-                error,
-                dataprof::DataProfilerError::InvalidConfiguration { .. }
-            ),
-            "{label}: {error}"
-        );
-    }
+    assert_eq!(report.execution.engine.as_deref(), Some("columnar"));
+    assert_eq!(report.column_profiles[1].total_count, 3);
+    assert_eq!(report.column_profiles[1].null_count, 1);
 }
 
 #[test]
 fn a_complete_columnar_scan_consumed_the_whole_file() {
     let file = long_csv();
-    for engine in [
-        EngineType::Auto,
-        EngineType::Columnar,
-        EngineType::Incremental,
-    ] {
-        let report = Profiler::new()
-            .engine(engine)
-            .analyze_file(file.path())
-            .unwrap();
-        assert_eq!(report.execution.rows_processed, 20_000, "{engine:?}");
+    {
+        let report = Profiler::new().analyze_file(file.path()).unwrap();
+        assert_eq!(report.execution.rows_processed, 20_000, "columnar");
         assert_eq!(
             report.execution.bytes_consumed,
             Some(len(&file)),
-            "{engine:?}"
+            "columnar"
         );
-        assert!(report.execution.source_exhausted, "{engine:?}");
+        assert!(report.execution.source_exhausted, "columnar");
     }
 }
 
@@ -330,28 +219,24 @@ fn a_complete_columnar_scan_consumed_the_whole_file() {
 fn a_byte_limit_stops_the_columnar_scan_and_names_itself() {
     let file = long_csv();
     let limit = 10_000;
-    let run = |engine| {
-        Profiler::new()
-            .engine(engine)
+    {
+        let report = Profiler::new()
             .stop_when(StopCondition::MaxBytes(limit))
             .analyze_file(file.path())
-            .unwrap()
-    };
-    for engine in [EngineType::Auto, EngineType::Columnar] {
-        let report = run(engine);
+            .unwrap();
         let execution = &report.execution;
-        assert_eq!(execution.engine.as_deref(), Some("columnar"), "{engine:?}");
+        assert_eq!(execution.engine.as_deref(), Some("columnar"), "columnar");
         assert_eq!(
             execution.truncation_reason,
             Some(TruncationReason::MaxBytes(limit)),
-            "{engine:?}"
+            "columnar"
         );
-        assert!(!execution.source_exhausted, "{engine:?}");
+        assert!(!execution.source_exhausted, "columnar");
         assert!(execution.rows_processed > 0 && execution.rows_processed < 20_000);
         let consumed = execution.bytes_consumed.expect("bytes read are recorded");
         assert!(
             consumed >= limit && consumed < len(&file),
-            "{engine:?}: {consumed} bytes of {}",
+            "columnar: {consumed} bytes of {}",
             len(&file)
         );
         // The bytes counted cover at least the records profiled, header included.
@@ -361,14 +246,8 @@ fn a_byte_limit_stops_the_columnar_scan_and_names_itself() {
             .take(execution.rows_processed + 1)
             .map(str::len)
             .sum();
-        assert!(consumed as usize >= profiled, "{engine:?}");
+        assert!(consumed as usize >= profiled, "columnar");
     }
-    // The incremental engine stops on the same limit, a record after it.
-    let incremental = run(EngineType::Incremental);
-    assert_eq!(
-        incremental.execution.truncation_reason,
-        Some(TruncationReason::MaxBytes(limit))
-    );
 }
 
 #[test]
@@ -461,13 +340,13 @@ fn kinds(events: &[ProgressEvent]) -> Vec<&'static str> {
 #[test]
 fn a_columnar_run_reports_a_chunk_per_batch_and_totals_that_match_the_report() {
     let file = long_csv();
-    for engine in [EngineType::Auto, EngineType::Columnar] {
-        let (report, events) = with_events(Profiler::new().engine(engine), file.path());
+    {
+        let (report, events) = with_events(Profiler::new(), file.path());
         assert_eq!(report.execution.engine.as_deref(), Some("columnar"));
 
         let kinds = kinds(&events);
-        assert_eq!(kinds.first(), Some(&"started"), "{engine:?}: {kinds:?}");
-        assert_eq!(kinds.last(), Some(&"finished"), "{engine:?}: {kinds:?}");
+        assert_eq!(kinds.first(), Some(&"started"), "columnar: {kinds:?}");
+        assert_eq!(kinds.last(), Some(&"finished"), "columnar: {kinds:?}");
         assert_eq!(kinds.iter().filter(|k| **k == "started").count(), 1);
         assert_eq!(kinds.iter().filter(|k| **k == "schema").count(), 1);
         // 20 000 rows in batches of 8192.
@@ -541,35 +420,24 @@ fn a_truncated_columnar_run_finishes_with_the_rows_and_bytes_it_read() {
     assert_eq!(kinds(&events).iter().filter(|k| **k == "chunk").count(), 1);
 }
 
-/// Both CSV engines send the same events in the same order.
+/// The events come in order: started, the schema, the chunks, finished.
 #[test]
-fn the_columnar_and_incremental_engines_send_the_same_kinds_of_events() {
+fn the_columnar_engine_sends_its_events_in_order() {
     let file = long_csv();
     let (columnar, columnar_events) = with_events(Profiler::new(), file.path());
-    let (incremental, incremental_events) =
-        with_events(Profiler::new().engine(EngineType::Incremental), file.path());
     assert_eq!(columnar.execution.engine.as_deref(), Some("columnar"));
-    assert_eq!(incremental.execution.engine.as_deref(), Some("incremental"));
 
-    let shape = |events: &[ProgressEvent]| {
-        let mut kinds = kinds(events);
-        kinds.dedup();
-        kinds
-    };
-    assert_eq!(shape(&columnar_events), shape(&incremental_events));
-    assert_eq!(
-        shape(&columnar_events),
-        ["started", "schema", "chunk", "finished"]
-    );
-    let totals = |events: &[ProgressEvent]| match events.last() {
+    let mut shape = kinds(&columnar_events);
+    shape.dedup();
+    assert_eq!(shape, ["started", "schema", "chunk", "finished"]);
+    match columnar_events.last() {
         Some(ProgressEvent::Finished {
             total_rows,
             total_bytes,
             ..
-        }) => (*total_rows, *total_bytes),
+        }) => assert_eq!((*total_rows, *total_bytes), (20_000, len(&file))),
         other => panic!("no terminal event: {other:?}"),
-    };
-    assert_eq!(totals(&columnar_events), totals(&incremental_events));
+    }
 }
 
 #[test]
@@ -646,10 +514,9 @@ fn a_utf8_fault_past_the_sniff_window_is_an_encoding_error() {
     // The latin-1 byte follows "Jos" in the last 12-byte row.
     let offset = len(&late) - 12 + 3;
 
-    for engine in [EngineType::Auto, EngineType::Columnar] {
+    {
         let run = |file: &NamedTempFile| {
             Profiler::new()
-                .engine(engine)
                 .analyze_file(file.path())
                 .expect_err("invalid UTF-8 must not profile")
         };
@@ -659,17 +526,17 @@ fn a_utf8_fault_past_the_sniff_window_is_an_encoding_error() {
                 early_error,
                 dataprof::DataProfilerError::EncodingError { .. }
             ),
-            "{engine:?} early: {early_error}"
+            "columnar early: {early_error}"
         );
         match &late_error {
             dataprof::DataProfilerError::EncodingError { detail, guess, .. } => {
                 assert!(
                     detail.contains(&format!("offset {offset}")),
-                    "{engine:?}: {detail}"
+                    "columnar: {detail}"
                 );
-                assert_eq!(guess, "latin-1", "{engine:?}");
+                assert_eq!(guess, "latin-1", "columnar");
             }
-            other => panic!("{engine:?} late: expected an encoding error, got {other}"),
+            other => panic!("columnar late: expected an encoding error, got {other}"),
         }
     }
 }
@@ -817,12 +684,7 @@ fn a_repair_restart_never_lowers_the_progress_totals() {
         text.push_str(&format!("{i},1\n"));
     }
     let file = csv_file(text);
-    let (report, events) = with_events(
-        Profiler::new()
-            .engine(EngineType::Columnar)
-            .csv_flexible(true),
-        file.path(),
-    );
+    let (report, events) = with_events(Profiler::new().csv_flexible(true), file.path());
     let mut last = (0, 0);
     let mut chunks = 0;
     for event in &events {

@@ -13,7 +13,7 @@
 
 use std::io::Write;
 
-use dataprof::{EngineType, Profiler, QualityPolicy, Verdict};
+use dataprof::{Profiler, QualityPolicy, Verdict};
 use tempfile::NamedTempFile;
 
 const ROWS: usize = 1_050_000;
@@ -79,22 +79,10 @@ fn parquet_fixture() -> NamedTempFile {
 #[test]
 fn a_full_source_score_is_decided_past_a_million_rows() {
     let csv = csv_fixture();
-    let mut routes = vec![
-        (
-            "incremental",
-            Profiler::new()
-                .engine(EngineType::Incremental)
-                .analyze_file(csv.path())
-                .expect("incremental"),
-        ),
-        (
-            "columnar",
-            Profiler::new()
-                .engine(EngineType::Columnar)
-                .analyze_file(csv.path())
-                .expect("columnar"),
-        ),
-    ];
+    let mut routes = vec![(
+        "columnar",
+        Profiler::new().analyze_file(csv.path()).expect("columnar"),
+    )];
     #[cfg(feature = "parquet")]
     {
         let parquet = parquet_fixture();

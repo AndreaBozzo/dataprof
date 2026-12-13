@@ -25,9 +25,7 @@ use arrow::array::{RecordBatch, StructArray};
 use arrow::buffer::NullBuffer;
 use arrow::datatypes::{DataType, Schema, SchemaRef};
 use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema};
-use dataprof::{
-    DataSource, EngineType, ExecutionMetadata, MetricPack, NativeType, TruncationReason,
-};
+use dataprof::{DataSource, ExecutionMetadata, MetricPack, NativeType, TruncationReason};
 use dataprof_core::{FileFormat, StreamSourceSystem};
 use dataprof_parquet::record_batch_analyzer::RecordBatchAnalyzer;
 use dataprof_runtime::ReportAssembler;
@@ -269,13 +267,10 @@ pub(crate) fn profile_stream(
 ) -> PyResult<PyProfileReport> {
     let start = std::time::Instant::now();
     if let Some(config) = config
-        && (!matches!(config.engine, EngineType::Auto | EngineType::Columnar)
-            || config.chunk_size.is_some()
-            || config.memory_limit_mb.is_some()
+        && (config.memory_limit_mb.is_some()
             || config.format_override.is_some()
             || config.csv_delimiter.is_some()
             || config.csv_flexible.is_some()
-            || config.sampling.is_some()
             || config.stop_condition.is_some()
             || config.on_progress.is_some()
             || config.progress_interval_ms.is_some()

@@ -1,9 +1,10 @@
 """A UTF-8 BOM never changes what a chunked CSV read finds.
 
 With a BOM and a blank line before the header, ``chunk_size=1`` on the
-incremental engine read an empty header and the real one as data: no columns,
-a row too many, and ``max_null_percentage=0`` and ``min_rows=2`` passed (#1101).
-Every chunk size must read what the unchunked read does.
+incremental engine (removed in 0.16) read an empty header and the real one as
+data: no columns, a row too many, and ``max_null_percentage=0`` and
+``min_rows=2`` passed (#1101). The columnar engine has to read the header whole
+whatever precedes it.
 
 ``tests/it/csv_bom_chunks.rs`` is the Rust twin.
 """
@@ -35,26 +36,24 @@ FILES: dict[str, tuple[bytes, list[tuple[str, int]], int]] = {
 }
 
 
-def test_every_chunk_size_reads_the_whole_header(tmp_path: Path) -> None:
+def test_the_header_is_read_whole(tmp_path: Path) -> None:
     wrong = {}
     for label, (data, columns, rows) in FILES.items():
         path = tmp_path / "probe.csv"
         path.write_bytes(data)
-        for engine in ("incremental", "auto"):
-            for size in range(1, len(data) + 2):
-                report = dp.profile(path, engine=engine, chunk_size=size)
-                shape = (
-                    [(c["name"], c["null_count"]) for c in report.to_dict()["columns"]],
-                    report.rows,
-                )
-                if shape != (columns, rows):
-                    wrong[f"[{label}] {engine} chunk {size}"] = shape
+        report = dp.profile(path)
+        shape = (
+            [(c["name"], c["null_count"]) for c in report.to_dict()["columns"]],
+            report.rows,
+        )
+        if shape != (columns, rows):
+            wrong[f"[{label}] columnar"] = shape
     assert not wrong, wrong
 
 
-def test_the_reported_gates_fail_at_chunk_size_one(tmp_path: Path) -> None:
+def test_the_reported_gates_fail_on_the_bom_file(tmp_path: Path) -> None:
     path = tmp_path / "probe.csv"
     path.write_bytes(b"\xef\xbb\xbf\na;b\n1;\n")
-    report = dp.profile(path, engine="incremental", chunk_size=1)
+    report = dp.profile(path)
     assert report.check(max_null_percentage=0).verdict == "fail"
     assert report.check(min_rows=2).verdict == "fail"

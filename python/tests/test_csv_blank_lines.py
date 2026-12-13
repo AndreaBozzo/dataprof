@@ -14,8 +14,8 @@ def test_csv_bytes_match_file_readers(tmp_path, newline, blank_lines):
     path = tmp_path / "records.csv"
     path.write_bytes(data)
 
-    reference = dataprof.profile(path, engine="incremental").to_dict()["columns"]
-    assert dataprof.profile(path, engine="columnar").to_dict()["columns"] == reference
+    reference = dataprof.profile(path).to_dict()["columns"]
+    assert dataprof.profile(path).to_dict()["columns"] == reference
     assert dataprof.profile(data, format="csv").to_dict()["columns"] == reference
 
 

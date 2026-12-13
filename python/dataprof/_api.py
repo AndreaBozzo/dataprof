@@ -12,11 +12,10 @@ from collections.abc import Callable as _Callable
 from datetime import date as _date
 from typing import Any as _Any
 
-from ._arguments import _check_profile_options, _NullValuesInput
+from ._arguments import _REMOVED, _check_profile_options, _check_removed_options, _NullValuesInput
 from ._dataprof import (
     ProfilerConfig,
     ProgressEvent,
-    SamplingStrategy,
     StopCondition,
     analyze_file as _analyze_file,
     profile_arrow as _profile_arrow,
@@ -58,8 +57,8 @@ def _is_pandas_dataframe(source: object, *, module_is_pandas: bool = False) -> b
 def profile_file(
     path: str | _os.PathLike[str],
     *,
-    engine: str = "auto",
-    chunk_size: int | None = None,
+    engine: object = _REMOVED,
+    chunk_size: object = _REMOVED,
     memory_limit_mb: int | None = None,
     format: str | None = None,
     max_rows: int | None = None,
@@ -67,7 +66,7 @@ def profile_file(
     csv_flexible: bool | None = None,
     encoding: str | None = None,
     jsonl_on_error: str = "skip",
-    sampling: SamplingStrategy | None = None,
+    sampling: object = _REMOVED,
     stop_condition: StopCondition | None = None,
     on_progress: _Callable[[ProgressEvent], None] | None = None,
     progress_interval_ms: int | None = None,
@@ -95,17 +94,13 @@ def profile_file(
 
     Args:
         path: File path to profile.
-        engine: File profiling engine ("auto", "incremental", "columnar").
-            "streaming" aliases "incremental"; "arrow" aliases "columnar".
-            Names are case-insensitive. CSV execution metadata reports the
-            selected canonical engine ("incremental" or "columnar").
-        chunk_size: Bytes to read per streaming chunk (None = adaptive).
-            Bounds the working set and the granularity at which progress
-            and stop conditions are evaluated; it never changes the
-            result of a complete scan.
-        memory_limit_mb: Memory limit in MB, applied by the incremental and
-            columnar engines. Bounds retained per-column state;
-            it does not drop rows.
+        engine: Removed in 0.16: passing it raises ValueError. The columnar
+            engine reads every CSV file and ``report.execution["engine"]``
+            reads ``"columnar"``.
+        chunk_size: Removed in 0.16: passing it raises ValueError. Use
+            ``max_rows`` to profile a prefix.
+        memory_limit_mb: Memory limit in MB, applied by the columnar engine.
+            Bounds retained per-column state; it does not drop rows.
         format: Override format detection ("csv", "json", "jsonl", "parquet").
             "json" reads one standard JSON document — an array of objects, or
             one object as a single record — which may be pretty-printed across
@@ -136,12 +131,13 @@ def profile_file(
             ``report.execution.error_count``, and returns a partial profile;
             "strict" raises ValueError on the first such record. A file with no
             valid records always fails.
-        sampling: Sampling strategy (e.g. SamplingStrategy.random(1000)).
+        sampling: Removed in 0.16: passing it raises ValueError. Every strategy
+            read the whole file; use ``max_rows`` to profile a prefix.
         stop_condition: Early stop condition (e.g. StopCondition.max_rows(5000)).
             Cannot be used together with max_rows.
-        on_progress: Callable receiving ProgressEvent objects during profiling.
-            Only effective with engine="incremental". Files that finish faster
-            than ``progress_interval_ms`` may emit only start and finish events.
+        on_progress: Callable receiving ProgressEvent objects during profiling,
+            once per batch of CSV rows. Files that finish faster than
+            ``progress_interval_ms`` may emit only start and finish events.
         progress_interval_ms: Minimum interval between progress events in ms
             (default: 500).
         quality_dimensions: List of quality dimensions to evaluate.
@@ -212,10 +208,10 @@ def profile_file(
     """
     if jsonl_on_error not in ("skip", "strict"):
         raise ValueError(f"jsonl_on_error must be 'skip' or 'strict', got {jsonl_on_error!r}.")
+    _check_removed_options(engine=engine, chunk_size=chunk_size, sampling=sampling)
     _check_profile_options(
         {
             "max_rows": max_rows,
-            "chunk_size": chunk_size,
             "memory_limit_mb": memory_limit_mb,
             "progress_interval_ms": progress_interval_ms,
             "quality_dimensions": quality_dimensions,
@@ -233,8 +229,6 @@ def profile_file(
     )
     _check_source_version(source_version)
     config = ProfilerConfig(
-        engine=engine,
-        chunk_size=chunk_size,
         memory_limit_mb=memory_limit_mb,
         format=format,
         max_rows=max_rows,
@@ -242,7 +236,6 @@ def profile_file(
         csv_flexible=csv_flexible,
         encoding=encoding,
         jsonl_on_error=jsonl_on_error,
-        sampling=sampling,
         stop_condition=stop_condition,
         on_progress=on_progress,
         progress_interval_ms=progress_interval_ms,
@@ -270,8 +263,8 @@ def profile_file(
 def profile(
     source: _Any,
     *,
-    engine: str = "auto",
-    chunk_size: int | None = None,
+    engine: object = _REMOVED,
+    chunk_size: object = _REMOVED,
     memory_limit_mb: int | None = None,
     format: str | None = None,
     max_rows: int | None = None,
@@ -280,7 +273,7 @@ def profile(
     csv_flexible: bool | None = None,
     encoding: str | None = None,
     jsonl_on_error: str = "skip",
-    sampling: SamplingStrategy | None = None,
+    sampling: object = _REMOVED,
     stop_condition: StopCondition | None = None,
     on_progress: _Callable[[ProgressEvent], None] | None = None,
     progress_interval_ms: int | None = None,
@@ -310,22 +303,17 @@ def profile(
     is never included as a column. Call ``df.reset_index()`` first to profile
     index levels as data. Synchronous bytes use the
     in-memory columnar path and reject streaming-only controls such as
-    ``chunk_size``, ``memory_limit_mb``, ``stop_condition``, and progress
-    callbacks.
+    ``memory_limit_mb``, ``stop_condition``, and progress callbacks.
 
     Args:
         source: Data source to profile.
-        engine: File profiling engine ("auto", "incremental", "columnar").
-            "streaming" aliases "incremental"; "arrow" aliases "columnar".
-            Names are case-insensitive. CSV execution metadata reports the
-            selected canonical engine ("incremental" or "columnar").
-        chunk_size: Bytes to read per streaming chunk (None = adaptive).
-            Bounds the working set and the granularity at which progress
-            and stop conditions are evaluated; it never changes the
-            result of a complete scan.
-        memory_limit_mb: Memory limit in MB, applied by the incremental and
-            columnar engines. Bounds retained per-column state;
-            it does not drop rows.
+        engine: Removed in 0.16: passing it raises ValueError. The columnar
+            engine reads every CSV file and ``report.execution["engine"]``
+            reads ``"columnar"``.
+        chunk_size: Removed in 0.16: passing it raises ValueError. Use
+            ``max_rows`` to profile a prefix.
+        memory_limit_mb: Memory limit in MB, applied by the columnar engine.
+            Bounds retained per-column state; it does not drop rows.
         format: Override format detection ("csv", "json", "jsonl", "parquet").
             "json" reads one standard JSON document — an array of objects, or
             one object as a single record — which may be pretty-printed across
@@ -359,12 +347,13 @@ def profile(
             ``report.execution.error_count``, and returns a partial profile;
             "strict" raises ValueError on the first such record. Input with no
             valid records always raises.
-        sampling: Sampling strategy (e.g. SamplingStrategy.random(1000)).
+        sampling: Removed in 0.16: passing it raises ValueError. Every strategy
+            read the whole file; use ``max_rows`` to profile a prefix.
         stop_condition: Early stop condition (e.g. StopCondition.max_rows(5000)).
             Cannot be used together with max_rows.
-        on_progress: Callable receiving ProgressEvent objects during profiling.
-            Only effective with engine="incremental". Files that finish faster
-            than ``progress_interval_ms`` may emit only start and finish events.
+        on_progress: Callable receiving ProgressEvent objects during profiling,
+            once per batch of CSV rows. Files that finish faster than
+            ``progress_interval_ms`` may emit only start and finish events.
         progress_interval_ms: Minimum interval between progress events in ms
             (default: 500).
         quality_dimensions: List of quality dimensions to evaluate.
@@ -438,10 +427,10 @@ def profile(
     """
     if jsonl_on_error not in ("skip", "strict"):
         raise ValueError(f"jsonl_on_error must be 'skip' or 'strict', got {jsonl_on_error!r}.")
+    _check_removed_options(engine=engine, chunk_size=chunk_size, sampling=sampling)
     _check_profile_options(
         {
             "max_rows": max_rows,
-            "chunk_size": chunk_size,
             "memory_limit_mb": memory_limit_mb,
             "progress_interval_ms": progress_interval_ms,
             "quality_dimensions": quality_dimensions,
@@ -463,8 +452,6 @@ def profile(
     if isinstance(source, (str, _pathlib.PurePath)):
         return profile_file(
             source,
-            engine=engine,
-            chunk_size=chunk_size,
             memory_limit_mb=memory_limit_mb,
             format=format,
             max_rows=max_rows,
@@ -472,7 +459,6 @@ def profile(
             csv_flexible=csv_flexible,
             encoding=encoding,
             jsonl_on_error=jsonl_on_error,
-            sampling=sampling,
             stop_condition=stop_condition,
             on_progress=on_progress,
             progress_interval_ms=progress_interval_ms,
@@ -542,8 +528,6 @@ def profile(
 
     # Warn about file-only kwargs that are ignored for DataFrame/Arrow sources
     _file_only_kwargs = {
-        "engine": engine != "auto",
-        "chunk_size": chunk_size is not None,
         "memory_limit_mb": memory_limit_mb is not None,
         "format": format is not None,
         "csv_delimiter": csv_delimiter is not None,
@@ -559,8 +543,6 @@ def profile(
             if max_rows is not None:
                 raise ValueError("Cannot use both max_rows and stop_condition.")
             max_rows = stop_condition._memory_row_limit()
-        if sampling is not None and not getattr(sampling, "is_noop", False):
-            raise ValueError("sampling is not applied to in-memory sources. Use a file.")
 
     def _warn_if_config_ignored():
         _resolve_memory_controls()
@@ -629,10 +611,6 @@ def profile(
                 "bytes and BytesIO sources require format='csv', 'json', 'jsonl', or 'parquet'."
             )
         unsupported: list[str] = []
-        if engine not in ("auto", "columnar"):
-            unsupported.append("engine")
-        if chunk_size is not None:
-            unsupported.append("chunk_size")
         if memory_limit_mb is not None:
             unsupported.append("memory_limit_mb")
         if stop_condition is not None:
@@ -647,14 +625,6 @@ def profile(
             joined = ", ".join(unsupported)
             raise ValueError(
                 f"Synchronous bytes input cannot apply: {joined}. Use max_rows for a row cap."
-            )
-        if sampling is not None and not getattr(sampling, "is_noop", False):
-            # Synchronous byte input is read by the pure-Python reader, which has
-            # no row-by-row sampling stage. Returning a full profile while the
-            # caller asked for a sample would misreport what was analyzed. An
-            # explicit SamplingStrategy.none() asks for nothing, so it passes.
-            raise ValueError(
-                "sampling is not applied to synchronous bytes input. Write the data to a file."
             )
         fmt = format.lower()
         if encoding is not None and fmt != "csv":
@@ -761,9 +731,7 @@ def profile(
         hasattr(source, "__arrow_c_array__")
         or (source_module.startswith("pyarrow") and type(source).__name__ == "Table")
     ):
-        unsupported = [k for k, v in _file_only_kwargs.items() if v and k != "engine"]
-        if engine.lower() not in ("auto", "columnar", "arrow"):
-            unsupported.append("engine")
+        unsupported = [k for k, v in _file_only_kwargs.items() if v]
         if jsonl_on_error != "skip":
             unsupported.append("jsonl_on_error")
         if unsupported:

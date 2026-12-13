@@ -179,6 +179,7 @@ impl<R: Read> Read for QuoteTrackingReader<R> {
 /// Whether `bytes`, which start at a record boundary and run to the end of the
 /// source, end inside a quoted field. `at_source_start` says whether they begin
 /// at the source's first byte, where a UTF-8 BOM is skipped.
+#[cfg(test)]
 pub(crate) fn ends_inside_quotes(
     bytes: &[u8],
     delimiter: u8,

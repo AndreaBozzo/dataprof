@@ -10,13 +10,7 @@
 
 use std::io::Write;
 
-use dataprof::{ColumnStats, EngineType, ProfileReport, Profiler};
-
-const ENGINES: [EngineType; 3] = [
-    EngineType::Auto,
-    EngineType::Incremental,
-    EngineType::Columnar,
-];
+use dataprof::{ColumnStats, ProfileReport, Profiler};
 
 fn write(suffix: &str, contents: &str) -> tempfile::NamedTempFile {
     let mut file = tempfile::Builder::new().suffix(suffix).tempfile().unwrap();
@@ -33,18 +27,10 @@ fn reports(
 ) -> Vec<(String, ProfileReport)> {
     let csv_file = write(".csv", csv);
     let jsonl_file = write(".jsonl", jsonl);
-    let mut out: Vec<(String, ProfileReport)> = ENGINES
-        .iter()
-        .map(|engine| {
-            (
-                format!("csv {engine:?}"),
-                profiler()
-                    .engine(*engine)
-                    .analyze_file(csv_file.path())
-                    .unwrap(),
-            )
-        })
-        .collect();
+    let mut out: Vec<(String, ProfileReport)> = vec![(
+        "csv".to_string(),
+        profiler().analyze_file(csv_file.path()).unwrap(),
+    )];
     out.push((
         "jsonl".to_string(),
         profiler().analyze_file(jsonl_file.path()).unwrap(),

@@ -7,10 +7,10 @@
 use std::io::Write;
 use std::path::Path;
 
-use dataprof::{ChunkSize, EngineType, Profiler, StopCondition, TruncationReason};
 use dataprof::{
     ColumnStats, CsvParserConfig, DataType, MetricConfidence, QualityDimension, analyze_csv_file,
 };
+use dataprof::{Profiler, StopCondition, TruncationReason};
 use serde_json::json;
 use tempfile::NamedTempFile;
 
@@ -66,19 +66,12 @@ fn serialized_text_stats_match_column_analysis_and_csv_engines() {
             );
         }
 
-        for engine in [
-            EngineType::Auto,
-            EngineType::Incremental,
-            EngineType::Columnar,
-        ] {
-            let report = Profiler::new()
-                .engine(engine)
-                .analyze_file(csv.path())
-                .unwrap();
+        {
+            let report = Profiler::new().analyze_file(csv.path()).unwrap();
             assert_eq!(
                 serde_json::to_value(&report.column_profiles[0].stats).unwrap(),
                 expected,
-                "{engine:?}, {values:?}"
+                "columnar, {values:?}"
             );
         }
     }
@@ -151,19 +144,12 @@ fn null_and_non_finite_numeric_tokens_match_across_csv_engines() {
         assert_eq!(stats.max, 9.5, "{token:?}");
         assert_eq!(stats.mean, 5.0, "{token:?}");
 
-        for engine in [
-            EngineType::Auto,
-            EngineType::Incremental,
-            EngineType::Columnar,
-        ] {
-            let report = Profiler::new()
-                .engine(engine)
-                .analyze_file(csv.path())
-                .unwrap();
+        {
+            let report = Profiler::new().analyze_file(csv.path()).unwrap();
             assert_eq!(
                 serde_json::to_value(&report.column_profiles).unwrap(),
                 serde_json::to_value(&standard.column_profiles).unwrap(),
-                "{engine:?}, token {token:?}"
+                "columnar, token {token:?}"
             );
         }
     }
@@ -180,23 +166,8 @@ fn test_header_only_csv_columns_match_across_engines_and_serialization() {
     let reports = [
         ("standard", standard),
         (
-            "auto",
-            Profiler::new()
-                .engine(EngineType::Auto)
-                .analyze_file(csv.path())
-                .expect("auto analysis should succeed"),
-        ),
-        (
-            "incremental",
-            Profiler::new()
-                .engine(EngineType::Incremental)
-                .analyze_file(csv.path())
-                .expect("incremental analysis should succeed"),
-        ),
-        (
             "columnar",
             Profiler::new()
-                .engine(EngineType::Columnar)
                 .analyze_file(csv.path())
                 .expect("columnar analysis should succeed"),
         ),
@@ -248,23 +219,8 @@ fn test_unassessable_csv_reports_no_overall_score_across_engines() {
                 .expect("standard CSV analysis should succeed"),
         ),
         (
-            "auto",
-            Profiler::new()
-                .engine(EngineType::Auto)
-                .analyze_file(csv.path())
-                .expect("auto analysis should succeed"),
-        ),
-        (
-            "incremental",
-            Profiler::new()
-                .engine(EngineType::Incremental)
-                .analyze_file(csv.path())
-                .expect("incremental analysis should succeed"),
-        ),
-        (
             "columnar",
             Profiler::new()
-                .engine(EngineType::Columnar)
                 .analyze_file(csv.path())
                 .expect("columnar analysis should succeed"),
         ),
@@ -308,23 +264,8 @@ fn test_empty_csv_quality_presence_matches_across_engines_and_serialization() {
                 .expect("standard CSV analysis should succeed"),
         ),
         (
-            "auto",
-            Profiler::new()
-                .engine(EngineType::Auto)
-                .analyze_file(path)
-                .expect("auto analysis should succeed"),
-        ),
-        (
-            "incremental",
-            Profiler::new()
-                .engine(EngineType::Incremental)
-                .analyze_file(path)
-                .expect("incremental analysis should succeed"),
-        ),
-        (
             "columnar",
             Profiler::new()
-                .engine(EngineType::Columnar)
                 .analyze_file(path)
                 .expect("columnar analysis should succeed"),
         ),
@@ -376,23 +317,8 @@ fn whitespace_padded_numeric_stats_match_across_csv_engines() {
                 .expect("standard CSV analysis should succeed"),
         ),
         (
-            "auto",
-            Profiler::new()
-                .engine(EngineType::Auto)
-                .analyze_file(csv.path())
-                .expect("auto analysis should succeed"),
-        ),
-        (
-            "incremental",
-            Profiler::new()
-                .engine(EngineType::Incremental)
-                .analyze_file(csv.path())
-                .expect("incremental analysis should succeed"),
-        ),
-        (
             "columnar",
             Profiler::new()
-                .engine(EngineType::Columnar)
                 .analyze_file(csv.path())
                 .expect("columnar analysis should succeed"),
         ),
@@ -415,37 +341,11 @@ fn whitespace_padded_numeric_stats_match_across_csv_engines() {
     }
 }
 
-/// A configured chunk is allowed to be smaller than a header or record. It is
-/// a read target, not a license to profile a fragment as the whole schema.
+/// A 64 KiB boundary may land inside a quoted multiline field. Physical
+/// newlines inside that field are data, not row boundaries, so the columnar
+/// engine reads the same rows as the standard parser.
 #[test]
-fn incremental_chunk_smaller_than_header_preserves_the_file() {
-    let mut csv = NamedTempFile::new().unwrap();
-    write!(csv, "alpha,beta\n1,2\n3,4\n").unwrap();
-    csv.flush().unwrap();
-
-    let report = Profiler::new()
-        .engine(EngineType::Incremental)
-        .chunk_size(ChunkSize::Fixed(5))
-        .analyze_file(csv.path())
-        .expect("incremental analysis should succeed");
-
-    assert_eq!(report.execution.rows_processed, 2);
-    assert_eq!(report.execution.ragged_row_count, Some(0));
-    assert!(report.execution.source_exhausted);
-    assert_eq!(
-        report
-            .column_profiles
-            .iter()
-            .map(|column| column.name.as_str())
-            .collect::<Vec<_>>(),
-        ["alpha", "beta"]
-    );
-}
-
-/// The default 64 KiB incremental boundary may land inside a quoted multiline
-/// field. Physical newlines inside that field are data, not row boundaries.
-#[test]
-fn multiline_csv_crossing_default_chunk_boundary_matches_columnar() {
+fn multiline_csv_crossing_a_64k_boundary_matches_the_standard_parser() {
     let mut csv = NamedTempFile::new().unwrap();
     writeln!(csv, "id,bio").unwrap();
     writeln!(csv, "0,{}", "x".repeat(65_490)).unwrap();
@@ -453,44 +353,27 @@ fn multiline_csv_crossing_default_chunk_boundary_matches_columnar() {
     writeln!(csv, "2,end").unwrap();
     csv.flush().unwrap();
 
-    let columnar = Profiler::new()
-        .engine(EngineType::Columnar)
+    let standard = analyze_csv_file(csv.path(), &CsvParserConfig::default())
+        .expect("standard analysis should succeed");
+    let report = Profiler::new()
         .analyze_file(csv.path())
         .expect("columnar analysis should succeed");
 
-    for engine in [EngineType::Auto, EngineType::Incremental] {
-        let report = Profiler::new()
-            .engine(engine)
-            .analyze_file(csv.path())
-            .expect("incremental analysis should succeed");
-
-        // `Auto` reads CSV on the columnar engine (#1567); the incremental
-        // engine and its default chunk boundary are reached by asking for it.
-        let expected = match engine {
-            EngineType::Incremental => "incremental",
-            _ => "columnar",
-        };
-        assert_eq!(
-            report.execution.engine.as_deref(),
-            Some(expected),
-            "{engine:?}"
-        );
-        assert_eq!(report.execution.rows_processed, 3, "{engine:?}");
-        assert_eq!(report.execution.ragged_row_count, Some(0), "{engine:?}");
-        assert_eq!(
-            report
-                .column_profiles
-                .iter()
-                .map(|column| (&column.name, &column.data_type, column.total_count))
-                .collect::<Vec<_>>(),
-            columnar
-                .column_profiles
-                .iter()
-                .map(|column| (&column.name, &column.data_type, column.total_count))
-                .collect::<Vec<_>>(),
-            "{engine:?}"
-        );
-    }
+    assert_eq!(report.execution.engine.as_deref(), Some("columnar"));
+    assert_eq!(report.execution.rows_processed, 3);
+    assert_eq!(report.execution.ragged_row_count, Some(0));
+    assert_eq!(
+        report
+            .column_profiles
+            .iter()
+            .map(|column| (&column.name, &column.data_type, column.total_count))
+            .collect::<Vec<_>>(),
+        standard
+            .column_profiles
+            .iter()
+            .map(|column| (&column.name, &column.data_type, column.total_count))
+            .collect::<Vec<_>>(),
+    );
 }
 
 /// Base numeric statistics must be exact — computed over every value, not the
@@ -504,7 +387,6 @@ fn test_base_numeric_stats_exact_beyond_sample_capacity() {
     let std_report = analyze_csv_file(path, &CsvParserConfig::default())
         .expect("standard CSV analysis should succeed");
     let arrow_report = Profiler::new()
-        .engine(EngineType::Columnar)
         .analyze_file(path)
         .expect("Arrow CSV analysis should succeed");
 
@@ -574,10 +456,7 @@ fn test_invalid_count_surfaces_unparseable_numeric_values() {
     f.flush().unwrap();
 
     let std_report = analyze_csv_file(f.path(), &CsvParserConfig::default()).unwrap();
-    let arrow_report = Profiler::new()
-        .engine(EngineType::Columnar)
-        .analyze_file(f.path())
-        .unwrap();
+    let arrow_report = Profiler::new().analyze_file(f.path()).unwrap();
 
     for (engine, report) in [("std", &std_report), ("arrow", &arrow_report)] {
         let amount = report
@@ -658,7 +537,6 @@ fn test_standard_vs_arrow_csv_numeric_stats() {
 
     // Arrow CSV engine via the unified Profiler API
     let arrow_report = Profiler::new()
-        .engine(EngineType::Columnar)
         .analyze_file(path)
         .expect("Arrow CSV analysis should succeed");
 
@@ -723,10 +601,7 @@ fn test_precision_quality_matches_standard_and_columnar_csv() {
     csv.flush().unwrap();
 
     let standard = analyze_csv_file(csv.path(), &CsvParserConfig::default()).unwrap();
-    let columnar = Profiler::new()
-        .engine(EngineType::Columnar)
-        .analyze_file(csv.path())
-        .unwrap();
+    let columnar = Profiler::new().analyze_file(csv.path()).unwrap();
     let standard_precision = standard
         .quality
         .unwrap()
@@ -771,7 +646,6 @@ fn test_mixed_data_column_type_consistency() {
     let std_report = analyze_csv_file(f.path(), &CsvParserConfig::default())
         .expect("standard CSV should succeed");
     let arrow_report = Profiler::new()
-        .engine(EngineType::Columnar)
         .analyze_file(f.path())
         .expect("Arrow CSV should succeed");
 
@@ -805,7 +679,6 @@ fn test_problematic_date_columns_stay_consistent_across_engines() {
                 panic!("standard CSV analysis failed for {}: {}", file_name, err)
             });
         let arrow_report = Profiler::new()
-            .engine(EngineType::Columnar)
             .analyze_file(&path)
             .unwrap_or_else(|err| panic!("Arrow CSV analysis failed for {}: {}", file_name, err));
 
@@ -839,14 +712,14 @@ fn test_problematic_date_columns_stay_consistent_across_engines() {
     }
 }
 
-/// Test that batch (ArrowProfiler) produces `MetricConfidence::Exact` and that
-/// streaming (IncrementalProfiler) detects nulls correctly for a small dataset.
+/// The columnar engine produces `MetricConfidence::Exact` and detects nulls
+/// correctly for a small dataset.
 ///
-/// For small datasets where sample == total rows, both engines use the uniform
+/// For small datasets where sample == total rows the engine uses the uniform
 /// (non-bifurcated) path. The structural Mixed-confidence test is in
 /// `test_streaming_bifurcation_with_large_dataset`.
 #[test]
-fn test_streaming_vs_batch_quality_confidence() {
+fn test_quality_confidence_on_a_small_dataset() {
     // CSV with known null pattern: empty fields in name/value columns
     let mut f = NamedTempFile::new().unwrap();
     writeln!(f, "id,name,value").unwrap();
@@ -861,57 +734,30 @@ fn test_streaming_vs_batch_quality_confidence() {
     }
     f.flush().unwrap();
 
-    // Batch engine (ArrowProfiler) — full data, exact confidence
-    let batch_report = Profiler::new()
-        .engine(EngineType::Columnar)
+    let report = Profiler::new()
         .analyze_file(f.path())
-        .expect("Batch analysis should succeed");
+        .expect("analysis should succeed");
+    let quality = report.quality.as_ref().expect("report should have quality");
 
-    // Streaming engine (IncrementalProfiler)
-    let streaming_report = Profiler::new()
-        .engine(EngineType::Incremental)
-        .analyze_file(f.path())
-        .expect("Streaming analysis should succeed");
-
-    // Both should have quality assessments
-    let batch_quality = batch_report
-        .quality
-        .as_ref()
-        .expect("Batch report should have quality");
-    let streaming_quality = streaming_report
-        .quality
-        .as_ref()
-        .expect("Streaming report should have quality");
-
-    // Batch engine should produce Exact confidence
     assert!(
-        matches!(batch_quality.confidence, MetricConfidence::Exact),
-        "Batch engine should produce Exact confidence, got {:?}",
-        batch_quality.confidence
+        matches!(quality.confidence, MetricConfidence::Exact),
+        "expected Exact confidence, got {:?}",
+        quality.confidence
     );
 
-    // For 200 rows (< 10K reservoir), the streaming engine has sample == total.
-    // The bifurcated path only triggers when sample < total, so both engines
-    // use the uniform path here. The structural bifurcation test with Mixed
-    // confidence is in test_streaming_bifurcation_with_large_dataset.
-
-    // Streaming engine should detect the known null pattern in ColumnProfile.
-    // The streaming null_count tracks empty strings as nulls, giving us exact
-    // completeness metrics from global counters.
-    let streaming_m = &streaming_quality.metrics;
+    // The null count tracks empty strings as nulls, giving exact completeness
+    // metrics from global counters.
+    let metrics = &quality.metrics;
     assert!(
-        streaming_m.missing_values_ratio() > 0.0,
-        "Streaming engine should detect missing values from empty CSV fields"
+        metrics.missing_values_ratio() > 0.0,
+        "the engine should detect missing values from empty CSV fields"
     );
 
-    // No key column was declared, so key_uniqueness is absent on both engines.
-    let batch_m = &batch_quality.metrics;
-    assert_eq!(batch_m.key_uniqueness(), None);
-    assert_eq!(streaming_m.key_uniqueness(), None);
+    // No key column was declared, so key_uniqueness is absent.
+    assert_eq!(metrics.key_uniqueness(), None);
 }
 
-/// Test bifurcation with a larger dataset where sample < total rows.
-/// This forces the streaming engine to produce Mixed confidence.
+/// A larger dataset where the accuracy sample is smaller than the row count.
 #[test]
 fn test_streaming_bifurcation_with_large_dataset() {
     let mut f = NamedTempFile::new().unwrap();
@@ -937,7 +783,6 @@ fn test_streaming_bifurcation_with_large_dataset() {
 
     // Only a declared key is measured (#1065).
     let report = Profiler::new()
-        .engine(EngineType::Incremental)
         .identifier_columns(vec!["id".to_string()])
         .analyze_file(f.path())
         .expect("Large streaming analysis should succeed");
@@ -1001,10 +846,7 @@ fn test_distinct_count_marked_exact_on_small_data_across_engines() {
     let path = csv.path();
 
     let std_report = analyze_csv_file(path, &CsvParserConfig::default()).unwrap();
-    let arrow_report = Profiler::new()
-        .engine(EngineType::Columnar)
-        .analyze_file(path)
-        .unwrap();
+    let arrow_report = Profiler::new().analyze_file(path).unwrap();
 
     for std_col in &std_report.column_profiles {
         let arrow_col = arrow_report
@@ -1033,15 +875,14 @@ fn test_distinct_count_marked_exact_on_small_data_across_engines() {
     }
 }
 
-/// A table-sized key column is counted exactly, and every engine agrees.
+/// A table-sized key column is counted exactly, and both CSV readers agree.
 ///
 /// Distinct counts used to switch to a HyperLogLog estimate past 10,000
-/// distinct values, so 20,000 unique ids were an approximation on every engine
-/// (and on the incremental engine even a two-value column past its reservoir).
+/// distinct values, so 20,000 unique ids were an approximation.
 /// The exact regime now holds fingerprints and reaches a million distinct
 /// values; the sketch past that is covered by the estimator's own tests.
 #[test]
-fn test_table_sized_cardinality_is_exact_across_engines() {
+fn test_table_sized_cardinality_is_exact_across_readers() {
     let mut f = NamedTempFile::new().unwrap();
     writeln!(f, "id,category").unwrap();
     let rows = 20_000;
@@ -1051,16 +892,9 @@ fn test_table_sized_cardinality_is_exact_across_engines() {
     f.flush().unwrap();
 
     let std_report = analyze_csv_file(f.path(), &CsvParserConfig::default()).unwrap();
-    let incremental_report = Profiler::new()
-        .engine(EngineType::Incremental)
-        .analyze_file(f.path())
-        .unwrap();
-    let arrow_report = Profiler::new()
-        .engine(EngineType::Columnar)
-        .analyze_file(f.path())
-        .unwrap();
+    let arrow_report = Profiler::new().analyze_file(f.path()).unwrap();
 
-    for report in [&std_report, &incremental_report, &arrow_report] {
+    for report in [&std_report, &arrow_report] {
         for (name, distinct) in [("id", rows), ("category", 2)] {
             let column = report
                 .column_profiles
@@ -1147,10 +981,10 @@ fn test_profiler_all_dimensions_default() {
 /// Regression for #417: the columnar engine used to skip duplicate-row
 /// detection whenever any column contained nulls (misaligned sample
 /// reservoirs), silently dropping the duplicate component of the uniqueness
-/// dimension and producing a different overall quality score than the
-/// incremental engine for the same bytes.
+/// dimension and producing a different overall quality score from the other
+/// CSV reader for the same bytes.
 #[test]
-fn test_duplicate_rows_with_nulls_match_across_engines() {
+fn test_duplicate_rows_with_nulls_match_the_standard_reader() {
     let mut f = NamedTempFile::new().unwrap();
     writeln!(f, "id,name,value,city").unwrap();
     writeln!(f, "1,Alice,10.5,Rome").unwrap();
@@ -1161,43 +995,40 @@ fn test_duplicate_rows_with_nulls_match_across_engines() {
     writeln!(f, "1,Alice,10.5,Rome").unwrap(); // duplicate of row 1
     f.flush().unwrap();
 
-    let incremental = Profiler::new()
-        .engine(EngineType::Incremental)
-        .analyze_file(f.path())
-        .expect("incremental analysis should succeed");
+    let standard = analyze_csv_file(f.path(), &CsvParserConfig::default())
+        .expect("standard analysis should succeed");
     let columnar = Profiler::new()
-        .engine(EngineType::Columnar)
         .analyze_file(f.path())
         .expect("columnar analysis should succeed");
 
-    let inc_uniq = incremental
+    let std_uniq = standard
         .quality
         .as_ref()
         .and_then(|q| q.metrics.uniqueness.as_ref())
-        .expect("incremental uniqueness should be assessed");
+        .expect("standard uniqueness should be assessed");
     let col_uniq = columnar
         .quality
         .as_ref()
         .and_then(|q| q.metrics.uniqueness.as_ref())
         .expect("columnar uniqueness should be assessed");
 
-    // Both engines must scan every row and find both duplicates, despite the
+    // Both readers must scan every row and find both duplicates, despite the
     // nulls that break per-column sample alignment.
-    assert_eq!(inc_uniq.rows_checked, 6, "incremental rows_checked");
+    assert_eq!(std_uniq.rows_checked, 6, "standard rows_checked");
     assert_eq!(col_uniq.rows_checked, 6, "columnar rows_checked");
-    assert_eq!(inc_uniq.duplicate_rows, 2, "incremental duplicate_rows");
+    assert_eq!(std_uniq.duplicate_rows, 2, "standard duplicate_rows");
     assert_eq!(col_uniq.duplicate_rows, 2, "columnar duplicate_rows");
     assert_eq!(
-        inc_uniq.key_uniqueness, col_uniq.key_uniqueness,
-        "key_uniqueness must match across engines"
+        std_uniq.key_uniqueness, col_uniq.key_uniqueness,
+        "key_uniqueness must match"
     );
 
     // The contract that actually matters to users: identical overall score.
-    let inc_score = incremental.quality_score().expect("incremental score");
+    let std_score = standard.quality_score().expect("standard score");
     let col_score = columnar.quality_score().expect("columnar score");
     assert!(
-        (inc_score - col_score).abs() < 0.01,
-        "overall quality must not depend on the engine: incremental={inc_score} columnar={col_score}"
+        (std_score - col_score).abs() < 0.01,
+        "overall quality must not depend on the reader: standard={std_score} columnar={col_score}"
     );
 }
 
@@ -1205,7 +1036,7 @@ fn test_duplicate_rows_with_nulls_match_across_engines() {
 /// aligned-sample fallback already handled this, so it guards the new
 /// full-stream tracker against regressing the easy case.
 #[test]
-fn test_duplicate_rows_without_nulls_match_across_engines() {
+fn test_duplicate_rows_without_nulls_are_counted() {
     let mut f = NamedTempFile::new().unwrap();
     writeln!(f, "id,name").unwrap();
     writeln!(f, "1,Alice").unwrap();
@@ -1214,9 +1045,8 @@ fn test_duplicate_rows_without_nulls_match_across_engines() {
     writeln!(f, "3,Carol").unwrap();
     f.flush().unwrap();
 
-    for engine in [EngineType::Incremental, EngineType::Columnar] {
+    {
         let report = Profiler::new()
-            .engine(engine)
             .analyze_file(f.path())
             .expect("analysis should succeed");
         let uniq = report
@@ -1224,16 +1054,16 @@ fn test_duplicate_rows_without_nulls_match_across_engines() {
             .as_ref()
             .and_then(|q| q.metrics.uniqueness.as_ref())
             .expect("uniqueness should be assessed");
-        assert_eq!(uniq.rows_checked, 4, "{engine:?} rows_checked");
-        assert_eq!(uniq.duplicate_rows, 1, "{engine:?} duplicate_rows");
+        assert_eq!(uniq.rows_checked, 4, "columnar rows_checked");
+        assert_eq!(uniq.duplicate_rows, 1, "columnar duplicate_rows");
     }
 }
 
 /// Duplicate column names are a deterministic file property that no engine can
-/// resolve; every CSV engine must reject them before profiling rather than
+/// resolve; both CSV readers must reject them before profiling rather than
 /// silently merging two columns into one profile (#381).
 #[test]
-fn test_duplicate_headers_rejected_across_csv_engines() {
+fn test_duplicate_headers_rejected_by_both_csv_readers() {
     let mut f = NamedTempFile::new().unwrap();
     writeln!(f, "x,x,y").unwrap();
     writeln!(f, "1,2,a").unwrap();
@@ -1248,21 +1078,15 @@ fn test_duplicate_headers_rejected_across_csv_engines() {
     assert!(msg.contains("'x'"), "names the offender: {msg}");
     assert!(!msg.contains('1'), "must not echo cell values: {msg}");
 
-    // Auto (incremental) and Columnar (Arrow) engines: a clear, categorized error,
-    // never buried under "All engines failed".
-    for engine in [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ] {
+    // The columnar (Arrow) engine: a clear, categorized error.
+    {
         let err = Profiler::new()
-            .engine(engine)
             .analyze_file(f.path())
             .expect_err("engine must reject duplicate headers");
         assert_eq!(
             err.category(),
             "duplicate_column_name",
-            "{engine:?} should surface the duplicate-column error directly"
+            "columnar should surface the duplicate-column error directly"
         );
     }
 }
@@ -1278,26 +1102,25 @@ fn test_unique_headers_preserve_column_count_and_totals() {
     writeln!(f, "4,5,6").unwrap();
     f.flush().unwrap();
 
-    for engine in [EngineType::Incremental, EngineType::Columnar] {
+    {
         let report = Profiler::new()
-            .engine(engine)
             .analyze_file(f.path())
             .expect("unique headers should profile");
-        assert_eq!(report.column_profiles.len(), 3, "{engine:?} column count");
+        assert_eq!(report.column_profiles.len(), 3, "columnar column count");
         for col in &report.column_profiles {
-            assert_eq!(col.total_count, 2, "{engine:?} {} total_count", col.name);
+            assert_eq!(col.total_count, 2, "columnar {} total_count", col.name);
         }
     }
 }
 
-/// A ragged row must read the same through either engine (#470).
+/// A ragged row reads the same through the columnar engine and the standard
+/// reader (#470).
 ///
 /// The columnar engine used to pad a short row to null and report a clean
-/// parse, while rejecting an over-long one outright — so `engine="columnar"`
-/// was both the only silently-clean CSV path and the only one that refused
-/// data the default engine handled. Both directions now recover and count.
+/// parse, while rejecting an over-long one outright. Both directions now
+/// recover and count.
 #[test]
-fn ragged_rows_report_identically_across_engines() {
+fn ragged_rows_report_identically_across_readers() {
     let mut f = NamedTempFile::new().unwrap();
     writeln!(f, "name,age,city").unwrap();
     writeln!(f, "Alice,25,Rome").unwrap();
@@ -1306,23 +1129,20 @@ fn ragged_rows_report_identically_across_engines() {
     writeln!(f, "Dave,40,SF").unwrap();
     f.flush().unwrap();
 
-    let incremental = Profiler::new()
-        .engine(EngineType::Incremental)
-        .analyze_file(f.path())
-        .expect("incremental recovers ragged rows");
+    let standard = analyze_csv_file(f.path(), &CsvParserConfig::default())
+        .expect("standard recovers ragged rows");
     let columnar = Profiler::new()
-        .engine(EngineType::Columnar)
         .analyze_file(f.path())
         .expect("columnar recovers ragged rows");
 
-    assert_eq!(incremental.execution.rows_processed, 4);
+    assert_eq!(standard.execution.rows_processed, 4);
     assert_eq!(
-        columnar.execution.rows_processed, incremental.execution.rows_processed,
-        "both engines must see every row"
+        columnar.execution.rows_processed, standard.execution.rows_processed,
+        "both readers must see every row"
     );
-    assert_eq!(incremental.execution.ragged_row_count, Some(2));
+    assert_eq!(standard.execution.ragged_row_count, Some(2));
     assert_eq!(
-        columnar.execution.ragged_row_count, incremental.execution.ragged_row_count,
+        columnar.execution.ragged_row_count, standard.execution.ragged_row_count,
         "the columnar engine must not report a repaired scan as a clean one"
     );
     assert_eq!(
@@ -1343,20 +1163,19 @@ fn surplus_fields_do_not_leak_into_duplicate_detection() {
     writeln!(f, "Alice,25,Rome,X").unwrap();
     f.flush().unwrap();
 
-    for engine in [EngineType::Incremental, EngineType::Columnar] {
+    {
         let report = Profiler::new()
-            .engine(engine)
             .analyze_file(f.path())
             .expect("ragged rows profile");
         let uniqueness = report
             .quality
             .as_ref()
             .and_then(|q| q.metrics.uniqueness.as_ref())
-            .unwrap_or_else(|| panic!("{engine:?} uniqueness should be assessed"));
+            .unwrap_or_else(|| panic!("columnar uniqueness should be assessed"));
 
         assert_eq!(
             uniqueness.duplicate_rows, 1,
-            "{engine:?} must see the truncated row as a duplicate"
+            "columnar must see the truncated row as a duplicate"
         );
     }
 }
@@ -1387,23 +1206,8 @@ fn type_homogeneity_agrees_across_engines() {
     let reports = [
         ("standard", standard),
         (
-            "auto",
-            Profiler::new()
-                .engine(EngineType::Auto)
-                .analyze_file(f.path())
-                .expect("auto analysis should succeed"),
-        ),
-        (
-            "incremental",
-            Profiler::new()
-                .engine(EngineType::Incremental)
-                .analyze_file(f.path())
-                .expect("incremental analysis should succeed"),
-        ),
-        (
             "columnar",
             Profiler::new()
-                .engine(EngineType::Columnar)
                 .analyze_file(f.path())
                 .expect("columnar analysis should succeed"),
         ),
@@ -1468,28 +1272,23 @@ fn a_ragged_row_past_the_row_cap_is_ignored_by_every_engine() {
         writeln!(csv, "{row_past_cap}").unwrap();
         csv.flush().unwrap();
 
-        for engine in [
-            EngineType::Auto,
-            EngineType::Incremental,
-            EngineType::Columnar,
-        ] {
+        {
             let report = Profiler::new()
-                .engine(engine)
                 .csv_flexible(true)
                 .stop_when(StopCondition::MaxRows(1))
                 .analyze_file(csv.path())
                 .unwrap_or_else(|error| {
-                    panic!("{engine:?} failed over a row past the cap ({row_past_cap:?}): {error}")
+                    panic!("columnar failed over a row past the cap ({row_past_cap:?}): {error}")
                 });
 
-            assert_eq!(report.execution.rows_processed, 1, "{engine:?}");
-            assert_eq!(report.execution.ragged_row_count, Some(0), "{engine:?}");
+            assert_eq!(report.execution.rows_processed, 1, "columnar");
+            assert_eq!(report.execution.ragged_row_count, Some(0), "columnar");
             assert!(
                 matches!(
                     report.execution.truncation_reason,
                     Some(TruncationReason::MaxRows(1))
                 ),
-                "{engine:?}: {:?}",
+                "columnar: {:?}",
                 report.execution.truncation_reason
             );
         }
@@ -1509,21 +1308,16 @@ fn a_cap_at_or_beyond_the_file_length_is_not_a_truncation() {
     csv.flush().unwrap();
 
     for cap in [2u64, 5] {
-        for engine in [
-            EngineType::Auto,
-            EngineType::Incremental,
-            EngineType::Columnar,
-        ] {
+        {
             let report = Profiler::new()
-                .engine(engine)
                 .stop_when(StopCondition::MaxRows(cap))
                 .analyze_file(csv.path())
                 .expect("a cap the file does not exceed should profile the file");
 
-            assert_eq!(report.execution.rows_processed, 2, "{engine:?} cap {cap}");
+            assert_eq!(report.execution.rows_processed, 2, "columnar cap {cap}");
             assert!(
                 report.execution.truncation_reason.is_none(),
-                "{engine:?} cap {cap}: {:?}",
+                "columnar cap {cap}: {:?}",
                 report.execution.truncation_reason
             );
         }

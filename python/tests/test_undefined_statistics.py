@@ -7,7 +7,7 @@ pa = pytest.importorskip("pyarrow")
 pq = pytest.importorskip("pyarrow.parquet")
 
 
-@pytest.fixture(params=["auto", "incremental", "columnar", "arrow", "parquet"])
+@pytest.fixture(params=["csv", "arrow", "parquet"])
 def profile_values(request, tmp_path):
     def profile(integer, number, boolean):
         table = pa.table(
@@ -29,7 +29,7 @@ def profile_values(request, tmp_path):
             for row in zip(integer, number, boolean)
         ]
         path.write_text("i,f,b\n" + "\n".join(rows) + "\n", encoding="utf-8")
-        return dataprof.profile(path, engine=request.param)
+        return dataprof.profile(path)
 
     return profile
 

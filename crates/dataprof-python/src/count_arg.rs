@@ -1,18 +1,13 @@
-//! Positive counts for the native `SamplingStrategy` and `StopCondition`
-//! constructors.
+//! Positive counts for the native `StopCondition` constructors.
 //!
 //! PyO3 converts a `usize` or `u64` parameter before the method body runs, so
-//! `random(-1)` raises `OverflowError: can't convert negative int to unsigned`
+//! `max_rows(-1)` raises `OverflowError: can't convert negative int to unsigned`
 //! and never reaches a check written after that conversion. These helpers
 //! extract the value themselves and name the argument and the allowed range.
 
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyInt;
-
-pub(crate) fn require_nonzero_usize(value: &Bound<'_, PyAny>, name: &str) -> PyResult<usize> {
-    classify(value.extract::<usize>(), value, name, usize::MAX as u128)
-}
 
 pub(crate) fn require_nonzero_u64(value: &Bound<'_, PyAny>, name: &str) -> PyResult<u64> {
     classify(value.extract::<u64>(), value, name, u128::from(u64::MAX))

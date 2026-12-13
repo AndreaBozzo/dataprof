@@ -21,8 +21,6 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 log = { workspace = true }
-rand = { workspace = true }
-rand_chacha = { workspace = true }
 schemars = { workspace = true }
 sha2 = { workspace = true }
 sysinfo = { workspace = true }

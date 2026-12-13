@@ -71,7 +71,7 @@ def _routes(tmp_path: Path) -> dict[str, Route]:
             path = tmp_path / f"{first}-{second}-{engine}.csv"
             rows = [f"{first},{second}", *(f"{a},{b}" for a, b in zip(FIRST, SECOND, strict=True))]
             path.write_text("\n".join(rows) + "\n", encoding="utf-8")
-            return dp.profile(str(path), engine=engine)
+            return dp.profile(str(path))
 
         return run
 
@@ -120,8 +120,6 @@ def _routes(tmp_path: Path) -> dict[str, Route]:
         return dp.profile(pl.DataFrame({first: FIRST, second: SECOND}))
 
     routes: dict[str, Route] = {
-        "auto": csv_file("auto"),
-        "incremental": csv_file("incremental"),
         "columnar": csv_file("columnar"),
         "json": json_file,
         "jsonl": jsonl_file,

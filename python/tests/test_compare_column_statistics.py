@@ -14,6 +14,7 @@ from typing import Any
 
 import dataprof as dp
 import pytest
+from _provenance import as_sampled
 
 
 def _flat(report: dp.ProfileReport) -> dp.ProfileReport:
@@ -278,7 +279,7 @@ def test_evidence_truncated_sampled_and_over_10k_complete(tmp_path: Path):
     csv.write_text("v\n" + "".join(f"{i}\n" for i in range(200)), encoding="utf-8")
     exact = dp.profile(str(csv))
     truncated = dp.profile(str(csv), stop_condition=dp.StopCondition.max_rows(50))
-    sampled = dp.profile(str(csv), sampling=dp.SamplingStrategy.reservoir(50))
+    sampled = as_sampled(dp.profile(str(csv)))
 
     for partial, reason in ((truncated, "truncated"), (sampled, "sampled")):
         delta = exact.compare(partial)

@@ -32,7 +32,7 @@ def _routes(tmp_path: Path, **kwargs: Any) -> dict[str, Route]:
         def run(label: str, values: list[str]) -> Any:
             path = tmp_path / f"{label}-{engine}.csv"
             path.write_bytes(csv_bytes(values))
-            return run_profile(str(path), engine=engine)
+            return run_profile(str(path))
 
         return run
 
@@ -87,8 +87,6 @@ def _routes(tmp_path: Path, **kwargs: Any) -> dict[str, Route]:
         return run_profile(nw.from_native(pl.DataFrame({NAME: values})))
 
     routes: dict[str, Route] = {
-        "auto": csv_file("auto"),
-        "incremental": csv_file("incremental"),
         "columnar": csv_file("columnar"),
         "bytes": lambda label, values: run_profile(csv_bytes(values), format="csv"),
         "json": json_file,

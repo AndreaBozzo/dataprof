@@ -141,9 +141,8 @@ def csv_path(tmp_path: Path) -> Path:
     return path
 
 
-@pytest.mark.parametrize("engine", ["auto", "incremental", "columnar"])
-def test_every_engine(csv_path: Path, engine: str):
-    _assert_exact(dp.profile(str(csv_path), engine=engine), engine, typed=False)
+def test_every_engine(csv_path: Path):
+    _assert_exact(dp.profile(str(csv_path)), "columnar", typed=False)
 
 
 def test_csv_bytes():

@@ -74,10 +74,7 @@ def _parquet(tmp_path: Path, typed_dates: bool) -> str:
 
 ROUTES: dict[str, Callable[[Path], dp.ProfileReport]] = {
     "csv path": lambda tmp: dp.profile(_write(tmp, "d.csv", _csv())),
-    "csv path incremental": lambda tmp: dp.profile(
-        _write(tmp, "d.csv", _csv()), engine="incremental"
-    ),
-    "csv path columnar": lambda tmp: dp.profile(_write(tmp, "d.csv", _csv()), engine="columnar"),
+    "csv path columnar": lambda tmp: dp.profile(_write(tmp, "d.csv", _csv())),
     "jsonl path": lambda tmp: dp.profile(_write(tmp, "d.jsonl", _jsonl())),
     "parquet path": lambda tmp: dp.profile(_parquet(tmp, False)),
     "parquet date32 path": lambda tmp: dp.profile(_parquet(tmp, True)),

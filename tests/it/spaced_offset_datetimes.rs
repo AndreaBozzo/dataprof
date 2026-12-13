@@ -13,9 +13,7 @@
 
 use std::io::Write;
 
-use dataprof::{
-    ColumnStats, DataType, EngineType, NaiveDate, ProfileReport, Profiler, QualityPolicy,
-};
+use dataprof::{ColumnStats, DataType, NaiveDate, ProfileReport, Profiler, QualityPolicy};
 use serde_json::Value;
 use tempfile::NamedTempFile;
 
@@ -96,16 +94,11 @@ fn reports() -> Vec<(String, ProfileReport)> {
         &format!("{}\n{}\n", header.join(","), rows.join("\n")),
     );
     let mut reports = Vec::new();
-    for engine in [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ] {
+    {
         let report = profiler()
-            .engine(engine)
             .analyze_file(csv.path())
-            .unwrap_or_else(|e| panic!("[csv {engine:?}] {e}"));
-        reports.push((format!("csv {engine:?}"), report));
+            .unwrap_or_else(|e| panic!("[csv columnar] {e}"));
+        reports.push(("csv columnar".to_string(), report));
     }
     let records = records();
     for (label, file) in [
@@ -194,15 +187,12 @@ fn an_out_of_range_offset_is_not_a_date() {
         ".csv",
         "t\n2026-06-01 12:00:00+24:00\n2026-06-01 12:00:00+00:60\n",
     );
-    for engine in [EngineType::Incremental, EngineType::Columnar] {
-        let report = Profiler::new()
-            .engine(engine)
-            .analyze_file(csv.path())
-            .unwrap();
+    {
+        let report = Profiler::new().analyze_file(csv.path()).unwrap();
         assert_eq!(
             report.column_profiles[0].data_type,
             DataType::String,
-            "[{engine:?}]"
+            "[columnar]"
         );
     }
 }

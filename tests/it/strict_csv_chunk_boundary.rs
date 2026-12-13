@@ -1,15 +1,15 @@
 //! Strict CSV parsing refuses a record whose field count differs from the
-//! header's wherever a chunk boundary falls (#1202). The incremental engine
-//! reads a file in chunks, and the `csv` crate's strict mode compares a record
-//! only with the previous record of the same chunk, so a ragged record that
-//! started a chunk was profiled. Flexible parsing still recovers and counts
-//! every ragged row on the same chunk sizes.
+//! header's wherever a chunk boundary falls (#1202). The `csv` crate's strict
+//! mode compares a record only with the previous record it read, so a reader
+//! that restarted it per chunk profiled a ragged record that started a chunk.
+//! The columnar engine reads one batch at a time and has to refuse the same
+//! records. Flexible parsing still recovers and counts every ragged row.
 //!
 //! `python/tests/test_strict_csv_chunk_boundary.py` is the Python twin.
 
 use std::io::Write;
 
-use dataprof::{ChunkSize, EngineType, Profiler};
+use dataprof::Profiler;
 
 /// `(case, source, ragged rows)`: each source holds ragged records.
 fn sources() -> Vec<(&'static str, String, usize)> {
@@ -42,14 +42,6 @@ fn sources() -> Vec<(&'static str, String, usize)> {
     ]
 }
 
-/// Incremental chunk sizes: one-record chunks, the issue's 20 bytes, and the
-/// adaptive default, which reads these small files in one chunk.
-const CHUNK_SIZES: [(&str, ChunkSize); 3] = [
-    ("one-record chunks", ChunkSize::Fixed(1)),
-    ("20-byte chunks", ChunkSize::Fixed(20)),
-    ("adaptive chunks", ChunkSize::Adaptive),
-];
-
 fn write_csv(contents: &str) -> tempfile::NamedTempFile {
     let mut file = tempfile::Builder::new().suffix(".csv").tempfile().unwrap();
     write!(file, "{contents}").unwrap();
@@ -57,76 +49,41 @@ fn write_csv(contents: &str) -> tempfile::NamedTempFile {
     file
 }
 
-/// Every strict file route, the incremental engine once per chunk size.
-fn strict_routes() -> Vec<(String, Profiler)> {
-    let mut routes: Vec<(String, Profiler)> = CHUNK_SIZES
-        .into_iter()
-        .map(|(label, chunk_size)| {
-            (
-                format!("incremental, {label}"),
-                Profiler::new()
-                    .csv_flexible(false)
-                    .engine(EngineType::Incremental)
-                    .chunk_size(chunk_size),
-            )
-        })
-        .collect();
-    routes.push((
-        "auto".to_string(),
-        Profiler::new().csv_flexible(false).engine(EngineType::Auto),
-    ));
-    routes.push((
-        "columnar".to_string(),
-        Profiler::new()
-            .csv_flexible(false)
-            .engine(EngineType::Columnar),
-    ));
-    routes
-}
-
 #[test]
-fn strict_parsing_refuses_a_ragged_record_on_every_chunk_size() {
+fn strict_parsing_refuses_a_ragged_record() {
     let mut wrong = Vec::new();
     for (case, source, _) in sources() {
         let csv = write_csv(&source);
-        for (route, profiler) in strict_routes() {
-            match profiler.analyze_file(csv.path()) {
-                Ok(report) => wrong.push(format!(
-                    "{route}, {case}: profiled {} rows, {:?} ragged",
-                    report.execution.rows_processed, report.execution.ragged_row_count
-                )),
-                Err(error) if !error.to_string().contains("fields") => {
-                    wrong.push(format!("{route}, {case}: {error}"))
-                }
-                Err(_) => {}
+        match Profiler::new().csv_flexible(false).analyze_file(csv.path()) {
+            Ok(report) => wrong.push(format!(
+                "{case}: profiled {} rows, {:?} ragged",
+                report.execution.rows_processed, report.execution.ragged_row_count
+            )),
+            Err(error) if !error.to_string().contains("fields") => {
+                wrong.push(format!("{case}: {error}"))
             }
+            Err(_) => {}
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]
-fn flexible_parsing_counts_every_ragged_record_on_every_chunk_size() {
+fn flexible_parsing_counts_every_ragged_record() {
     let mut wrong = Vec::new();
     for (case, source, ragged) in sources() {
         let csv = write_csv(&source);
         let rows = source.lines().count() - 1;
-        for (label, chunk_size) in CHUNK_SIZES {
-            let outcome = Profiler::new()
-                .csv_flexible(true)
-                .engine(EngineType::Incremental)
-                .chunk_size(chunk_size)
-                .analyze_file(csv.path());
-            match outcome {
-                Ok(report)
-                    if report.execution.rows_processed == rows
-                        && report.execution.ragged_row_count == Some(ragged) => {}
-                Ok(report) => wrong.push(format!(
-                    "{label}, {case}: rows {}, ragged {:?}",
-                    report.execution.rows_processed, report.execution.ragged_row_count
-                )),
-                Err(error) => wrong.push(format!("{label}, {case}: {error}")),
-            }
+        let outcome = Profiler::new().csv_flexible(true).analyze_file(csv.path());
+        match outcome {
+            Ok(report)
+                if report.execution.rows_processed == rows
+                    && report.execution.ragged_row_count == Some(ragged) => {}
+            Ok(report) => wrong.push(format!(
+                "{case}: rows {}, ragged {:?}",
+                report.execution.rows_processed, report.execution.ragged_row_count
+            )),
+            Err(error) => wrong.push(format!("{case}: {error}")),
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));

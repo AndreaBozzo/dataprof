@@ -1317,9 +1317,8 @@ def test_deeply_nested_policy_is_a_policy_error(source: Path, tmp_path: Path):
     assert "Traceback" not in text_result.stderr
 
 
-@pytest.mark.parametrize("flag", ["--engine", "--format"])
-def test_bogus_engine_and_format_are_argument_errors(source: Path, flag: str):
-    result = run_check(source, flag, "bogus", "--json")
+def test_bogus_format_is_an_argument_error(source: Path):
+    result = run_check(source, "--format", "bogus", "--json")
     assert result.returncode == 3, result.stderr
     error = json.loads(result.stdout)["error"]
     assert error["kind"] == "argument"
@@ -1328,9 +1327,14 @@ def test_bogus_engine_and_format_are_argument_errors(source: Path, flag: str):
     assert "Traceback" not in result.stderr
 
 
-def test_engine_alias_still_accepted(source: Path):
-    result = run_check(source, "--engine", "streaming", "--max-null", "*=100")
-    assert result.returncode == 0, result.stderr
+@pytest.mark.parametrize("value", ["auto", "incremental", "columnar", "bogus"])
+def test_engine_flag_was_removed(source: Path, value: str):
+    result = run_check(source, "--engine", value, "--json")
+    assert result.returncode == 3, result.stderr
+    error = json.loads(result.stdout)["error"]
+    assert error["kind"] == "argument"
+    assert "--engine was removed in 0.16" in error["message"]
+    assert result.stderr == ""
 
 
 def test_bogus_metric_is_an_argument_error(source: Path):

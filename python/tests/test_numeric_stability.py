@@ -37,7 +37,6 @@ except ImportError:
 ROUTES = (
     "dict",
     "csv",
-    "columnar",
     "json",
     "jsonl",
     "bytes",
@@ -53,10 +52,10 @@ def _profile(route, values, tmp_path):
 
     if route == "dict":
         return dp.profile({"x": list(values)})
-    if route in ("csv", "columnar"):
+    if route == "csv":
         path = tmp_path / "values.csv"
         path.write_text(f"x\n{text}\n", encoding="utf-8")
-        return dp.profile(path, engine="columnar" if route == "columnar" else "incremental")
+        return dp.profile(path)
     if route == "json":
         path = tmp_path / "values.json"
         path.write_text(json.dumps([{"x": value} for value in values]), encoding="utf-8")

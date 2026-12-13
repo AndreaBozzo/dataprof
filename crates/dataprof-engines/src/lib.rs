@@ -1,21 +1,17 @@
-//! Execution engines for streaming and adaptive profiling.
+//! The columnar CSV engine.
 //!
-//! Most callers use the [`dataprof` facade](https://docs.rs/dataprof) to
-//! choose an engine. This crate provides [`adaptive::AdaptiveProfiler`]
-//! and [`streaming::IncrementalProfiler`].
-//! Its `arrow` and `parquet` features enable engine support here.
+//! Most callers use the [`dataprof` facade](https://docs.rs/dataprof), which
+//! runs every synchronous CSV file on [`columnar::ArrowProfiler`]. This crate
+//! holds that engine behind the `arrow` feature. The incremental engine, the
+//! adaptive selector and the memory-mapped reader were removed in 0.16.
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![doc = include_str!("../README.md")]
 
-pub mod adaptive;
 pub mod common;
-pub mod streaming;
 
 #[cfg(feature = "arrow")]
 pub mod columnar;
-
-pub use streaming::*;
 
 /// Compiles the README examples as doctests, without showing the README twice.
 #[cfg(doctest)]

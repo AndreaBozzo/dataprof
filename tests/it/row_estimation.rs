@@ -1,6 +1,6 @@
-//! Logical record counts and stopping fractions. Python twin: test_row_estimation.py.
+//! Logical record counts. Python twin: test_row_estimation.py.
 
-use dataprof::{ChunkSize, EngineType, MetricPack, Profiler, StopCondition};
+use dataprof::{MetricPack, Profiler};
 use std::io::Write;
 
 fn fixtures() -> Vec<(&'static str, Vec<u8>, u64)> {
@@ -41,30 +41,6 @@ fn schema_pack_counts_logical_records_exactly() {
         let rows = report.execution.rows_processed as u64;
         if rows != expected || !report.execution.source_exhausted {
             wrong.push(format!("{case}: {rows}, expected exact {expected}"));
-        }
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
-
-#[test]
-fn incremental_confidence_means_fraction_of_logical_records() {
-    let mut wrong = Vec::new();
-    for (case, bytes, total) in fixtures() {
-        let file = file(&bytes);
-        let report = Profiler::new()
-            .engine(EngineType::Incremental)
-            .chunk_size(ChunkSize::Fixed(4096))
-            .stop_when(StopCondition::ConfidenceThreshold(0.5))
-            .analyze_file(file.path())
-            .unwrap();
-        let rows = report.execution.rows_processed as u64;
-        // At most one parsed chunk crosses the fraction. The shortest row is 4 bytes.
-        if rows < total / 2 || rows > total / 2 + 1024 {
-            wrong.push(format!(
-                "{case}: {rows}, expected {}..={}",
-                total / 2,
-                total / 2 + 1024
-            ));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));

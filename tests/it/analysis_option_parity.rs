@@ -12,7 +12,7 @@
 use std::io::Write;
 
 use dataprof::{
-    ColumnStats, EngineType, Locale, MetricPack, ProfileReport, Profiler, QualityAnalysisStatus,
+    ColumnStats, Locale, MetricPack, ProfileReport, Profiler, QualityAnalysisStatus,
     QualityDimension,
 };
 use tempfile::NamedTempFile;
@@ -227,17 +227,15 @@ fn quality_status_explains_absence_on_every_format() {
 
 #[test]
 fn both_csv_engines_report_the_same_quality_status() {
-    for engine in [EngineType::Incremental, EngineType::Columnar] {
+    {
         let file = csv_fixture();
         let computed = Profiler::new()
-            .engine(engine)
             .analyze_file(file.path())
-            .unwrap_or_else(|e| panic!("[{engine:?}] profiling failed: {e}"));
+            .unwrap_or_else(|e| panic!("[columnar] profiling failed: {e}"));
         let deselected = Profiler::new()
-            .engine(engine)
             .metric_packs(vec![MetricPack::Schema])
             .analyze_file(file.path())
-            .unwrap_or_else(|e| panic!("[{engine:?}] profiling failed: {e}"));
+            .unwrap_or_else(|e| panic!("[columnar] profiling failed: {e}"));
 
         assert_eq!(computed.quality_status, QualityAnalysisStatus::Computed);
         assert_eq!(
@@ -286,14 +284,9 @@ fn empty_sources_have_the_same_quality_on_every_format_and_engine() {
 
     let mut baselines = [None, None];
     for file in sources {
-        for engine in [
-            EngineType::Auto,
-            EngineType::Incremental,
-            EngineType::Columnar,
-        ] {
-            let label = format!("[{:?}, {engine:?}]", file.path());
+        {
+            let label = format!("[{:?}, columnar]", file.path());
             let report = Profiler::new()
-                .engine(engine)
                 .analyze_file(file.path())
                 .unwrap_or_else(|e| panic!("{label} profiling failed: {e}"));
             assert_eq!(report.execution.rows_processed, 0, "{label}");
@@ -312,7 +305,6 @@ fn empty_sources_have_the_same_quality_on_every_format_and_engine() {
             assert_eq!(baseline.get_or_insert(metrics.clone()), &metrics, "{label}");
 
             let deselected = Profiler::new()
-                .engine(engine)
                 .metric_packs(vec![MetricPack::Schema])
                 .analyze_file(file.path())
                 .unwrap();
@@ -328,13 +320,12 @@ fn empty_sources_have_the_same_quality_on_every_format_and_engine() {
 
 #[test]
 fn both_csv_engines_apply_the_same_projection() {
-    for engine in [EngineType::Incremental, EngineType::Columnar] {
+    {
         let file = csv_fixture();
         let report = Profiler::new()
-            .engine(engine)
             .columns(vec!["cap".to_string()])
             .analyze_file(file.path())
-            .unwrap_or_else(|error| panic!("[{engine:?}] profiling failed: {error}"));
+            .unwrap_or_else(|error| panic!("[columnar] profiling failed: {error}"));
         assert_eq!(
             report
                 .column_profiles
@@ -342,7 +333,7 @@ fn both_csv_engines_apply_the_same_projection() {
                 .map(|profile| profile.name.as_str())
                 .collect::<Vec<_>>(),
             ["cap"],
-            "{engine:?} ignored the projection"
+            "columnar ignored the projection"
         );
     }
 }

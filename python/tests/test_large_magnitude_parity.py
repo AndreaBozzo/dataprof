@@ -35,10 +35,7 @@ MOMENTS = ("mean", "std_dev", "variance", "skewness", "kurtosis")
 def _routes() -> dict[str, Callable[[], Any]]:
     text = FIXTURE.read_bytes()
     values = [float(line) for line in text.decode().splitlines()[1:]]
-    routes: dict[str, Callable[[], Any]] = {
-        engine: (lambda engine=engine: dp.profile(str(FIXTURE), engine=engine))
-        for engine in ("auto", "incremental", "columnar")
-    }
+    routes: dict[str, Callable[[], Any]] = {"file": lambda: dp.profile(str(FIXTURE))}
     routes["bytes"] = lambda: dp.profile(text, format="csv")
     routes["dict"] = lambda: dp.profile({"amount": values})
     routes["rows"] = lambda: dp.profile([{"amount": value} for value in values])

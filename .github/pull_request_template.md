@@ -32,7 +32,7 @@ dp.profile(...).to_dict()["columns"][0]["null_count"]
 ## Class of defect
 
 <!-- For a fix: neighbouring values (extremes, zero, empty, null), input
-     routes (sync/async, file/bytes, each engine, Python in-memory) and report
+     routes (file/bytes, Python in-memory) and report
      forms (Rust document, flat summary) the same code serves. A few words
      each. Delete this section for a feature or docs change. -->
 

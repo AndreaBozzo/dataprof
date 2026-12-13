@@ -7,9 +7,8 @@
 use std::io::Write;
 
 use dataprof::{
-    AnalysisOptions, ColumnStats, CsvParserConfig, EngineType, MetricPack, NaiveDate,
-    ProfileReport, Profiler, SemanticHints, StopCondition, ValueFacts,
-    analyze_csv_file_with_options,
+    AnalysisOptions, ColumnStats, CsvParserConfig, MetricPack, NaiveDate, ProfileReport, Profiler,
+    SemanticHints, StopCondition, ValueFacts, analyze_csv_file_with_options,
 };
 use serde_json::Value;
 use tempfile::NamedTempFile;
@@ -222,24 +221,18 @@ fn all_route_reports(cols: &FixtureColumns) -> Vec<(String, ProfileReport)> {
         analyze_csv_file_with_options(csv.path(), &CsvParserConfig::default(), &options)
             .expect("standard CSV"),
     )];
-    for engine in [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ] {
+    {
         let report = Profiler::new()
-            .engine(engine)
             .reference_date(day(REFERENCE))
             .temporal_columns(cols.temporal_columns.clone())
             .temporal_pairs(cols.temporal_pairs.clone())
             .analyze_file(csv.path())
-            .unwrap_or_else(|e| panic!("[{engine:?}] {e}"));
-        reports.push((format!("{engine:?}"), report));
+            .unwrap_or_else(|e| panic!("[columnar] {e}"));
+        reports.push(("columnar".to_string(), report));
     }
 
     // Quality-only run without statistics pack must match identically.
     let report = Profiler::new()
-        .engine(EngineType::Incremental)
         .reference_date(day(REFERENCE))
         .temporal_columns(cols.temporal_columns.clone())
         .temporal_pairs(cols.temporal_pairs.clone())
@@ -528,7 +521,6 @@ fn a_lone_pair_in_a_wide_table_is_never_reported_with_zero_rows() {
     let mut seen = Vec::new();
     for path in [csv.path(), jsonl.path()] {
         let report = Profiler::new()
-            .engine(EngineType::Incremental)
             .reference_date(day(REFERENCE))
             .analyze_file(path)
             .unwrap();
@@ -571,7 +563,6 @@ fn truncated_csv_reports_exact_timeliness_for_read_rows_only() {
     file.flush().unwrap();
 
     let report = Profiler::new()
-        .engine(EngineType::Incremental)
         .reference_date(day(REFERENCE))
         .stop_when(StopCondition::MaxRows(10))
         .analyze_file(file.path())

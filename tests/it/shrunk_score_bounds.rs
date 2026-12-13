@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use chrono::NaiveDate;
 use dataprof::{
-    CheckCode, CheckStatus, EngineType, EvidenceGap, MetricConfidence, MetricPack, ProfileReport,
-    Profiler, QualityDimension, QualityPolicy, ReportDelta, ReportSide, ValueFacts,
+    CheckCode, CheckStatus, EvidenceGap, MetricConfidence, MetricPack, ProfileReport, Profiler,
+    QualityDimension, QualityPolicy, ReportDelta, ReportSide, ValueFacts,
 };
 use serde_json::{Value, json};
 use tempfile::NamedTempFile;
@@ -161,19 +161,10 @@ fn no_interval_for_exact_40k_source_and_issue_1422_parity_across_every_route() {
     };
 
     let mut reports: Vec<(String, ProfileReport)> = Vec::new();
-    for (name, engine) in [
-        ("csv_auto", EngineType::Auto),
-        ("csv_incremental", EngineType::Incremental),
-        ("csv_columnar", EngineType::Columnar),
-    ] {
-        reports.push((
-            name.to_string(),
-            make_profiler()
-                .engine(engine)
-                .analyze_file(csv_file.path())
-                .unwrap(),
-        ));
-    }
+    reports.push((
+        "csv".to_string(),
+        make_profiler().analyze_file(csv_file.path()).unwrap(),
+    ));
     reports.push((
         "jsonl".to_string(),
         make_profiler().analyze_file(jsonl_file.path()).unwrap(),
@@ -313,17 +304,8 @@ fn exact_dimensions_carry_no_interval_and_no_sampled_evidence_beside_sampled_one
 
     let mut reports: Vec<(String, ProfileReport)> = vec![
         (
-            "csv_incremental".to_string(),
+            "csv".to_string(),
             Profiler::new()
-                .engine(EngineType::Incremental)
-                .reference_date(day(REFERENCE))
-                .analyze_file(csv_file.path())
-                .unwrap(),
-        ),
-        (
-            "csv_columnar".to_string(),
-            Profiler::new()
-                .engine(EngineType::Columnar)
                 .reference_date(day(REFERENCE))
                 .analyze_file(csv_file.path())
                 .unwrap(),

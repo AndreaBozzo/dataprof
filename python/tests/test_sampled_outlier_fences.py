@@ -52,15 +52,12 @@ def _routes(tmp_path: Path) -> dict[str, Callable[[list[int]], dp.ProfileReport]
         def run(values: list[int]) -> dp.ProfileReport:
             path = tmp_path / f"{engine}.csv"
             path.write_text(_csv(values))
-            return dp.profile(str(path), engine=engine, **kwargs)
+            return dp.profile(str(path), **kwargs)
 
         return run
 
     return {
-        "csv auto": file("auto"),
-        "csv incremental": file("incremental"),
         "csv columnar": file("columnar"),
-        "csv auto quality only": file("auto", metrics=["quality"]),
         "csv bytes": lambda values: dp.profile(_csv(values).encode(), format="csv"),
         "pandas": lambda values: dp.profile(pd.DataFrame({"v": values})),
         "arrow": lambda values: dp.profile(pa.table({"v": values})),
@@ -119,16 +116,15 @@ def test_an_overall_score_the_full_scan_may_lift_is_never_decided_against_it(
     assert expected_pass.verdict == "pass"
     path = tmp_path / "v.csv"
     path.write_text("v\n" + "\n".join("null" if v is None else str(v) for v in values) + "\n")
-    for engine in ("auto", "incremental", "columnar"):
-        report = dp.profile(str(path), engine=engine, quality_dimensions=dims)
-        scores = json.loads(report.to_json())["quality"]["scores"]["dimension_scores"]
-        assert scores.get("accuracy") is None
-        for form, got in (
-            ("run", report),
-            ("saved", dp.ProfileReport.from_json(report.to_json())),
-        ):
-            if got.check(min_quality_score=85).verdict != "fail":
-                wrong.append(f"[{engine}, {form}] expected fail at 85")
-            if got.check(min_quality_score=75).verdict != "pass":
-                wrong.append(f"[{engine}, {form}] expected pass at 75")
+    report = dp.profile(str(path), quality_dimensions=dims)
+    scores = json.loads(report.to_json())["quality"]["scores"]["dimension_scores"]
+    assert scores.get("accuracy") is None
+    for form, got in (
+        ("run", report),
+        ("saved", dp.ProfileReport.from_json(report.to_json())),
+    ):
+        if got.check(min_quality_score=85).verdict != "fail":
+            wrong.append(f"[columnar, {form}] expected fail at 85")
+        if got.check(min_quality_score=75).verdict != "pass":
+            wrong.append(f"[columnar, {form}] expected pass at 75")
     assert not wrong, "\n".join(wrong)

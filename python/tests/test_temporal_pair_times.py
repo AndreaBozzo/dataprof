@@ -57,9 +57,7 @@ def _parquet(table: Callable[[], Any], name: str) -> Route:
 def _routes() -> dict[str, Route]:
     jsonl = "".join(json.dumps(row) + "\n" for row in _rows())
     routes: dict[str, Route] = {
-        "csv auto": _file("a.csv", _csv()),
-        "csv incremental": _file("i.csv", _csv(), engine="incremental"),
-        "csv columnar": _file("c.csv", _csv(), engine="columnar"),
+        "csv columnar": _file("c.csv", _csv()),
         "csv bytes": lambda _: dp.profile(_csv().encode(), format="csv", **OPTIONS),
         "json": _file("a.json", json.dumps(_rows())),
         "jsonl": _file("a.jsonl", jsonl),

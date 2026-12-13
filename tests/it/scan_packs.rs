@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use std::io::Write;
 
 use dataprof::{
-    EngineType, MetricPack, Profiler, analyze_csv_from_reader, analyze_csv_from_reader_with_options,
+    MetricPack, Profiler, analyze_csv_from_reader, analyze_csv_from_reader_with_options,
 };
 use dataprof_core::AnalysisOptions;
 use dataprof_runtime::{ReportAssembler, profiles_from_streaming, quality_check_samples};
@@ -46,9 +46,8 @@ fn selected_reports_match_full_scan() {
             MetricPack::all(),
         ] {
             let options = AnalysisOptions::default().with_metric_packs(Some(packs.clone()));
-            for engine in [EngineType::Incremental, EngineType::Columnar] {
+            {
                 let actual = Profiler::new()
-                    .engine(engine)
                     .metric_packs(packs.clone())
                     .analyze_file(file.path())
                     .unwrap();
@@ -75,7 +74,7 @@ fn selected_reports_match_full_scan() {
                 assert_eq!(
                     serde_json::to_value(&actual).unwrap(),
                     serde_json::to_value(&expected).unwrap(),
-                    "{name} {engine:?} {packs:?}"
+                    "{name} columnar {packs:?}"
                 );
             }
         }
@@ -129,10 +128,9 @@ fn skipped_rows_can_keep_a_column_exact() {
         writeln!(csv, "{id}").unwrap();
     }
     file.write_all(csv.as_bytes()).unwrap();
-    for engine in [EngineType::Incremental, EngineType::Columnar] {
+    {
         let run = |packs| {
             Profiler::new()
-                .engine(engine)
                 .memory_limit_mb(2)
                 .metric_packs(packs)
                 .analyze_file(file.path())
@@ -142,7 +140,7 @@ fn skipped_rows_can_keep_a_column_exact() {
         assert_eq!(
             full.column_profiles[0].unique_count_is_approximate,
             Some(true),
-            "{engine:?}"
+            "columnar"
         );
         let selected = run(vec![
             MetricPack::Schema,
@@ -150,8 +148,8 @@ fn skipped_rows_can_keep_a_column_exact() {
             MetricPack::Patterns,
         ]);
         let column = &selected.column_profiles[0];
-        assert_eq!(column.unique_count, Some(65_000), "{engine:?}");
-        assert_ne!(column.unique_count_is_approximate, Some(true), "{engine:?}");
+        assert_eq!(column.unique_count, Some(65_000), "columnar");
+        assert_ne!(column.unique_count_is_approximate, Some(true), "columnar");
         let without_distinct = |report: &dataprof::ProfileReport| {
             let mut value = serde_json::to_value(&report.column_profiles[0]).unwrap();
             value
@@ -163,7 +161,7 @@ fn skipped_rows_can_keep_a_column_exact() {
         assert_eq!(
             without_distinct(&selected),
             without_distinct(&full),
-            "{engine:?}"
+            "columnar"
         );
     }
 }

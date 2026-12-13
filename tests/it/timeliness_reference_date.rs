@@ -11,7 +11,7 @@
 use std::io::Write;
 
 use dataprof::{
-    EngineType, NaiveDate, ProfileReport, Profiler, ReportDelta, ReportSide, TimelinessClock,
+    NaiveDate, ProfileReport, Profiler, ReportDelta, ReportSide, TimelinessClock,
     TimelinessClockMode,
 };
 use tempfile::NamedTempFile;
@@ -86,21 +86,14 @@ fn profiler(reference_date: Option<NaiveDate>) -> Profiler {
     }
 }
 
-/// Every engine over the CSV, every other file format, and the async routes.
+/// The CSV, every other file format, and the in-memory routes.
 fn reports(reference_date: Option<NaiveDate>) -> Vec<(String, ProfileReport)> {
     let csv = file(".csv", &csv_text());
     let mut reports = Vec::new();
-    let mut engines = vec![EngineType::Auto, EngineType::Incremental];
-    // The columnar engine is the Arrow CSV reader.
-    #[cfg(feature = "arrow")]
-    engines.push(EngineType::Columnar);
-    for engine in engines {
-        let report = profiler(reference_date)
-            .engine(engine)
-            .analyze_file(csv.path())
-            .unwrap_or_else(|e| panic!("[{engine:?}] {e}"));
-        reports.push((format!("{engine:?}"), report));
-    }
+    let report = profiler(reference_date)
+        .analyze_file(csv.path())
+        .unwrap_or_else(|e| panic!("[csv] {e}"));
+    reports.push(("csv".to_string(), report));
 
     let mut files = vec![
         (
@@ -247,36 +240,4 @@ fn a_document_with_a_null_clock_is_malformed() {
     let mut document = serde_json::to_value(csv_report(fixed())).unwrap();
     document["quality"]["metrics"]["timeliness"]["clock"] = serde_json::Value::Null;
     assert!(serde_json::from_value::<ProfileReport>(document).is_err());
-}
-
-/// A sampled run computes timeliness on the reservoir, through a second code
-/// path, and has to record the same clock.
-#[test]
-fn a_sampled_run_records_the_fixed_clock() {
-    use dataprof::{MetricConfidence, SamplingStrategy};
-
-    let mut text = "id,updated_at\n".to_string();
-    for id in 0..400 {
-        text.push_str(&format!("{id},{}\n", DATES[id % DATES.len()]));
-    }
-    let csv = file(".csv", &text);
-    let report = profiler(Some(fixed()))
-        .engine(EngineType::Incremental)
-        .sampling(SamplingStrategy::Systematic { interval: 4 })
-        .analyze_file(csv.path())
-        .unwrap();
-    let quality = report.quality.as_ref().expect("quality");
-    assert!(
-        matches!(quality.confidence, MetricConfidence::Mixed { .. }),
-        "the sampled path: {:?}",
-        quality.confidence
-    );
-    assert_eq!(
-        timeliness(&report).clock,
-        Some(TimelinessClock::new(
-            TimelinessClockMode::Fixed,
-            fixed(),
-            5.0
-        ))
-    );
 }

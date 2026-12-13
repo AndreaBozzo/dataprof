@@ -55,8 +55,7 @@ DELIMITER_CODES = {"delimiter_ambiguous", "header_not_split"}
 
 def _routes(path: Path, data: bytes, **kwargs: Any) -> dict[str, Callable[[], dp.ProfileReport]]:
     routes: dict[str, Callable[[], dp.ProfileReport]] = {
-        engine: (lambda engine=engine: dp.profile(path, engine=engine, **kwargs))
-        for engine in ("auto", "incremental", "columnar")
+        "file": lambda: dp.profile(path, **kwargs),
     }
     routes["bytes"] = lambda: dp.profile(data, format="csv", **kwargs)
     return routes

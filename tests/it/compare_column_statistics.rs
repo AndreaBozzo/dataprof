@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 use std::io::Write;
 
 use dataprof::{
-    ColumnProfile, ColumnStatistic, ColumnStats, CsvParserConfig, DataSource, DataType, EngineType,
-    Evidence, EvidenceGap, ExecutionMetadata, MetricPack, NumericStats, ProfileReport, Profiler,
-    ReportDelta, ReportSide, SamplingStrategy, StatisticValue, StopCondition, analyze_csv_file,
+    ColumnProfile, ColumnStatistic, ColumnStats, CsvParserConfig, DataSource, DataType, Evidence,
+    EvidenceGap, ExecutionMetadata, MetricPack, NumericStats, ProfileReport, Profiler, ReportDelta,
+    ReportSide, StatisticValue, StopCondition, analyze_csv_file,
 };
 use serde_json::{Value, json};
 use tempfile::NamedTempFile;
@@ -120,21 +120,11 @@ fn x100_route_pairs() -> Vec<(String, ProfileReport, ProfileReport)> {
         analyze_csv_file(csv_b.path(), &CsvParserConfig::default()).unwrap(),
     )];
 
-    for engine in [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ] {
+    {
         pairs.push((
-            format!("csv {engine:?}"),
-            Profiler::new()
-                .engine(engine)
-                .analyze_file(csv_a.path())
-                .unwrap(),
-            Profiler::new()
-                .engine(engine)
-                .analyze_file(csv_b.path())
-                .unwrap(),
+            "csv columnar".to_string(),
+            Profiler::new().analyze_file(csv_a.path()).unwrap(),
+            Profiler::new().analyze_file(csv_b.path()).unwrap(),
         ));
     }
 
@@ -593,10 +583,11 @@ fn evidence_reflects_scan_coverage_and_does_not_mark_over_10k_aggregates_sampled
         .stop_when(StopCondition::MaxRows(50))
         .analyze_file(file.path())
         .unwrap();
-    let sampled = Profiler::new()
-        .sampling(SamplingStrategy::Reservoir { size: 50 })
-        .analyze_file(file.path())
-        .unwrap();
+    // CSV no longer samples rows. The gate reads only the recorded fact, so a whole
+    // read that records sampling stands in for a sampled report.
+    let mut sampled = Profiler::new().analyze_file(file.path()).unwrap();
+    sampled.execution.sampling_applied = true;
+    sampled.execution.sampling_ratio = Some(0.2);
 
     for (label, partial, expected_gap) in [
         ("truncated", &truncated, EvidenceGap::Truncated),

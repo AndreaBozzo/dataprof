@@ -170,22 +170,20 @@ def _named_type(text: str) -> tuple[str, str]:
     return name, data_type
 
 
-# The names profile_file() accepts for --engine/--format/--metric, mirroring
+# The names profile_file() accepts for --format/--metric, mirroring
 # the case-insensitive parsing (and aliases) on the Rust side. argparse
 # choices= would reject the documented aliases ("streaming", "arrow", "ndjson")
 # and case variants the API accepts, so validate explicitly: bogus names still
 # fail here as argument errors instead of surfacing later as input errors.
-_ENGINES = ("auto", "incremental", "columnar", "streaming", "arrow")
 _FORMATS = ("csv", "json", "jsonl", "ndjson", "parquet")
 _METRIC_PACKS = ("schema", "statistics", "patterns", "quality")
 
 
-def _engine_name(value: str) -> str:
-    if value.lower() not in _ENGINES:
-        raise argparse.ArgumentTypeError(
-            f"invalid engine: {value!r} (choose from {', '.join(_ENGINES)})"
-        )
-    return value
+def _removed_engine(value: str) -> str:
+    raise argparse.ArgumentTypeError(
+        "--engine was removed in 0.16: the columnar engine reads every CSV file, "
+        "so there is nothing to choose. Drop the flag."
+    )
 
 
 def _format_name(value: str) -> str:
@@ -536,9 +534,8 @@ def _parser(argv: list[str] | None = None) -> _CheckArgumentParser:
     )
     parser.add_argument(
         "--engine",
-        default="auto",
-        type=_engine_name,
-        help="profiling engine (default: auto)",
+        type=_removed_engine,
+        help=argparse.SUPPRESS,
     )
     parser.add_argument(
         "--format",
@@ -1076,7 +1073,6 @@ def _profile_for_policy(
 ) -> dataprof.ProfileReport:
     return profile_file(
         source,
-        engine=args.engine,
         format=args.format,
         max_rows=args.max_rows,
         null_values=args.null_values,

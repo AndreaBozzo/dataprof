@@ -8,18 +8,12 @@
 
 use std::io::Write;
 
-use dataprof::{EngineType, Profiler, StopCondition};
+use dataprof::{Profiler, StopCondition};
 
 /// The issue's example: rows 2 and 3 end up inside row 1's `text` value.
 const UNCLOSED: &str = "id,text\n1,\"never closed\n2,x\n3,y\n";
 /// A quoted field that spans lines and is closed: one legitimate record.
 const CLOSED_ACROSS_LINES: &str = "id,text\n1,\"line one\nline two\"\n2,x\n";
-
-const ENGINES: [EngineType; 3] = [
-    EngineType::Auto,
-    EngineType::Incremental,
-    EngineType::Columnar,
-];
 
 fn write_csv(contents: &str) -> tempfile::NamedTempFile {
     let mut file = tempfile::Builder::new().suffix(".csv").tempfile().unwrap();
@@ -31,16 +25,13 @@ fn write_csv(contents: &str) -> tempfile::NamedTempFile {
 #[test]
 fn an_unclosed_quote_is_reported_on_every_engine() {
     let csv = write_csv(UNCLOSED);
-    for engine in ENGINES {
-        let report = Profiler::new()
-            .engine(engine)
-            .analyze_file(csv.path())
-            .unwrap();
-        assert_eq!(report.execution.rows_processed, 1, "{engine:?}");
+    {
+        let report = Profiler::new().analyze_file(csv.path()).unwrap();
+        assert_eq!(report.execution.rows_processed, 1, "columnar");
         assert_eq!(
             report.execution.unterminated_quote,
             Some(true),
-            "{engine:?} must not describe the swallowed rows as a clean file"
+            "columnar must not describe the swallowed rows as a clean file"
         );
     }
 }
@@ -48,33 +39,25 @@ fn an_unclosed_quote_is_reported_on_every_engine() {
 #[test]
 fn a_closed_quote_across_lines_is_clean_on_every_engine() {
     let csv = write_csv(CLOSED_ACROSS_LINES);
-    for engine in ENGINES {
-        let report = Profiler::new()
-            .engine(engine)
-            .analyze_file(csv.path())
-            .unwrap();
-        assert_eq!(report.execution.rows_processed, 2, "{engine:?}");
-        assert_eq!(
-            report.execution.unterminated_quote,
-            Some(false),
-            "{engine:?}"
-        );
+    {
+        let report = Profiler::new().analyze_file(csv.path()).unwrap();
+        assert_eq!(report.execution.rows_processed, 2, "columnar");
+        assert_eq!(report.execution.unterminated_quote, Some(false), "columnar");
     }
 }
 
 #[test]
 fn strict_parsing_refuses_an_unclosed_quote_on_every_engine() {
     let csv = write_csv(UNCLOSED);
-    for engine in ENGINES {
+    {
         let err = Profiler::new()
-            .engine(engine)
             .csv_flexible(false)
             .analyze_file(csv.path())
             .expect_err("strict parsing must refuse the file");
         let message = err.to_string();
         assert!(
             message.contains("ends inside a quoted field"),
-            "{engine:?}: {message}"
+            "columnar: {message}"
         );
     }
 }
@@ -83,14 +66,13 @@ fn strict_parsing_refuses_an_unclosed_quote_on_every_engine() {
 fn a_scan_stopped_before_the_end_does_not_answer() {
     // The unclosed quote is on the last record, past the cap.
     let csv = write_csv("id,text\n1,a\n2,b\n3,\"open\n4,x\n");
-    for engine in ENGINES {
+    {
         let report = Profiler::new()
-            .engine(engine)
             .stop_when(StopCondition::MaxRows(1))
             .analyze_file(csv.path())
             .unwrap();
-        assert!(!report.execution.source_exhausted, "{engine:?}");
-        assert_eq!(report.execution.unterminated_quote, None, "{engine:?}");
+        assert!(!report.execution.source_exhausted, "columnar");
+        assert_eq!(report.execution.unterminated_quote, None, "columnar");
     }
 }
 
@@ -115,19 +97,14 @@ fn a_cap_the_file_does_not_exceed_still_answers() {
 ",
     );
     let csv = write_csv(&contents);
-    for engine in ENGINES {
+    {
         let report = Profiler::new()
-            .engine(engine)
             .stop_when(StopCondition::MaxRows(20_001))
             .analyze_file(csv.path())
             .unwrap();
-        assert_eq!(report.execution.rows_processed, 20_001, "{engine:?}");
-        assert!(report.execution.source_exhausted, "{engine:?}");
-        assert_eq!(
-            report.execution.unterminated_quote,
-            Some(true),
-            "{engine:?}"
-        );
+        assert_eq!(report.execution.rows_processed, 20_001, "columnar");
+        assert!(report.execution.source_exhausted, "columnar");
+        assert_eq!(report.execution.unterminated_quote, Some(true), "columnar");
     }
 
     // A clean file under the same cap answers too. The trailing blank lines
@@ -150,18 +127,13 @@ fn a_cap_the_file_does_not_exceed_still_answers() {
 ",
     );
     let csv = write_csv(&contents);
-    for engine in ENGINES {
+    {
         let report = Profiler::new()
-            .engine(engine)
             .stop_when(StopCondition::MaxRows(20_000))
             .analyze_file(csv.path())
             .unwrap();
-        assert!(report.execution.source_exhausted, "{engine:?}");
-        assert_eq!(
-            report.execution.unterminated_quote,
-            Some(false),
-            "{engine:?}"
-        );
+        assert!(report.execution.source_exhausted, "columnar");
+        assert_eq!(report.execution.unterminated_quote, Some(false), "columnar");
     }
 }
 
@@ -223,15 +195,12 @@ fn the_direct_csv_route_reports_an_unclosed_quote_as_the_engines_do() {
             "{contents:?}"
         );
         let direct_columns = serde_json::to_value(&direct.column_profiles).unwrap();
-        for engine in ENGINES {
-            let report = Profiler::new()
-                .engine(engine)
-                .analyze_file(csv.path())
-                .unwrap();
+        {
+            let report = Profiler::new().analyze_file(csv.path()).unwrap();
             assert_eq!(
                 serde_json::to_value(&report.column_profiles).unwrap(),
                 direct_columns,
-                "{engine:?} and the direct route serialize different columns for {contents:?}"
+                "columnar and the direct route serialize different columns for {contents:?}"
             );
         }
     }

@@ -3,35 +3,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dataprof_core::{
-    AnalysisOptions, ChunkSize, CsvSourceMetadata, DataProfilerError, DataSource, FileFormat,
-    Locale, MetricPack, ProgressEvent, ProgressSink, QualityDimension, SamplingStrategy,
-    SemanticHints, StopCondition,
+    AnalysisOptions, CsvSourceMetadata, DataProfilerError, DataSource, FileFormat, Locale,
+    MetricPack, ProgressEvent, ProgressSink, QualityDimension, SemanticHints, StopCondition,
 };
-use dataprof_csv::{CsvEncoding, CsvTextReader, validate_csv_syntax};
-use dataprof_engines::adaptive::AdaptiveProfiler;
+#[cfg(feature = "arrow")]
+use dataprof_csv::CsvTextReader;
+use dataprof_csv::{CsvEncoding, validate_csv_syntax};
 use dataprof_runtime::{ProfileReport, QualityPolicy, SourceIdentity};
-
-/// Which engine to use for profiling
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum EngineType {
-    /// Pick the columnar engine, and the incremental one where a request needs
-    /// what only it applies (default)
-    #[default]
-    Auto,
-    /// True streaming engine with bounded memory (online algorithms)
-    Incremental,
-    /// Arrow-based columnar engine for high-performance batch analysis
-    Columnar,
-}
 
 /// Plain-data configuration for a profiler
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct ProfilerConfig {
     pub null_values: dataprof_core::NullValues,
-    pub engine: EngineType,
-    pub chunk_size: ChunkSize,
-    pub sampling: SamplingStrategy,
     pub memory_limit_mb: Option<usize>,
     pub format_override: Option<FileFormat>,
     pub stop_condition: StopCondition,
@@ -97,9 +81,6 @@ pub struct ProfilerConfig {
 impl Default for ProfilerConfig {
     fn default() -> Self {
         Self {
-            engine: EngineType::Auto,
-            chunk_size: ChunkSize::Adaptive,
-            sampling: SamplingStrategy::None,
             memory_limit_mb: None,
             format_override: None,
             stop_condition: StopCondition::Never,
@@ -130,22 +111,45 @@ impl Default for ProfilerConfig {
 
 /// Unified profiler with builder pattern
 ///
-/// This is the primary entry point for data profiling. It dispatches to the
-/// appropriate internal engine based on the configured `EngineType`.
+/// This is the primary entry point for data profiling. CSV files run on the
+/// columnar engine, the one synchronous CSV engine since 0.16.
 ///
 /// # Examples
 ///
 /// ```no_run
-/// use dataprof::{Profiler, EngineType};
+/// use dataprof::Profiler;
 ///
-/// // Simple usage with auto engine selection (recommended)
 /// let report = Profiler::new().analyze_file("data.csv").unwrap();
+/// ```
 ///
-/// // Explicit engine selection
-/// let report = Profiler::new()
-///     .engine(EngineType::Columnar)
-///     .analyze_file("data.csv")
-///     .unwrap();
+/// # Removed in 0.16
+///
+/// The incremental engine and the options only it applied are gone, and
+/// calling them no longer compiles. Use [`Profiler::stop_when`] with
+/// `StopCondition::MaxRows` for a preview in place of a sampling strategy.
+///
+/// ```compile_fail,E0599
+/// // `engine` was removed: the columnar engine is the only CSV engine.
+/// use dataprof::Profiler;
+/// let _ = Profiler::new().engine("columnar");
+/// ```
+///
+/// ```compile_fail,E0599
+/// // `sampling` was removed: every strategy read the whole file. Use
+/// // `stop_when(StopCondition::MaxRows(n))` for a preview.
+/// use dataprof::Profiler;
+/// let _ = Profiler::new().sampling(10);
+/// ```
+///
+/// ```compile_fail,E0599
+/// // `chunk_size` was removed: it only chose the incremental engine's reads.
+/// use dataprof::Profiler;
+/// let _ = Profiler::new().chunk_size(1024);
+/// ```
+///
+/// ```compile_fail,E0599
+/// // `StopCondition::SchemaStable` was removed with the engine that read it.
+/// let _ = dataprof::StopCondition::SchemaStable { consecutive_stable_rows: 1 };
 /// ```
 pub struct Profiler {
     config: ProfilerConfig,
@@ -153,7 +157,7 @@ pub struct Profiler {
 }
 
 impl Profiler {
-    /// Create a new profiler with default settings (Auto engine selection)
+    /// Create a new profiler with default settings
     pub fn new() -> Self {
         Self {
             config: ProfilerConfig::default(),
@@ -169,25 +173,8 @@ impl Profiler {
         }
     }
 
-    /// Set the engine type
-    pub fn engine(mut self, engine: EngineType) -> Self {
-        self.config.engine = engine;
-        self
-    }
-
-    /// Set the chunk size for streaming engines
-    pub fn chunk_size(mut self, chunk_size: ChunkSize) -> Self {
-        self.config.chunk_size = chunk_size;
-        self
-    }
-
-    /// Set the sampling strategy
-    pub fn sampling(mut self, strategy: SamplingStrategy) -> Self {
-        self.config.sampling = strategy;
-        self
-    }
-
-    /// Set the memory limit in megabytes (applies to Incremental and Columnar engines)
+    /// Set the memory limit in megabytes, which bounds the state the columnar
+    /// engine keeps per column. It does not drop rows.
     pub fn memory_limit_mb(mut self, mb: usize) -> Self {
         self.config.memory_limit_mb = Some(mb);
         self
@@ -197,17 +184,13 @@ impl Profiler {
     ///
     /// Row and byte limits ([`StopCondition::MaxRows`], [`StopCondition::MaxBytes`]
     /// and `Any` or `All` over them) are evaluated for CSV sources by the
-    /// columnar engine, which `EngineType::Auto` picks, after each batch of
-    /// rows: a byte limit can overshoot by one batch. Every other condition
-    /// is fully evaluated by `EngineType::Incremental`, which `EngineType::Auto`
-    /// routes to when one is set.
+    /// columnar engine after each batch of rows: a byte limit can overshoot by
+    /// one batch.
     ///
-    /// The JSON/Parquet parsers cannot evaluate a condition per chunk, so they
-    /// honour a plain row limit ([`StopCondition::MaxRows`]) and reject richer
-    /// conditions — byte caps, schema stability, confidence thresholds — with
-    /// [`DataProfilerError::InvalidConfiguration`] rather than silently scanning
-    /// the whole source. The columnar CSV engine also accepts byte limits and
-    /// rejects the rest.
+    /// The JSON/Parquet parsers cannot evaluate a byte limit per chunk, so they
+    /// honour a plain row limit ([`StopCondition::MaxRows`]) and reject a byte
+    /// limit with [`DataProfilerError::InvalidConfiguration`] rather than
+    /// silently scanning the whole source.
     pub fn stop_when(mut self, condition: StopCondition) -> Self {
         self.config.stop_condition = condition;
         self
@@ -440,8 +423,7 @@ impl Profiler {
     /// Set a progress sink for receiving structured progress events.
     ///
     /// Every run reports at least `Started` and `Finished`. Chunk events come
-    /// from the CSV engines, the columnar one that `EngineType::Auto` picks
-    /// and the incremental one, once per batch or chunk read. Other routes
+    /// from the columnar CSV engine, once per batch read. Other routes
     /// (JSON, Parquet) read without reporting, so they are bracketed by
     /// `Started` and `Finished` alone.
     pub fn progress_sink(mut self, sink: ProgressSink) -> Self {
@@ -501,10 +483,9 @@ impl Profiler {
         }
         let is_csv = matches!(format, FileFormat::Csv);
 
-        // The CSV engines, columnar and incremental, report progress as they
-        // read; every other route is bracketed here, so a sink always sees a
-        // run start and finish.
-        let bracket = self.progress_sink.is_active() && !is_csv;
+        // The columnar CSV engine reports progress as it reads; every other
+        // route is bracketed here, so a sink always sees a run start and finish.
+        let bracket = self.progress_sink.is_active() && !(is_csv && cfg!(feature = "arrow"));
         let source_bytes = metadata.ok().map(|meta| meta.len());
         let started = std::time::Instant::now();
         if bracket {
@@ -516,9 +497,9 @@ impl Profiler {
 
         let options = self.analysis_options();
         let result = self.run_file(path, format, &options);
-        // Every CSV engine ultimately requires UTF-8, but their raw errors use
-        // different variants and wording. Normalize at the shared file boundary
-        // so an explicit engine choice cannot regress the product error contract.
+        // The CSV reader requires UTF-8 and its raw errors differ in variant and
+        // wording by input path. Normalize at the shared file boundary so one
+        // encoding diagnostic reaches the caller.
         let report = if is_csv {
             result.map_err(|err| map_csv_encoding_error(path, err))?
         } else {
@@ -700,11 +681,10 @@ impl Profiler {
     /// Reject a stop condition richer than a plain row limit.
     ///
     /// Row-oriented parsers (JSON, Parquet) can enforce a row cap but cannot
-    /// evaluate byte caps, schema stability, or confidence thresholds.
-    /// Silently ignoring those would leave the report claiming
-    /// `source_exhausted` with no truncation reason — indistinguishable from a
-    /// complete profile, which is exactly the wrong answer for a caller that
-    /// asked to stop early.
+    /// evaluate a byte cap. Silently ignoring one would leave the report
+    /// claiming `source_exhausted` with no truncation reason, which is
+    /// indistinguishable from a complete profile and the wrong answer for a
+    /// caller that asked to stop early.
     fn ensure_row_limit_only(&self, what: &str) -> Result<(), DataProfilerError> {
         if self.config.stop_condition.is_row_limit_only() {
             return Ok(());
@@ -713,56 +693,9 @@ impl Profiler {
             &format!(
                 "{what} supports only row-limit stop conditions (max_rows), not the one supplied"
             ),
-            "Use StopCondition::MaxRows, profile a CSV source with the auto or incremental \
-             engine, or remove the stop condition.",
+            "Use StopCondition::MaxRows, profile a CSV source, which also accepts \
+             StopCondition::MaxBytes, or remove the stop condition.",
         ))
-    }
-
-    /// Whether a sampling strategy was configured.
-    fn has_sampling(&self) -> bool {
-        !matches!(self.config.sampling, SamplingStrategy::None)
-    }
-
-    /// Reject sampling on a path that cannot apply it per row.
-    ///
-    /// The columnar and JSON/Parquet readers materialise batches rather than
-    /// deciding row by row. Ignoring the option would produce a full profile
-    /// labelled as a sample of everything — the caller's memory and time
-    /// assumptions silently discarded.
-    fn ensure_no_sampling(&self, what: &str) -> Result<(), DataProfilerError> {
-        if !self.has_sampling() {
-            return Ok(());
-        }
-        Err(DataProfilerError::invalid_config(
-            &format!("{what} cannot apply a sampling strategy"),
-            "Profile a CSV source with the auto or incremental engine, which sample \
-             row by row, or remove the sampling strategy.",
-        ))
-    }
-
-    /// Reject the stop conditions a CSV read on the columnar engine cannot
-    /// evaluate. It counts the rows and bytes of each batch, so row and byte
-    /// limits, alone or combined, stop it; schema stability, a confidence
-    /// threshold and memory pressure need a measure it does not keep.
-    fn ensure_columnar_csv(&self, what: &str) -> Result<(), DataProfilerError> {
-        if !self.config.stop_condition.is_row_or_byte_limit_only() {
-            return Err(DataProfilerError::invalid_config(
-                &format!(
-                    "{what} supports only row and byte limit stop conditions (max_rows, max_bytes), not the one supplied"
-                ),
-                "Use StopCondition::MaxRows or StopCondition::MaxBytes, profile a CSV source \
-                 with the auto or incremental engine, or remove the stop condition.",
-            ));
-        }
-        self.ensure_no_sampling(what)
-    }
-
-    /// Reject the stop conditions and sampling a reader that materialises
-    /// batches cannot apply: the JSON and Parquet parsers, and the columnar
-    /// engine on every format but CSV.
-    fn ensure_batch_reader(&self, what: &str) -> Result<(), DataProfilerError> {
-        self.ensure_row_limit_only(what)?;
-        self.ensure_no_sampling(what)
     }
 
     /// The row cap implied by the configured stop condition, if any.
@@ -806,66 +739,21 @@ impl Profiler {
         }
     }
 
-    /// Build a `CsvParserConfig` for a CSV file, auto-detecting the delimiter
-    /// when none was explicitly configured.
-    ///
-    /// Detection depends on the delimiter alone: setting `csv_flexible` either
-    /// way used to skip it, and the reader then split on commas (#1091).
-    ///
-    /// A file that cannot be opened keeps the config as it is: the engine that
-    /// opens it reports why. A header too long to detect is an error here, as
-    /// on every other CSV route (#1098).
-    ///
-    /// Also returns the CSV source metadata the report records: the delimiter
-    /// and, when it was detected, what detection saw (#1100). `None` only for
-    /// a file that cannot be opened, which never yields a report.
-    fn csv_config_for_file(
-        &self,
-        file_path: &Path,
-    ) -> Result<(dataprof_csv::CsvParserConfig, Option<CsvSourceMetadata>), DataProfilerError> {
-        let config = self.csv_parser_config();
-        if let Some(delimiter) = self.config.csv_delimiter {
-            return Ok((config, Some(CsvSourceMetadata::configured(delimiter))));
-        }
-        let Ok(file) = std::fs::File::open(file_path) else {
-            return Ok((config, None));
-        };
-        let mut reader =
-            CsvTextReader::new(std::io::BufReader::new(file), self.config.csv_encoding);
-        let (detection, _) = dataprof_csv::detect_delimiter_detailed_with_head(&mut reader)?;
-        let delimiter = dataprof_csv::detection_byte(&detection);
-        Ok((
-            config.with_delimiter(delimiter),
-            Some(CsvSourceMetadata::detected(detection)),
-        ))
-    }
-
-    /// Read a file with the reader its format needs, on the configured engine.
+    /// Read a file with the reader its format needs.
     ///
     /// The one place a synchronous file request is dispatched (#717). Format
     /// dispatch happens here, not inside an engine, so an explicit `.format()`
     /// override is respected even when the extension would pick another
-    /// parser; JSON and Parquet reach the same parser whichever engine was
-    /// chosen, and only CSV reaches an engine.
+    /// parser.
     fn run_file(
         &self,
         file_path: &Path,
         format: FileFormat,
         options: &AnalysisOptions,
     ) -> Result<ProfileReport, DataProfilerError> {
-        // Every columnar path enforces a row cap and none samples row by row.
-        // Only the CSV one also counts bytes, so it alone accepts a byte limit.
-        if self.config.engine == EngineType::Columnar {
-            match format {
-                FileFormat::Json | FileFormat::Jsonl | FileFormat::Parquet => {
-                    self.ensure_batch_reader("the columnar engine")?;
-                }
-                _ => self.ensure_columnar_csv("the columnar engine")?,
-            }
-        }
         match format {
             FileFormat::Json | FileFormat::Jsonl => {
-                self.ensure_batch_reader("the JSON parser")?;
+                self.ensure_row_limit_only("the JSON parser")?;
                 dataprof_json::analyze_json_file_with_options(
                     file_path,
                     &self.json_config_for(format),
@@ -875,7 +763,7 @@ impl Profiler {
             FileFormat::Parquet => {
                 #[cfg(feature = "parquet")]
                 {
-                    self.ensure_batch_reader("the Parquet parser")?;
+                    self.ensure_row_limit_only("the Parquet parser")?;
                     dataprof_parquet::analyze_parquet_with_options(
                         file_path,
                         &self.parquet_config_for_stop(),
@@ -893,80 +781,34 @@ impl Profiler {
         }
     }
 
-    /// Whether `Auto` must keep a CSV request on the incremental engine,
-    /// because it asks for something the columnar engine does not apply: a
-    /// sampling strategy row by row, a stop condition beyond row and byte
-    /// limits, or a read in chunks of a size it fixed. Sending those to the
-    /// columnar engine would return a full profile, or one cut elsewhere, in
-    /// place of what was asked.
-    fn auto_needs_incremental(&self) -> bool {
-        self.has_sampling()
-            || !self.config.stop_condition.is_row_or_byte_limit_only()
-            || !matches!(self.config.chunk_size, ChunkSize::Adaptive)
-    }
-
-    /// Which CSV engine runs this request.
+    /// Profile a CSV file on the columnar engine.
     ///
-    /// `Auto` picks the columnar engine, with the incremental one as the
-    /// fallback when it fails on a parser-specific error, unless the request
-    /// asks for something only the incremental engine applies (see
-    /// [`auto_needs_incremental`](Self::auto_needs_incremental)).
-    fn csv_route(&self) -> Result<CsvRoute, DataProfilerError> {
-        match self.config.engine {
-            EngineType::Columnar => {
-                #[cfg(feature = "arrow")]
-                {
-                    Ok(CsvRoute::Columnar)
-                }
-                #[cfg(not(feature = "arrow"))]
-                {
-                    Err(DataProfilerError::UnsupportedFormat {
-                        format: "columnar engine (enable the `arrow` or `parquet` feature)"
-                            .to_string(),
-                    })
-                }
-            }
-            EngineType::Incremental => Ok(CsvRoute::Incremental),
-            EngineType::Auto if self.auto_needs_incremental() => Ok(CsvRoute::Incremental),
-            EngineType::Auto => Ok(CsvRoute::Adaptive),
-        }
-    }
-
-    /// Profile a CSV file on the engine [`csv_route`](Self::csv_route) picks,
-    /// each engine built by its one builder below.
+    /// Without the `arrow` feature there is no columnar engine, and the file
+    /// is read by the row reader of `dataprof-csv` instead. That reader cannot
+    /// stop on a byte limit or decode an explicit encoding, and says so.
     fn run_csv(
         &self,
         file_path: &Path,
         options: &AnalysisOptions,
     ) -> Result<ProfileReport, DataProfilerError> {
-        match self.csv_route()? {
-            #[cfg(feature = "arrow")]
-            CsvRoute::Columnar => {
-                // Open the path once and reuse that handle for delimiter
-                // detection and every columnar pass (#1465).
-                let file = std::fs::File::open(file_path)?;
-                self.run_columnar_csv_opened_file(file, file_path, options)
+        #[cfg(feature = "arrow")]
+        {
+            // Open the path once and reuse that handle for delimiter
+            // detection and every columnar pass (#1465).
+            let file = std::fs::File::open(file_path)?;
+            self.run_columnar_csv_opened_file(file, file_path, options)
+        }
+        #[cfg(not(feature = "arrow"))]
+        {
+            self.ensure_row_limit_only("CSV profiling without the `arrow` feature")?;
+            if self.config.csv_encoding.is_some() {
+                return Err(DataProfilerError::invalid_config(
+                    "An explicit CSV encoding needs the `arrow` feature",
+                    "Enable the `arrow` feature, or omit the encoding option.",
+                ));
             }
-            CsvRoute::Incremental => {
-                let (csv_config, csv_metadata) = self.csv_config_for_file(file_path)?;
-                self.incremental_engine(options, csv_config)
-                    .analyze_file(file_path)
-                    .map(|report| with_csv_metadata(report, csv_metadata))
-            }
-            CsvRoute::Adaptive => {
-                let (csv_config, csv_metadata) = self.csv_config_for_file(file_path)?;
-                let adaptive = AdaptiveProfiler::from_engines(
-                    self.incremental_engine(options, csv_config.clone()),
-                );
-                #[cfg(feature = "arrow")]
-                let adaptive = adaptive.with_arrow_engine(self.arrow_engine(options, csv_config));
-                // Format already resolved here; skip the engine's
-                // extension-based Parquet redetection so explicit `.format()`
-                // overrides win.
-                adaptive
-                    .analyze_csv_file(file_path)
-                    .map(|report| with_csv_metadata(report, csv_metadata))
-            }
+            let csv_config = self.csv_parser_config().max_rows(self.stop_max_rows());
+            dataprof_csv::analyze_csv_file_with_options(file_path, &csv_config, options)
         }
     }
 
@@ -1006,27 +848,6 @@ impl Profiler {
         Ok(with_csv_metadata(report, Some(csv_metadata)))
     }
 
-    /// The incremental CSV engine, configured for this request.
-    fn incremental_engine(
-        &self,
-        options: &AnalysisOptions,
-        csv_config: dataprof_csv::CsvParserConfig,
-    ) -> dataprof_engines::streaming::IncrementalProfiler {
-        let profiler = dataprof_engines::streaming::IncrementalProfiler::new()
-            .chunk_size(self.config.chunk_size.clone())
-            .sampling(self.config.sampling.clone())
-            .stop_condition(self.config.stop_condition.clone())
-            .progress(self.progress_sink.clone(), self.config.progress_interval)
-            .analysis_options(options.clone())
-            .csv_config(csv_config)
-            .csv_encoding(self.config.csv_encoding)
-            .content_digest(self.text_content_digest());
-        match self.config.memory_limit_mb {
-            Some(mb) => profiler.memory_limit_mb(mb),
-            None => profiler,
-        }
-    }
-
     /// The Arrow CSV engine, configured for this request.
     #[cfg(feature = "arrow")]
     fn arrow_engine(
@@ -1051,16 +872,6 @@ impl Profiler {
     }
 }
 
-/// The CSV engine a request runs on, decided by [`Profiler::csv_route`].
-enum CsvRoute {
-    Incremental,
-    #[cfg(feature = "arrow")]
-    Columnar,
-    /// The adaptive selector, over the incremental engine and (with the
-    /// `arrow` feature) the Arrow one.
-    Adaptive,
-}
-
 /// Record how a CSV source was split into fields on the report an engine
 /// returned. The engines read with the delimiter they were handed and do not
 /// know whether it was detected.
@@ -1082,9 +893,8 @@ impl Default for Profiler {
 
 /// True when the error stems from the input not being valid UTF-8.
 ///
-/// Both the incremental (`IoError: ... valid UTF-8`) and Arrow
-/// (`... invalid UTF-8 data`) engines report this differently, so match the
-/// substring their messages share.
+/// The readers word it differently (`IoError: ... valid UTF-8`, Arrow's
+/// `... invalid UTF-8 data`), so match the substring their messages share.
 fn is_utf8_error(err: &DataProfilerError) -> bool {
     err.to_string().to_ascii_lowercase().contains("utf-8")
 }
@@ -1156,7 +966,7 @@ mod tests {
 
         let mut wrong = Vec::new();
         for (name, configured_delimiter, expected_header_fields) in cases {
-            let mut profiler = Profiler::new().engine(EngineType::Columnar);
+            let mut profiler = Profiler::new();
             if let Some(delim) = configured_delimiter {
                 profiler = profiler.csv_delimiter(delim);
             }

@@ -65,9 +65,8 @@ def csv_path(tmp_path: Path) -> Path:
     return path
 
 
-@pytest.mark.parametrize("engine", ["auto", "incremental", "columnar"])
-def test_every_engine(csv_path: Path, engine: str):
-    _assert_spread(dp.profile(str(csv_path), engine=engine), engine)
+def test_every_engine(csv_path: Path):
+    _assert_spread(dp.profile(str(csv_path)), "columnar")
 
 
 def test_python_columns():

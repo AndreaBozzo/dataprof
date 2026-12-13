@@ -9,16 +9,14 @@
 
 mod profiler;
 
-pub use profiler::{
-    EngineType, Profiler, ProfilerConfig, quick_quality_check, quick_quality_check_source,
-};
+pub use profiler::{Profiler, ProfilerConfig, quick_quality_check, quick_quality_check_source};
 
 /// The date type [`Profiler::reference_date`] takes, re-exported so a caller
 /// needs no `chrono` dependency of its own.
 pub use chrono::NaiveDate;
 pub use dataprof_core::{
-    AccuracyComparison, AccuracyScoring, AnalysisOptions, BooleanStats, ChunkSize, ColumnProfile,
-    ColumnStats, CompletenessScoring, CsvSourceMetadata, DATE_GAP_YEAR_LIMIT, DataFrameLibrary,
+    AccuracyComparison, AccuracyScoring, AnalysisOptions, BooleanStats, ColumnProfile, ColumnStats,
+    CompletenessScoring, CsvSourceMetadata, DATE_GAP_YEAR_LIMIT, DataFrameLibrary,
     DataProfilerError, DataSource, DataType, DateForms, DateGap, DateStatistics, DateTimeStats,
     DelimiterDetection, DistinctRatioUnits, ExactNumericStats, ExecutionMetadata, FileFormat,
     FrequencyItem, IsoQualityConfig, JsonNumberReading, KeyColumnSource, KeyUniquenessUnits,
@@ -26,11 +24,11 @@ pub use dataprof_core::{
     NullTokenSet, NullTokensComparison, NullValues, NumericNullRule, NumericStats, OutlierSpread,
     OutlierUnits, ParquetMetadata, Pattern, PatternCategory, PatternMatchCount, PrecisionScoring,
     ProgressEvent, ProgressSink, QualityDimension, QualityScoreWeights, Quartiles, QueryEngine,
-    RangeRuleCount, RecoveryEvent, RecoveryKind, SampledScoreEstimator, SamplingStrategy,
-    SemanticHintBinding, SemanticHintKind, SemanticHints, ShapeMomentEstimator,
-    SlashDateConsistency, SlashDateOrder, StatisticRounding, StopCondition, StopEvaluator,
-    TemporalPairOrder, TextLengthUnit, TextStats, TimelinessStaleness, TrimRule, TruncationReason,
-    TypeHomogeneity, TypedNullRule, ValueFacts, validate_unique_column_names,
+    RangeRuleCount, RecoveryEvent, RecoveryKind, SampledScoreEstimator, SemanticHintBinding,
+    SemanticHintKind, SemanticHints, ShapeMomentEstimator, SlashDateConsistency, SlashDateOrder,
+    StatisticRounding, StopCondition, StopEvaluator, TemporalPairOrder, TextLengthUnit, TextStats,
+    TimelinessStaleness, TrimRule, TruncationReason, TypeHomogeneity, TypedNullRule, ValueFacts,
+    validate_unique_column_names,
 };
 pub use dataprof_csv::{
     CsvEncoding, CsvParserConfig, analyze_csv_file, analyze_csv_file_with_options,

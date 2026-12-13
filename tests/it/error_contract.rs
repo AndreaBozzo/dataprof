@@ -4,7 +4,7 @@
 
 use std::{error::Error as _, io::Write};
 
-use dataprof::{DataProfilerError, EngineType, Profiler};
+use dataprof::{DataProfilerError, Profiler};
 
 #[test]
 fn streaming_errors_keep_category_suggestion_and_original_source() {
@@ -85,13 +85,8 @@ fn non_utf8_csv_reports_one_clean_encoding_diagnostic() {
     file.write_all(b"name,city\nJos\xE9,Z\xFCrich\n").unwrap();
     file.flush().unwrap();
 
-    for engine in [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ] {
+    {
         let err = Profiler::new()
-            .engine(engine)
             .analyze_file(file.path())
             .expect_err("non-UTF-8 CSV must fail rather than silently mis-decode");
 
@@ -119,7 +114,7 @@ fn non_utf8_csv_reports_one_clean_encoding_diagnostic() {
 /// fields joined together, and reach the profile as invalid text (#963). Every
 /// route refuses them now, with the same encoding diagnostic.
 #[test]
-fn utf8_split_across_fields_is_an_encoding_error_on_every_engine() {
+fn utf8_split_across_fields_is_an_encoding_error() {
     for bytes in [b"v\n\xCD\n\x9C\n".as_slice(), b"a,b\n\xCD,\x9C\n"] {
         let mut file = tempfile::Builder::new().suffix(".csv").tempfile().unwrap();
         file.write_all(bytes).unwrap();
@@ -129,33 +124,13 @@ fn utf8_split_across_fields_is_an_encoding_error_on_every_engine() {
             dataprof::analyze_csv_file(file.path(), &dataprof::CsvParserConfig::default()).is_err(),
             "{bytes:?}"
         );
-        for engine in [
-            EngineType::Auto,
-            EngineType::Incremental,
-            EngineType::Columnar,
-        ] {
+        {
             let err = Profiler::new()
-                .engine(engine)
                 .analyze_file(file.path())
-                .expect_err("invalid UTF-8 must fail on every engine");
-            assert_eq!(err.category(), "encoding", "{engine:?} {bytes:?}: {err}");
+                .expect_err("invalid UTF-8 must fail");
+            assert_eq!(err.category(), "encoding", "columnar {bytes:?}: {err}");
         }
     }
-}
-
-#[test]
-fn all_engines_failed_message_is_not_doubled() {
-    // The `AllEnginesFailed` variant prefixes "All engines failed: "; the wrapped
-    // message must not repeat it (#426).
-    let err = DataProfilerError::AllEnginesFailed {
-        message: "Primary (Incremental): boom. Fallback (Arrow): boom.".to_string(),
-    };
-    let rendered = err.to_string();
-    assert_eq!(
-        rendered.matches("All engines failed").count(),
-        1,
-        "{rendered}"
-    );
 }
 
 #[test]

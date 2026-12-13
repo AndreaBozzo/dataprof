@@ -304,9 +304,6 @@ class TestProfileAdHocInputs:
     def test_sync_bytes_reject_controls_they_cannot_apply(self):
         data = b"a,b\n1,2\n3,4\n"
         unsupported = [
-            lambda: dataprof.profile(data, format="csv", engine="incremental"),
-            lambda: dataprof.profile(data, format="csv", engine="not-an-engine"),
-            lambda: dataprof.profile(data, format="csv", chunk_size=1024),
             lambda: dataprof.profile(data, format="csv", memory_limit_mb=1),
             lambda: dataprof.profile(
                 data,
@@ -609,9 +606,7 @@ class TestOptionErrors:
         report = dataprof.profile(CSV_FILE, columns=("name", "age"))  # ty: ignore[invalid-argument-type]
         assert list(report.column_profiles) == ["name", "age"]
 
-    @pytest.mark.parametrize(
-        "option", ["max_rows", "chunk_size", "memory_limit_mb", "progress_interval_ms"]
-    )
+    @pytest.mark.parametrize("option", ["max_rows", "memory_limit_mb", "progress_interval_ms"])
     @pytest.mark.parametrize("value", [-1, 2**70])
     def test_an_unsigned_option_out_of_range_is_a_value_error(self, option, value):
         sources = [
@@ -689,7 +684,6 @@ class TestOptionErrors:
         "option",
         [
             "max_rows",
-            "chunk_size",
             "memory_limit_mb",
             "progress_interval_ms",
             "duplicate_rows_exact_limit",
@@ -740,7 +734,6 @@ class TestNamespace:
             "combine_verdicts",
             "ColumnProfile",
             "DataQualityMetrics",
-            "SamplingStrategy",
             "StopCondition",
             "ProgressEvent",
             "__version__",
@@ -840,7 +833,11 @@ class TestNamespace:
         )
         # source is positional; all others are keyword-only
         assert sig.parameters["source"].kind == inspect.Parameter.POSITIONAL_OR_KEYWORD
-        assert sig.parameters["engine"].default == "auto"
+        # The removed options stay in the signature only to name their removal.
+        for removed in ("engine", "chunk_size", "sampling"):
+            assert sig.parameters[removed].kind == inspect.Parameter.KEYWORD_ONLY
+            with pytest.raises(ValueError, match=rf"{removed}= was removed in 0\.16"):
+                dataprof.profile(CSV_FILE, **{removed: None})  # ty: ignore[invalid-argument-type]
         assert sig.parameters["encoding"].kind == inspect.Parameter.KEYWORD_ONLY
         assert sig.parameters["encoding"].default is None
 

@@ -53,11 +53,10 @@ def reports(cells: list[str]) -> Iterator[tuple[str, dp.ProfileReport]]:
                 reference_date=REFERENCE,
             ),
         )
-    for engine in ("auto", "columnar"):
-        yield (
-            f"csv bytes {engine}",
-            dp.profile(data, format="csv", engine=engine, locale="it", reference_date=REFERENCE),
-        )
+    yield (
+        "csv bytes columnar",
+        dp.profile(data, format="csv", locale="it", reference_date=REFERENCE),
+    )
 
 
 def test_month_name_dates_are_dates_on_every_python_route():

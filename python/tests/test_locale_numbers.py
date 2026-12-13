@@ -74,9 +74,8 @@ def _assert_counted(report: dp.ProfileReport, label: str) -> None:
     assert sorted(_locale_findings(report)) == sorted(reported), label
 
 
-@pytest.mark.parametrize("engine", ["auto", "incremental", "columnar"])
-def test_every_engine_counts_the_same_locale_numbers(csv_path: Path, engine: str):
-    _assert_counted(dp.profile(str(csv_path), engine=engine), engine)
+def test_every_engine_counts_the_same_locale_numbers(csv_path: Path):
+    _assert_counted(dp.profile(str(csv_path)), "columnar")
 
 
 def test_pandas():

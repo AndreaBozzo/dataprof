@@ -16,8 +16,8 @@
 use std::io::Write;
 
 use dataprof::{
-    ColumnStats, EngineType, Locale, MetricPack, NaiveDate, ProfileReport, Profiler,
-    SemanticHintKind, StopCondition,
+    ColumnStats, Locale, MetricPack, NaiveDate, ProfileReport, Profiler, SemanticHintKind,
+    StopCondition,
 };
 use tempfile::NamedTempFile;
 
@@ -251,34 +251,11 @@ fn check(wrong: &mut Vec<String>, route: &str, result: Result<ProfileReport, imp
 fn every_sync_file_route_honours_every_analysis_option() {
     let mut wrong = Vec::new();
     for (label, file) in fixtures() {
-        for (engine_label, engine) in [
-            ("auto", EngineType::Auto),
-            ("incremental", EngineType::Incremental),
-            ("columnar", EngineType::Columnar),
-        ] {
-            let route = format!("analyze_file[{engine_label}] {label}");
-            let result = configured().engine(engine).analyze_file(file.path());
-            // Without `arrow` there is no columnar CSV engine: the request is
-            // refused by name rather than run on another engine.
-            if !cfg!(feature = "arrow")
-                && engine == EngineType::Columnar
-                && label.starts_with("csv")
-            {
-                if !matches!(
-                    result,
-                    Err(dataprof::DataProfilerError::UnsupportedFormat { .. })
-                ) {
-                    wrong.push(format!("{route}: expected UnsupportedFormat without arrow"));
-                }
-                continue;
-            }
-            check(&mut wrong, &route, result);
-        }
-        // A row cap sends an Auto CSV request to the incremental engine
-        // directly, not through the selector.
+        let route = format!("analyze_file {label}");
+        check(&mut wrong, &route, configured().analyze_file(file.path()));
         check(
             &mut wrong,
-            &format!("analyze_file[auto, max_rows] {label}"),
+            &format!("analyze_file[max_rows] {label}"),
             configured()
                 .stop_when(StopCondition::MaxRows(1_000))
                 .analyze_file(file.path()),
@@ -288,7 +265,7 @@ fn every_sync_file_route_honours_every_analysis_option() {
 }
 
 /// Every CSV reaches the columnar engine through the selector, narrow or wide;
-/// without this the test above could pass on the incremental engine alone.
+/// without this the test above could pass on a fallback reader alone.
 #[cfg(feature = "arrow")]
 #[test]
 fn every_csv_reaches_the_arrow_engine_through_the_selector() {

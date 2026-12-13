@@ -16,7 +16,7 @@ use std::io::{Cursor, Write};
 
 use dataprof::{
     CheckStatus, ColumnStats, ContributionCoverage, ContributionRuleValue, CsvParserConfig,
-    EngineType, IsoQualityConfig, MetricsCalculator, NotEvaluated, ProfileReport, Profiler,
+    IsoQualityConfig, MetricsCalculator, NotEvaluated, ProfileReport, Profiler,
     QualityContribution, QualityDimension, QualityPolicy, ReportDelta, ReportSide,
     SlashDateConsistency, SlashDateOrder, analyze_column, analyze_csv_file,
     analyze_csv_from_reader,
@@ -151,16 +151,11 @@ fn all_route_reports(values: &[String]) -> Vec<(String, ProfileReport)> {
         ("csv_bytes_reader".to_string(), reader_report),
     ];
 
-    for engine in [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ] {
+    {
         let report = Profiler::new()
-            .engine(engine)
             .analyze_file(csv_file.path())
-            .unwrap_or_else(|e| panic!("[{engine:?}] {e}"));
-        reports.push((format!("csv_{engine:?}"), report));
+            .unwrap_or_else(|e| panic!("[columnar] {e}"));
+        reports.push(("csv_columnar".to_string(), report));
     }
 
     let records: Vec<String> = values
@@ -791,19 +786,12 @@ fn neighbouring_slash_forms_and_beyond_sample_boundary() {
     }
 
     // Beyond reservoir sample boundary (10,000 rows): 11,990 day-first then 10
-    // month-first at the tail must be counted exactly on streaming/incremental/columnar.
+    // month-first at the tail must be counted exactly.
     let mut large = vec!["13/02/2026".to_string(); 11_990];
     large.extend(std::iter::repeat_n("02/13/2026".to_string(), 10));
     let csv_file = text_fixture(".csv", &csv_text(&large));
-    for engine in [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ] {
-        let report = Profiler::new()
-            .engine(engine)
-            .analyze_file(csv_file.path())
-            .unwrap();
+    {
+        let report = Profiler::new().analyze_file(csv_file.path()).unwrap();
         let quality = report.quality.as_ref().unwrap();
         let c = quality.metrics.consistency.as_ref().unwrap();
         let m = find_contribution(c.contributions.as_deref().unwrap(), "mixed_date_formats");
@@ -816,7 +804,7 @@ fn neighbouring_slash_forms_and_beyond_sample_boundary() {
             })
         {
             wrong.push(format!(
-                "[large_{engine:?}] violations={} of {}, exact={:?}, entry={m:?}",
+                "[large_columnar] violations={} of {}, exact={:?}, entry={m:?}",
                 c.format_violations,
                 c.values_checked,
                 quality.exact_dimensions()
