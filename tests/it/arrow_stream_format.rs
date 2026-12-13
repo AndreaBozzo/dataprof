@@ -10,8 +10,7 @@
 use std::io::Write;
 
 use dataprof::{
-    CheckCode, DataProfilerError, DataSource, FileFormat, ProfileReport, Profiler, QualityPolicy,
-    StopCondition,
+    CheckCode, DataSource, FileFormat, ProfileReport, Profiler, QualityPolicy, StopCondition,
 };
 use dataprof_core::StreamSourceSystem;
 
@@ -124,7 +123,8 @@ fn the_arrow_format_is_stored_as_arrow() {
 
 /// `None` when `result` is an error whose message contains `expected`,
 /// otherwise what the route returned instead.
-fn refusal<T>(result: Result<T, DataProfilerError>, expected: &str) -> Option<String> {
+#[cfg(feature = "async-streaming")]
+fn refusal<T>(result: Result<T, dataprof::DataProfilerError>, expected: &str) -> Option<String> {
     match result {
         Ok(_) => Some("accepted".to_string()),
         Err(error) if error.to_string().contains(expected) => None,
@@ -132,34 +132,11 @@ fn refusal<T>(result: Result<T, DataProfilerError>, expected: &str) -> Option<St
     }
 }
 
-const PARTIAL_REFUSAL: &str = "Unsupported file format: arrow";
-
 #[test]
 fn no_file_route_reads_an_arrow_override() {
     let csv = file(".csv", NO_NOTE_CSV);
     let profiler = Profiler::new().format(FileFormat::Arrow);
     let mut wrong = Vec::new();
-    for (route, outcome) in [
-        (
-            "infer_schema",
-            refusal(profiler.infer_schema(csv.path()), PARTIAL_REFUSAL),
-        ),
-        (
-            "quick_row_count",
-            refusal(profiler.quick_row_count(csv.path()), PARTIAL_REFUSAL),
-        ),
-        (
-            "analyze_structure",
-            refusal(
-                profiler.analyze_structure(csv.path(), None),
-                PARTIAL_REFUSAL,
-            ),
-        ),
-    ] {
-        if let Some(outcome) = outcome {
-            wrong.push(format!("{route}: {outcome}"));
-        }
-    }
     // The synchronous file route reads an override it has no reader for as
     // CSV, as it does an unknown one, and records `csv`, never `arrow`. #891
     // may turn this into a refusal; until then the fallback is pinned here.
@@ -226,20 +203,6 @@ fn no_async_route_reads_an_arrow_override() {
             refusal(
                 rt.block_on(Profiler::new().profile_stream(bytes())),
                 "does not support Arrow format",
-            ),
-        ),
-        (
-            "infer_schema_stream",
-            refusal(
-                rt.block_on(Profiler::new().infer_schema_stream(bytes())),
-                PARTIAL_REFUSAL,
-            ),
-        ),
-        (
-            "quick_row_count_stream",
-            refusal(
-                rt.block_on(Profiler::new().quick_row_count_stream(bytes())),
-                PARTIAL_REFUSAL,
             ),
         ),
     ] {

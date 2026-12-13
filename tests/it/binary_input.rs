@@ -128,15 +128,6 @@ fn routes() -> Vec<Route> {
                 .analyze_file(p)
                 .map(drop)
         }),
-        ("infer_schema", |p| {
-            Profiler::new().infer_schema(p).map(drop)
-        }),
-        ("quick_row_count", |p| {
-            Profiler::new().quick_row_count(p).map(drop)
-        }),
-        ("analyze_structure", |p| {
-            Profiler::new().analyze_structure(p, None).map(drop)
-        }),
         ("analyze_csv_file", |p| {
             analyze_csv_file(p, &CsvParserConfig::default()).map(drop)
         }),
@@ -248,28 +239,6 @@ fn an_explicit_text_format_on_a_parquet_path_names_the_override() {
             .map(drop)),
         overridden
     );
-    // The partial routes name the same selection.
-    assert_eq!(
-        read_as_json(|p| Profiler::new()
-            .format(FileFormat::Json)
-            .infer_schema(p)
-            .map(drop)),
-        overridden
-    );
-    assert_eq!(
-        read_as_json(|p| Profiler::new()
-            .format(FileFormat::Json)
-            .quick_row_count(p)
-            .map(drop)),
-        overridden
-    );
-    assert_eq!(
-        read_as_json(|p| Profiler::new()
-            .format(FileFormat::Json)
-            .analyze_structure(p, None)
-            .map(drop)),
-        overridden
-    );
 
     // The extension match is case-insensitive, and the selected format is named.
     let upper = dir.path().join("DATA.PARQUET");
@@ -346,42 +315,9 @@ fn an_explicit_format_that_matches_the_extension_is_still_named() {
             .map(drop)),
         named
     );
-    assert_eq!(
-        hint(|p| Profiler::new()
-            .format(FileFormat::Csv)
-            .infer_schema(p)
-            .map(drop)),
-        named
-    );
-    assert_eq!(
-        hint(|p| Profiler::new()
-            .format(FileFormat::Csv)
-            .quick_row_count(p)
-            .map(drop)),
-        named
-    );
-    assert_eq!(
-        hint(|p| Profiler::new()
-            .format(FileFormat::Csv)
-            .analyze_structure(p, None)
-            .map(drop)),
-        named
-    );
 
     assert_eq!(
         hint(|p| Profiler::new().analyze_file(p).map(drop)),
-        inferred
-    );
-    assert_eq!(
-        hint(|p| Profiler::new().infer_schema(p).map(drop)),
-        inferred
-    );
-    assert_eq!(
-        hint(|p| Profiler::new().quick_row_count(p).map(drop)),
-        inferred
-    );
-    assert_eq!(
-        hint(|p| Profiler::new().analyze_structure(p, None).map(drop)),
         inferred
     );
 }

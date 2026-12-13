@@ -25,10 +25,8 @@ from typing import Any as _Any
 
 try:
     from ._dataprof import (  # type: ignore[import-not-found]
-        infer_schema_stream_async as _infer_schema_stream_async,
         profile_bytes_async as _profile_bytes_async,
         profile_file_async as _profile_file_async,
-        quick_row_count_stream_async as _quick_row_count_stream_async,
     )
 
     _HAS_ASYNC = True
@@ -46,9 +44,7 @@ from ._arguments import _check_profile_options, _NullValuesInput
 from ._dataprof import (
     ProfilerConfig as _ProfilerConfig,  # type: ignore[import-not-found]
     ProgressEvent as _ProgressEvent,  # type: ignore[import-not-found]
-    RowCountEstimate as _RowCountEstimate,
     SamplingStrategy as _SamplingStrategy,  # type: ignore[import-not-found]
-    SchemaResult as _SchemaResult,
     StopCondition as _StopCondition,  # type: ignore[import-not-found]
 )
 from ._paths import _normalize_existing_file
@@ -58,8 +54,6 @@ __all__ = [
     "profile_bytes",
     "profile_file",
     "profile_url",
-    "infer_schema_stream",
-    "quick_row_count_stream",
 ]
 
 
@@ -374,43 +368,3 @@ async def profile_url(
     )
     rust_report = await _profile_url_async(url, format, config)
     return _ProfileReport(rust_report)._record_source_version(source_version)
-
-
-async def infer_schema_stream(
-    data: bytes,
-    *,
-    format: str,
-) -> _SchemaResult:
-    """Infer schema from in-memory bytes asynchronously.
-
-    Reads only a small sample. Parquet is not supported.
-
-    Args:
-        data: Raw bytes to analyze.
-        format: Data format ("csv", "json", "jsonl").
-
-    Returns:
-        SchemaResult with column names and types.
-    """
-    _check_async()
-    return await _infer_schema_stream_async(data, format)
-
-
-async def quick_row_count_stream(
-    data: bytes,
-    *,
-    format: str,
-) -> _RowCountEstimate:
-    """Quick row count from in-memory bytes asynchronously.
-
-    Always a full scan. Parquet not supported.
-
-    Args:
-        data: Raw bytes to count.
-        format: Data format ("csv", "json", "jsonl").
-
-    Returns:
-        RowCountEstimate with the count.
-    """
-    _check_async()
-    return await _quick_row_count_stream_async(data, format)

@@ -14,7 +14,6 @@ breaking public API change.
 | Surface | Exports |
 | --- | --- |
 | Main profiler API | `Profiler`, `ProfilerConfig`, `EngineType`, `quick_quality_check`, `quick_quality_check_source` |
-| Partial file APIs | `infer_schema`, `quick_row_count`, `ColumnSchema`, `CountMethod`, `RowCountEstimate`, `SchemaResult` |
 | Error and config primitives | `DataProfilerError`, `IsoQualityConfig`, `QualityScoreWeights`, `validate_unique_column_names` |
 | Execution controls | `ChunkSize`, `SamplingStrategy`, `StopCondition`, `StopEvaluator`, `ProgressEvent`, `ProgressSink` |
 | Core report model | `ProfileReport`, `ColumnProfile`, `ColumnStats`, `DataSource`, `FileFormat`, `DataType`, `ExecutionMetadata`, `RecoveryEvent`, `RecoveryKind`, `MetricPack`, `Pattern`, `PatternCategory`, `QualityAssessment`, `QualityDimension`, `QualityMetrics`, `QueryEngine`, `TruncationReason` |
@@ -108,7 +107,7 @@ focused on the owning crates and the end-to-end facade workflows.
 
 CI now enforces the lean facade combinations with `cargo check`,
 `public_api_facade` integration-test runs, and owning-crate unit tests for
-`dataprof-engines`, `dataprof-parquet`, and `dataprof-partial` so the facade
+`dataprof-engines`, and `dataprof-parquet` so the facade
 cannot accidentally grow implementation ownership again.
 
 ## Python Package Surface
@@ -124,9 +123,9 @@ implementation modules and their dependency boundaries behind this surface.
 
 | Module | Exports |
 | --- | --- |
-| `dataprof` | `Capabilities`, `capabilities`, `GATE_RESULT_SCHEMA_VERSION`, `REPORT_SCHEMA_VERSION`, `profile`, `profile_file`, `Profiler`, `ProfileReport`, `ColumnProfile`, `DataQualityMetrics`, `SamplingStrategy`, `StopCondition`, `ProgressEvent`, `list_patterns`, `infer_schema`, `quick_row_count`, `analyze_structure`, `SchemaResult`, `RowCountEstimate`, `StructureColumnSummary`, `StructureReport`, `asyncio`, `__version__`, `analyze_database_async`, `count_table_rows_async`, `get_table_schema_async`, `test_connection_async` |
+| `dataprof` | `Capabilities`, `capabilities`, `GATE_RESULT_SCHEMA_VERSION`, `REPORT_SCHEMA_VERSION`, `profile`, `profile_file`, `Profiler`, `ProfileReport`, `ColumnProfile`, `DataQualityMetrics`, `SamplingStrategy`, `StopCondition`, `ProgressEvent`, `asyncio`, `__version__`, `analyze_database_async`, `count_table_rows_async`, `get_table_schema_async`, `test_connection_async` |
 | `dataprof.agent` | `AgentGuard`, `AgentSecurityError`, `AgentTimeoutError`, `PathNotAllowedError`, `ResourceLimitExceededError`, `SandboxPolicy` |
-| `dataprof.asyncio` | `profile_bytes`, `profile_file`, `profile_url`, `infer_schema_stream`, `quick_row_count_stream` |
+| `dataprof.asyncio` | `profile_bytes`, `profile_file`, `profile_url` |
 
 ### Not Public
 

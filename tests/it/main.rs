@@ -119,9 +119,6 @@ mod oracle;
 mod outlier_component_units;
 #[cfg(feature = "parquet")]
 mod parquet_encoding_parity;
-mod partial_io_causes;
-#[cfg(feature = "parquet")]
-mod partial_schema_parity;
 mod pattern_detection;
 mod pattern_locale_record;
 mod profile_report_schema;

@@ -228,30 +228,6 @@ def test_distinct_value_ratios_count_over_non_null_values_on_every_route(tmp_pat
                         f"want {expected_ratio!r}"
                     )
 
-        # `analyze_structure` on CSV, JSON, JSONL (and Parquet has None).
-        struct_files = [
-            ("structure_csv", _write_csv(tmp_path / "struct.csv", table)),
-            ("structure_json", _write_json(tmp_path / "struct.json", table)),
-            ("structure_jsonl", _write_jsonl(tmp_path / "struct.jsonl", table)),
-        ]
-        for label, path in struct_files:
-            structure = dp.analyze_structure(str(path))
-            col = next(c for c in structure.columns if c.name == "note")
-            if not _ratio_matches(col.uniqueness_ratio, expected_ratio):
-                wrong.append(
-                    f"[{label}] {name}: StructureColumnSummary.uniqueness_ratio="
-                    f"{col.uniqueness_ratio!r}, want {expected_ratio!r}"
-                )
-        if has_pyarrow:
-            pq_path = _write_parquet(tmp_path / "struct.parquet", table)
-            structure = dp.analyze_structure(str(pq_path))
-            col = next(c for c in structure.columns if c.name == "note")
-            if col.unique_count is not None or col.uniqueness_ratio is not None:
-                wrong.append(
-                    f"[structure_parquet] {name}: expected None distinct stats, "
-                    f"got count={col.unique_count!r} ratio={col.uniqueness_ratio!r}"
-                )
-
     assert not wrong, "\n".join(wrong)
 
 

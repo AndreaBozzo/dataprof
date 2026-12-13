@@ -194,7 +194,6 @@ jobs:
               cargo test -p dataprof-json --all-features
               cargo test -p dataprof-metrics --all-features
               cargo test -p dataprof-parquet --all-features
-              cargo test -p dataprof-partial --all-features
               cargo test -p dataprof-runtime --all-features
     steps:
       - name: Checkout code

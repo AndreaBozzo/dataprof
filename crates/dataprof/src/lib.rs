@@ -48,21 +48,19 @@ pub use profiler::{
 pub use chrono::NaiveDate;
 pub use dataprof_core::{
     AccuracyComparison, AccuracyScoring, AnalysisOptions, BooleanStats, ChunkSize, ColumnProfile,
-    ColumnSchema, ColumnStats, CompletenessScoring, CountMethod, CsvSourceMetadata,
-    DATE_GAP_YEAR_LIMIT, DataFrameLibrary, DataProfilerError, DataSource, DataType, DateForms,
-    DateGap, DateStatistics, DateTimeStats, DelimiterDetection, DistinctRatioUnits,
-    ExactNumericStats, ExecutionMetadata, FileFormat, FrequencyItem, IsoQualityConfig,
-    JsonNumberReading, KeyColumnSource, KeyUniquenessUnits, LexicalClass, Locale, MetricPack,
-    NULL_MARKERS, NativeType, NullTokenDefinition, NullTokenRule, NullTokenSet,
-    NullTokensComparison, NullValues, NumericNullRule, NumericStats, OutlierSpread, OutlierUnits,
-    ParquetMetadata, Pattern, PatternCategory, PatternMatchCount, PrecisionScoring, ProgressEvent,
-    ProgressSink, QualityDimension, QualityScoreWeights, Quartiles, QueryEngine, RangeRuleCount,
-    RecoveryEvent, RecoveryKind, RowCountEstimate, SampledScoreEstimator, SamplingStrategy,
-    SchemaResult, SemanticHintBinding, SemanticHintKind, SemanticHints, ShapeMomentEstimator,
+    ColumnStats, CompletenessScoring, CsvSourceMetadata, DATE_GAP_YEAR_LIMIT, DataFrameLibrary,
+    DataProfilerError, DataSource, DataType, DateForms, DateGap, DateStatistics, DateTimeStats,
+    DelimiterDetection, DistinctRatioUnits, ExactNumericStats, ExecutionMetadata, FileFormat,
+    FrequencyItem, IsoQualityConfig, JsonNumberReading, KeyColumnSource, KeyUniquenessUnits,
+    LexicalClass, Locale, MetricPack, NULL_MARKERS, NativeType, NullTokenDefinition, NullTokenRule,
+    NullTokenSet, NullTokensComparison, NullValues, NumericNullRule, NumericStats, OutlierSpread,
+    OutlierUnits, ParquetMetadata, Pattern, PatternCategory, PatternMatchCount, PrecisionScoring,
+    ProgressEvent, ProgressSink, QualityDimension, QualityScoreWeights, Quartiles, QueryEngine,
+    RangeRuleCount, RecoveryEvent, RecoveryKind, SampledScoreEstimator, SamplingStrategy,
+    SemanticHintBinding, SemanticHintKind, SemanticHints, ShapeMomentEstimator,
     SlashDateConsistency, SlashDateOrder, StatisticRounding, StopCondition, StopEvaluator,
-    StructureColumnSummary, StructureReport, TemporalPairOrder, TextLengthUnit, TextStats,
-    TimelinessStaleness, TrimRule, TruncationReason, TypeHomogeneity, TypedNullRule, ValueFacts,
-    validate_unique_column_names,
+    TemporalPairOrder, TextLengthUnit, TextStats, TimelinessStaleness, TrimRule, TruncationReason,
+    TypeHomogeneity, TypedNullRule, ValueFacts, validate_unique_column_names,
 };
 pub use dataprof_csv::{
     CsvParserConfig, analyze_csv_file, analyze_csv_file_with_options, analyze_csv_from_reader,
@@ -82,7 +80,7 @@ pub use dataprof_metrics::{
     ValueChecksSkipReason, analyze_column, analyze_column_fast,
     analyze_column_with_analysis_options, calculate_datetime_stats, calculate_numeric_stats,
     calculate_text_stats, classify_lexical_forms, detect_patterns, infer_type, is_null_like_token,
-    lexical_class, list_patterns,
+    lexical_class,
 };
 #[cfg(feature = "parquet-async")]
 pub use dataprof_parquet::{
@@ -94,7 +92,6 @@ pub use dataprof_parquet::{
     analyze_parquet_with_config, analyze_parquet_with_options, analyze_parquet_with_quality,
     analyze_parquet_with_quality_dims, is_parquet_file,
 };
-pub use dataprof_partial::{analyze_structure, infer_schema, quick_row_count};
 pub use dataprof_runtime::{
     AnalysisSettings, BaselineComparison, BaselineReading, COLUMN_SAMPLE_CAPACITY, Check,
     CheckBounds, CheckCode, CheckStatus, ColumnFingerprintAlgorithm, ColumnSelection,
@@ -119,11 +116,6 @@ pub use dataprof_engines::streaming::ReqwestSource;
 #[cfg(feature = "async-streaming")]
 pub use dataprof_engines::streaming::{
     AsyncDataSource, AsyncSourceInfo, AsyncStreamingProfiler, BytesSource,
-};
-
-#[cfg(feature = "async-streaming")]
-pub use dataprof_partial::{
-    infer_schema_async, infer_schema_stream, quick_row_count_async, quick_row_count_stream,
 };
 
 #[cfg(feature = "database")]

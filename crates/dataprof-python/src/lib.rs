@@ -18,7 +18,6 @@ pub mod config;
 mod count_arg;
 pub mod errors;
 mod null_values;
-pub mod partial;
 pub mod progress;
 pub mod sampling;
 pub mod stop_condition;
@@ -31,14 +30,10 @@ pub mod database_async;
 pub mod async_streaming;
 
 // Re-exports for module registration
-pub use analysis::{analyze_file, list_patterns, profile_parquet_bytes};
+pub use analysis::{analyze_file, profile_parquet_bytes};
 pub use arrow_export::{profile_arrow, profile_dataframe};
 pub use columns::profile_columns;
 pub use config::PyProfilerConfig;
-pub use partial::{
-    PyRowCountEstimate, PySchemaResult, PyStructureColumnSummary, PyStructureReport,
-    analyze_structure, infer_schema, quick_row_count,
-};
 pub use progress::PyProgressEvent;
 pub use sampling::PySamplingStrategy;
 pub use stop_condition::PyStopCondition;
@@ -110,12 +105,6 @@ pub fn dataprof(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyColumnProfile>()?;
     m.add_class::<PyDataQualityMetrics>()?;
 
-    // Partial analysis types
-    m.add_class::<PySchemaResult>()?;
-    m.add_class::<PyRowCountEstimate>()?;
-    m.add_class::<PyStructureReport>()?;
-    m.add_class::<PyStructureColumnSummary>()?;
-
     // Sampling, stop conditions, and progress
     m.add_class::<PySamplingStrategy>()?;
     m.add_class::<PyStopCondition>()?;
@@ -124,7 +113,6 @@ pub fn dataprof(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Core analysis
     m.add_function(wrap_pyfunction!(analyze_file, m)?)?;
     m.add_function(wrap_pyfunction!(profile_parquet_bytes, m)?)?;
-    m.add_function(wrap_pyfunction!(list_patterns, m)?)?;
     m.add_function(wrap_pyfunction!(analysis::detect_csv_delimiter, m)?)?;
     m.add_function(wrap_pyfunction!(analysis::jsonl_line_error, m)?)?;
     m.add_function(wrap_pyfunction!(report_delta_json, m)?)?;
@@ -139,11 +127,6 @@ pub fn dataprof(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     // Dependency-free columnar profiling (dict, list-of-dicts, decoded bytes)
     m.add_function(wrap_pyfunction!(profile_columns, m)?)?;
-
-    // Partial analysis
-    m.add_function(wrap_pyfunction!(infer_schema, m)?)?;
-    m.add_function(wrap_pyfunction!(quick_row_count, m)?)?;
-    m.add_function(wrap_pyfunction!(analyze_structure, m)?)?;
 
     // Async database functions (feature-gated)
     #[cfg(all(feature = "python-async", feature = "database"))]
@@ -160,14 +143,6 @@ pub fn dataprof(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_function(wrap_pyfunction!(async_streaming::profile_bytes_async, m)?)?;
         m.add_function(wrap_pyfunction!(async_streaming::profile_file_async, m)?)?;
         m.add_function(wrap_pyfunction!(async_streaming::profile_url_async, m)?)?;
-        m.add_function(wrap_pyfunction!(
-            async_streaming::infer_schema_stream_async,
-            m
-        )?)?;
-        m.add_function(wrap_pyfunction!(
-            async_streaming::quick_row_count_stream_async,
-            m
-        )?)?;
     }
 
     Ok(())

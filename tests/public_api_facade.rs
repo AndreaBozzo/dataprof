@@ -4,8 +4,8 @@ use dataprof::{
     ChunkSize, CsvParserConfig, DataSource, DataType, EngineType, FileFormat, JsonFormat,
     JsonParserConfig, LexicalClass, Locale, MetricPack, Profiler, ProfilerConfig, ProgressSink,
     QualityDimension, SamplingStrategy, StopCondition, TypeHomogeneity, analyze_column,
-    analyze_column_fast, analyze_structure, calculate_numeric_stats, calculate_text_stats,
-    classify_lexical_forms, detect_patterns, infer_type, lexical_class,
+    analyze_column_fast, calculate_numeric_stats, calculate_text_stats, classify_lexical_forms,
+    detect_patterns, infer_type, lexical_class,
 };
 
 #[test]
@@ -430,34 +430,6 @@ fn explicit_columnar_engine_is_recorded() {
         .expect("columnar engine should profile the csv");
 
     assert_eq!(report.execution.engine.as_deref(), Some("columnar"));
-}
-
-#[test]
-fn analyze_structure_facade_compiles() {
-    use std::io::Write;
-
-    let mut tmp = tempfile::Builder::new()
-        .suffix(".csv")
-        .tempfile()
-        .expect("tmpfile");
-    writeln!(tmp, "name,age").unwrap();
-    writeln!(tmp, "Alice,30").unwrap();
-    writeln!(tmp, "Bob,").unwrap();
-    tmp.flush().unwrap();
-
-    let report = analyze_structure(tmp.path(), Some(10)).expect("free function");
-    assert_eq!(report.columns.len(), 2);
-    assert_eq!(report.rows_sampled, 2);
-
-    let via_profiler = Profiler::new()
-        .format(FileFormat::Csv)
-        .analyze_structure(tmp.path(), Some(1))
-        .expect("profiler method");
-    assert!(via_profiler.truncated);
-    assert_eq!(
-        via_profiler.truncation_reason.as_deref(),
-        Some("max_rows(1)")
-    );
 }
 
 #[cfg(feature = "async-streaming")]

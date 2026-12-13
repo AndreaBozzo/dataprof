@@ -4,13 +4,12 @@ use std::time::Duration;
 
 use dataprof_core::{
     AnalysisOptions, ChunkSize, CsvSourceMetadata, DataProfilerError, DataSource, FileFormat,
-    Locale, MetricPack, ProgressEvent, ProgressSink, QualityDimension, RowCountEstimate,
-    SamplingStrategy, SchemaResult, SemanticHints, StopCondition, StructureReport,
+    Locale, MetricPack, ProgressEvent, ProgressSink, QualityDimension, SamplingStrategy,
+    SemanticHints, StopCondition,
 };
 #[cfg(feature = "database")]
 use dataprof_db::DatabaseConfig;
 use dataprof_engines::adaptive::AdaptiveProfiler;
-use dataprof_partial as partial;
 use dataprof_runtime::{ProfileReport, QualityPolicy, SourceIdentity};
 
 /// Which engine to use for profiling
@@ -495,16 +494,6 @@ impl Profiler {
         self
     }
 
-    fn validate_partial(&self) -> Result<(), DataProfilerError> {
-        if self.config.null_values != Default::default() {
-            return Err(DataProfilerError::invalid_config(
-                "null_values requires a full profile",
-                "Use analyze_file or profile_stream.",
-            ));
-        }
-        Ok(())
-    }
-
     /// Analyze a file and return a quality report
     pub fn analyze_file<P: AsRef<Path>>(
         &self,
@@ -633,75 +622,13 @@ impl Profiler {
         }
     }
 
-    /// Infer the schema (column names + data types) of a file.
-    ///
-    /// Respects the builder's format override. This is much faster than a full
-    /// `analyze_file` — it reads only a small sample of rows. A Parquet file is
-    /// answered from its metadata except for text columns, whose type only
-    /// their values decide (#693).
-    pub fn infer_schema<P: AsRef<Path>>(&self, path: P) -> Result<SchemaResult, DataProfilerError> {
-        self.validate_partial()?;
-        let path = path.as_ref();
-        // `.format()` is a selection even when it repeats the extension.
-        // `infer_schema_with_format` for an inferred read would name that
-        // format (#1356).
-        match self.config.format_override.clone() {
-            Some(format) => partial::infer_schema_with_format(path, format),
-            None => partial::infer_schema(path),
-        }
-    }
-
-    /// Quick row count (exact or estimated) for a file.
-    ///
-    /// Respects the builder's format override. Returns an exact count for small
-    /// files and Parquet; an estimate for large CSV/JSON files.
-    pub fn quick_row_count<P: AsRef<Path>>(
-        &self,
-        path: P,
-    ) -> Result<RowCountEstimate, DataProfilerError> {
-        let path = path.as_ref();
-        // `.format()` is a selection even when it repeats the extension.
-        // `quick_row_count_with_format` for an inferred read would name that
-        // format (#1356).
-        match self.config.format_override.clone() {
-            Some(format) => partial::quick_row_count_with_format(path, format),
-            None => partial::quick_row_count(path),
-        }
-    }
-
-    /// Analyze file structure with a bounded, lightweight pass.
-    ///
-    /// Respects the builder's format override. This returns schema, row count,
-    /// and sampled per-column counters without running full profiling, quality
-    /// metrics, pattern detection, or recommendations.
-    pub fn analyze_structure<P: AsRef<Path>>(
-        &self,
-        path: P,
-        max_rows: Option<usize>,
-    ) -> Result<StructureReport, DataProfilerError> {
-        self.validate_partial()?;
-        let path = path.as_ref();
-        // `.format()` is a selection even when it repeats the extension.
-        // `analyze_structure_with_format` for an inferred read would name that
-        // format (#1356).
-        match self.config.format_override.clone() {
-            Some(format) => partial::analyze_structure_with_format(path, format, max_rows),
-            None => partial::analyze_structure(path, max_rows),
-        }
-    }
-
     /// Detect file format from extension
     pub fn detect_format(file_path: &Path) -> FileFormat {
-        partial::detect_format(file_path)
+        dataprof_core::detect_format(file_path)
     }
 
     /// The format a path is read as: the `.format()` override, else what its
     /// extension says.
-    ///
-    /// Path-taking entry points ask here, except [`Self::infer_schema`],
-    /// [`Self::quick_row_count`], and [`Self::analyze_structure`]. Those three
-    /// branch on `format_override` themselves, so a `.format()` that repeats
-    /// the extension stays a selection (#1356).
     fn resolve_format(&self, path: &Path) -> FileFormat {
         self.config
             .format_override
@@ -1478,29 +1405,6 @@ impl Profiler {
                 ),
             }),
         }
-    }
-
-    /// Infer schema from any async byte stream.
-    ///
-    /// True async — no file path needed. Reads up to 1000 rows for
-    /// CSV/JSON/JSONL. Parquet is not supported (requires seeking).
-    pub async fn infer_schema_stream(
-        &self,
-        source: impl dataprof_engines::streaming::AsyncDataSource,
-    ) -> Result<SchemaResult, DataProfilerError> {
-        self.validate_partial()?;
-        partial::infer_schema_stream(source).await
-    }
-
-    /// Quick row count from any async byte stream.
-    ///
-    /// True async — always a full scan (no sampling, since stream size is
-    /// unknown). Parquet is not supported (requires seeking).
-    pub async fn quick_row_count_stream(
-        &self,
-        source: impl dataprof_engines::streaming::AsyncDataSource,
-    ) -> Result<RowCountEstimate, DataProfilerError> {
-        partial::quick_row_count_stream(source).await
     }
 }
 

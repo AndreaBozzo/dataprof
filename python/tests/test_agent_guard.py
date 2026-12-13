@@ -285,20 +285,6 @@ def test_caller_cannot_widen_its_own_ceiling(guard: AgentGuard, sandbox: Path) -
             guard.profile(sandbox / "data.csv", **{reserved: 10**9})
 
 
-def test_analyze_structure_clamps_max_rows_to_the_policy(sandbox: Path) -> None:
-    guard = AgentGuard(SandboxPolicy(roots=sandbox, max_rows=2))
-    captured: dict[str, object] = {}
-
-    def fake_structure(path: str, max_rows: int) -> str:
-        captured["max_rows"] = max_rows
-        return "ok"
-
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr("dataprof.agent._analyze_structure", fake_structure)
-        guard.analyze_structure(sandbox / "data.csv", max_rows=10**6)
-    assert captured["max_rows"] == 2
-
-
 def test_timeout_raises_and_is_reported_as_a_security_error(sandbox: Path) -> None:
     guard = AgentGuard(SandboxPolicy(roots=sandbox, timeout_seconds=0.05))
     with pytest.raises(AgentTimeoutError, match="exceeded the 0.05s limit"):

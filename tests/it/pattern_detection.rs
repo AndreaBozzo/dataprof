@@ -21,7 +21,7 @@ fn check(group: &str) {
     let mut wrong = Vec::new();
     for (index, case) in cases[group].iter().enumerate() {
         let locale = Locale::parse_optional(case.locale.as_deref()).unwrap();
-        let catalogue = dataprof::list_patterns(locale);
+        let catalogue = dataprof_metrics::list_patterns(locale);
         if group == "complete_iso_datetime"
             && !catalogue
                 .iter()

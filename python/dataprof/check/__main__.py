@@ -33,7 +33,7 @@ from dataprof._paths import _url_hint, _url_scheme
 
 _EXIT_CODES = {"pass": 0, "fail": 1, "inconclusive": 2}
 _ERROR_EXIT_CODE = 3
-# The extensions detect_format() in dataprof-partial maps to a format; keep the
+# The extensions detect_format() in dataprof-core maps to a format; keep the
 # two lists in step. Files with any other extension (or none) are reported as
 # skipped unless --format is supplied explicitly.
 _INFERRED_EXTENSIONS = frozenset({".csv", ".tsv", ".txt", ".json", ".jsonl", ".ndjson", ".parquet"})

@@ -296,17 +296,15 @@ async def main():
 asyncio.run(main())
 ```
 
-### Fast schema and row count
+### Schema-only profile
 
 ```python
 import dataprof as dp
 
-schema = dp.infer_schema("data.csv")
-print(f"Columns: {schema.column_names}")
-print(f"Sampled {schema.rows_sampled} rows in {schema.inference_time_ms}ms")
-
-count = dp.quick_row_count("data.parquet")
-print(f"{count.count} rows ({'exact' if count.exact else 'estimated'})")
+report = dp.profile("data.csv", metrics=["schema"])
+print(f"{report.rows} rows, {report.columns} columns")
+for col in report.profiles:
+    print(f"  {col.name}: {col.data_type}")
 ```
 
 ---
@@ -1057,18 +1055,18 @@ let report = Profiler::new()
     .analyze_file("data.csv")?;
 ```
 
-### Schema inference and row counting
+### Schema-only profile
 
 ```rust
-use dataprof::{infer_schema, quick_row_count};
+use dataprof::{MetricPack, Profiler};
 
-let schema = infer_schema("data.csv")?;
-for col in &schema.columns {
+let report = Profiler::new()
+    .metric_packs(vec![MetricPack::Schema])
+    .analyze_file("data.csv")?;
+println!("{} rows", report.execution.rows_processed);
+for col in &report.column_profiles {
     println!("{}: {:?}", col.name, col.data_type);
 }
-
-let count = quick_row_count("data.parquet")?;
-println!("{} rows (exact: {})", count.count, count.exact);
 ```
 
 ### One-liner quality check

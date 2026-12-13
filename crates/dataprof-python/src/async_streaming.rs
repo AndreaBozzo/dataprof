@@ -3,14 +3,12 @@
 //! Feature-gated on `python-async` + `async-streaming`.
 //! Provides Python-awaitable coroutines for profiling bytes, files, and URLs.
 
-use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 
 use dataprof::{AsyncSourceInfo, BytesSource, FileFormat, Profiler};
 
 use super::config::PyProfilerConfig;
 use super::errors::analysis_error_to_py;
-use super::partial::{PyRowCountEstimate, PySchemaResult};
 use super::types::PyProfileReport;
 
 /// Parse a format string into a FileFormat.
@@ -105,54 +103,6 @@ pub fn profile_file_async<'py>(
             .map_err(|e| analysis_error_to_py(&e))?;
 
         Ok(PyProfileReport::new(report))
-    })
-}
-
-/// Infer schema from in-memory bytes asynchronously.
-///
-/// Reads only a small sample. Parquet is not supported (requires seeking).
-#[pyfunction]
-#[pyo3(signature = (data, format))]
-pub fn infer_schema_stream_async<'py>(
-    py: Python<'py>,
-    data: Vec<u8>,
-    format: &str,
-) -> PyResult<Bound<'py, PyAny>> {
-    let fmt = parse_format(format)?;
-
-    pyo3_async_runtimes::tokio::future_into_py(py, async move {
-        let source = python_bytes_source(data, fmt);
-
-        let result = Profiler::new()
-            .infer_schema_stream(source)
-            .await
-            .map_err(|e| PyRuntimeError::new_err(format!("Async schema inference failed: {e}")))?;
-
-        Ok(PySchemaResult::from_inner(result))
-    })
-}
-
-/// Quick row count from in-memory bytes asynchronously.
-///
-/// Always a full scan (stream size is unknown). Parquet not supported.
-#[pyfunction]
-#[pyo3(signature = (data, format))]
-pub fn quick_row_count_stream_async<'py>(
-    py: Python<'py>,
-    data: Vec<u8>,
-    format: &str,
-) -> PyResult<Bound<'py, PyAny>> {
-    let fmt = parse_format(format)?;
-
-    pyo3_async_runtimes::tokio::future_into_py(py, async move {
-        let source = python_bytes_source(data, fmt);
-
-        let result = Profiler::new()
-            .quick_row_count_stream(source)
-            .await
-            .map_err(|e| PyRuntimeError::new_err(format!("Async row count failed: {e}")))?;
-
-        Ok(PyRowCountEstimate::from_inner(result))
     })
 }
 

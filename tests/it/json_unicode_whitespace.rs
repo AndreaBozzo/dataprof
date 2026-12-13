@@ -7,8 +7,6 @@
 //! branch skipped only ASCII whitespace before `[` and allowed only JSON's four
 //! after `]`, so the same characters around an array were refused. Characters
 //! outside the set (U+001C to U+001F) stay refused around every shape.
-//! `quick_row_count` parsed the document with serde_json, which allows only
-//! JSON's four, so it refused both a single object and an array.
 //!
 //! `python/tests/test_json_unicode_whitespace.py` is the Python twin.
 
@@ -94,16 +92,7 @@ fn sync_routes(extension: &str, text: &str) -> Vec<(&'static str, Result<usize, 
     )
     .map(|summary| summary.rows_read)
     .map_err(|e| e.to_string());
-    // The partial-analysis count parses the document with serde_json, apart
-    // from the scanner, and must count the same document.
-    let counted = dataprof::quick_row_count(file.path())
-        .map(|estimate| estimate.count as usize)
-        .map_err(|e| e.to_string());
-    vec![
-        ("file", file_route),
-        ("reader, format detected", detected),
-        ("quick_row_count", counted),
-    ]
+    vec![("file", file_route), ("reader, format detected", detected)]
 }
 
 #[test]
@@ -170,42 +159,6 @@ mod async_bytes {
             .await
             .map(|report| report.execution.rows_processed)
             .map_err(|e| e.to_string())
-    }
-
-    /// The stream count parses an array with serde_json, apart from the
-    /// scanner, and must count the same array; it counts arrays only.
-    #[tokio::test]
-    async fn the_stream_row_count_counts_an_array_between_unicode_white_space() {
-        let count = |text: String| async move {
-            let source = BytesSource::new(
-                bytes::Bytes::from(text),
-                AsyncSourceInfo::new("white-space", FileFormat::Json),
-            );
-            Profiler::new()
-                .quick_row_count_stream(source)
-                .await
-                .map(|estimate| estimate.count)
-                .map_err(|e| e.to_string())
-        };
-        let mut wrong = Vec::new();
-        for (name, c) in WHITE_SPACE {
-            for (side, text) in [
-                ("before", format!("{c}[{{\"a\": 1}}, {{\"a\": 2}}]")),
-                ("after", format!("[{{\"a\": 1}}, {{\"a\": 2}}]{c}")),
-            ] {
-                let outcome = count(text).await;
-                if outcome != Ok(2) {
-                    wrong.push(format!("{name} {side}: {outcome:?}"));
-                }
-            }
-        }
-        for (name, c) in NOT_WHITE_SPACE {
-            let outcome = count(format!("[{{\"a\": 1}}]{c}")).await;
-            if outcome.is_ok() {
-                wrong.push(format!("{name} after: counted {outcome:?}"));
-            }
-        }
-        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     #[tokio::test]

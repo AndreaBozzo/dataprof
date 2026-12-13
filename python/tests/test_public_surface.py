@@ -48,25 +48,17 @@ EXPECTED_SURFACE: dict[str, frozenset[str]] = {
             "QualityGateResult",
             "GATE_RESULT_SCHEMA_VERSION",
             "REPORT_SCHEMA_VERSION",
-            "RowCountEstimate",
             "SamplingStrategy",
-            "SchemaResult",
             "StopCondition",
-            "StructureColumnSummary",
-            "StructureReport",
             "__version__",
             "analyze_database_async",
-            "analyze_structure",
             "asyncio",
             "capabilities",
             "combine_verdicts",
             "count_table_rows_async",
             "get_table_schema_async",
-            "infer_schema",
-            "list_patterns",
             "profile",
             "profile_file",
-            "quick_row_count",
             "test_connection_async",
         }
     ),
@@ -82,11 +74,9 @@ EXPECTED_SURFACE: dict[str, frozenset[str]] = {
     ),
     "dataprof.asyncio": frozenset(
         {
-            "infer_schema_stream",
             "profile_bytes",
             "profile_file",
             "profile_url",
-            "quick_row_count_stream",
         }
     ),
 }
@@ -285,10 +275,6 @@ assert dataprof.ProfileReport.from_dict(report.to_dict()).to_dict() == report.to
         "capabilities",
         "profile",
         "profile_file",
-        "infer_schema",
-        "quick_row_count",
-        "analyze_structure",
-        "list_patterns",
         "combine_verdicts",
     ],
 )
@@ -297,3 +283,32 @@ def test_python_api_objects_keep_the_public_import_path(name):
     value = getattr(_module("dataprof"), name)
     assert value.__module__ == "dataprof"
     assert pickle.loads(pickle.dumps(value)) is value
+
+
+def test_removed_partial_api_names_are_not_exposed():
+    """Removed 0.16 partial-analysis names are absent from dataprof and dataprof.asyncio."""
+    import dataprof
+    import dataprof.agent
+    import dataprof.asyncio
+
+    removed_top_level = (
+        "infer_schema",
+        "quick_row_count",
+        "analyze_structure",
+        "list_patterns",
+        "SchemaResult",
+        "RowCountEstimate",
+        "StructureColumnSummary",
+        "StructureReport",
+    )
+    for name in removed_top_level:
+        assert not hasattr(dataprof, name), f"dataprof.{name} should be removed"
+        assert name not in dataprof.__all__, f"{name!r} should not be in dataprof.__all__"
+
+    assert not hasattr(dataprof.agent.AgentGuard, "analyze_structure")
+
+    for name in ("infer_schema_stream", "quick_row_count_stream"):
+        assert not hasattr(dataprof.asyncio, name), f"dataprof.asyncio.{name} should be removed"
+        assert name not in dataprof.asyncio.__all__, (
+            f"{name!r} should not be in dataprof.asyncio.__all__"
+        )

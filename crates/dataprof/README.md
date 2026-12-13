@@ -38,7 +38,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | --- | --- | --- |
 | `default` | Local Parquet and the Arrow-backed CSV engine | `parquet`, which enables `arrow` |
 | `arrow` | Columnar CSV engine and conversion from Arrow errors | Arrow 60.1-compatible crates and the Arrow support in `dataprof-parquet`, `dataprof-core`, and `dataprof-engines` |
-| `parquet` | Local Parquet files and Parquet buffers | `arrow`, Parquet 60.1-compatible crates, `bytes`, and Parquet support in the engines and partial analysis |
+| `parquet` | Local Parquet files and Parquet buffers | `arrow`, Parquet 60.1-compatible crates, `bytes`, and Parquet support in the engines |
 | `async-streaming` | Async profiling from streams, files, and URLs | `tokio/full`, `bytes`, `async-trait`, and `reqwest` with streaming and Rustls, even for an in-memory CSV |
 | `parquet-async` | Parquet over HTTP Range requests | `parquet`, `async-streaming`, and Parquet's async reader |
 | `database` | Database configuration and query analysis | `dataprof-db`, `tokio/full`, and database error support in `dataprof-core`. Choose a backend to connect |

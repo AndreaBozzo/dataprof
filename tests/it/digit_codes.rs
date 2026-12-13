@@ -12,8 +12,8 @@
 use std::io::Write;
 
 use dataprof::{
-    ColumnStats, CsvParserConfig, DataType, EngineType, ProfileReport, Profiler, analyze_column,
-    analyze_csv_file, infer_schema,
+    ColumnStats, CsvParserConfig, DataType, EngineType, MetricPack, ProfileReport, Profiler,
+    analyze_column, analyze_csv_file,
 };
 use tempfile::NamedTempFile;
 
@@ -198,10 +198,9 @@ fn every_path_types_digit_codes_as_text() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// `infer_schema` answers the type without a full profile, from a bounded
-/// sample of each format.
+/// Schema-only profiling answers the type without statistics, patterns, or quality.
 #[test]
-fn schema_inference_types_them_the_same_way() {
+fn schema_pack_types_them_the_same_way() {
     let mut files = vec![
         ("csv", csv_fixture()),
         ("json", json_fixture()),
@@ -210,10 +209,13 @@ fn schema_inference_types_them_the_same_way() {
     #[cfg(feature = "parquet")]
     files.push(("parquet", parquet_fixture()));
     for (label, file) in files {
-        let schema = infer_schema(file.path()).unwrap_or_else(|e| panic!("[{label}] {e}"));
+        let report = Profiler::new()
+            .metric_packs(vec![MetricPack::Schema])
+            .analyze_file(file.path())
+            .unwrap_or_else(|e| panic!("[{label}] {e}"));
         for (name, expected) in EXPECTED {
-            let column = schema
-                .columns
+            let column = report
+                .column_profiles
                 .iter()
                 .find(|column| column.name == name)
                 .unwrap_or_else(|| panic!("[{label}] {name} column"));

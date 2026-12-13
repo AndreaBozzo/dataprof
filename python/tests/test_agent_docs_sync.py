@@ -29,7 +29,7 @@ from typing import Any
 import dataprof
 import dataprof.agent
 import pytest
-from dataprof import Profiler, ProfileReport, StructureReport
+from dataprof import Profiler, ProfileReport
 from dataprof.agent import AgentGuard, SandboxPolicy
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -65,7 +65,6 @@ RECEIVERS: dict[str, Any] = {
     "before": ProfileReport,
     "after": ProfileReport,
     "other": ProfileReport,
-    "structure": StructureReport,
     "profiler": Profiler,
     "guard": AgentGuard,
     "policy": SandboxPolicy,
@@ -91,10 +90,6 @@ _PYTHON_FENCE = re.compile(r"```python\n(.*?)```", re.DOTALL)
 # those names must exist on; a name may satisfy any type in the tuple.
 FIELD_SECTIONS: dict[str, tuple[Any, ...]] = {
     "ColumnProfile fields": (dataprof.ColumnProfile,),
-    "StructureReport fields": (
-        dataprof.StructureReport,
-        dataprof.StructureColumnSummary,
-    ),
     "Capabilities fields": (dataprof.Capabilities,),
 }
 

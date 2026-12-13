@@ -6,7 +6,6 @@ members = [
     "crates/dataprof-json",
     "crates/dataprof-parquet",
     "crates/dataprof-engines",
-    "crates/dataprof-partial",
     "crates/dataprof-db",
     "crates/dataprof-python",
     "crates/dataprof-runtime",
@@ -33,7 +32,6 @@ dataprof-csv = { version = "0.15.1", path = "crates/dataprof-csv" }
 dataprof-json = { version = "0.15.1", path = "crates/dataprof-json" }
 dataprof-parquet = { version = "0.15.1", path = "crates/dataprof-parquet" }
 dataprof-engines = { version = "0.15.1", path = "crates/dataprof-engines" }
-dataprof-partial = { version = "0.15.1", path = "crates/dataprof-partial" }
 dataprof-db = { version = "0.15.1", path = "crates/dataprof-db" }
 dataprof-runtime = { version = "0.15.1", path = "crates/dataprof-runtime" }
 
@@ -132,7 +130,6 @@ dataprof-csv = { workspace = true }
 dataprof-engines = { workspace = true }
 dataprof-json = { workspace = true }
 dataprof-parquet = { workspace = true, optional = true }
-dataprof-partial = { workspace = true }
 dataprof-db = { workspace = true, optional = true }
 dataprof-runtime = { workspace = true }
 chrono = { workspace = true }
@@ -214,7 +211,6 @@ parquet = [
     "dataprof-core/parquet",
     "dataprof-parquet/parquet",
     "dataprof-engines/parquet",
-    "dataprof-partial/parquet",
 ]
 database = ["dep:dataprof-db", "dataprof-core/database"]
 async-streaming = [
@@ -224,7 +220,6 @@ async-streaming = [
     "dataprof-core/async-streaming",
     "dataprof-runtime/async-streaming",
     "dataprof-engines/async-streaming",
-    "dataprof-partial/async-streaming",
 ]
 parquet-async = [
     "parquet",

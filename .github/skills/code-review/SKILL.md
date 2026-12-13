@@ -36,7 +36,6 @@ When a diff touches any of these, check the others for the same behaviour:
 | async streaming reader | `crates/dataprof-engines/src/streaming/async_reader.rs` |
 | memory-mapped reader | `crates/dataprof-engines/src/streaming/memmap.rs` |
 | columnar (Arrow) engine | `crates/dataprof-engines/src/columnar/mod.rs` |
-| partial analysis (`infer_schema`, `analyze_structure`, `quick_row_count`) | `crates/dataprof-partial/src/lib.rs` |
 | database connectors | `crates/dataprof-db/` |
 | shared profile construction | `crates/dataprof-runtime/src/profile_builder.rs` |
 

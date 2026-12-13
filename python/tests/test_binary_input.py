@@ -86,9 +86,6 @@ ROUTES: list[tuple[str, Callable[[Path], Any]]] = [
     ("profile", lambda p: dp.profile(p)),
     ("profile columnar", lambda p: dp.profile(p, engine="columnar")),
     ("profile_file", lambda p: dp.profile_file(p)),
-    ("infer_schema", lambda p: dp.infer_schema(p)),
-    ("quick_row_count", lambda p: dp.quick_row_count(p)),
-    ("analyze_structure", lambda p: dp.analyze_structure(p)),
     ("asyncio.profile_file", lambda p: asyncio.run(dpa.profile_file(p))),
 ]
 

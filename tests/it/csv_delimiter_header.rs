@@ -21,7 +21,6 @@ use std::io::Write;
 
 use dataprof::{
     CsvParserConfig, DataProfilerError, EngineType, ProfileReport, Profiler, analyze_csv_file,
-    analyze_structure, quick_row_count,
 };
 use serde_json::{Value, json};
 use tempfile::NamedTempFile;
@@ -219,8 +218,6 @@ fn header_past_the_bound_is_refused_not_guessed() {
         ("auto", refused(EngineType::Auto)),
         ("incremental", refused(EngineType::Incremental)),
         ("columnar", refused(EngineType::Columnar)),
-        ("quick_row_count", quick_row_count(path).err()),
-        ("analyze_structure", analyze_structure(path, Some(10)).err()),
     ];
     let wrong: Vec<String> = outcomes
         .into_iter()

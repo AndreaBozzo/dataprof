@@ -11,7 +11,6 @@ The surface an agent needs. Full documentation lives in the project's
 - ProfileReport: output formats
 - ColumnProfile fields
 - DataQualityMetrics fields
-- StructureReport fields
 - Capabilities fields
 - Persisting reports
 - AgentGuard and SandboxPolicy
@@ -22,12 +21,8 @@ The surface an agent needs. Full documentation lives in the project's
 import dataprof as dp
 
 dp.capabilities()                          # -> Capabilities
-dp.analyze_structure(path, max_rows=None)  # -> StructureReport
 dp.profile(source, ...)                    # -> ProfileReport
 dp.profile_file(path, ...)                 # -> ProfileReport
-dp.list_patterns(locale=None)              # -> list[dict]
-dp.infer_schema(path)                      # -> SchemaResult
-dp.quick_row_count(path)                   # -> RowCountEstimate
 ```
 
 `dp.profile()` accepts a path, a URL, bytes, a pandas/polars DataFrame, or an
@@ -169,24 +164,6 @@ See the [migration table](https://github.com/AndreaBozzo/dataprof/blob/v0.12.0/d
 
 </details>
 
-## StructureReport fields
-
-`source`, `format`, `delimiter`, `row_count`, `rows_sampled`, `columns`,
-`truncated`, `truncation_reason`, `source_exhausted`, `warnings`.
-
-Each entry in `columns` is a `StructureColumnSummary`: `name`, `data_type`,
-`total_count`, `null_count`, `null_ratio`, `unique_count`, `uniqueness_ratio`,
-`distinct_count_approximate`, `provenance`.
-
-A counter is present only when it describes the whole file. For CSV/JSON/JSONL
-that is the structural sample, so check `truncated` before reporting one as a
-dataset value. For Parquet the counts come from the file footer and cover every
-row -- they hold even when `truncated` is true, which there refers to the rows
-read to infer types. Parquet reports no distinct counts (`unique_count` and
-`distinct_count_approximate` are `None`): the footer carries none, and a
-sampled one would not describe the file. `provenance` names the source of the
-column's **type**, not of its counters.
-
 ## Capabilities fields
 
 `version`, `local_csv`, `local_json`, `local_jsonl`, `local_parquet`,
@@ -215,7 +192,6 @@ schema version is rejected rather than silently misread.
 from dataprof.agent import AgentGuard, SandboxPolicy
 
 guard = AgentGuard(SandboxPolicy(roots=["/srv/data"]))
-guard.analyze_structure("customers.csv")
 report = guard.profile("customers.csv")
 guard.llm_context(report, max_tokens=1000, include_samples=False)
 ```

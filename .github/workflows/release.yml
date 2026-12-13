@@ -193,7 +193,6 @@ jobs:
         cargo test --locked -p dataprof-engines --all-features
         cargo test --locked -p dataprof-json --all-features
         cargo test --locked -p dataprof-parquet --all-features
-        cargo test --locked -p dataprof-partial --all-features
         cargo check --locked -p dataprof-python --all-features
       shell: bash
 
@@ -262,7 +261,6 @@ jobs:
         check_package_contents dataprof-db
         check_package_contents dataprof-parquet
         check_package_contents dataprof-engines
-        check_package_contents dataprof-partial
         check_package_contents dataprof
       shell: bash
 
@@ -378,7 +376,6 @@ jobs:
           dataprof-db
           dataprof-parquet
           dataprof-engines
-          dataprof-partial
           dataprof
         )
 

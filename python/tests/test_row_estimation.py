@@ -18,14 +18,14 @@ def fixtures():
     }
 
 
-def test_quick_count_uses_records_and_reports_exactness(tmp_path: Path):
+def test_schema_pack_counts_logical_records_exactly(tmp_path: Path):
     wrong = []
     for case, (text, expected) in fixtures().items():
         path = tmp_path / f"{case}.csv"
         path.write_bytes(text.encode())
-        count = dp.quick_row_count(path)
-        if count.count != expected or not count.exact or count.relative_error is not None:
-            wrong.append(f"{case}: {count}, expected exact {expected}")
+        report = dp.profile(path, metrics=["schema"])
+        if report.rows != expected or not report.source_exhausted:
+            wrong.append(f"{case}: {report.rows}, expected exact {expected}")
     assert not wrong, "\n".join(wrong)
 
 
