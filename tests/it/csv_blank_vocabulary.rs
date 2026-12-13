@@ -9,7 +9,7 @@
 use std::io::Write;
 
 use dataprof::{CsvParserConfig, NullValues, ProfileReport, Profiler};
-use dataprof_engines::columnar::ArrowProfiler;
+use dataprof_parquet::ArrowProfiler;
 use tempfile::NamedTempFile;
 
 fn csv_file(text: &str) -> NamedTempFile {

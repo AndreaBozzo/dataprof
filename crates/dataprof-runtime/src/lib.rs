@@ -11,7 +11,6 @@
 #![doc = include_str!("../README.md")]
 
 pub mod findings;
-pub mod memory_config;
 pub mod profile_builder;
 pub mod profile_report;
 pub mod quality_gate;
@@ -31,12 +30,10 @@ pub use findings::{
     FindingCode, FindingPolicy, FindingPolicyError, FindingsInput, FindingsResult,
     NotEvaluatedReason, Severity, UnevaluatedRule,
 };
-pub use memory_config::MemoryConfig;
 pub use profile_builder::{
     ColumnProfileInput, ExactNumericAggregates, TextLengths, build_column_profile,
-    infer_data_type_streaming, mark_container_columns, nested_column_profile, profile_from_stats,
-    profile_from_stats_with_hints, profiles_from_streaming, profiles_from_streaming_with_hints,
-    quality_check_samples,
+    infer_data_type_streaming, mark_container_columns, nested_column_profile,
+    profile_from_stats_with_hints, profiles_from_streaming_with_hints, quality_check_samples,
 };
 #[doc(hidden)]
 pub use profile_report::profile_report_schema_document;

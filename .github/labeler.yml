@@ -42,7 +42,7 @@
 "area: streaming":
   - changed-files:
       - any-glob-to-any-file:
-          - "crates/dataprof-engines/**"
+          - "crates/dataprof-parquet/src/arrow_profiler.rs"
 
 "area: testing":
   - changed-files:

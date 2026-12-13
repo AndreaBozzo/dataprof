@@ -399,22 +399,6 @@ pub fn mark_container_columns(
         .collect()
 }
 
-/// Convert all columns in a [`StreamingColumnCollection`] into [`ColumnProfile`]s.
-pub fn profiles_from_streaming(
-    column_stats: &StreamingColumnCollection,
-    skip_statistics: bool,
-    skip_patterns: bool,
-    locale: Option<Locale>,
-) -> Vec<ColumnProfile> {
-    profiles_from_streaming_with_hints(
-        column_stats,
-        skip_statistics,
-        skip_patterns,
-        locale,
-        &SemanticHints::default(),
-    )
-}
-
 /// Convert all columns into [`ColumnProfile`]s while applying semantic hints.
 pub fn profiles_from_streaming_with_hints(
     column_stats: &StreamingColumnCollection,
@@ -440,24 +424,6 @@ pub fn profiles_from_streaming_with_hints(
     }
 
     profiles
-}
-
-/// Convert a single column's [`StreamingStatistics`] into a [`ColumnProfile`].
-pub fn profile_from_stats(
-    name: &str,
-    stats: &StreamingStatistics,
-    skip_statistics: bool,
-    skip_patterns: bool,
-    locale: Option<Locale>,
-) -> ColumnProfile {
-    profile_from_stats_with_hints(
-        name,
-        stats,
-        skip_statistics,
-        skip_patterns,
-        locale,
-        &SemanticHints::default(),
-    )
 }
 
 /// Convert a single column into a [`ColumnProfile`] while applying semantic hints.
@@ -542,7 +508,13 @@ mod tests {
         collection.process_record(&headers, vec!["Bob".to_string(), "25".to_string()]);
         collection.process_record(&headers, vec!["Charlie".to_string(), "35".to_string()]);
 
-        let profiles = profiles_from_streaming(&collection, false, false, None);
+        let profiles = profiles_from_streaming_with_hints(
+            &collection,
+            false,
+            false,
+            None,
+            &SemanticHints::default(),
+        );
         assert_eq!(profiles.len(), 2);
 
         let age = profiles.iter().find(|p| p.name == "age").unwrap();
@@ -558,7 +530,13 @@ mod tests {
         collection.process_record(&headers, vec!["Infinity".to_string()]);
         collection.process_record(&headers, vec!["-inf".to_string()]);
 
-        let profiles = profiles_from_streaming(&collection, false, false, None);
+        let profiles = profiles_from_streaming_with_hints(
+            &collection,
+            false,
+            false,
+            None,
+            &SemanticHints::default(),
+        );
         let value = profiles
             .iter()
             .find(|profile| profile.name == "value")

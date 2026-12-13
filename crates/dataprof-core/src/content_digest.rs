@@ -1,10 +1,8 @@
 //! Streaming SHA-256 content digests for local files (#866).
 //!
 //! Computes lowercase hexadecimal SHA-256 over the raw bytes read from disk,
-//! matching `sha256sum`. Text engines wrap their underlying `Read` in
-//! [`HashingReader`] (or feed memory-mapped chunks to [`ContentHasher`]) so
-//! the digest is computed in the same pass as profiling rather than by a
-//! second read. Parquet uses [`hash_file_if_unchanged`] when opted in,
+//! matching `sha256sum`. Text readers use [`HashingReader`] to compute the
+//! digest during profiling. Parquet uses [`hash_file_if_unchanged`] when opted in,
 //! verifying that file size and modification time did not change across the
 //! profile and hash reads.
 
@@ -60,8 +58,8 @@ impl ContentHasher {
     }
 }
 
-/// Compute the lowercase hex SHA-256 digest of a byte slice.
-pub fn sha256_hex(bytes: &[u8]) -> String {
+#[cfg(test)]
+fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = ContentHasher::new();
     hasher.update(bytes);
     hasher.finalize_hex()

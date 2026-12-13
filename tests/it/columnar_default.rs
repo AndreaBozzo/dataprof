@@ -14,7 +14,7 @@ use dataprof::{
     CsvParserConfig, NullValues, ProfileReport, Profiler, ProgressEvent, StopCondition,
     TruncationReason,
 };
-use dataprof_engines::columnar::ArrowProfiler;
+use dataprof_parquet::ArrowProfiler;
 use serde_json::Value;
 use tempfile::NamedTempFile;
 

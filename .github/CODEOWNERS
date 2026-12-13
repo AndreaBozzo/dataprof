@@ -10,10 +10,8 @@
 /crates/dataprof/src/ @AndreaBozzo
 
 # Performance-critical components
-/crates/dataprof-engines/ @AndreaBozzo
+/crates/dataprof-parquet/src/arrow_profiler.rs @AndreaBozzo
 /crates/dataprof-metrics/src/acceleration/ @AndreaBozzo
-
-# Database connectors
 
 # Configuration and workflow changes
 /.github/ @AndreaBozzo

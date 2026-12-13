@@ -184,7 +184,6 @@ jobs:
               cargo test -p dataprof-python --features python
               cargo test -p dataprof-core --all-features
               cargo test -p dataprof-csv --all-features
-              cargo test -p dataprof-engines --all-features
               cargo test -p dataprof-json --all-features
               cargo test -p dataprof-metrics --all-features
               cargo test -p dataprof-parquet --all-features

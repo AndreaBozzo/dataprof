@@ -32,96 +32,6 @@ fn supported_formats_hint() -> &'static str {
     }
 }
 
-/// Render a remedy as its own line, or nothing at all when there is none.
-///
-/// Streaming failures are the one family where "no advice" is a real answer: a
-/// panicked task has no remedy the caller can act on, and #550 removed the
-/// hardcoded chunk-size line that used to fill the gap. Formatting the
-/// suggestion unconditionally would end those messages in a bare newline.
-fn suggestion_line(suggestion: &str) -> String {
-    if suggestion.is_empty() {
-        String::new()
-    } else {
-        format!("\n{suggestion}")
-    }
-}
-
-/// Redact credentials from a string before it enters an error message.
-///
-/// Connection strings and driver errors can carry `scheme://user:password@host`.
-/// We collapse the userinfo to `***` so passwords (and usernames) never reach a
-/// log line or a surfaced diagnostic, while keeping the scheme/host for context.
-pub fn redact_credentials(input: &str) -> String {
-    // Match the `://[userinfo@]` segment of any URL-like token and drop userinfo.
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(scheme_idx) = rest.find("://") {
-        let after_scheme = scheme_idx + 3;
-        out.push_str(&rest[..after_scheme]);
-        let tail = &rest[after_scheme..];
-        // Userinfo, if present, ends at the first '@' before the next authority
-        // delimiter ('/', '?', '#', or whitespace).
-        let authority_end = tail
-            .find(['/', '?', '#', ' ', '\t', '\n'])
-            .unwrap_or(tail.len());
-        // The last '@': an unencoded one belongs to the password.
-        if let Some(at_rel) = tail[..authority_end].rfind('@') {
-            out.push_str("***");
-            rest = &tail[at_rel..]; // keep '@host...'
-        } else if let Some(at_rel) = names_a_port(&tail[..authority_end])
-            .then(|| {
-                // A password whose '/', '?' or '#' was not encoded ends at the
-                // last '@' of the token.
-                let token_end = tail.find([' ', '\t', '\n']).unwrap_or(tail.len());
-                tail[authority_end..token_end]
-                    .rfind('@')
-                    .map(|at| authority_end + at)
-            })
-            .flatten()
-        {
-            out.push_str("***");
-            rest = &tail[at_rel..];
-        } else {
-            rest = tail;
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-/// Whether an authority without an '@' has a `:` outside an IPv6 literal: a
-/// port, or the start of a password whose '/', '?' or '#' was not encoded.
-/// `u:1234/pw@host` reads as host `u`, port `1234` and a path, so a later '@'
-/// makes the whole URL suspect. Without a `:` there is no password, and an '@'
-/// later on is a path or query, as in `cdn.example/npm/pkg@2/data.json`.
-/// A `[` that opens no IPv6 literal may start a user name, as in
-/// `[u:pw/x@host`, so it counts as naming one too.
-fn names_a_port(authority: &str) -> bool {
-    after_address(authority).is_none_or(|rest| rest.contains(':'))
-}
-
-/// The part of an authority where a `:` names a port: all of it, or what
-/// follows an IPv6 literal (`[::1]:8080`). `None` when a `[` opens no IPv6
-/// literal, or anything but a `:` follows its `]`: no host reads that way, so
-/// the brackets belong to a user name or a password.
-fn after_address(authority: &str) -> Option<&str> {
-    let Some(literal) = authority.strip_prefix('[') else {
-        return Some(authority);
-    };
-    let (address, rest) = literal.split_once(']')?;
-    (is_ipv6_literal(address) && (rest.is_empty() || rest.starts_with(':'))).then_some(rest)
-}
-
-/// An IPv6 address, with an optional zone (`fe80::1%25eth0`). IPvFuture
-/// literals (`[v1.x]`) are not read as one: their URL prints as `scheme://***`.
-fn is_ipv6_literal(address: &str) -> bool {
-    let (address, zone) = address.split_once('%').unwrap_or((address, ""));
-    address.parse::<std::net::Ipv6Addr>().is_ok()
-        && zone
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-._~%".contains(&byte))
-}
-
 fn io_error_hint(source: Option<&(dyn std::error::Error + Send + Sync + 'static)>) -> &'static str {
     if source
         .and_then(|error| error.downcast_ref::<io::Error>())
@@ -182,15 +92,6 @@ pub enum DataProfilerError {
 
     #[error("Invalid semantic hint: {message}\n{suggestion}")]
     InvalidSemanticHint { message: String, suggestion: String },
-
-    #[error("Streaming processing failed: {message}{}", suggestion_line(.suggestion))]
-    #[non_exhaustive]
-    StreamingError {
-        message: String,
-        suggestion: String,
-        #[source]
-        source: Option<ErrorSource>,
-    },
 
     #[error("I/O error: {message}\n{}", io_error_hint(.source.as_deref()))]
     #[non_exhaustive]
@@ -257,92 +158,9 @@ pub enum DataProfilerError {
         plural: String,
         source_label: String,
     },
-
-    #[error("Configuration validation failed: {message}")]
-    ConfigValidationError { message: String },
-
-    #[error("Database connection failed: {message}\n{suggestion}")]
-    DatabaseConnectionError { message: String, suggestion: String },
-
-    #[error("Database query failed: {message}")]
-    DatabaseQueryError { message: String },
-
-    #[error("Database configuration error: {message}")]
-    DatabaseConfigError { message: String },
-
-    #[error("Database feature not enabled: {message}\nRecompile with the appropriate feature flag")]
-    DatabaseFeatureDisabled { message: String },
-
-    #[error("SQL validation failed: {message}")]
-    SqlValidationError { message: String },
-
-    #[error("Database SSL/TLS error: {message}")]
-    DatabaseSslError { message: String },
 }
 
 impl DataProfilerError {
-    /// Create a database connection error.
-    ///
-    /// The message is scrubbed of URL credentials before storage so a driver
-    /// error that echoes the connection string cannot leak the password.
-    pub fn database_connection(message: &str) -> Self {
-        let message = redact_credentials(message);
-        let m = message.to_lowercase();
-        let suggestion = if m.contains("refused") {
-            "Check that the database server is running and accepting connections."
-        } else if m.contains("timeout") {
-            "Increase the connection timeout or check network connectivity."
-        } else if m.contains("authentication") || m.contains("password") {
-            "Verify your credentials or use environment variables for authentication."
-        } else {
-            "Verify the connection string format and database server availability."
-        };
-        DataProfilerError::DatabaseConnectionError {
-            message,
-            suggestion: suggestion.to_string(),
-        }
-    }
-
-    /// Create a database query error.
-    ///
-    /// Redacts URL credentials that a driver error might surface; the raw SQL
-    /// text and bound parameter values are never embedded by callers.
-    pub fn database_query(message: &str) -> Self {
-        DataProfilerError::DatabaseQueryError {
-            message: redact_credentials(message),
-        }
-    }
-
-    /// Create a database config error
-    pub fn database_config(message: &str) -> Self {
-        DataProfilerError::DatabaseConfigError {
-            message: message.to_string(),
-        }
-    }
-
-    /// Create a feature-not-enabled error
-    pub fn database_feature_disabled(db_name: &str, feature: &str) -> Self {
-        DataProfilerError::DatabaseFeatureDisabled {
-            message: format!(
-                "{} support not compiled. Enable '{}' feature.",
-                db_name, feature
-            ),
-        }
-    }
-
-    /// Create a SQL validation error
-    pub fn sql_validation(message: &str) -> Self {
-        DataProfilerError::SqlValidationError {
-            message: message.to_string(),
-        }
-    }
-
-    /// Create a database SSL error
-    pub fn database_ssl(message: &str) -> Self {
-        DataProfilerError::DatabaseSslError {
-            message: message.to_string(),
-        }
-    }
     /// Create a duplicate-column-name error from the already-collected list of
     /// repeated names and a short transport label.
     ///
@@ -454,61 +272,6 @@ impl DataProfilerError {
         }
     }
 
-    /// Create a configuration error that retains `original` as its source.
-    ///
-    /// Used by the TOML and glob conversions, where the underlying parser
-    /// reports a position worth reaching programmatically.
-    pub fn invalid_config_with_source<E>(
-        message: impl Into<String>,
-        suggestion: impl Into<String>,
-        original: E,
-    ) -> Self
-    where
-        E: std::error::Error + Send + Sync + 'static,
-    {
-        DataProfilerError::InvalidConfiguration {
-            message: message.into(),
-            suggestion: suggestion.into(),
-            source: Some(Box::new(original)),
-        }
-    }
-
-    /// Create streaming error with context
-    pub fn streaming_error(message: &str) -> Self {
-        Self::streaming_with_suggestion(message, "")
-    }
-
-    /// Create a streaming error with an actionable suggestion and no source.
-    ///
-    /// An empty suggestion means there is no remedy to offer the caller.
-    pub fn streaming_with_suggestion(
-        message: impl Into<String>,
-        suggestion: impl Into<String>,
-    ) -> Self {
-        DataProfilerError::StreamingError {
-            message: message.into(),
-            suggestion: suggestion.into(),
-            source: None,
-        }
-    }
-
-    /// Create a streaming error that retains `original` without changing its
-    /// contextual message, suggestion, or streaming category.
-    pub fn streaming_with_source<E>(
-        message: impl Into<String>,
-        suggestion: impl Into<String>,
-        original: E,
-    ) -> Self
-    where
-        E: std::error::Error + Send + Sync + 'static,
-    {
-        DataProfilerError::StreamingError {
-            message: message.into(),
-            suggestion: suggestion.into(),
-            source: Some(Box::new(original)),
-        }
-    }
-
     /// Reject a directory before a file reader opens it.
     ///
     /// Callers handle missing metadata according to their existing I/O policies.
@@ -533,16 +296,6 @@ impl DataProfilerError {
         DataProfilerError::IoError {
             message: original.to_string(),
             source: Some(Box::new(original)),
-        }
-    }
-
-    /// Create an I/O error from a message, for callers with no originating
-    /// error to retain (a condition detected by dataprof itself rather than
-    /// reported by the OS).
-    pub fn io_message(message: &str) -> Self {
-        DataProfilerError::IoError {
-            message: message.to_string(),
-            source: None,
         }
     }
 
@@ -635,18 +388,6 @@ impl DataProfilerError {
         }
     }
 
-    /// Create an I/O error with a caller-supplied message that still retains
-    /// `original` as its source.
-    pub fn io_with_source<E>(message: impl Into<String>, original: E) -> Self
-    where
-        E: std::error::Error + Send + Sync + 'static,
-    {
-        DataProfilerError::IoError {
-            message: message.into(),
-            source: Some(Box::new(original)),
-        }
-    }
-
     /// Create an Arrow error with no retained source.
     pub fn arrow_error(message: &str) -> Self {
         DataProfilerError::ArrowError {
@@ -666,14 +407,6 @@ impl DataProfilerError {
         }
     }
 
-    /// Create a Parquet error with no retained source.
-    pub fn parquet_error(message: &str) -> Self {
-        DataProfilerError::ParquetError {
-            message: message.to_string(),
-            source: None,
-        }
-    }
-
     /// The actionable next step for this error, as structured context.
     ///
     /// Suggestions live in the variants and the `Display` string, but callers
@@ -684,10 +417,7 @@ impl DataProfilerError {
             DataProfilerError::CsvParsingError { suggestion, .. }
             | DataProfilerError::InvalidConfiguration { suggestion, .. }
             | DataProfilerError::InvalidSemanticHint { suggestion, .. }
-            | DataProfilerError::BinaryInput { suggestion, .. }
-            | DataProfilerError::DatabaseConnectionError { suggestion, .. } => {
-                Some(suggestion.clone())
-            }
+            | DataProfilerError::BinaryInput { suggestion, .. } => Some(suggestion.clone()),
             DataProfilerError::FileNotFound { .. } => {
                 Some("Check that the file exists and you have permission to read it.".to_string())
             }
@@ -697,16 +427,6 @@ impl DataProfilerError {
             )),
             DataProfilerError::EncodingError { path, guess, .. } => {
                 Some(reencode_advice(path, guess))
-            }
-            DataProfilerError::StreamingError { suggestion, .. } => {
-                if suggestion.is_empty() {
-                    None
-                } else {
-                    Some(suggestion.clone())
-                }
-            }
-            DataProfilerError::DatabaseFeatureDisabled { .. } => {
-                Some("Recompile with the appropriate database feature flag.".to_string())
             }
             _ => None,
         }
@@ -722,7 +442,6 @@ impl DataProfilerError {
             DataProfilerError::BinaryInput { .. } => "binary_input",
             DataProfilerError::InvalidConfiguration { .. } => "configuration",
             DataProfilerError::InvalidSemanticHint { .. } => "semantic_hint",
-            DataProfilerError::StreamingError { .. } => "streaming",
             DataProfilerError::IoError { .. } => "io",
             DataProfilerError::JsonParsingError { .. } => "json_parsing",
             DataProfilerError::ParquetError { .. } => "parquet",
@@ -730,13 +449,6 @@ impl DataProfilerError {
             DataProfilerError::UnsupportedDataSource { .. } => "unsupported_data_source",
             DataProfilerError::MetricsCalculationError { .. } => "metrics_calculation",
             DataProfilerError::DuplicateColumnName { .. } => "duplicate_column_name",
-            DataProfilerError::ConfigValidationError { .. } => "config_validation",
-            DataProfilerError::DatabaseConnectionError { .. } => "database_connection",
-            DataProfilerError::DatabaseQueryError { .. } => "database_query",
-            DataProfilerError::DatabaseConfigError { .. } => "database_config",
-            DataProfilerError::DatabaseFeatureDisabled { .. } => "database_feature_disabled",
-            DataProfilerError::SqlValidationError { .. } => "sql_validation",
-            DataProfilerError::DatabaseSslError { .. } => "database_ssl",
         }
     }
 }
@@ -841,65 +553,13 @@ mod tests {
     #[test]
     fn test_error_suggestions() {
         let config_error = DataProfilerError::invalid_config(
-            "Invalid chunk size",
+            "Invalid batch size",
             "Use a value between 1000 and 100000",
         );
 
         let error_string = config_error.to_string();
-        assert!(error_string.contains("Invalid chunk size"));
+        assert!(error_string.contains("Invalid batch size"));
         assert!(error_string.contains("Use a value between"));
-    }
-
-    #[test]
-    fn streaming_error_without_suggestion_prints_no_stale_advice() {
-        let err = DataProfilerError::streaming_error("Reader task panicked: boxed error");
-        let msg = err.to_string();
-        assert!(msg.contains("Reader task panicked"));
-        assert!(!msg.contains("chunk size"), "stale remedy leaked: {msg}");
-        assert!(err.suggestion().is_none());
-        assert!(std::error::Error::source(&err).is_none());
-        // No remedy means no line for one: an unconditional "\n{suggestion}"
-        // leaves the message ending in a bare newline, which surfaces in Python
-        // as a blank line under the error.
-        assert!(
-            !msg.ends_with('\n'),
-            "message ends in a bare newline: {msg:?}"
-        );
-        assert!(
-            !msg.contains('\n'),
-            "empty remedy still opened a line: {msg:?}"
-        );
-    }
-
-    #[test]
-    fn streaming_error_with_suggestion_prints_the_remedy_exactly_once() {
-        let err = DataProfilerError::streaming_with_suggestion(
-            "Parquet schema inference requires random access",
-            "Use infer_schema() with a file path instead",
-        );
-        let msg = err.to_string();
-        assert!(msg.contains("random access"), "{msg}");
-        assert_eq!(
-            msg.matches("Use infer_schema() with a file path instead")
-                .count(),
-            1,
-            "remedy must appear exactly once: {msg}"
-        );
-        assert!(!msg.contains("chunk size"), "stale remedy leaked: {msg}");
-        // A remedy still gets its own line, and only one.
-        assert_eq!(
-            msg.matches('\n').count(),
-            1,
-            "remedy is not on its own line: {msg:?}"
-        );
-        assert!(
-            !msg.ends_with('\n'),
-            "trailing newline after the remedy: {msg:?}"
-        );
-        assert_eq!(
-            err.suggestion(),
-            Some("Use infer_schema() with a file path instead".to_string())
-        );
     }
 
     #[test]
@@ -978,91 +638,8 @@ mod tests {
     fn suggestion_is_available_as_structured_context() {
         let err = DataProfilerError::unsupported_format("xlsx");
         assert!(err.suggestion().is_some());
-        let hint = DataProfilerError::streaming_error("reader task panicked");
-        assert!(hint.suggestion().is_none());
-    }
-
-    #[test]
-    fn redact_credentials_reads_brackets_as_an_address_only_around_one() {
-        for (message, expected) in [
-            (
-                "Failed to connect to postgres://[u:pw/word@db.internal/sales",
-                "Failed to connect to postgres://***@db.internal/sales",
-            ),
-            (
-                "postgres://[u:p]w/x@db.internal/sales refused",
-                "postgres://***@db.internal/sales refused",
-            ),
-            (
-                "fetching http://[::1]/npm/pkg@2/a.csv failed",
-                "fetching http://[::1]/npm/pkg@2/a.csv failed",
-            ),
-            (
-                "fetching http://[::1]:8080/a.csv failed",
-                "fetching http://[::1]:8080/a.csv failed",
-            ),
-        ] {
-            assert_eq!(redact_credentials(message), expected, "{message}");
-        }
-    }
-
-    #[test]
-    fn redact_credentials_scrubs_a_password_holding_an_at_sign() {
-        assert_eq!(
-            redact_credentials("postgresql://admin:s3@cret@db.internal/sales"),
-            "postgresql://***@db.internal/sales"
-        );
-    }
-
-    #[test]
-    fn redact_credentials_scrubs_a_password_holding_an_unencoded_slash() {
-        for (message, expected) in [
-            (
-                "Failed to connect to postgres://user:pa/ss@db.internal/sales",
-                "Failed to connect to postgres://***@db.internal/sales",
-            ),
-            (
-                "mysql://root:12/x@localhost/db refused",
-                "mysql://***@localhost/db refused",
-            ),
-            (
-                "postgres://user:12?x@db.internal/sales",
-                "postgres://***@db.internal/sales",
-            ),
-            // No `:`, so no password.
-            (
-                "fetching https://cdn.example.net/npm/pkg@2/data.json failed",
-                "fetching https://cdn.example.net/npm/pkg@2/data.json failed",
-            ),
-        ] {
-            assert_eq!(redact_credentials(message), expected, "{message}");
-        }
-    }
-
-    #[test]
-    fn redact_credentials_scrubs_userinfo() {
-        assert_eq!(
-            redact_credentials("postgresql://admin:s3cret@db.internal:5432/sales"),
-            "postgresql://***@db.internal:5432/sales"
-        );
-        // No userinfo → untouched.
-        assert_eq!(
-            redact_credentials("mysql://db.internal:3306/app"),
-            "mysql://db.internal:3306/app"
-        );
-        // Embedded in a driver error message.
-        let msg = "Failed to connect: error with url mysql://root:hunter2@localhost/db";
-        let redacted = redact_credentials(msg);
-        assert!(!redacted.contains("hunter2"));
-        assert!(redacted.contains("mysql://***@localhost/db"));
-    }
-
-    #[test]
-    fn database_connection_error_redacts_password() {
-        let err = DataProfilerError::database_connection(
-            "pool timed out connecting to postgres://user:topsecret@host/db",
-        );
-        assert!(!err.to_string().contains("topsecret"));
+        let err = DataProfilerError::json_parsing_error("invalid record");
+        assert!(err.suggestion().is_none());
     }
 
     // --- source chain (#447) ---------------------------------------------
@@ -1176,11 +753,6 @@ mod tests {
         // "No source" must stay distinguishable from "source not retained":
         // these variants genuinely have no originating error underneath.
         assert!(
-            DataProfilerError::io_message("disk budget exceeded")
-                .source()
-                .is_none()
-        );
-        assert!(
             DataProfilerError::json_parsing_error("not an object")
                 .source()
                 .is_none()
@@ -1199,20 +771,19 @@ mod tests {
 
     #[test]
     fn retaining_a_source_does_not_change_the_rendered_message() {
-        // The #373 message contract is independent of the cause chain: the two
-        // constructions must be indistinguishable in output.
+        // Retaining the cause must not add another copy of its text (#373).
         let original = std::io::Error::new(std::io::ErrorKind::NotFound, "missing");
         let text = original.to_string();
 
         let with_source = DataProfilerError::io_error(original).to_string();
-        let without_source = DataProfilerError::io_message(&text).to_string();
-        assert_eq!(with_source, without_source);
+        let expected = format!("I/O error: {text}\nCheck file permissions and disk space");
+        assert_eq!(with_source, expected);
     }
 
     #[test]
     fn the_whole_chain_is_walkable_to_the_root() {
         let original = std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "truncated");
-        let err = DataProfilerError::io_with_source("reading chunk 4", original);
+        let err = DataProfilerError::io_error(original);
 
         let mut depth = 0;
         let mut current: Option<&(dyn std::error::Error + 'static)> = Some(&err);

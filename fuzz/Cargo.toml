@@ -16,8 +16,7 @@ cargo-fuzz = true
 fuzzing = ["dep:libfuzzer-sys"]
 
 [dependencies]
-# The facade, for the engines a user selects. `arrow` is the columnar CSV
-# engine; Parquet stays out, as the other targets keep it out.
+# Exercise the columnar CSV engine through the facade without enabling Parquet.
 dataprof = { path = "..", default-features = false, features = ["arrow"] }
 dataprof-core = { path = "../crates/dataprof-core" }
 dataprof-csv = { path = "../crates/dataprof-csv" }

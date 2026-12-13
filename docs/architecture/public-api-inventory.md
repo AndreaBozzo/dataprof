@@ -38,7 +38,7 @@ available through their owning workspace crates when needed.
 
 | Surface | Reason to review |
 | --- | --- |
-| Engine implementation modules | Users should normally go through `Profiler`; direct engine work belongs in `dataprof-engines`. |
+| Engine implementation modules | Use `Profiler` for files. The `arrow` feature of `dataprof-parquet` exposes `ArrowProfiler` and `RecordBatchAnalyzer` directly. |
 | Parser submodules | Format implementations belong in `dataprof-csv`, `dataprof-json`, and `dataprof-parquet`; the facade exposes only common entry points. |
 | Runtime assembly helpers | Report assembly and streaming stats belong in `dataprof-runtime`. |
 | Low-level acceleration and serialization helpers | Implementation details owned by `dataprof-metrics` and `dataprof-core`. |
@@ -69,8 +69,15 @@ Downstream effects to expect when upgrading:
 | If you… | What to do |
 | --- | --- |
 | clone a `DataProfilerError` | Propagate it by value, or clone `to_string()` if only the text is needed. |
-| construct one of the six cause-carrying variants directly | Call the matching constructor instead (`invalid_config` and `invalid_config_with_source` for `InvalidConfiguration`). |
+| construct one of the six cause-carrying variants directly | Call the matching constructor instead (`invalid_config` for `InvalidConfiguration`). |
 | call `DataProfilerError::io_error(&err)` | Pass the error by value: `map_err(DataProfilerError::io_error)`. |
+
+In 0.16 the database, SQL validation, streaming and unused configuration
+validation error variants and their constructors were removed. The remaining
+categories are unchanged. Use `invalid_config` for configuration errors,
+`io_error` for I/O failures and `parquet_with_source` for Parquet reader errors.
+For stop conditions, `StopEvaluator::update` returns the stop decision and
+`truncation_reason` identifies the limit that fired.
 
 ## Quality Gate Compatibility
 
@@ -99,8 +106,7 @@ focused on the owning crates and the end-to-end facade workflows.
 
 CI now enforces the lean facade combinations with `cargo check`,
 `public_api_facade` integration-test runs, and owning-crate unit tests for
-`dataprof-engines`, and `dataprof-parquet` so the facade
-cannot accidentally grow implementation ownership again.
+`dataprof-parquet`, which owns both the columnar CSV and Parquet readers.
 
 ## Python Package Surface
 

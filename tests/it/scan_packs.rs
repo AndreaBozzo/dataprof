@@ -6,7 +6,9 @@ use dataprof::{
     MetricPack, Profiler, analyze_csv_from_reader, analyze_csv_from_reader_with_options,
 };
 use dataprof_core::AnalysisOptions;
-use dataprof_runtime::{ReportAssembler, profiles_from_streaming, quality_check_samples};
+use dataprof_runtime::{
+    ReportAssembler, profiles_from_streaming_with_hints, quality_check_samples,
+};
 use tempfile::NamedTempFile;
 
 fn fixtures() -> Vec<(&'static str, String)> {
@@ -55,11 +57,12 @@ fn selected_reports_match_full_scan() {
                 // Reuse only provenance and run-specific measurements.
                 let mut expected =
                     ReportAssembler::new(actual.data_source.clone(), actual.execution.clone())
-                        .columns(profiles_from_streaming(
+                        .columns(profiles_from_streaming_with_hints(
                             &full,
                             !options.include_statistics(),
                             !options.include_patterns(),
                             None,
+                            options.semantic_hints(),
                         ))
                         .with_quality_data(quality_check_samples(&full))
                         .with_lexical_tallies(full.lexical_tallies())

@@ -96,8 +96,7 @@ fn analysis_error_to_py_uncaused(err: &DataProfilerError) -> PyErr {
         | DataProfilerError::CsvParsingError { .. }
         | DataProfilerError::EncodingError { .. }
         | DataProfilerError::BinaryInput { .. }
-        | DataProfilerError::UnsupportedFormat { .. }
-        | DataProfilerError::DatabaseConfigError { .. } => PyValueError::new_err(message),
+        | DataProfilerError::UnsupportedFormat { .. } => PyValueError::new_err(message),
         DataProfilerError::FileNotFound { .. } => PyFileNotFoundError::new_err(message),
         DataProfilerError::IoError { source, .. } => {
             let is_directory = source
@@ -109,9 +108,6 @@ fn analysis_error_to_py_uncaused(err: &DataProfilerError) -> PyErr {
             } else {
                 PyIOError::new_err(message)
             }
-        }
-        DataProfilerError::DatabaseConnectionError { .. } => {
-            PyIOError::new_err(format!("Analysis failed: {message}"))
         }
         _ => PyRuntimeError::new_err(format!("Analysis failed: {message}")),
     }

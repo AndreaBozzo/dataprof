@@ -68,11 +68,7 @@ impl fmt::Debug for ProgressSink {
     }
 }
 
-/// Engine-internal tracker that rate-limits event emission.
-///
-/// Shared by every engine that reports progress (the incremental CSV engine,
-/// the columnar CSV engine and the async readers), so each emits the same
-/// events with the same totals.
+/// Rate-limit progress events for the columnar CSV reader.
 #[doc(hidden)]
 pub struct ProgressTracker {
     sink: ProgressSink,
@@ -121,11 +117,6 @@ impl ProgressTracker {
     /// records.
     pub fn settle_total_bytes(&mut self, total: u64) {
         self.total_bytes = self.total_bytes.max(total);
-    }
-
-    /// Bytes counted by [`emit_chunk`](Self::emit_chunk) so far.
-    pub fn total_bytes(&self) -> u64 {
-        self.total_bytes
     }
 
     pub fn emit_started(
@@ -179,9 +170,7 @@ impl ProgressTracker {
         });
     }
 
-    /// Sends the schema once, then again, with the full list, each time it
-    /// grows: an async JSON key first seen after the first chunk becomes a
-    /// column of the report (#1034). Columns are only ever appended.
+    /// Emit the first schema and any later expansion.
     pub fn emit_schema(&mut self, column_names: &[String]) {
         if self
             .schema_len
