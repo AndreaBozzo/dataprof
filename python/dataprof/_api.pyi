@@ -10,11 +10,8 @@ from typing import Any
 from ._arguments import _NullValuesInput
 from ._dataprof import (
     ProgressEvent,
-    RowCountEstimate,
     SamplingStrategy,
-    SchemaResult,
     StopCondition,
-    StructureReport,
 )
 from ._report import ProfileReport
 
@@ -89,20 +86,4 @@ def profile_file(
     content_digest: bool | None = None,
 ) -> ProfileReport:
     """Profile a file path with file-oriented options."""
-    ...
-
-def infer_schema(path: str | PathLike[str]) -> SchemaResult:
-    """Infer the schema of a file from a string or path-like object."""
-    ...
-
-def quick_row_count(path: str | PathLike[str]) -> RowCountEstimate:
-    """Estimate or count rows from a string or path-like object."""
-    ...
-
-def analyze_structure(path: str | PathLike[str], max_rows: int | None = None) -> StructureReport:
-    """Analyze file structure with a bounded, lightweight pass."""
-    ...
-
-def list_patterns(locale: str | None = None) -> list[dict[str, Any]]:
-    """List supported pattern detectors."""
     ...

@@ -2,19 +2,10 @@
 
 from __future__ import annotations
 
-import asyncio
 import codecs
 
 import dataprof
 import pytest
-from dataprof.asyncio import profile_bytes, profile_file
-
-_HAS_ASYNC = dataprof.capabilities().async_streaming
-requires_async = pytest.mark.skipif(
-    not _HAS_ASYNC,
-    reason="Async streaming not compiled. Build with --features "
-    "'python,python-async,async-streaming'.",
-)
 
 PAYLOADS = {
     "json": b'[{"id":1,"label":"alpha"},{"id":2,"label":"beta"}]',
@@ -38,10 +29,6 @@ def _signature(report) -> tuple:
     )
 
 
-def _run(awaitable):
-    return asyncio.run(awaitable)
-
-
 @pytest.mark.parametrize("fmt", ["json", "jsonl"])
 def test_sync_bytes_accept_one_leading_utf8_bom(fmt):
     plain = dataprof.profile(PAYLOADS[fmt], format=fmt)
@@ -61,21 +48,6 @@ def test_sync_file_accepts_one_leading_utf8_bom(tmp_path, fmt):
     prefixed = dataprof.profile(bom_path, format=fmt)
 
     assert _signature(prefixed) == _signature(plain)
-
-
-@pytest.mark.parametrize("fmt", ["json", "jsonl"])
-@requires_async
-def test_async_bytes_and_file_accept_bom_and_count_source_bytes(tmp_path, fmt):
-    data = codecs.BOM_UTF8 + PAYLOADS[fmt]
-    path = tmp_path / f"bom.{fmt}"
-    path.write_bytes(data)
-
-    bytes_report = _run(profile_bytes(data, format=fmt))
-    file_report = _run(profile_file(path, format=fmt))
-
-    assert _signature(bytes_report) == _signature(file_report)
-    assert bytes_report.to_dict()["execution"]["bytes_consumed"] == len(data)
-    assert file_report.to_dict()["execution"]["bytes_consumed"] == len(data)
 
 
 @pytest.mark.parametrize("fmt", ["json", "jsonl"])

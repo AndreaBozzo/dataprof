@@ -29,7 +29,7 @@ impl PyStopCondition {
     fn _memory_row_limit(&self) -> PyResult<Option<u64>> {
         if !self.inner.is_row_limit_only() {
             return Err(PyValueError::new_err(
-                "In-memory sources support only row-limit stop conditions. Use a file or async stream for other stop conditions.",
+                "In-memory sources support only row-limit stop conditions. Use a file for other stop conditions.",
             ));
         }
         Ok(self.inner.max_rows())

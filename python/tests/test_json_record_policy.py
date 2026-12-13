@@ -1,4 +1,4 @@
-"""Non-object JSON record policy across file, bytes, and async inputs (#495).
+"""Non-object JSON record policy across file and bytes inputs (#495).
 
 Only JSON objects are profileable records — they are the only JSON value with
 named fields to turn into columns. A record that is valid JSON but not an
@@ -14,27 +14,17 @@ Input whose every record is non-object always fails, matching the all-malformed
 policy. Distinct from #463 (zero-field *objects*) and #486 (physical record
 boundaries).
 
-The async cases are skipped when the extension is built without async support.
-
 Run after building the extension:
-    maturin develop --features python,python-async,async-streaming
+    maturin develop
     pytest python/tests/test_json_record_policy.py -v
 """
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 
 import dataprof
 import pytest
-
-_HAS_ASYNC = dataprof.capabilities().async_streaming
-requires_async = pytest.mark.skipif(
-    not _HAS_ASYNC,
-    reason="Async streaming not compiled. Build with --features "
-    "'python,python-async,async-streaming'.",
-)
 
 # Every JSON value that is not an object, in the middle of two valid records so
 # a scanner that mishandles one loses the record after it too.
@@ -62,15 +52,6 @@ def _write(tmp_path: Path, data: bytes, suffix: str) -> str:
     return str(target)
 
 
-def _async_bytes(data: bytes, fmt: str, **kwargs):
-    from dataprof.asyncio import profile_bytes
-
-    async def _inner():
-        return await profile_bytes(data, format=fmt, **kwargs)
-
-    return asyncio.run(_inner())
-
-
 # --- Tolerant: counted, never silently dropped -----------------------------
 
 
@@ -92,18 +73,6 @@ def test_file_tolerant_counts_non_object_record(tmp_path, kind, value, fmt):
 def test_bytes_tolerant_counts_non_object_record(kind, value, fmt):
     payload = _jsonl(value) if fmt == "jsonl" else _json_array(value)
     report = dataprof.profile(payload, format=fmt)
-    assert report.rows == 2, f"{kind}: the record after it must still profile"
-    assert report.error_count == 1
-
-
-@requires_async
-@pytest.mark.parametrize(
-    ("kind", "value"), NON_OBJECT_VALUES, ids=[k for k, _ in NON_OBJECT_VALUES]
-)
-@pytest.mark.parametrize("fmt", ["jsonl", "json"])
-def test_async_bytes_tolerant_counts_non_object_record(kind, value, fmt):
-    payload = _jsonl(value) if fmt == "jsonl" else _json_array(value)
-    report = _async_bytes(payload, fmt)
     assert report.rows == 2, f"{kind}: the record after it must still profile"
     assert report.error_count == 1
 
@@ -144,17 +113,6 @@ def test_bytes_strict_rejects_non_object_record(kind, value, fmt):
     payload = _jsonl(value) if fmt == "jsonl" else _json_array(value)
     with pytest.raises(ValueError, match="non-object JSON record"):
         dataprof.profile(payload, format=fmt, jsonl_on_error="strict")
-
-
-@requires_async
-@pytest.mark.parametrize(
-    ("kind", "value"), NON_OBJECT_VALUES, ids=[k for k, _ in NON_OBJECT_VALUES]
-)
-@pytest.mark.parametrize("fmt", ["jsonl", "json"])
-def test_async_bytes_strict_rejects_non_object_record(kind, value, fmt):
-    payload = _jsonl(value) if fmt == "jsonl" else _json_array(value)
-    with pytest.raises(ValueError, match="non-object JSON record"):
-        _async_bytes(payload, fmt, jsonl_on_error="strict")
 
 
 def test_strict_error_names_the_kind_and_never_the_contents(tmp_path):

@@ -170,17 +170,6 @@ fn reports() -> Vec<(String, ProfileReport)> {
         reports.push((label.clone(), report));
     }
 
-    #[cfg(feature = "async-streaming")]
-    {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let report = runtime
-            .block_on(Profiler::new().profile_file(csv.path()))
-            .expect("async CSV");
-        reports.push(("async csv".to_string(), report));
-    }
     reports
 }
 

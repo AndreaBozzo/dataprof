@@ -2,20 +2,21 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import sqlite3
-import threading
 from collections import UserDict
 from collections.abc import Sequence
-from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 import dataprof as dp
 import pytest
 from _provenance import without_native_type
-from dataprof import interop
+from dataprof._dataprof import (
+    ProfilerConfig,
+    analyze_file as _analyze_file,
+    profile_arrow as _profile_arrow,
+    profile_dataframe as _profile_dataframe,
+)
 from dataprof.agent import AgentGuard, SandboxPolicy
 from dataprof.check import __main__ as command
 
@@ -78,9 +79,6 @@ def test_files_rows_and_builder(case, csv_path):
     assert _metrics(dp.Profiler().null_values(options).profile(csv_path)) == expected
     guard = AgentGuard(SandboxPolicy(roots=csv_path.parent))
     assert _metrics(guard.profile(csv_path, null_values=options)) == expected
-    config = dp.ProfilerConfig(null_values=options)
-    assert _metrics(interop.analyze_file(csv_path, config)) == expected
-    assert _metrics(interop.analyze_file(csv_path, null_values=options)) == expected
 
 
 @pytest.mark.parametrize("fmt", ["csv", "json", "jsonl", "parquet"])
@@ -98,35 +96,11 @@ def test_files_and_bytes(case, csv_path, fmt):
     assert _metrics(dp.profile_file(path, null_values=options)) == expected
     raw = path.read_bytes()
     assert _metrics(dp.profile(raw, format=fmt, null_values=options)) == expected
-    if dp.capabilities().async_streaming:
-        assert _metrics(asyncio.run(dp.asyncio.profile_file(path, null_values=options))) == expected
-        report = asyncio.run(dp.asyncio.profile_bytes(raw, format=fmt, null_values=options))
-        assert _metrics(report) == expected
     if fmt in ("csv", "parquet"):
-        pa = pytest.importorskip("pyarrow")
-        export = interop.analyze_csv_to_arrow if fmt == "csv" else interop.analyze_parquet_to_arrow
-        batch = pa.record_batch(export(path, null_values=options)).to_pydict()
-        assert batch["null_count"] == [
-            expected[1][name]["null_count"] for name in batch["column_name"]
-        ]
-        assert batch["mean"][batch["column_name"].index("n")] == 10.5
-
-
-@pytest.mark.skipif(not dp.capabilities().url_profiling, reason="URL profiling unavailable")
-def test_async_url(case, csv_path):
-    options, expected = case
-    handler = partial(SimpleHTTPRequestHandler, directory=str(csv_path.parent))
-    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
-        worker = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
-        worker.start()
-        try:
-            url = f"http://127.0.0.1:{server.server_port}/{csv_path.name}"
-            assert (
-                _metrics(asyncio.run(dp.asyncio.profile_url(url, null_values=options))) == expected
-            )
-        finally:
-            server.shutdown()
-            worker.join()
+        pytest.importorskip("pyarrow")
+        table = dp.profile(path, null_values=options).to_arrow().to_pydict()
+        assert table["null_count"] == [expected[1][name]["null_count"] for name in table["name"]]
+        assert table["mean"][table["name"].index("n")] == 10.5
 
 
 @pytest.mark.parametrize("route", ["pandas", "polars", "narwhals", "arrow", "stream", "duckdb"])
@@ -135,7 +109,6 @@ def test_frames_and_streams(case, route):
     if route == "pandas":
         pytest.importorskip("pyarrow")
         source = pytest.importorskip("pandas").DataFrame(DATA)
-        assert _metrics(interop.profile_dataframe(source, null_values=options)) == expected
     elif route in ("polars", "narwhals"):
         source = pytest.importorskip("polars").DataFrame(DATA)
         if route == "narwhals":
@@ -145,11 +118,7 @@ def test_frames_and_streams(case, route):
         if route == "duckdb":
             source = pytest.importorskip("duckdb").from_arrow(source)
         elif route == "stream":
-            config = dp.ProfilerConfig(null_values=options)
-            assert _metrics(interop.profile_arrow(source.to_reader(), config=config)) == expected
             source = source.to_reader()
-        else:
-            assert _metrics(interop.profile_arrow(source, null_values=options)) == expected
     assert _metrics(dp.profile(source, null_values=options)) == expected
 
 
@@ -279,28 +248,19 @@ def test_projection_keeps_a_rule_for_a_dropped_column(route, projection, tmp_pat
         dp.profile(data, columns=projection, null_values={"zz": ["ND"]})
 
 
-@pytest.mark.parametrize("driver", ["builtin", "adbc"])
-def test_sqlite(case, driver, tmp_path):
+def test_sqlite_adbc(case, tmp_path):
     options, expected = case
+    pytest.importorskip("pyarrow")
+    adbc = pytest.importorskip("adbc_driver_sqlite.dbapi")
     path = tmp_path / "data.db"
     with sqlite3.connect(path) as db:
         db.execute("CREATE TABLE t(event TEXT, region TEXT, n INTEGER)")
         db.executemany("INSERT INTO t VALUES (:event,:region,:n)", ROWS)
     db.close()
     query = "SELECT * FROM t ORDER BY rowid"
-    if driver == "builtin":
-        if "sqlite" not in dp.capabilities().database_connectors:
-            pytest.skip("SQLite connector not compiled")
-        report = asyncio.run(dp.analyze_database_async(str(path), query, null_values=options))
-        assert _metrics(report) == expected
-        config = dp.ProfilerConfig(null_values=options)
-        report = asyncio.run(dp.analyze_database_async(str(path), query, config=config))
-    else:
-        pytest.importorskip("pyarrow")
-        adbc = pytest.importorskip("adbc_driver_sqlite.dbapi")
-        with adbc.connect(str(path)) as conn, conn.cursor() as cursor:
-            cursor.execute(query)
-            report = dp.profile(cursor.fetch_record_batch(), null_values=options)
+    with adbc.connect(str(path)) as conn, conn.cursor() as cursor:
+        cursor.execute(query)
+        report = dp.profile(cursor.fetch_record_batch(), null_values=options)
     assert _metrics(report) == expected
 
 
@@ -309,7 +269,7 @@ def test_rule_snapshot_and_equality():
     rule = dp.NullValues.add(tokens)
     columns: dict[str, Sequence[str] | dp.NullValues] = {"event": tokens}
     builder = dp.Profiler().null_values(columns)
-    config = dp.ProfilerConfig(null_values=columns)
+    config = ProfilerConfig(null_values=columns)
     tokens.clear()
     columns.clear()
     assert "add" in repr(rule) and "ND" in repr(rule)
@@ -332,8 +292,6 @@ def test_typed_only_and_columnar_refusal(csv_path):
         assert dp.profile(csv_path, null_values=v)["event"].null_count == 0
         with pytest.raises(ValueError, match="Columnar CSV"):
             dp.profile_file(csv_path, engine="columnar", null_values=v)
-        with pytest.raises(ValueError, match="Columnar CSV"):
-            interop.analyze_csv_to_arrow(csv_path, null_values=v)
 
 
 def test_named_lists_replace_the_fallback_and_keep_common_markers():
@@ -405,29 +363,18 @@ def test_invalid_before_io(tmp_path, bad):
         dp.profile,
         dp.profile_file,
         guard.profile,
-        interop.analyze_file,
-        interop.analyze_csv_to_arrow,
-        interop.analyze_parquet_to_arrow,
     ):
         with pytest.raises((TypeError, ValueError), match="null_values"):
             fn(missing, null_values=bad)
-    if dp.capabilities().async_streaming:
-        with pytest.raises((TypeError, ValueError), match="null_values"):
-            asyncio.run(dp.asyncio.profile_file(missing, null_values=bad))
     with pytest.raises((TypeError, ValueError), match="null_values"):
         dp.Profiler().null_values(bad)
 
 
 def test_conflicts_before_io(tmp_path):
-    config = dp.ProfilerConfig(null_values=[])
-    for fn in (interop.analyze_file, interop.profile_arrow, interop.profile_dataframe):
+    config = ProfilerConfig(null_values=[])
+    for fn in (_analyze_file, _profile_arrow, _profile_dataframe):
         with pytest.raises(ValueError, match="null_values.*config"):
-            fn(tmp_path / "missing.csv", config=config, null_values=[])
-    if dp.capabilities().database:
-        with pytest.raises(ValueError, match="null_values.*config"):
-            asyncio.run(
-                dp.analyze_database_async("missing", "SELECT 1", config=config, null_values=[])
-            )
+            fn(str(tmp_path / "missing.csv"), config=config, null_values=[])
     for factory in (dp.NullValues.add, dp.NullValues.replace):
         with pytest.raises(TypeError, match="sequence"):
             factory("ND")

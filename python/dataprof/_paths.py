@@ -37,7 +37,8 @@ def _url_hint(scheme: str) -> str:
     if scheme in ("http", "https"):
         return (
             f"got a URL ({scheme}), and only local files are read here: "
-            "use dataprof.asyncio.profile_url()"
+            "fetch it yourself (for example with httpx or requests) and pass "
+            "the bytes or a local file"
         )
     return (
         f"got a URL ({scheme}), and only local files are read here: "

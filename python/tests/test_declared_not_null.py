@@ -17,7 +17,6 @@ from typing import Any
 
 import dataprof as dp
 import pytest
-from dataprof import interop
 
 pa = pytest.importorskip("pyarrow", reason="pyarrow is required for declared not null tests")
 pq = pytest.importorskip("pyarrow.parquet", reason="pyarrow.parquet is required")
@@ -153,45 +152,6 @@ def test_issue_inputs_profile_across_every_arrow_route() -> None:
             1,
         ),
         ("dp.profile/chunked_table", lambda: dp.profile(chunked_table), 3, 1),
-        ("interop.profile_arrow/table", lambda: interop.profile_arrow(table), 2, 1),
-        (
-            "interop.profile_arrow/rb_from_struct",
-            lambda: interop.profile_arrow(rb_from_struct),
-            2,
-            1,
-        ),
-        ("interop.profile_arrow/reader", lambda: interop.profile_arrow(table.to_reader()), 2, 1),
-        (
-            "interop.profile_arrow/struct_child_null",
-            lambda: interop.profile_arrow(st_child_null),
-            2,
-            1,
-        ),
-        ("interop.profile_dataframe/table", lambda: interop.profile_dataframe(table), 2, 1),
-        (
-            "interop.profile_dataframe/rb_from_struct",
-            lambda: interop.profile_dataframe(rb_from_struct),
-            2,
-            1,
-        ),
-        (
-            "interop.profile_dataframe/reader",
-            lambda: interop.profile_dataframe(table.to_reader()),
-            2,
-            1,
-        ),
-        (
-            "interop.profile_dataframe/custom_array_capsule",
-            lambda: interop.profile_dataframe(ArrayCapsuleProducer(rb_direct)),
-            2,
-            1,
-        ),
-        (
-            "interop.profile_dataframe/custom_stream_capsule",
-            lambda: interop.profile_dataframe(StreamCapsuleProducer(table.to_reader())),
-            2,
-            1,
-        ),
     ]
 
     wrong: list[str] = []

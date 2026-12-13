@@ -10,9 +10,7 @@
 //!
 //! `CENTS` is `9999999999999 + cents / 100`; its lowest value lies 0.00375
 //! below the lower fence, past what the `f64` fences resolve. Each width that
-//! holds it is written to Parquet, and both report dialects are read. The
-//! database decimals are covered in
-//! `crates/dataprof-db/tests/declared_decimals.rs`.
+//! holds it is written to Parquet, and both report dialects are read.
 //!
 //! `python/tests/test_declared_decimals.py` is the Python twin, and adds the
 //! in-memory Arrow, pandas and polars routes.

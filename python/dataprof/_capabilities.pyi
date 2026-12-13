@@ -19,11 +19,6 @@ class Capabilities:
     polars_installed: bool
     arrow_interop: bool
     pyarrow_installed: bool
-    async_streaming: bool
-    url_profiling: bool
-    remote_parquet: bool
-    database: bool
-    database_connectors: tuple[str, ...]
     commit: str | None
     dirty: bool | None
 

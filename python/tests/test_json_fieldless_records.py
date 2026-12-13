@@ -8,35 +8,25 @@ what the file scanner has always reported. Three shapes stay distinct:
 - ``rows == 0, columns == 0`` -- an input with no records at all (``[]``);
 - ``rows == 0, columns > 0`` -- a known schema with no rows.
 
-Every input path applies that policy: file, synchronous bytes, async bytes,
-Python list-of-dicts, and (in ``test_async_url_api.py``) URL. Collapsing a
-fieldless row into "no rows" would erase records from the count, and rejecting
-it would make the same data profileable from a file but not from bytes.
+Every input path applies that policy: file, synchronous bytes, and Python
+list-of-dicts. Collapsing a fieldless row into "no rows" would erase records
+from the count, and rejecting it would make the same data profileable from a
+file but not from bytes.
 
 Distinct from #495 (records that are valid JSON but not objects) and #486
 (physical record boundaries).
 
-The async cases are skipped when the extension is built without async support.
-
 Run after building the extension:
-    maturin develop --features python,python-async,async-streaming
+    maturin develop
     pytest python/tests/test_json_fieldless_records.py -v
 """
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 
 import dataprof
 import pytest
-
-_HAS_ASYNC = dataprof.capabilities().async_streaming
-requires_async = pytest.mark.skipif(
-    not _HAS_ASYNC,
-    reason="Async streaming not compiled. Build with --features "
-    "'python,python-async,async-streaming'.",
-)
 
 
 def _write(tmp_path: Path, data: bytes, suffix: str) -> str:
@@ -45,21 +35,9 @@ def _write(tmp_path: Path, data: bytes, suffix: str) -> str:
     return str(target)
 
 
-def _async_bytes(data: bytes, fmt: str, **kwargs):
-    from dataprof.asyncio import profile_bytes
-
-    async def _inner():
-        return await profile_bytes(data, format=fmt, **kwargs)
-
-    return asyncio.run(_inner())
-
-
 # (id, payload, format, expected rows, expected columns)
 #
-# `format="json"` is the array grammar on the async reader and the object-or-
-# array grammar elsewhere, so a bare `{}` document is listed under "jsonl",
-# where every transport agrees on how records are delimited. Reconciling the
-# format hints themselves is #486.
+# Use "jsonl" when checking bare `{}` objects consistently across transports.
 SHAPE_CASES = [
     ("one fieldless object", b"{}", "jsonl", 1, 0),
     ("two fieldless objects", b"{}\n{}\n", "jsonl", 2, 0),
@@ -92,18 +70,6 @@ def test_file_reports_fieldless_rows(tmp_path, payload, fmt, rows, columns):
 )
 def test_bytes_match_the_file_shape(payload, fmt, rows, columns):
     report = dataprof.profile(payload, format=fmt)
-    assert (report.rows, report.columns) == (rows, columns)
-    assert report.error_count == 0
-
-
-@requires_async
-@pytest.mark.parametrize(
-    ("payload", "fmt", "rows", "columns"),
-    [case[1:] for case in SHAPE_CASES],
-    ids=SHAPE_IDS,
-)
-def test_async_bytes_match_the_file_shape(payload, fmt, rows, columns):
-    report = _async_bytes(payload, fmt)
     assert (report.rows, report.columns) == (rows, columns)
     assert report.error_count == 0
 

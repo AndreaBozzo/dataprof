@@ -576,177 +576,104 @@ fn parquet_file_and_buffer_match_typed_null_control() {
     }
 }
 
-#[cfg(feature = "async-streaming")]
-#[tokio::test]
-async fn async_files_and_byte_chunks_preserve_absence() {
-    use dataprof::{AsyncSourceInfo, BytesSource, ChunkSize, FileFormat};
-    for (suffix, format, data) in [
-        (".csv", FileFormat::Csv, CSV.to_owned()),
-        (".json", FileFormat::Json, JSON.to_owned()),
-        (".jsonl", FileFormat::Jsonl, jsonl()),
-    ] {
-        let f = file(suffix, &data);
-        for (values, _) in cases() {
-            let expected = csv(CSV, values.clone());
-            let profiler = Profiler::new()
-                .chunk_size(ChunkSize::Fixed(8))
-                .null_values(values);
-            let source = BytesSource::new(
-                data.clone().into(),
-                AsyncSourceInfo::new("bytes", format.clone()),
-            );
-            for report in [
-                profiler.profile_file(f.path()).await.unwrap(),
-                profiler.profile_stream(source).await.unwrap(),
-            ] {
-                assert_eq!(
-                    column(&report.column_profiles[0]),
-                    column(&expected.column_profiles[0])
-                );
-                assert_eq!(metrics(&report), metrics(&expected));
-            }
-        }
-    }
-    for (format, data) in [
-        (FileFormat::Csv, "id,v\n1,\n1\n1,NA\n1,\n"),
-        (
-            FileFormat::Jsonl,
-            "{\"id\":1}\n{\"id\":1,\"v\":\"\"}\n{\"id\":1,\"v\":\"NA\"}\n{\"id\":1,\"v\":null}\n",
-        ),
-    ] {
-        let source = BytesSource::new(
-            data.as_bytes().into(),
-            AsyncSourceInfo::new("chunks", format.clone()),
-        );
-        let r = Profiler::new()
-            .chunk_size(ChunkSize::Fixed(7))
-            .csv_flexible(true)
-            .null_values(NullValues::typed_only())
-            .profile_stream(source)
-            .await
-            .unwrap();
-        assert_eq!(
-            r.column_profiles[1].null_count,
-            if format == FileFormat::Csv { 1 } else { 2 }
-        );
-        assert_eq!(metrics(&r)["uniqueness"]["duplicate_rows"], 1);
-    }
-}
+#[cfg(feature = "arrow")]
+#[test]
+fn aligned_quality_fallback_skips_configured_dates_and_arrow_nulls() {
+    use std::sync::Arc;
 
-#[cfg(feature = "parquet-async")]
-#[tokio::test]
-async fn parquet_async_range_and_buffer_use_the_same_decision() {
-    use dataprof::{AsyncSourceInfo, BytesSource, FileFormat};
-    let data = parquet_bytes(typed(Some(-200)));
-    let url = super::remote_parquet_versions::serve_parquet(data.clone());
-    let source = BytesSource::new(
-        data.into(),
-        AsyncSourceInfo::new("input.parquet", FileFormat::Parquet),
-    );
-    let profiler = Profiler::new()
-        .null_values(NullValues::default().with_column("v", NullValues::add(["-200"])));
-    let a = profiler.profile_stream(source).await.unwrap();
-    let b = profiler.profile_url(&url).await.unwrap();
-    assert_numeric(&a, true);
-    assert_numeric(&b, true);
-    assert_eq!(metrics(&a), metrics(&b));
-}
+    use arrow::array::{ArrayRef, StringArray};
+    use arrow::datatypes::{DataType, Field, Schema};
+    use arrow::record_batch::RecordBatch;
+    use dataprof::{DataFrameLibrary, DataSource, ExecutionMetadata};
+    use dataprof_parquet::RecordBatchAnalyzer;
+    use dataprof_runtime::ReportAssembler;
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
-async fn query(url: &str, statement: &str, values: NullValues) -> ProfileReport {
-    dataprof::analyze_database_with_options(
-        dataprof::DatabaseConfig {
-            connection_string: url.to_owned(),
-            load_credentials_from_env: false,
-            batch_size: 3,
-            ..Default::default()
-        },
-        statement,
-        &options(values),
-    )
-    .await
-    .unwrap()
-}
-
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
-#[tokio::test]
-async fn database_masks_keep_sql_nulls_distinct_and_filter_native_numbers() {
-    let mut urls = Vec::<String>::new();
-    #[cfg(feature = "sqlite")]
-    let db = file(".sqlite", []);
-    #[cfg(feature = "sqlite")]
-    urls.push(format!("sqlite://{}", db.path().display()));
-    #[cfg(feature = "postgres")]
-    urls.extend(std::env::var("POSTGRES_TEST_URL"));
-    #[cfg(feature = "mysql")]
-    urls.extend(std::env::var("MYSQL_TEST_URL"));
-    for url in urls {
-        let statement = "SELECT 'NA' AS v UNION ALL SELECT 'ND' UNION ALL SELECT '-' UNION ALL SELECT '?' UNION ALL SELECT 'n.d.' UNION ALL SELECT '' UNION ALL SELECT NULL";
-        for (values, count) in [
-            (NullValues::default(), 3),
-            (NullValues::typed_only(), 1),
-            (NullValues::replace(["ND"]), 2),
-            (NullValues::add(["ND", "-", "?", "n.d."]), 7),
-        ] {
-            let report = query(&url, statement, values).await;
-            assert_eq!(report.column_profiles[0].null_count, count);
-            if count == 7 {
-                assert!(metrics(&report)["consistency"].is_null());
-            } else {
-                assert_eq!(metrics(&report)["consistency"]["values_checked"], 7 - count);
-            }
-        }
-        let base = (1..=20)
-            .map(|i| format!("SELECT {i} AS v"))
-            .collect::<Vec<_>>()
-            .join(" UNION ALL ");
-        let statement = format!("{base} UNION ALL SELECT -200 UNION ALL SELECT -200");
-        let control = format!("{base} UNION ALL SELECT NULL UNION ALL SELECT NULL");
-        assert_numeric(&query(&url, &statement, Default::default()).await, false);
-        let nulls = query(&url, &control, Default::default()).await;
-        assert_numeric(&nulls, true);
-        let matched = query(&url, &statement, NullValues::add(["-200.0"])).await;
-        assert_numeric(&matched, true);
-        assert_eq!(
-            column(&matched.column_profiles[0]),
-            column(&nulls.column_profiles[0])
-        );
-        assert_eq!(metrics(&matched), metrics(&nulls));
-        let pair = query(
-            &url,
-            "SELECT -200 AS a, -200 AS b",
-            NullValues::default().with_column("a", NullValues::add(["-200"])),
-        )
-        .await;
-        assert_eq!(
-            (
-                pair.column_profiles[0].null_count,
-                pair.column_profiles[1].null_count
-            ),
-            (1, 0)
-        );
-    }
-}
-
-#[cfg(feature = "sqlite")]
-#[tokio::test]
-async fn aligned_quality_fallback_skips_configured_dates_and_sql_nulls() {
-    let db = file(".sqlite", []);
-    let url = format!("sqlite://{}", db.path().display());
+    let mut fields = vec![
+        Field::new("alpha_start", DataType::Utf8, true),
+        Field::new("beta_end", DataType::Utf8, true),
+    ];
+    let mut arrays: Vec<ArrayRef> = vec![
+        Arc::new(StringArray::from(vec![
+            Some("2024-01-03"),
+            Some("2024-01-02"),
+            None,
+            Some("2025-01-01"),
+        ])),
+        Arc::new(StringArray::from(vec![
+            Some("2024-01-01"),
+            Some("2024-01-01"),
+            Some("2021-01-01"),
+            None,
+        ])),
+    ];
     // More candidate pairs than the streaming tracker holds. Only the two
-    // date columns qualify, so row comparison falls back to the query mask.
-    let fillers = (0..16)
-        .map(|i| format!(", 'x' AS s{i}_start, 'x' AS e{i}_end"))
-        .collect::<String>();
-    let sql = [
-        ("'2024-01-03'", "'2024-01-01'"),
-        ("'2024-01-02'", "'2024-01-01'"),
-        ("NULL", "'2021-01-01'"),
-        ("'2025-01-01'", "NULL"),
-    ]
-    .map(|(a, b)| format!("SELECT {a} AS alpha_start, {b} AS beta_end{fillers}"))
-    .join(" UNION ALL ");
-    let r = query(&url, &sql, NullValues::replace(["2024-01-03"])).await;
+    // date columns qualify, so row comparison falls back to the quality values.
+    for i in 0..16 {
+        fields.push(Field::new(format!("s{i}_start"), DataType::Utf8, false));
+        fields.push(Field::new(format!("e{i}_end"), DataType::Utf8, false));
+        arrays.push(Arc::new(StringArray::from(vec!["x"; 4])));
+        arrays.push(Arc::new(StringArray::from(vec!["x"; 4])));
+    }
+    let schema = Arc::new(Schema::new(fields));
+    let batch = RecordBatch::try_new(schema.clone(), arrays).unwrap();
+
+    let opt = options(NullValues::replace(["2024-01-03"]));
+    let mut analyzer = RecordBatchAnalyzer::new().with_analysis_options(&opt);
+    analyzer.initialize_schema(schema.as_ref()).unwrap();
+    analyzer.process_batch(&batch).unwrap();
+
+    let mut aligned_data = std::collections::HashMap::new();
+    let mut aligned_validity = std::collections::HashMap::new();
+    for (idx, field) in schema.fields().iter().enumerate() {
+        let matcher = opt.null_values().for_column(field.name());
+        let col = batch
+            .column(idx)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+        let mut values = Vec::with_capacity(batch.num_rows());
+        let mut valid = Vec::with_capacity(batch.num_rows());
+        for row in 0..batch.num_rows() {
+            let present = arrow::array::Array::is_valid(col, row)
+                && matcher
+                    .as_present(dataprof_core::ingested::IngestedCell::Present {
+                        value: col.value(row),
+                        kind: dataprof_core::ingested::CellKind::Text,
+                    })
+                    .is_some();
+            if present {
+                values.push(col.value(row).to_string());
+                valid.push(true);
+            } else {
+                values.push(String::new());
+                valid.push(false);
+            }
+        }
+        aligned_data.insert(field.name().clone(), values);
+        aligned_validity.insert(field.name().clone(), valid);
+    }
+
+    let r = ReportAssembler::new(
+        DataSource::DataFrame {
+            name: "arrow_fallback".to_string(),
+            source_library: DataFrameLibrary::PyArrow,
+            row_count: batch.num_rows(),
+            column_count: batch.num_columns(),
+            memory_bytes: None,
+            columns_declared: Some(true),
+        },
+        ExecutionMetadata::new(batch.num_rows(), batch.num_columns(), 0),
+    )
+    .columns(analyzer.to_profiles(false, false, None))
+    .with_row_duplicates(analyzer.row_duplicate_summary())
+    .with_composite_keys(analyzer.composite_key_summaries().unwrap())
+    .with_row_completeness(analyzer.row_completeness_summary())
+    .with_aligned_quality_data(aligned_data, aligned_validity)
+    .with_lexical_tallies(analyzer.lexical_tallies())
+    .with_timeliness_tallies(analyzer.timeliness_tallies())
+    .with_analysis_options(&opt)
+    .build();
+
     let t = &metrics(&r)["timeliness"];
     assert_eq!(t["temporal_pairs_checked"], 1);
     assert_eq!(t["temporal_violations"], 1);
@@ -857,24 +784,6 @@ fn incremental_csv_rejects_an_absent_override_at_the_header() {
         .on_progress(callback)
         .null_values(absent_override())
         .analyze_file(f.path())
-        .unwrap_err();
-    assert_rejected_before_rows(error, &seen);
-}
-
-#[cfg(feature = "async-streaming")]
-#[tokio::test]
-async fn async_csv_rejects_an_absent_override_at_the_header() {
-    use dataprof::{AsyncSourceInfo, BytesSource, FileFormat};
-    let source = BytesSource::new(
-        b"v\nok\n".to_vec().into(),
-        AsyncSourceInfo::new("bytes", FileFormat::Csv),
-    );
-    let (seen, callback) = progress_events();
-    let error = Profiler::new()
-        .on_progress(callback)
-        .null_values(absent_override())
-        .profile_stream(source)
-        .await
         .unwrap_err();
     assert_rejected_before_rows(error, &seen);
 }

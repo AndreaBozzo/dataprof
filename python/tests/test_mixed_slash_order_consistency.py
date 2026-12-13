@@ -11,10 +11,8 @@ serialized numbers.
 
 from __future__ import annotations
 
-import asyncio
 import importlib.util
 import json
-import sqlite3
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -23,7 +21,6 @@ import pytest
 
 try:
     import dataprof as dp
-    from dataprof import _dataprof
 except ImportError:
     pytest.skip(
         "dataprof native extension not built. Run: maturin develop",
@@ -208,51 +205,6 @@ def test_example_column_fails_1_of_10_on_every_sync_route(tmp_path: Path) -> Non
                 f"[{label}] summary disagreed with [{first_snapshot[0]}]: "
                 f"{snapshot!r} != {first_snapshot[1]!r}"
             )
-
-    assert not wrong, "\n".join(wrong)
-
-
-def test_async_file_and_sqlite_routes(tmp_path: Path) -> None:
-    """Async file route (and SQLite when compiled with database/sqlite)."""
-    wrong: list[str] = []
-    csv_path = tmp_path / "async_example.csv"
-    csv_path.write_text(_csv_text(EXAMPLE_VALUES), encoding="utf-8")
-
-    async def _run_async() -> list[tuple[str, dp.ProfileReport]]:
-        out: list[tuple[str, dp.ProfileReport]] = []
-        out.append(("async_file", await dp.asyncio.profile_file(str(csv_path))))
-        out.append(
-            (
-                "async_bytes",
-                await dp.asyncio.profile_bytes(
-                    _csv_text(EXAMPLE_VALUES).encode("utf-8"), format="csv"
-                ),
-            )
-        )
-
-        # The database bindings can be compiled without the SQLite connector.
-        if not _dataprof._compiled_capabilities["sqlite"]:
-            return out
-        from dataprof._dataprof import analyze_database_async
-
-        db_path = tmp_path / "slash_consistency.db"
-        conn = sqlite3.connect(db_path)
-        try:
-            conn.execute(f"CREATE TABLE t ({COL} TEXT)")
-            conn.executemany(
-                f"INSERT INTO t ({COL}) VALUES (?)",
-                [(v,) for v in EXAMPLE_VALUES],
-            )
-            conn.commit()
-        finally:
-            conn.close()
-
-        rust_report = await analyze_database_async(str(db_path), f"SELECT {COL} FROM t")
-        out.append(("sqlite", dp.ProfileReport(rust_report)))
-        return out
-
-    for label, report in asyncio.run(_run_async()):
-        wrong.extend(_check_example_report(label, report))
 
     assert not wrong, "\n".join(wrong)
 

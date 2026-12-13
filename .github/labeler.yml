@@ -34,13 +34,6 @@
           - "pyproject.toml"
           - "uv.lock"
 
-"area: database":
-  - changed-files:
-      - any-glob-to-any-file:
-          - "crates/dataprof-db/**"
-          - ".devcontainer/init-scripts/**"
-          - "docs/guides/database-connectors.md"
-
 "area: metrics":
   - changed-files:
       - any-glob-to-any-file:
@@ -50,9 +43,6 @@
   - changed-files:
       - any-glob-to-any-file:
           - "crates/dataprof-engines/src/streaming/**"
-          - "python/dataprof/asyncio.py"
-          - "python/dataprof/asyncio.pyi"
-          - "tests/it/async_streaming.rs"
 
 "area: testing":
   - changed-files:

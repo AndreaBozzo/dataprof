@@ -1,24 +1,22 @@
 """``metrics``, ``quality_dimensions`` and ``locale`` apply on every path (#494).
 
 These options say *what to compute*. They were honoured on the synchronous CSV
-path and quietly dropped by the native JSON/JSONL and Parquet parsers and by the
-async streaming pipeline, so the same five records profiled differently
-depending on which format they were stored in and which entry point read them.
+path and quietly dropped by the native JSON/JSONL and Parquet parsers, so the
+same five records profiled differently depending on which format they were
+stored in and which entry point read them.
 
 Each test is table-driven over the same records in four formats, across the
-synchronous file API, the async file API, and — for Parquet — the byte-buffer
-API, which bypasses the profiler dispatch entirely.
+synchronous file API and — for Parquet — the byte-buffer API, which bypasses
+the profiler dispatch entirely.
 """
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 from typing import Any, cast
 
 import dataprof as dp
 import pytest
-from dataprof.asyncio import profile_file as profile_file_async
 
 # ``cap`` is what makes locale observable: a five-digit string matches both
 # ``CAP (IT)`` and ``ZIP Code (US)``, and ``locale="IT"`` must suppress the US
@@ -33,12 +31,6 @@ RECORDS = [
 
 pa = pytest.importorskip("pyarrow", reason="pyarrow writes the Parquet fixture")
 pq = pytest.importorskip("pyarrow.parquet", reason="pyarrow writes the Parquet fixture")
-
-requires_async = pytest.mark.skipif(
-    not dp.capabilities().async_streaming,
-    reason="Async streaming not compiled. Build with --features "
-    "'python,python-async,async-streaming'.",
-)
 
 
 @pytest.fixture(scope="module")
@@ -196,29 +188,6 @@ def test_every_format_agrees_on_locale_ranked_patterns(fixtures) -> None:
 
     distinct = {tuple(names) for names in localized.values()}
     assert len(distinct) == 1, f"formats disagree on locale-ranked patterns: {localized}"
-
-
-@requires_async
-@pytest.mark.parametrize("fmt", ["csv", "json", "jsonl", "parquet"])
-def test_async_paths_apply_the_same_selection(fixtures, fmt: str) -> None:
-    path = fixtures[fmt]
-
-    schema_only = asyncio.run(profile_file_async(path, metrics=["schema"]))
-    assert schema_only.quality is None, f"{fmt}, async: metrics=['schema'] must omit quality"
-    for column in schema_only.profiles:
-        assert column.patterns is None, f"{fmt}, async: {column.name} kept patterns"
-
-    no_dimensions = asyncio.run(profile_file_async(path, quality_dimensions=[]))
-    assert no_dimensions.quality is None, (
-        f"{fmt}, async: quality_dimensions=[] must yield no quality"
-    )
-
-    assert _pattern_names(asyncio.run(profile_file_async(path, locale="IT")), "cap") == (
-        _pattern_names(dp.profile(path, locale="IT"), "cap")
-    ), f"{fmt}: sync and async disagree on locale-ranked patterns"
-
-    projected = asyncio.run(profile_file_async(path, columns=["amount", "id"]))
-    assert [column.name for column in projected.profiles] == ["id", "amount"]
 
 
 def test_parquet_byte_buffers_apply_the_same_selection(fixtures) -> None:

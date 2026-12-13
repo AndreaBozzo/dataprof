@@ -196,7 +196,7 @@ class Table:
     there for the same reason the two library paths were, on the one path with
     no library to name.
 
-    Reachable through ``dataprof.interop.profile_dataframe``, which is public.
+    Reachable through ``dataprof._dataprof.profile_dataframe``.
     ``dataprof.profile()`` sends capsule producers to the Arrow path instead.
     """
 
@@ -216,10 +216,10 @@ class Table:
 def test_custom_batch_producer_is_profiled_whole():
     """The custom arm walks the sequence like every other arm.
 
-    ``interop.profile_dataframe`` returns the unwrapped Rust report, where the
+    ``_dataprof.profile_dataframe`` returns the unwrapped Rust report, where the
     row count is ``rows_processed``.
     """
-    from dataprof.interop import profile_dataframe
+    from dataprof._dataprof import profile_dataframe
 
     producer = Table(pa.record_batch(chunk) for chunk in CHUNKS)
     assert profile_dataframe(producer, "custom").rows_processed == TOTAL_ROWS

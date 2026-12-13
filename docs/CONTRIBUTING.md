@@ -112,8 +112,7 @@ That script is the `MSRV Compile Gate` job in CI and a release gate in
 `rust-version`, asserts the running toolchain *is* that version — a gate run on
 a newer compiler proves nothing — and then runs `cargo check --locked --lib`
 over each published feature graph: the facade with no default features, with
-defaults, with `async-streaming`, with `parquet-async`, with all features
-(which covers `database` and the three connectors), and the
+defaults (which include `parquet`), with all features, and the
 `dataprof-python` extension crate, since a source install builds that from an
 sdist on the user's own toolchain.
 
@@ -257,55 +256,7 @@ Use the same name for a corresponding `python/tests/test_<name>.py`. Run one
 module with `cargo test --test it <module>::`, for example
 `cargo test --test it profile_report_schema::`.
 
-`public_api_facade` and `database_integration` have their own integration
-targets for the feature and database jobs.
-
-### Database regression tests
-
-CI runs both the facade integration target and every test target in the database
-crate, including unit tests, column decoding, query column order, and typed
-PostgreSQL/MySQL decoding:
-
-```bash
-cargo test --test database_integration --features "all-db"
-cargo test -p dataprof-db --all-features
-```
-
-Set `POSTGRES_TEST_URL` and `MYSQL_TEST_URL` to disposable test databases to run
-the service-backed cases, as the CI database job does. Without these variables,
-those cases return early; SQLite cases need no external service.
-
-The separate Python database job builds SQLite support and runs the API, option
-parity, and column-order suites plus the SQLite engine-parity case. Check both
-the native exports and the compiled connector before pytest so a missing feature
-cannot turn these regressions into skipped tests:
-
-```bash
-uv run --no-sync maturin develop --features "python,python-async,sqlite"
-uv run --no-sync python - <<'PY'
-import dataprof
-from dataprof._dataprof import (
-    analyze_database_async,
-    count_table_rows_async,
-    get_table_schema_async,
-    test_connection_async,
-)
-
-caps = dataprof.capabilities()
-assert caps.database and "sqlite" in caps.database_connectors, caps
-print(caps)
-PY
-uv run --no-sync pytest \
-    python/tests/test_database_api.py \
-    python/tests/test_database_option_parity.py \
-    python/tests/test_column_order.py \
-    python/tests/test_engine_parity.py::test_sqlite_parity -v -ra
-```
-
-`--no-sync` keeps the SQLite-enabled extension built by `maturin develop` in use.
-This feature set intentionally skips the three async file-transport cases in
-`test_column_order.py`; the ordinary Python job covers them. Every database case
-runs here. The ordinary wheel build omits database support.
+`public_api_facade` has its own integration target for the feature jobs.
 
 ## Development Workflow
 
@@ -696,8 +647,7 @@ alongside the existing Criterion reports.
 ### Project Structure
 
 - `crates/dataprof/src/` - Public `dataprof` facade source
-- `crates/` - Workspace crates that own core, parser, engine, database, metrics, and runtime code
-- `crates/dataprof-db/` - Database connectors
+- `crates/` - Workspace crates that own core, parser, engine, metrics, and runtime code
 - `crates/dataprof-metrics/` - Core analysis and statistics logic
 - `crates/dataprof-python/` - PyO3 extension crate
 - `python/` - Python package sources and tests

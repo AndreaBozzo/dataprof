@@ -201,47 +201,6 @@ fn the_finding_survives_a_saved_report() {
     assert!(!json.to_string().contains("unterminated_quote"));
 }
 
-#[cfg(feature = "async-streaming")]
-mod stream {
-    use dataprof::{AsyncSourceInfo, BytesSource, FileFormat, Profiler};
-
-    fn source(csv: &'static str) -> BytesSource {
-        BytesSource::new(
-            bytes::Bytes::from_static(csv.as_bytes()),
-            AsyncSourceInfo::new("quotes", FileFormat::Csv).size_hint(Some(csv.len() as u64)),
-        )
-    }
-
-    #[tokio::test]
-    async fn a_stream_reports_the_same_as_a_file() {
-        let report = Profiler::new()
-            .profile_stream(source(super::UNCLOSED))
-            .await
-            .unwrap();
-        assert_eq!(report.execution.rows_processed, 1);
-        assert_eq!(report.execution.unterminated_quote, Some(true));
-
-        let report = Profiler::new()
-            .profile_stream(source(super::CLOSED_ACROSS_LINES))
-            .await
-            .unwrap();
-        assert_eq!(report.execution.unterminated_quote, Some(false));
-    }
-
-    #[tokio::test]
-    async fn a_strict_stream_refuses_an_unclosed_quote() {
-        let err = Profiler::new()
-            .csv_flexible(false)
-            .profile_stream(source(super::UNCLOSED))
-            .await
-            .expect_err("strict parsing must refuse the stream");
-        assert!(
-            err.to_string().contains("ends inside a quoted field"),
-            "{err}"
-        );
-    }
-}
-
 /// `dataprof::analyze_csv_file`, the direct CSV route, records the quote as the
 /// engines do and so withholds the same fingerprints (#1522). The inputs are
 /// the issue's: the parity fuzz crash with the quote in the header, a broken

@@ -118,27 +118,6 @@ fn reports(reference_date: Option<NaiveDate>) -> Vec<(String, ProfileReport)> {
         reports.push((label.to_string(), report));
     }
 
-    #[cfg(feature = "async-streaming")]
-    {
-        use dataprof::{AsyncSourceInfo, BytesSource, FileFormat};
-
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let bytes = BytesSource::new(
-            bytes::Bytes::from(csv_text()),
-            AsyncSourceInfo::new("pipe", FileFormat::Csv),
-        );
-        let stream = rt
-            .block_on(profiler(reference_date).profile_stream(bytes))
-            .expect("async stream");
-        reports.push(("async stream".to_string(), stream));
-        let async_file = rt
-            .block_on(profiler(reference_date).profile_file(csv.path()))
-            .expect("async file");
-        reports.push(("async file".to_string(), async_file));
-    }
     reports
 }
 
@@ -208,64 +187,6 @@ fn without_a_date_every_route_records_todays_rolling_clock() {
         }
     }
     assert!(wrong.is_empty(), "routes off today's clock: {wrong:#?}");
-}
-
-#[cfg(feature = "sqlite")]
-#[test]
-fn a_database_query_measures_against_the_fixed_date() {
-    use dataprof::DatabaseConfig;
-    use sqlx::sqlite::SqlitePoolOptions;
-
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let db_path = dir.path().join("timeliness.db");
-    std::fs::File::create(&db_path).unwrap();
-    let db_path = db_path.display().to_string();
-    let report = rt.block_on(async {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect(&format!("sqlite://{db_path}"))
-            .await
-            .unwrap();
-        sqlx::query("CREATE TABLE t (id INTEGER, updated_at TEXT)")
-            .execute(&pool)
-            .await
-            .unwrap();
-        for (id, date) in DATES.iter().enumerate() {
-            sqlx::query("INSERT INTO t VALUES (?, ?)")
-                .bind(id as i64)
-                .bind(*date)
-                .execute(&pool)
-                .await
-                .unwrap();
-        }
-        pool.close().await;
-        Profiler::new()
-            .reference_date(fixed())
-            .temporal_columns(vec!["updated_at".to_string()])
-            .database(DatabaseConfig {
-                connection_string: db_path.clone(),
-                load_credentials_from_env: false,
-                ..Default::default()
-            })
-            .analyze_query("SELECT * FROM t")
-            .await
-            .unwrap()
-    });
-    let metrics = timeliness(&report);
-    assert_eq!(
-        metrics.clock,
-        Some(TimelinessClock::new(
-            TimelinessClockMode::Fixed,
-            fixed(),
-            5.0
-        ))
-    );
-    assert_eq!(metrics.stale_data_ratio, STALE_RATIO);
-    assert_eq!(metrics.future_dates_count, FUTURE_DATES);
 }
 
 fn csv_report(reference_date: NaiveDate) -> ProfileReport {

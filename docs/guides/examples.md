@@ -255,58 +255,36 @@ print(history[["source", "rows", "quality_score", "completeness"]])
 
 ```python
 import asyncio
-from dataprof.asyncio import profile_file
+import dataprof as dp
 
 async def main():
-    report = await profile_file("data.csv", max_rows=10000)
+    report = await asyncio.to_thread(dp.profile, "data.csv", max_rows=10000)
     print(f"{report.rows} rows")
 
 asyncio.run(main())
 ```
 
-### Async URL profiling
+### URL profiling via HTTP client
 
 ```python
-import asyncio
-from dataprof.asyncio import profile_url
-
-async def main():
-    report = await profile_url("https://example.com/data.csv", format="csv")
-    print(f"{report.rows} rows from remote source")
-
-asyncio.run(main())
-```
-
-### Database profiling from Python (source build)
-
-Not in the published wheels; on a wheel, profile the query result through the [ADBC route](../python/README.md#database-query-results-through-adbc) instead. Build the Python extension from a checkout with `python-async,database` and the connector feature you need before using this recipe.
-
-```python
-import asyncio
 import dataprof as dp
+import httpx
 
-async def main():
-    report = await dp.analyze_database_async(
-        "postgres://user:pass@localhost/mydb",
-        "SELECT * FROM users WHERE active = true",
-        batch_size=5000,
-    )
-    print(f"{report.rows} rows, quality: {report.quality_score}")
-
-asyncio.run(main())
+response = httpx.get("https://example.com/data.csv")
+response.raise_for_status()
+report = dp.profile(response.content, format="csv")
+print(f"{report.rows} rows from remote source")
 ```
 
-### Fast schema and row count
+### Schema-only profile
 
 ```python
 import dataprof as dp
 
-schema = dp.infer_schema("data.csv")
-print(f"Columns: {schema.column_names}")
-print(f"Sampled {schema.rows_sampled} rows in {schema.inference_time_ms}ms")
-
-count = dp.quick_row_count("data.parquet")
-print(f"{count.count} rows ({'exact' if count.exact else 'estimated'})")
+report = dp.profile("data.csv", metrics=["schema"])
+print(f"{report.rows} rows, {report.columns} columns")
+for col in report.profiles:
+    print(f"  {col.name}: {col.data_type}")
 ```
 
 ---
@@ -776,11 +754,9 @@ import json
 import dataprof as dp
 
 report = dp.profile("data.csv")
-payload = dp.column_to_dict(report["amount"])
+payload = next(c for c in report.to_dict()["columns"] if c["name"] == "amount")
 print(json.dumps(payload, indent=2))
 ```
-
-The shape is identical to one element of ``report.to_dict()["columns"]``.
 
 ### Profile before and after a cleaning step
 
@@ -909,8 +885,9 @@ print(f"{report.rows} rows, {report.columns} columns, {report.execution_time_ms}
 ### Async profiling in a FastAPI endpoint
 
 ```python
+import asyncio
 from fastapi import FastAPI, UploadFile
-from dataprof.asyncio import profile_bytes
+import dataprof as dp
 
 app = FastAPI()
 
@@ -918,36 +895,13 @@ app = FastAPI()
 async def profile_upload(file: UploadFile):
     data = await file.read()
     fmt = "csv" if file.filename.endswith(".csv") else "json"
-    report = await profile_bytes(data, format=fmt, max_rows=100_000)
+    report = await asyncio.to_thread(dp.profile, data, format=fmt, max_rows=100_000)
     return {
         "rows": report.rows,
         "columns": report.columns,
         "quality_score": report.quality_score,
         "column_profiles": report.to_dict()["columns"],
     }
-```
-
-### Compare database vs file quality (source build)
-
-Not in the published wheels; on a wheel, profile the query result through the [ADBC route](../python/README.md#database-query-results-through-adbc) instead. Build the Python extension from a checkout with `python-async,database` and the connector feature you need before using this recipe.
-
-```python
-import asyncio
-import dataprof as dp
-
-async def main():
-    # Profile the same logical dataset from two sources
-    file_report = dp.profile("exports/users.csv")
-    db_report = await dp.analyze_database_async(
-        "postgres://ro:pass@prod/app",
-        "SELECT * FROM users",
-    )
-
-    print(f"File: {file_report.rows} rows, quality={file_report.quality_score:.2f}")
-    print(f"DB:   {db_report.rows} rows, quality={db_report.quality_score:.2f}")
-    print(f"Row diff: {abs(file_report.rows - db_report.rows)}")
-
-asyncio.run(main())
 ```
 
 ---
@@ -1059,18 +1013,18 @@ let report = Profiler::new()
     .analyze_file("data.csv")?;
 ```
 
-### Schema inference and row counting
+### Schema-only profile
 
 ```rust
-use dataprof::{infer_schema, quick_row_count};
+use dataprof::{MetricPack, Profiler};
 
-let schema = infer_schema("data.csv")?;
-for col in &schema.columns {
+let report = Profiler::new()
+    .metric_packs(vec![MetricPack::Schema])
+    .analyze_file("data.csv")?;
+println!("{} rows", report.execution.rows_processed);
+for col in &report.column_profiles {
     println!("{}: {:?}", col.name, col.data_type);
 }
-
-let count = quick_row_count("data.parquet")?;
-println!("{} rows (exact: {})", count.count, count.exact);
 ```
 
 ### One-liner quality check
@@ -1082,71 +1036,5 @@ use dataprof::quick_quality_check;
 match quick_quality_check("data.csv")? {
     Some(score) => println!("Quality: {score:.1}%"),
     None => println!("Quality: not assessed"),
-}
-```
-
-### Async stream profiling
-
-Enable `async-streaming` for CSV and JSON byte streams, and add `bytes` directly:
-
-```toml
-[dependencies]
-dataprof = { version = "0.14", features = ["async-streaming"] }
-bytes = "1.10"
-```
-
-```rust
-use dataprof::{Profiler, BytesSource, AsyncSourceInfo, FileFormat};
-
-async fn profile_upload() -> Result<(), dataprof::DataProfilerError> {
-    let csv_bytes = bytes::Bytes::from_static(b"name,score\nada,100\n");
-    let source = BytesSource::new(csv_bytes, AsyncSourceInfo::new("upload.csv", FileFormat::Csv));
-
-    let report = Profiler::new().profile_stream(source).await?;
-    println!("Profiled {} rows", report.execution.rows_processed);
-    Ok(())
-}
-```
-
-### Async URL profiling
-
-Remote Parquet needs `parquet-async`, which also enables `async-streaming`:
-
-```toml
-[dependencies]
-dataprof = { version = "0.14", features = ["parquet-async"] }
-```
-
-```rust
-use dataprof::Profiler;
-
-async fn profile_remote() -> Result<(), dataprof::DataProfilerError> {
-    let report = Profiler::new()
-        .profile_url("https://example.com/data.parquet")
-        .await?;
-    println!("Profiled {} rows", report.execution.rows_processed);
-    Ok(())
-}
-```
-
-### Database query profiling
-
-Enable the PostgreSQL connector:
-
-```toml
-[dependencies]
-dataprof = { version = "0.14", features = ["postgres"] }
-```
-
-```rust
-use dataprof::Profiler;
-
-async fn profile_users() -> Result<(), dataprof::DataProfilerError> {
-    let report = Profiler::new()
-        .connection_string("postgres://user:pass@localhost/mydb")
-        .analyze_query("SELECT * FROM users")
-        .await?;
-    println!("Profiled {} rows", report.execution.rows_processed);
-    Ok(())
 }
 ```

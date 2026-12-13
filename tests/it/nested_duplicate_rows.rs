@@ -169,34 +169,3 @@ fn equal_nested_rows_are_duplicates_on_every_file_route() {
         wrong.join("\n")
     );
 }
-
-#[cfg(feature = "async-streaming")]
-#[tokio::test]
-async fn equal_nested_rows_are_duplicates_on_the_async_route() {
-    use dataprof::{AsyncSourceInfo, BytesSource, FileFormat};
-
-    let mut wrong = Vec::new();
-    for case in &CASES {
-        let source = BytesSource::new(
-            bytes::Bytes::from(case.records.to_string()),
-            AsyncSourceInfo::new(case.name, FileFormat::Jsonl)
-                .size_hint(Some(case.records.len() as u64)),
-        );
-        let report = Profiler::new()
-            .profile_stream(source)
-            .await
-            .unwrap_or_else(|e| panic!("[{} / async] {e}", case.name));
-        let found = duplicates(&report);
-        if found != Some(case.duplicates) {
-            wrong.push(format!(
-                "{} / async: {found:?}, expected {}",
-                case.name, case.duplicates
-            ));
-        }
-    }
-    assert!(
-        wrong.is_empty(),
-        "wrong duplicate counts:\n{}",
-        wrong.join("\n")
-    );
-}

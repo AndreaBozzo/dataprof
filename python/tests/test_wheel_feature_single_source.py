@@ -112,9 +112,6 @@ WHEEL_SMOKE = REPO_ROOT / ".github/scripts/wheel_smoke.py"
 # names. A feature that is only a prerequisite turns nothing on by itself.
 SHIPPED_FEATURE_CAPABILITIES: dict[str, tuple[str, ...]] = {
     "python": (),
-    "python-async": (),
-    "async-streaming": ("async_streaming", "url_profiling"),
-    "parquet-async": ("remote_parquet",),
 }
 
 
@@ -145,36 +142,19 @@ def test_wheel_smoke_asserts_every_shipped_capability():
     """
     smoke = WHEEL_SMOKE.read_text(encoding="utf-8")
     expected = sorted({name for names in SHIPPED_FEATURE_CAPABILITIES.values() for name in names})
-    assert expected, "the shipped feature set turns on no capability at all"
     missing = [name for name in expected if f"caps.{name}" not in smoke]
     assert not missing, (
         f"{WHEEL_SMOKE.name} never asserts {missing} against the installed wheel; "
         "a wheel built without those features would pass the smoke job."
     )
-
-
-def test_wheel_smoke_asserts_the_deliberate_absence_of_database():
-    """The other half of the contract is a negative.
-
-    Database connectors are deliberately excluded (#588), so the smoke test has
-    to prove they are absent. Without this, quietly shipping them — or shipping
-    a build that reports them while the decode path is still wrong — would pass.
-    """
-    smoke = WHEEL_SMOKE.read_text(encoding="utf-8")
-    assert "not caps.database" in smoke, (
-        f"{WHEEL_SMOKE.name} must assert that database support is absent from the wheel"
-    )
-    assert "database" not in _tool_maturin_features(), (
-        "database is in the shipped feature set; update the smoke test's negative "
-        "assertion and the source-build docs before landing that"
-    )
+    assert "caps.local_parquet" in smoke
 
 
 CI_WORKFLOW = REPO_ROOT / ".github/workflows/ci.yml"
 
 # The CI jobs that must exercise the configuration users actually receive, and
 # so must never pass `--features`. Jobs deliberately building a different set
-# (the async-URL matrix, the database legs) are not listed and are free to.
+# (the database legs) are not listed and are free to.
 SHIPPED_SET_JOBS = ("python-tests", "examples-smoke")
 
 
@@ -213,98 +193,3 @@ def test_shipped_set_jobs_build_without_a_feature_flag():
                 f"job {job!r} pins its own feature set ({line!r}); it must build the "
                 "shipped set declared in [tool.maturin] features"
             )
-
-
-# --- documented source-build commands must not downgrade the build (#592) ----
-
-# Docs that tell a user how to build the extension from source.
-SOURCE_BUILD_DOCS = (
-    "docs/python/README.md",
-    "docs/guides/database-connectors.md",
-    "python/dataprof/_database.py",
-    "python/tests/test_column_order.py",
-    "python/tests/test_database_api.py",
-    "python/tests/test_database_option_parity.py",
-)
-
-
-def _documented_feature_lists(text: str) -> list[tuple[str, list[str]]]:
-    r"""Every `--features` list belonging to a real build command or message.
-
-    Shell continuations are joined first, then adjacent Python string literals,
-    so a command or an error message split across source lines is still seen as
-    one string. A bare `--features` fragment with no command name on the line is
-    ignored: the README shows one on purpose, as the example of what not to do.
-    """
-    joined = re.sub(r"\\\s*\n\s*", " ", text)
-    joined = re.sub(r'"\s*\n\s*"', "", joined)
-    found = []
-    for line in joined.splitlines():
-        stripped = line.strip()
-        if "maturin" not in stripped and "pip install" not in stripped:
-            continue
-        match = re.search(r"""--features[= ]["']?([a-z0-9,\-]+)""", stripped)
-        if match:
-            found.append((stripped, match.group(1).split(",")))
-    return found
-
-
-def test_documented_source_builds_keep_everything_the_wheel_ships():
-    """A source build must be a superset of the wheel, never a downgrade.
-
-    `--features` replaces `[tool.maturin] features` rather than extending it, so
-    a documented command that lists only the extra features quietly produces a
-    package *smaller* than `pip install dataprof` — database support, but no
-    async, URL profiling, or remote Parquet. Nothing errors, which is what makes
-    it worth a test (#592).
-    """
-    shipped = set(_tool_maturin_features())
-    checked = 0
-    for relative in SOURCE_BUILD_DOCS:
-        path = REPO_ROOT / relative
-        commands = _documented_feature_lists(path.read_text(encoding="utf-8"))
-        # A listed file that matches nothing checks nothing, and would sit here
-        # looking like coverage it does not provide.
-        assert commands, (
-            f"{relative} is listed as a source-build instruction but no build "
-            "command was found in it; fix the matcher or drop the file"
-        )
-        for command, features in commands:
-            missing = sorted(shipped - set(features))
-            assert not missing, (
-                f"{relative} documents a build that drops {missing} from the shipped "
-                f"feature set: {command!r}. `--features` replaces the pyproject list, "
-                "so every documented command must repeat it in full."
-            )
-            checked += 1
-    assert checked, "no documented source-build commands found; has the wording changed?"
-
-
-def test_feature_lists_survive_shell_continuations():
-    r"""The parser must join a `\`-continued command however it is spaced.
-
-    `--features` often sits on the continuation line, so a join that misses
-    leaves the command invisible to the guards below: the flag line carries no
-    command name and is filtered out, and the check silently passes on a
-    command it never read. Trailing whitespace after the backslash is the case
-    that matters, because nothing renders it.
-    """
-    backslash = chr(92)
-    command = (
-        "pip install dataprof --no-binary dataprof {bs}{pad}\n"
-        '  --config-settings="build-args=--features python,parquet-async"'
-    )
-
-    for pad in ("", " ", "   "):
-        text = command.format(bs=backslash, pad=pad)
-        found = _documented_feature_lists(text)
-        assert found, f"continuation with {len(pad)} trailing space(s) was not joined"
-        assert found[0][1] == ["python", "parquet-async"]
-
-
-def test_bare_feature_fragments_are_not_treated_as_commands():
-    """The README shows an incomplete `--features` line on purpose, as the
-    example of what not to do. Counting it as a documented command would make
-    the docs guard fail on its own warning."""
-    text = '# Wrong: drops async support\n--features "python,python-async,database,sqlite"'
-    assert _documented_feature_lists(text) == []

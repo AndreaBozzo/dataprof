@@ -10,17 +10,14 @@ lists them under ``configuration``, and ``check()`` compares them.
 
 ``tests/it/temporal_pairs_record.rs`` is the Rust twin. Here the routes are the
 Python ones: every file engine, bytes, dicts, pandas, polars and Arrow
-inputs and the async functions, each report also rebuilt from its
+inputs, each report also rebuilt from its
 ``to_dict()`` summary and saved and loaded.
 """
 
 from __future__ import annotations
 
-import asyncio
 import json
-import sqlite3
 from collections.abc import Callable
-from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -28,11 +25,6 @@ import pytest
 
 try:
     import dataprof as dp
-    from dataprof.asyncio import (
-        _HAS_ASYNC,
-        profile_bytes as profile_bytes_async,
-        profile_file as profile_file_async,
-    )
 except ImportError:
     pytest.skip(
         "dataprof native extension not built. Run: maturin develop",
@@ -106,11 +98,6 @@ def _routes(tmp_path: Path) -> dict[str, Callable[..., Any]]:
         pq.write_table(pa.table(COLUMNS), parquet)
         routes["parquet"] = lambda **k: dp.profile(parquet, **k)
         routes["arrow"] = lambda **k: dp.profile(pa.table(COLUMNS), **k)
-    if _HAS_ASYNC:
-        routes["async bytes"] = lambda **k: asyncio.run(
-            profile_bytes_async(CSV.encode(), format="csv", **k)
-        )
-        routes["async file"] = lambda **k: asyncio.run(profile_file_async(csv, **k))
     return routes
 
 
@@ -142,30 +129,6 @@ def test_every_route_records_the_declared_pairs(tmp_path: Path) -> None:
 def test_the_summary_writes_the_pairs() -> None:
     report = dp.profile(COLUMNS, temporal_pairs=[("beta", "gamma"), ("alpha", "beta")])
     assert report.to_dict()["analysis_settings"]["temporal_pairs"] == [AB, BG]
-
-
-def test_a_database_query_records_no_pairs(tmp_path: Path) -> None:
-    from dataprof import _dataprof
-
-    if not hasattr(_dataprof, "analyze_database_async"):
-        pytest.skip("database features not compiled")
-    path = tmp_path / "t.db"
-    with closing(sqlite3.connect(path)) as connection, connection:
-        connection.execute("CREATE TABLE t (alpha TEXT, beta TEXT, gamma TEXT)")
-        connection.executemany(
-            "INSERT INTO t VALUES (?, ?, ?)", [tuple(row.values()) for row in ROWS]
-        )
-    report = asyncio.run(dp.analyze_database_async(str(path), "SELECT * FROM t"))
-    assert _pairs(report) == []
-
-    hinted = asyncio.run(
-        dp.analyze_database_async(
-            str(path),
-            "SELECT * FROM t",
-            config=dp.ProfilerConfig(temporal_pairs=[("beta", "gamma"), ("alpha", "beta")]),
-        )
-    )
-    assert _pairs(hinted) == [AB, BG]
 
 
 def _legacy(report: dp.ProfileReport) -> dict[str, Any]:

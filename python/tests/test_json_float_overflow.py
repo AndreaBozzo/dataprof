@@ -2,22 +2,20 @@
 
 ``json.loads`` decodes a finite token past the float range, like ``1e400``, as
 ``inf``. Synchronous bytes then profiled it as one invalid float with no parse
-error, and a strict run passed a 100-point gate, while the file and async
-readers refused the same bytes as out of range (#1086). Bytes now refuse it as
+error, and a strict run passed a 100-point gate, while the file reader refused
+the same bytes as out of range (#1086). Bytes now refuse it as
 a decode error: strict raises, skip drops and counts a JSONL record, and a JSON
 document, which bytes load at once, is refused whole, as for a wide integer.
 """
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 
 import pytest
 
 try:
     import dataprof as dp
-    from dataprof.asyncio import profile_bytes, profile_file
 except ImportError:
     pytest.skip(
         "dataprof native extension not built. Run: maturin develop",
@@ -63,10 +61,6 @@ def _routes(path: Path, data: bytes, fmt: str, on_error: str) -> dict[str, objec
     return {
         "file": attempt(lambda: dp.profile(path, jsonl_on_error=on_error)),
         "bytes": attempt(lambda: dp.profile(data, format=fmt, jsonl_on_error=on_error)),
-        "async file": attempt(lambda: asyncio.run(profile_file(path, jsonl_on_error=on_error))),
-        "async bytes": attempt(
-            lambda: asyncio.run(profile_bytes(data, format=fmt, jsonl_on_error=on_error))
-        ),
     }
 
 
@@ -90,9 +84,8 @@ def test_an_overflowing_number_is_refused_on_every_route(tmp_path: Path) -> None
             # decoder error inside an array (#1106): one row, one error.
             if not (isinstance(skip["bytes"], str) and OVERFLOW in skip["bytes"]):
                 wrong[f"[{label}] skip bytes"] = skip["bytes"]
-            for route in ("file", "async file", "async bytes"):
-                if skip[route] != (1, 1):
-                    wrong[f"[{label}] skip {route}"] = skip[route]
+            if skip["file"] != (1, 1):
+                wrong[f"[{label}] skip file"] = skip["file"]
         else:
             for route, outcome in skip.items():
                 if outcome != (2, 1):

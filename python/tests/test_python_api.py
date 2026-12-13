@@ -19,7 +19,7 @@ from conftest import CSV_FILE, FIXTURES, JSON_FILE, JSONL_FILE, PARQUET_FILE
 
 try:
     import dataprof
-    from dataprof import _capabilities, _database
+    from dataprof import _capabilities
 except ImportError:
     pytest.skip(
         "dataprof native extension not built. Run: maturin develop --features python",
@@ -45,35 +45,19 @@ class TestCapabilities:
         assert snapshot.pyarrow_installed is (importlib.util.find_spec("pyarrow") is not None)
         assert "Capabilities(" in repr(snapshot)
 
-    def test_compiled_features_match_native_metadata(self):
-        from dataprof._dataprof import _compiled_capabilities
-
+    def test_snapshot_has_no_async_or_url_flags(self):
         snapshot = dataprof.capabilities()
-        compiled = _compiled_capabilities
+        for flag in ("async_streaming", "url_profiling", "remote_parquet"):
+            assert not hasattr(snapshot, flag)
 
-        assert snapshot.async_streaming is compiled["async_streaming"]
-        assert snapshot.url_profiling is compiled["async_streaming"]
-        assert snapshot.remote_parquet is compiled["parquet_async"]
-        assert snapshot.database is compiled["database"]
-        assert snapshot.database_connectors == tuple(
-            name
-            for name in ("postgres", "mysql", "sqlite")
-            if compiled["database"] and compiled[name]
-        )
-
-    def test_connectors_are_hidden_without_database_api(self, monkeypatch):
-        from dataprof._dataprof import _compiled_capabilities
-
-        monkeypatch.setitem(_compiled_capabilities, "database", False)
-        monkeypatch.setitem(_compiled_capabilities, "sqlite", True)
-
+    def test_snapshot_has_no_database_flags(self):
         snapshot = dataprof.capabilities()
-        assert not snapshot.database
-        assert snapshot.database_connectors == ()
+        assert not hasattr(snapshot, "database")
+        assert not hasattr(snapshot, "database_connectors")
 
     def test_snapshot_is_immutable(self):
         with pytest.raises(dataclasses.FrozenInstanceError):
-            setattr(dataprof.capabilities(), "database", True)
+            setattr(dataprof.capabilities(), "local_csv", False)
 
     def test_discovery_does_not_import_optional_dependencies(self):
         code = """
@@ -162,16 +146,6 @@ class TestProfileFile:
         with pytest.raises(TypeError, match="Unsupported source type"):
             dataprof.profile(42)
 
-    def test_unsupported_format_raises_value_error(self, tmp_path):
-        # A genuinely unknown extension is user error, not an internal failure:
-        # the lightweight entry points surface it as ValueError, and the
-        # supported-format list must match what this build can read.
-        bogus = tmp_path / "sheet.xlsx"
-        bogus.write_text("not really a spreadsheet")
-        with pytest.raises(ValueError, match="Unsupported file format") as excinfo:
-            dataprof.infer_schema(str(bogus))
-        assert "CSV" in str(excinfo.value)
-
     def test_narwhals_lazy_frame_error_hint(self):
         nw = pytest.importorskip("narwhals")
         pl = pytest.importorskip("polars")
@@ -220,45 +194,21 @@ class TestProfileDataFrame:
 
 
 class TestInterop:
-    def test_analyze_file_path_object(self):
-        import dataprof.interop as interop
-
-        report = interop.analyze_file(Path(CSV_FILE))
-        assert report.rows_processed > 0
-        assert report.columns_detected > 0
-
-    def test_analyze_csv_to_arrow_path_object(self):
-        import dataprof.interop as interop
-
-        batch = interop.analyze_csv_to_arrow(Path(CSV_FILE))
-        assert batch.num_rows > 0
-        assert batch.num_columns > 0
-
     def test_arrow_uniqueness_ratio_is_unit_scale(self):
         # uniqueness_ratio must be a 0..1 ratio, matching
         # ColumnProfile.uniqueness_ratio and the docs — not a 0..100 percentage.
-        pa = pytest.importorskip("pyarrow")
-        import dataprof.interop as interop
+        pytest.importorskip("pyarrow")
 
-        batch = pa.record_batch(interop.analyze_csv_to_arrow(CSV_FILE))
-        uniq = batch.column("unique_count").to_pylist()
-        totals = batch.column("total_count").to_pylist()
-        nulls = batch.column("null_count").to_pylist()
-        ratios = batch.column("uniqueness_ratio").to_pylist()
+        table = dataprof.profile(CSV_FILE).to_arrow()
+        uniq = table.column("unique_count").to_pylist()
+        totals = table.column("total_count").to_pylist()
+        nulls = table.column("null_count").to_pylist()
+        ratios = table.column("uniqueness_ratio").to_pylist()
         for uc, tot, nc, ratio in zip(uniq, totals, nulls, ratios):
             if ratio is None:
                 continue
             assert 0.0 <= ratio <= 1.0
             assert ratio == pytest.approx(uc / (tot - nc), abs=1e-9)
-
-    def test_analyze_parquet_to_arrow_path_object(self):
-        import dataprof.interop as interop
-
-        if not os.path.exists(PARQUET_FILE):
-            pytest.skip("fixture missing")
-        batch = interop.analyze_parquet_to_arrow(Path(PARQUET_FILE))
-        assert batch.num_rows > 0
-        assert batch.num_columns > 0
 
     def test_polars(self, monkeypatch):
         pl = pytest.importorskip("polars")
@@ -348,7 +298,7 @@ class TestProfileAdHocInputs:
         assert r.columns == 2
 
     def test_bytes_input_requires_format(self):
-        with pytest.raises(ValueError, match="dataprof.asyncio.profile_bytes"):
+        with pytest.raises(ValueError, match="bytes and BytesIO sources require format="):
             dataprof.profile(b"a,b\n1,2\n")
 
     def test_sync_bytes_reject_controls_they_cannot_apply(self):
@@ -676,10 +626,6 @@ class TestOptionErrors:
             assert str(caught.value).startswith(f"{option} must be an integer between 0 and ")
             assert str(caught.value).endswith(f", got {value}.")
 
-    def test_analyze_structure_rejects_a_negative_row_cap(self):
-        with pytest.raises(ValueError, match="^max_rows must be an integer between 0 and "):
-            dataprof.analyze_structure(CSV_FILE, -1)
-
     def test_zero_is_still_a_valid_row_cap(self):
         assert dataprof.profile(CSV_FILE, max_rows=0).rows == 0
 
@@ -766,10 +712,6 @@ class TestOptionErrors:
                 with pytest.raises(
                     TypeError, match=r"^max_rows must be an integer between 0 and .*, got float\.$"
                 ):
-                    dataprof.analyze_structure(CSV_FILE, value)  # ty: ignore[invalid-argument-type]
-                with pytest.raises(
-                    TypeError, match=r"^max_rows must be an integer between 0 and .*, got float\.$"
-                ):
                     dataprof.profile_file(CSV_FILE, max_rows=value)  # ty: ignore[invalid-argument-type]
         if option == "max_rows":
             numpy = pytest.importorskip("numpy")
@@ -791,7 +733,6 @@ class TestNamespace:
             "Profiler",
             "ProfileReport",
             "NullValues",
-            "ProfilerConfig",
             "Finding",
             "FindingsResult",
             "QualityCheck",
@@ -802,24 +743,7 @@ class TestNamespace:
             "SamplingStrategy",
             "StopCondition",
             "ProgressEvent",
-            "list_patterns",
-            "infer_schema",
-            "quick_row_count",
-            "analyze_structure",
-            "SchemaResult",
-            "RowCountEstimate",
-            "StructureColumnSummary",
-            "StructureReport",
-            "RecordBatch",
-            "column_to_dict",
-            "asyncio",
             "__version__",
-            # Database helpers: exported unconditionally. Without a `database`
-            # feature build they are stubs that raise ImportError on call.
-            "analyze_database_async",
-            "count_table_rows_async",
-            "get_table_schema_async",
-            "test_connection_async",
         }
         assert expected == set(dataprof.__all__), (
             f"__all__ drift detected. "
@@ -832,43 +756,39 @@ class TestNamespace:
         for name in dataprof.__all__:
             assert hasattr(dataprof, name), f"{name!r} in __all__ but not accessible"
 
-    def test_database_helpers_exported_at_top_level(self):
-        """The documented call path is dp.<fn>, not dp._dataprof.<fn>."""
+    def test_database_helpers_are_not_exposed(self):
+        """Database connector helpers were removed in 0.16.0 (#511)."""
         for name in (
             "analyze_database_async",
             "count_table_rows_async",
             "get_table_schema_async",
             "test_connection_async",
         ):
-            assert callable(getattr(dataprof, name))
+            assert not hasattr(dataprof, name), f"dataprof.{name} should not exist"
+            assert not hasattr(dataprof._dataprof, name), (
+                f"dataprof._dataprof.{name} should not exist"
+            )
 
-    def test_database_helpers_fail_loudly_without_feature(self):
-        """On the published wheels the stubs must explain the rebuild, not AttributeError."""
-        if _database._HAS_DATABASE:
-            pytest.skip("built with database support; stubs not installed")
-        with pytest.raises(ImportError, match="requires database support"):
-            # The ImportError stub raises at call time, before any coroutine
-            # exists; .close() only runs (and is a no-op) on a real build.
-            dataprof.test_connection_async("sqlite:x.db").close()
+    def test_asyncio_and_url_profiling_are_removed(self):
+        """Async and URL profiling were removed in 0.16.0 (#511)."""
+        import importlib
 
-    def test_asyncio_discoverable(self):
-        assert hasattr(dataprof, "asyncio")
-        assert dataprof.asyncio.__name__ == "dataprof.asyncio"
+        assert not hasattr(dataprof, "asyncio")
+        assert "asyncio" not in dataprof.__all__
+        with pytest.raises(ModuleNotFoundError):
+            importlib.import_module("dataprof.asyncio")
 
-    def test_list_patterns_shape_and_locale_filter(self):
-        patterns = dataprof.list_patterns()
-        assert len(patterns) == 35
-        assert set(patterns[0]) == {"name", "regex", "category", "locale", "min_threshold"}
-        assert patterns[0]["name"] == "Email"
-        assert patterns[0]["category"] == "contact"
-        assert patterns[0]["locale"] is None
+        caps = dataprof.capabilities()
+        for flag in ("async_streaming", "url_profiling", "remote_parquet"):
+            assert not hasattr(caps, flag)
 
-        it_patterns = dataprof.list_patterns(locale="it")
-        names = {pattern["name"] for pattern in it_patterns}
-        assert "Email" in names
-        assert "Phone (IT)" in names
-        assert "Phone (US)" not in names
-        assert all(pattern["locale"] in {None, "IT"} for pattern in it_patterns)
+        for native in (
+            "_compiled_capabilities",
+            "profile_file_async",
+            "profile_bytes_async",
+            "profile_url_async",
+        ):
+            assert not hasattr(dataprof._dataprof, native)
 
     def test_version(self):
         assert isinstance(dataprof.__version__, str)

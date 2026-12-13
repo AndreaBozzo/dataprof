@@ -464,7 +464,6 @@ dependencies = [
  "dataprof-json",
  "dataprof-metrics",
  "dataprof-parquet",
- "dataprof-partial",
  "dataprof-runtime",
 ]
 
@@ -565,19 +564,6 @@ dependencies = [
  "dataprof-csv",
  "dataprof-metrics",
  "dataprof-runtime",
-]
-
-[[package]]
-name = "dataprof-partial"
-version = "0.15.1"
-dependencies = [
- "csv",
- "dataprof-core",
- "dataprof-csv",
- "dataprof-json",
- "dataprof-runtime",
- "serde",
- "serde_json",
 ]
 
 [[package]]

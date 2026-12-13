@@ -5,7 +5,7 @@ Rust pipeline, and a missed copy is a route that silently ignores an option.
 This test sets every analysis option at once and profiles the same records
 through each Python route: file paths on every engine and format (including a
 wide numeric CSV, which the adaptive selector sends to the Arrow engine),
-byte buffers, in-memory data and the asyncio entry points. Each route must
+byte buffers and in-memory data. Each route must
 show the effect of every option.
 
 ``tests/it/request_resolution.rs`` is the Rust twin.
@@ -13,7 +13,6 @@ show the effect of every option.
 
 from __future__ import annotations
 
-import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -22,7 +21,6 @@ import pytest
 
 try:
     import dataprof as dp
-    import dataprof.asyncio as dpa
 except ImportError:
     pytest.skip(
         "dataprof native extension not built. Run: maturin develop",
@@ -153,8 +151,8 @@ def test_every_file_route_honours_every_analysis_option(
                 f"profile(path, engine={engine}) {label}",
                 lambda engine=engine, path=path: dp.profile(path, engine=engine, **OPTIONS),
             )
-        # A row cap sends an auto CSV request to the incremental engine
-        # directly, not through the selector.
+        # A row cap reaches the columnar engine through the selector, and its
+        # fallback, like any other auto CSV request.
         _check(
             wrong,
             f"profile(path, max_rows) {label}",
@@ -163,7 +161,7 @@ def test_every_file_route_honours_every_analysis_option(
     assert not wrong, "\n".join(wrong)
 
 
-def test_the_wide_csv_reaches_the_arrow_engine_through_the_selector(
+def test_every_csv_reaches_the_arrow_engine_through_the_selector(
     sources: dict[str, tuple[Path, str]],
 ) -> None:
     def engine(label: str) -> str:
@@ -171,7 +169,7 @@ def test_the_wide_csv_reaches_the_arrow_engine_through_the_selector(
         return report.to_dict()["execution"]["engine"]
 
     assert engine("csv-wide") == "columnar"
-    assert engine("csv") == "incremental"
+    assert engine("csv") == "columnar"
 
 
 def test_every_bytes_and_memory_route_honours_every_analysis_option(
@@ -185,48 +183,9 @@ def test_every_bytes_and_memory_route_honours_every_analysis_option(
             f"profile(bytes) {label}",
             lambda data=data, fmt=fmt: dp.profile(data, format=fmt, **OPTIONS),
         )
-        _check(
-            wrong,
-            f"asyncio.profile_bytes {label}",
-            lambda data=data, fmt=fmt: asyncio.run(dpa.profile_bytes(data, format=fmt, **OPTIONS)),
-        )
-        _check(
-            wrong,
-            f"asyncio.profile_file {label}",
-            lambda path=path: asyncio.run(dpa.profile_file(path, **OPTIONS)),
-        )
     _check(
         wrong,
         "profile(records)",
         lambda: dp.profile(_records(), **OPTIONS),
-    )
-    assert not wrong, "\n".join(wrong)
-
-
-def test_analyze_database_honours_every_analysis_option(tmp_path: Path) -> None:
-    if not dp.capabilities().database or "sqlite" not in dp.capabilities().database_connectors:
-        pytest.skip("sqlite database feature not compiled")
-    import sqlite3
-    from contextlib import closing
-
-    db_path = tmp_path / "resolution.db"
-    with closing(sqlite3.connect(db_path)) as conn, conn:
-        conn.execute("CREATE TABLE t (id INTEGER, cap TEXT, created TEXT, n0 INTEGER)")
-        conn.executemany(
-            "INSERT INTO t VALUES (?, ?, ?, ?)",
-            [(r["id"], r["cap"], r["created"], r["n0"]) for r in _records()],
-        )
-
-    wrong: list[str] = []
-    _check(
-        wrong,
-        "analyze_database_async sqlite",
-        lambda: asyncio.run(
-            dp.analyze_database_async(
-                str(db_path),
-                "SELECT * FROM t",
-                config=dp.ProfilerConfig(**OPTIONS),
-            )
-        ),
     )
     assert not wrong, "\n".join(wrong)

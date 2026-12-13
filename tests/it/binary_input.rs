@@ -128,15 +128,6 @@ fn routes() -> Vec<Route> {
                 .analyze_file(p)
                 .map(drop)
         }),
-        ("infer_schema", |p| {
-            Profiler::new().infer_schema(p).map(drop)
-        }),
-        ("quick_row_count", |p| {
-            Profiler::new().quick_row_count(p).map(drop)
-        }),
-        ("analyze_structure", |p| {
-            Profiler::new().analyze_structure(p, None).map(drop)
-        }),
         ("analyze_csv_file", |p| {
             analyze_csv_file(p, &CsvParserConfig::default()).map(drop)
         }),
@@ -175,24 +166,6 @@ fn binary_files_fail_with_what_they_are_on_every_text_route() {
             if let Some(problem) = misanswer(run(&path), detected) {
                 wrong.push(format!("{route} / {name}: {problem}"));
             }
-        }
-    }
-    assert!(wrong.is_empty(), "{wrong:#?}");
-}
-
-#[cfg(feature = "async-streaming")]
-#[test]
-fn binary_files_fail_with_what_they_are_on_the_async_file_route() {
-    let dir = TempDir::new().unwrap();
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    let mut wrong = Vec::new();
-    for (path, detected) in binary_files(&dir) {
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        let result = runtime
-            .block_on(Profiler::new().profile_file(&path))
-            .map(drop);
-        if let Some(problem) = misanswer(result, detected) {
-            wrong.push(format!("profile_file / {name}: {problem}"));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
@@ -245,28 +218,6 @@ fn an_explicit_text_format_on_a_parquet_path_names_the_override() {
         read_as_json(|p| Profiler::new()
             .format(FileFormat::Json)
             .analyze_file(p)
-            .map(drop)),
-        overridden
-    );
-    // The partial routes name the same selection.
-    assert_eq!(
-        read_as_json(|p| Profiler::new()
-            .format(FileFormat::Json)
-            .infer_schema(p)
-            .map(drop)),
-        overridden
-    );
-    assert_eq!(
-        read_as_json(|p| Profiler::new()
-            .format(FileFormat::Json)
-            .quick_row_count(p)
-            .map(drop)),
-        overridden
-    );
-    assert_eq!(
-        read_as_json(|p| Profiler::new()
-            .format(FileFormat::Json)
-            .analyze_structure(p, None)
             .map(drop)),
         overridden
     );
@@ -346,63 +297,10 @@ fn an_explicit_format_that_matches_the_extension_is_still_named() {
             .map(drop)),
         named
     );
-    assert_eq!(
-        hint(|p| Profiler::new()
-            .format(FileFormat::Csv)
-            .infer_schema(p)
-            .map(drop)),
-        named
-    );
-    assert_eq!(
-        hint(|p| Profiler::new()
-            .format(FileFormat::Csv)
-            .quick_row_count(p)
-            .map(drop)),
-        named
-    );
-    assert_eq!(
-        hint(|p| Profiler::new()
-            .format(FileFormat::Csv)
-            .analyze_structure(p, None)
-            .map(drop)),
-        named
-    );
 
     assert_eq!(
         hint(|p| Profiler::new().analyze_file(p).map(drop)),
         inferred
-    );
-    assert_eq!(
-        hint(|p| Profiler::new().infer_schema(p).map(drop)),
-        inferred
-    );
-    assert_eq!(
-        hint(|p| Profiler::new().quick_row_count(p).map(drop)),
-        inferred
-    );
-    assert_eq!(
-        hint(|p| Profiler::new().analyze_structure(p, None).map(drop)),
-        inferred
-    );
-}
-
-#[cfg(feature = "async-streaming")]
-#[test]
-fn an_explicit_text_format_on_a_parquet_path_names_the_override_on_the_async_route() {
-    let dir = TempDir::new().unwrap();
-    let path = dir.path().join("data.parquet");
-    std::fs::write(&path, parquet_bytes()).unwrap();
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    let suggestion = suggestion_of(
-        runtime
-            .block_on(Profiler::new().format(FileFormat::Json).profile_file(&path))
-            .map(drop),
-    );
-    assert_eq!(
-        suggestion,
-        "The format was overridden and set to JSON. Select Parquet (`--format parquet` on the \
-         command line, `.format(FileFormat::Parquet)` in Rust, `format=\"parquet\"` in Python), \
-         or leave the format out to use the `.parquet` extension."
     );
 }
 

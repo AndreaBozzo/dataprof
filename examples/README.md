@@ -301,18 +301,7 @@ cargo run --example freshness_guardrail
 uv run --no-sync python python/examples/freshness_guardrail.py
 ```
 
-### 7. Database query checkpoint
-
-Rust with the `sqlite` feature. Profile one batch selected from a SQLite table,
-then profile the same query's CSV export with the same temporal and identifier
-hints. Both report a fresh batch and reject it for a repeated order number.
-The published Python wheel has no database connectors.
-
-```bash
-cargo run --example database_checkpoint --features sqlite
-```
-
-### 8. dlt post-load checkpoint
+### 7. dlt post-load checkpoint
 
 Python. Profile the table loaded into DuckDB and check its row count against
 the accepted report.
@@ -321,7 +310,7 @@ the accepted report.
 uv run examples/dlt_quality_checkpoint.py
 ```
 
-### 9. dlt pre-load checkpoint
+### 8. dlt pre-load checkpoint
 
 Python. Check an Arrow batch against the last accepted report before loading
 it into DuckDB.
@@ -349,7 +338,7 @@ The cookbook covers these checks, added in 0.14:
 
 ### Setup
 
-The Rust examples use the default features except for the database checkpoint.
+The Rust examples use the default features.
 
 ```bash
 cargo run --example messy_csv_inspection

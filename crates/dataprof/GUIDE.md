@@ -10,8 +10,7 @@ enables and the main dependencies it adds beyond the base build.
 [`Profiler::analyze_file`] returns a [`ProfileReport`]. It uses the file
 extension to choose CSV, JSON, JSONL, or Parquet. Use [`Profiler::format`] to
 set the format explicitly, and [`Profiler::csv_delimiter`] when the separator
-is known. [`Profiler::infer_schema`] and [`Profiler::quick_row_count`] are
-available when you only need schema or row-count information.
+is known. Use [`Profiler::metric_packs`] with `MetricPack::Schema` when you only need row counts and column types.
 
 ```rust,no_run
 use dataprof::{FileFormat, Profiler};
@@ -28,33 +27,22 @@ println!("Rows read: {}", report.execution.rows_processed);
 
 ## Profile bytes
 
-Wrap a CSV, JSON, or JSONL buffer in a [`BytesSource` value][bytes source]
-and call [`Profiler::profile_stream`][async stream] for a [`ProfileReport`].
-Add `dataprof` with `async-streaming`, `bytes = "1"`, and
-`tokio = { version = "1", features = ["rt", "macros"] }` to your own manifest
-to run this example. For a Parquet buffer use
-the [synchronous `analyze_parquet_bytes` function][Parquet bytes], or `BytesSource` with
-both `async-streaming` and `parquet`. Parquet needs random access to its footer.
+For CSV, JSON, or JSONL bytes in memory, wrap the slice in `std::io::Cursor`
+and call [`analyze_csv_from_reader`] or [`analyze_json_from_reader`]. For a
+Parquet buffer, use the [synchronous `analyze_parquet_bytes` function][Parquet bytes],
+which requires the `parquet` feature and `bytes = "1"`.
 
 ```rust
-# #[cfg(feature = "async-streaming")]
-use dataprof::{AsyncSourceInfo, BytesSource, FileFormat, Profiler};
+# #[cfg(feature = "parquet")]
+use dataprof::{analyze_parquet_bytes, ParquetConfig};
 
-# #[cfg(feature = "async-streaming")]
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<(), dataprof::DataProfilerError> {
-    let csv = b"customer_id,amount\n101,10\n102,20\n";
-    let source = BytesSource::new(
-        bytes::Bytes::from_static(csv),
-        AsyncSourceInfo::new("request-body", FileFormat::Csv)
-            .size_hint(Some(csv.len() as u64)),
-    );
-    let report = Profiler::new().profile_stream(source).await?;
-    assert_eq!(report.execution.rows_processed, 2);
-    assert!(report.data_source.is_bytes());
+# #[cfg(feature = "parquet")]
+fn main() -> Result<(), dataprof::DataProfilerError> {
+    // Pass `bytes::Bytes` holding a materialized Parquet buffer.
+    let _ = (analyze_parquet_bytes, ParquetConfig::default());
     Ok(())
 }
-# #[cfg(not(feature = "async-streaming"))]
+# #[cfg(not(feature = "parquet"))]
 # fn main() {}
 ```
 
@@ -64,8 +52,7 @@ async fn main() -> Result<(), dataprof::DataProfilerError> {
 are the column profiles, streaming accumulators, rows read, and source header
 names. [`analyze_json_from_reader`] accepts a buffered reader and returns
 profiles, accumulators, rows read, a skipped malformed-line count, and the
-detected format. These parser calls omit the quality assessment. For a full
-report from CSV, JSON, or JSONL bytes, use the async route above.
+detected format. These parser calls omit the quality assessment.
 The synchronous [`Profiler::analyze_source`] accepts [`DataSource::File`].
 See [#884](https://github.com/AndreaBozzo/dataprof/issues/884) for Rust entry
 point work and [#720](https://github.com/AndreaBozzo/dataprof/issues/720) for
@@ -183,59 +170,6 @@ build a partial report after an error, record that the source was unexhausted
 and set an appropriate [`TruncationReason`], such as
 [`TruncationReason::StreamClosed`]. Gate outcomes then depend
 on the policy scope and whether the evidence is conclusive.
-
-## Profile async sources
-
-With `async-streaming`, use [`Profiler::profile_file`][async file] for a path
-or [`Profiler::profile_url`][async URL] for HTTP. Pass an existing
-`(tokio::fs::File, AsyncSourceInfo)` or a [`ReqwestSource` value][HTTP source] to
-[`Profiler::profile_stream`][async stream] when you already opened the file or
-requested the response. For a custom `tokio::io::AsyncRead`, implement
-the [`AsyncDataSource` trait][async source trait] with a wrapper and the `async-trait`
-crate. Use [`AsyncSourceInfo::new`][source information] to supply the label
-and [`FileFormat`], with optional size and CSV header information.
-
-```rust,no_run
-# #[cfg(feature = "async-streaming")]
-use dataprof::{AsyncSourceInfo, FileFormat, Profiler};
-
-# #[cfg(feature = "async-streaming")]
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let file = tokio::fs::File::open("orders.jsonl").await?;
-    let info = AsyncSourceInfo::new("orders.jsonl", FileFormat::Jsonl);
-    let report = Profiler::new().profile_stream((file, info)).await?;
-    println!("Rows read: {}", report.execution.rows_processed);
-    Ok(())
-}
-# #[cfg(not(feature = "async-streaming"))]
-# fn main() {}
-```
-
-## Profile a database query
-
-Enable the backend you use and add `tokio` with `rt` and `macros` if you
-use this runtime setup. [`Profiler::analyze_query`][query profiling] executes
-a query and returns a [`ProfileReport`] for its result. This example uses the
-`sqlite` feature and an existing database with an `orders` table.
-
-```rust,no_run
-# #[cfg(feature = "sqlite")]
-use dataprof::Profiler;
-
-# #[cfg(feature = "sqlite")]
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<(), dataprof::DataProfilerError> {
-    let report = Profiler::new()
-        .connection_string("sqlite://orders.db")
-        .analyze_query("SELECT customer_id, amount FROM orders")
-        .await?;
-    println!("Rows read: {}", report.execution.rows_processed);
-    Ok(())
-}
-# #[cfg(not(feature = "sqlite"))]
-# fn main() {}
-```
 
 ## Read a report
 

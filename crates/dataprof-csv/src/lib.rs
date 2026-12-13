@@ -31,7 +31,8 @@ pub mod row_count;
 
 pub use dataprof_core::CsvEncoding;
 pub use encoding::{
-    CsvTextReader, EncodingDiagnostic, diagnose_non_utf8, raw_csv_byte_offset, validate_csv_syntax,
+    CsvTextReader, EncodingDiagnostic, diagnose_non_utf8, diagnose_non_utf8_at,
+    raw_csv_byte_offset, validate_csv_syntax,
 };
 pub use memmap_reader::MemoryMappedCsvReader;
 pub use quote_state::{QuoteOutcome, QuoteTrackingReader, unterminated_quote_error};
@@ -506,9 +507,7 @@ pub fn detect_delimiter_from_path(path: &Path) -> std::io::Result<u8> {
 /// Processes data incrementally through [`StreamingColumnCollection`].
 /// Returns `(column_profiles, streaming_stats, rows_read, header_names)`.
 /// The header names describe the full source schema. Use [`analyze_csv_file`]
-/// for a [`ProfileReport`] with a quality assessment from a file, or
-/// [`Profiler::profile_stream`](https://docs.rs/dataprof/latest/dataprof/struct.Profiler.html#method.profile_stream)
-/// for a full report from an async source.
+/// for a [`ProfileReport`] with a quality assessment from a file.
 pub fn analyze_csv_from_reader<R: Read>(
     reader: R,
     config: &CsvParserConfig,
@@ -633,6 +632,7 @@ fn scan_csv<R: Read>(
 
     let selected = options.column_indices(&header_names)?;
     let mut column_stats = StreamingColumnCollection::new()
+        .with_metric_packs(options)
         .with_duplicate_rows_exact_limit(options.duplicate_rows_exact_limit())
         .with_null_values(options.null_values().clone())
         .with_unique_count_exact_limits(options.unique_count_exact_limits())

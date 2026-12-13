@@ -113,23 +113,6 @@ fn routes_for_string_column(header: &str, values: &[String]) -> Vec<(String, Pro
             .unwrap(),
     ));
 
-    #[cfg(feature = "async-streaming")]
-    {
-        use dataprof::{AsyncSourceInfo, BytesSource, FileFormat};
-
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let bytes_report = runtime
-            .block_on(Profiler::new().profile_stream(BytesSource::new(
-                csv_body.as_bytes().to_vec().into(),
-                AsyncSourceInfo::new("inline.csv", FileFormat::Csv),
-            )))
-            .unwrap();
-        routes.push(("csv bytes".to_string(), bytes_report));
-    }
-
     #[cfg(feature = "parquet")]
     {
         use std::sync::Arc;

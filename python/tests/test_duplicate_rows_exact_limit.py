@@ -11,7 +11,6 @@ check left undecided by an estimate names the setting.
 
 from __future__ import annotations
 
-import asyncio
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -21,11 +20,6 @@ import pytest
 
 try:
     import dataprof as dp
-    from dataprof.asyncio import (
-        _HAS_ASYNC,
-        profile_bytes as profile_bytes_async,
-        profile_file as profile_file_async,
-    )
     from dataprof.check.__main__ import main as check_main
 except ImportError:
     pytest.skip(
@@ -94,11 +88,6 @@ def _routes(tmp_path: Path) -> dict[str, Callable[..., Any]]:
         pass
     else:
         routes["pandas"] = lambda **k: dp.profile(pd.DataFrame(columns), **k)
-    if _HAS_ASYNC:
-        routes["async bytes"] = lambda **k: asyncio.run(
-            profile_bytes_async(CSV.encode(), format="csv", **k)
-        )
-        routes["async file"] = lambda **k: asyncio.run(profile_file_async(csv, **k))
     return routes
 
 
@@ -205,8 +194,8 @@ def test_a_set_limit_survives_the_memory_budget(tmp_path: Path) -> None:
 
 
 def test_the_config_reads_back_and_refuses_a_limit_that_counts_nothing() -> None:
-    assert dp.ProfilerConfig(duplicate_rows_exact_limit=7).duplicate_rows_exact_limit == 7
-    assert dp.ProfilerConfig().duplicate_rows_exact_limit is None
+    assert dp._dataprof.ProfilerConfig(duplicate_rows_exact_limit=7).duplicate_rows_exact_limit == 7
+    assert dp._dataprof.ProfilerConfig().duplicate_rows_exact_limit is None
     with pytest.raises(ValueError, match="duplicate_rows_exact_limit must be at least 1"):
         dp.profile({"a": [1]}, duplicate_rows_exact_limit=0)
     with pytest.raises(ValueError, match="duplicate_rows_exact_limit must be an integer"):

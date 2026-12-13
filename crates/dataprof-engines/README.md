@@ -1,6 +1,6 @@
 # dataprof-engines
 
-Incremental, adaptive, and async execution engines. Most callers use
+Incremental and adaptive execution engines. Most callers use
 `Profiler` from the [`dataprof` facade](https://docs.rs/dataprof).
 
 ```rust,no_run

@@ -10,7 +10,6 @@ which ``compare()`` lists under ``configuration``.
 
 from __future__ import annotations
 
-import asyncio
 import datetime as dt
 import json
 from collections.abc import Callable
@@ -21,11 +20,6 @@ import pytest
 
 try:
     import dataprof as dp
-    from dataprof.asyncio import (
-        _HAS_ASYNC,
-        profile_bytes as profile_bytes_async,
-        profile_file as profile_file_async,
-    )
 except ImportError:
     pytest.skip(
         "dataprof native extension not built. Run: maturin develop",
@@ -80,11 +74,6 @@ def _routes(tmp_path: Path) -> dict[str, Callable[..., Any]]:
         routes["arrow date32"] = lambda **k: dp.profile(
             pa.table({"updated_at": pa.array([dt.date.fromisoformat(d) for d in DATES])}), **k
         )
-    if _HAS_ASYNC:
-        routes["async bytes"] = lambda **k: asyncio.run(
-            profile_bytes_async(CSV.encode(), format="csv", **k)
-        )
-        routes["async file"] = lambda **k: asyncio.run(profile_file_async(csv, **k))
     return routes
 
 
@@ -158,9 +147,9 @@ def test_compare_lists_the_clock_from_either_dialect(tmp_path: Path) -> None:
 
 
 def test_profiler_config_reads_back_the_date() -> None:
-    assert dp.ProfilerConfig(reference_date="2026-06-10").reference_date == FIXED
-    assert dp.ProfilerConfig(reference_date=FIXED).reference_date == FIXED
-    assert dp.ProfilerConfig().reference_date is None
+    assert dp._dataprof.ProfilerConfig(reference_date="2026-06-10").reference_date == FIXED
+    assert dp._dataprof.ProfilerConfig(reference_date=FIXED).reference_date == FIXED
+    assert dp._dataprof.ProfilerConfig().reference_date is None
 
 
 @pytest.mark.parametrize(
@@ -179,7 +168,7 @@ def test_a_value_that_is_not_one_calendar_date_is_refused(
     value: Any, error: type[Exception]
 ) -> None:
     with pytest.raises(error, match="reference_date"):
-        dp.ProfilerConfig(reference_date=value)
+        dp._dataprof.ProfilerConfig(reference_date=value)
 
 
 @pytest.mark.parametrize(

@@ -275,72 +275,6 @@ fn all_route_reports(cols: &FixtureColumns) -> Vec<(String, ProfileReport)> {
         reports.push(("parquet_bytes".to_string(), report));
     }
 
-    #[cfg(feature = "async-streaming")]
-    {
-        let bytes = std::fs::read(csv.path()).unwrap();
-        let info = dataprof::AsyncSourceInfo::new("data.csv", dataprof::FileFormat::Csv);
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let report = rt
-            .block_on(
-                dataprof::AsyncStreamingProfiler::new()
-                    .reference_date(day(REFERENCE))
-                    .semantic_hints(hints.clone())
-                    .analyze_stream(dataprof::BytesSource::new(bytes.into(), info)),
-            )
-            .expect("async CSV");
-        reports.push(("async_csv".to_string(), report));
-    }
-
-    #[cfg(feature = "sqlite")]
-    {
-        use sqlx::Connection;
-
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let db_file = NamedTempFile::with_suffix(".db").unwrap();
-        let db_path = db_file.path().to_string_lossy().replace('\\', "/");
-        let conn_str = format!("sqlite://{db_path}?mode=rwc");
-        let col_defs: String = cols
-            .names
-            .iter()
-            .map(|name| format!("{name} TEXT"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let col_list = cols.names.join(", ");
-        let placeholders = vec!["?"; cols.names.len()].join(", ");
-        let insert_sql = format!("INSERT INTO events ({col_list}) VALUES ({placeholders})");
-        let select_sql = format!("SELECT {col_list} FROM events");
-
-        let report = rt.block_on(async {
-            let mut conn = sqlx::SqliteConnection::connect(&conn_str).await.unwrap();
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "CREATE TABLE events ({col_defs})"
-            )))
-            .execute(&mut conn)
-            .await
-            .unwrap();
-            let mut tx = conn.begin().await.unwrap();
-            for row in 0..ROWS {
-                let mut query = sqlx::query(sqlx::AssertSqlSafe(insert_sql.clone()));
-                for col in &cols.values {
-                    let val: Option<&str> = (!col[row].is_empty()).then_some(col[row].as_str());
-                    query = query.bind(val);
-                }
-                query.execute(&mut *tx).await.unwrap();
-            }
-            tx.commit().await.unwrap();
-            drop(conn);
-
-            let db_config = dataprof::DatabaseConfig {
-                connection_string: conn_str,
-                ..Default::default()
-            };
-            dataprof::analyze_database_with_options(db_config, &select_sql, &options)
-                .await
-                .unwrap()
-        });
-        reports.push(("sqlite".to_string(), report));
-    }
-
     reports
 }
 
@@ -450,15 +384,9 @@ fn every_route_counts_timeliness_and_hinted_slash_order_over_every_value() {
 }
 
 #[test]
-fn inferred_timeliness_matches_across_every_route_including_database() {
-    // No semantic hints so SQLite joins the same 40,000-row parity matrix.
+fn inferred_timeliness_matches_across_every_route() {
     let cols = fixture_columns(false);
     let reports = all_route_reports(&cols);
-    #[cfg(feature = "sqlite")]
-    assert!(
-        reports.iter().any(|(label, _)| label == "sqlite"),
-        "expected sqlite route in parity matrix"
-    );
 
     let reference_value = serialized_timeliness(&reports[0].1);
     let expected = (119_998, 0, 100, 39_998, 49);

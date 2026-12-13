@@ -8,7 +8,7 @@ For upgrade-sensitive changes to sampling, execution controls, quality scores,
 parser behavior, semantic hints, and exception types, read the
 [release notes](../release-notes.md) for 0.15.0 and their upgrade notes.
 
-The Python API is built for quick inspection and follow-up analysis: point it at a file, DataFrame, Arrow batch, ad-hoc notebook data, or database query and get back a report you can slice, export, and wire into notebooks or checks.
+The Python API is built for quick inspection and follow-up analysis: point it at a file, DataFrame, Arrow batch, or ad-hoc notebook data and get back a report you can slice, export, and wire into notebooks or checks.
 
 ## Installation
 
@@ -24,44 +24,25 @@ free-threaded builds are outside the supported wheel set; see the
 [interpreter policy](../CONTRIBUTING.md#python-interpreters-and-release-wheels).
 The package ships pre-built wheels for Linux, macOS, and Windows, and declares **no Python dependencies**. The base API needs nothing else: local file profiling, DataFrame and Arrow inputs, ad-hoc dict/bytes inputs, and report exports. Install the `pandas` extra only for pandas-typed exports (`to_dataframe()`, `describe()` as a DataFrame).
 
-The wheel also carries the async API: `dataprof.asyncio`, HTTP URL profiling,
-and remote Parquet all work on a bare `pip install dataprof`.
-
 Install the producer library for DataFrame and Arrow inputs. The pandas
 adapter uses pyarrow, and the polars adapter calls `to_arrow()`, which also
 needs pyarrow. The `pandas` extra installs pandas; install pyarrow too for input
 conversion.
 Parquet file and bytes profiling uses the compiled reader and needs neither.
 
-To profile a database query on the wheel, read the result through an
-[ADBC](https://arrow.apache.org/adbc/) driver and pass its Arrow stream to
-`profile()`; see [Database Query Results Through ADBC](#database-query-results-through-adbc).
-
-dataprof's own database connectors are the one documented feature the wheel
-does not contain. Connectors are a compile-time feature rather than a Python
-dependency, so no extra can install them; they need a build from source, either
-with pip from the published sdist or from a checkout:
-
-```bash
-pip install dataprof --no-binary dataprof   --config-settings="build-args=--features python,python-async,async-streaming,parquet-async,database,sqlite"
-```
-
-The feature list has to be complete, not just the extra parts. See
-[Database Profiling](#database-profiling-source-build-only) for why, and for
-the checkout equivalent.
+To profile a database table or query, read the result through an
+[ADBC](https://arrow.apache.org/adbc/) driver, DuckDB, or ConnectorX and pass its Arrow stream to
+`profile()`; see [Database Query Results Through ADBC](#database-query-results-through-adbc)
+and [Profiling a database table](../guides/database-connectors.md).
 
 Inspect the current installation without importing optional packages or trying
-a network/database operation:
+a network operation:
 
 ```python
 import dataprof as dp
 
 features = dp.capabilities()
 print(features)
-
-if features.database and "sqlite" in features.database_connectors:
-    # Database helpers are available in this build.
-    ...
 
 if features.pandas_interop and features.pandas_installed:
     # Both compiled interoperability and the optional Python package are present.
@@ -180,9 +161,7 @@ report = dp.profile(
 assert report.source_identity == {"version": str(version)}
 ```
 
-`dp.profile_file()`, `dp.Profiler().source_version(...)`,
-`dataprof.interop.analyze_file(..., source_version=...)`, the async
-`profile_bytes()`, `profile_file()` and `profile_url()`, and
+`dp.profile_file()`, `dp.Profiler().source_version(...)`, and
 `python -m dataprof.check --source-version` take it too.
 
 For file profiling, `engine` accepts the case-insensitive names `auto`,
@@ -232,17 +211,13 @@ raise `ValueError` because those routes cannot apply them. `max_rows` and
 `stop_condition` remain mutually exclusive.
 
 `StopCondition.confidence_threshold(f)` means the fraction of the estimated
-record count read. CSV files and materialized async CSV buffers use an exact
-logical-record count from a bounded-memory scan before profiling. This preflight
-also supplies progress percentages; scans without fraction stops or progress
-skip it. The preflight reads the whole CSV before a profiling row or byte cap
-takes effect; `bytes_consumed` describes the profiling pass, excluding this
-preflight. A true async stream with a size hint estimates its total from complete
-records and bytes
-already read, excluding CSV header bytes; changing row widths can bias that
-estimate. For a true stream without a size hint the condition is inert. Schema
-stability starts after the first chunk establishes a baseline, and each leaf in an `|`/`&` tree
-retains its own threshold.
+record count read. CSV files use an exact logical-record count from a
+bounded-memory scan before profiling. This preflight also supplies progress
+percentages; scans without fraction stops or progress skip it. The preflight
+reads the whole CSV before a profiling row or byte cap takes effect;
+`bytes_consumed` describes the profiling pass, excluding this preflight.
+Schema stability starts after the first chunk establishes a baseline, and each
+leaf in an `|`/`&` tree retains its own threshold.
 
 **Column order** follows the source on every input and transport: the CSV
 header, the Parquet/Arrow schema, the dict or DataFrame key order, and for
@@ -252,10 +227,7 @@ formats therefore does not reshuffle the report.
 
 **Column projection** narrows a profile to the columns you name. `columns`
 takes a list of source column names and is accepted by `dp.profile()`,
-`dp.profile_file()`, `dp.Profiler().columns([...])`, and every
-`dataprof.asyncio` entry point — `profile_file()`, `profile_bytes()` and
-`profile_url()` forward it through `ProfilerConfig`, which also carries it into
-`analyze_database_async()`:
+`dp.profile_file()`, and `dp.Profiler().columns([...])`:
 
 ```python
 report = dp.profile("orders.csv", columns=["amount_eur", "city"])
@@ -314,8 +286,8 @@ Synchronous byte inputs use the in-memory columnar path. They support
 `max_rows`, metric/quality selection, semantic hints, CSV delimiters, and JSONL
 error policy, but reject streaming-only controls (`chunk_size`,
 `memory_limit_mb`, `stop_condition`, progress callbacks, and flexible CSV
-recovery) instead of silently ignoring them. For those controls, use
-`dataprof.asyncio.profile_bytes()`. JSON and JSONL byte buffers follow RFC 8259:
+recovery) instead of silently ignoring them. For those controls, pass a file
+path. JSON and JSONL byte buffers follow RFC 8259:
 the non-standard `NaN` and `Infinity` constants are malformed input, and so are
 an integer outside the 64-bit range, a number that overflows a float, such as
 `1e400`, and a string escape for a lone surrogate, such as `"\ud800"`, as they
@@ -327,8 +299,8 @@ but not an object (a scalar, an array, `null`) is never silently dropped: with
 `jsonl_on_error="skip"` (the default) it is counted in `error_count` and the
 records after it still profile, and with `jsonl_on_error="strict"` the first one
 raises `ValueError` naming its position and JSON kind. Input whose every record
-is non-object fails, exactly as all-malformed input does. File, byte, and async
-byte transports apply this identically.
+is non-object fails, exactly as all-malformed input does. File and byte
+transports apply this identically.
 
 **Records with no fields.** A JSON object with no fields (`{}`) is a record: it
 was read and analysed, and nothing was found in it. It profiles as a row against
@@ -391,17 +363,13 @@ identifier column can have a different rule from a measurement column.
 
 `dp.NullValues.typed_only()` is shorthand for `dp.NullValues.replace([])`.
 It keeps every present string, including blanks. Source nulls, missing fields
-and typed NaNs always count as missing. For CSV files, `engine="columnar"`
-and `interop.analyze_csv_to_arrow` refuse rules that keep blanks on a
+and typed NaNs always count as missing. For CSV files, `engine="columnar"` refuses rules that keep blanks on a
 selected column. Use `"auto"` (which chooses incremental in this case) or
-`"incremental"`. Partial calls such as `infer_schema`, `infer_schema_stream`
-and `analyze_structure` reject `null_values=`. Use a full profile instead.
+`"incremental"`.
 
-The same keyword works on `profile_file`, the async profiling functions,
-`analyze_database_async` and the interop profiling functions. Use
-`dp.Profiler().null_values(rules)` on the builder. Where a call accepts
-`config=`, set the vocabulary either in `dp.ProfilerConfig(null_values=rules)`
-or on the call. Reusable rules and configurations snapshot their inputs.
+The same keyword works on `profile_file` and the async profiling functions.
+Use `dp.Profiler().null_values(rules)` on the builder.
+Reusable rules snapshot their inputs.
 
 `report.metric_semantics["null_tokens"]` records `"common_markers"` for
 the default or a versioned object with the effective tokens, matching rules
@@ -698,45 +666,6 @@ report = dp.Profiler().engine("incremental").max_rows(5000).profile("data.csv")
 It has one method per option of `profile()` except `jsonl_on_error`, and
 `.stop_when()` for a stop condition by name.
 
-### `list_patterns()`
-
-`dp.list_patterns(locale=None)` lists the pattern detectors as dicts with
-`name`, `category`, `locale`, `regex` and `min_threshold`. With a locale it
-returns the universal detectors and that locale's own.
-
-### `ProfilerConfig`
-
-Reusable configuration object accepted by `dataprof.analyze_database_async()`
-and `dataprof.interop.analyze_file()`:
-
-```python
-config = dp.ProfilerConfig(
-    engine="incremental",
-    chunk_size=65536,                # bytes per chunk
-    memory_limit_mb=512,
-    max_rows=100000,
-    csv_delimiter=";",
-    quality_dimensions=["completeness", "uniqueness"],
-    positive_columns=["pressure"],
-    identifier_columns=["order_id", "customer_id"],
-)
-
-import dataprof.interop as dp_interop
-
-report = dp_interop.analyze_file("data.csv", config=config)
-```
-
-`dataprof.analyze_database_async()` needs a build with database support. It
-honours `metrics`, `quality_dimensions`, `locale`, `columns`, `reference_date`,
-`positive_columns`, `identifier_columns`, `temporal_columns`, and
-`temporal_pairs` the way file paths do. It does not apply `max_rows`: put a
-`LIMIT` in the query instead.
-
-The synchronous `dp.profile()` and `dp.profile_file()` functions, and the
-`dataprof.asyncio.profile_file()`, `dataprof.asyncio.profile_bytes()`, and
-`dataprof.asyncio.profile_url()` functions, do not accept a `config=` object.
-Pass individual configuration options directly as keyword arguments instead.
-
 ### `SamplingStrategy`
 
 Controls how data is sampled during profiling:
@@ -750,9 +679,9 @@ SamplingStrategy.reservoir(size=10000)               # same guarantee, Algorithm
 SamplingStrategy.systematic(interval=10)             # every Nth row
 ```
 
-Row sampling works for CSV files on the `auto` and `incremental` engines and
-for CSV, JSON and JSONL inputs in `dataprof.asyncio`. Columnar CSV, synchronous
-JSON/JSONL, every Parquet reader and synchronous in-memory routes reject
+Row sampling works for CSV files on the `auto` and `incremental` engines (`auto`
+reads a sampled CSV on the incremental engine). Columnar CSV, JSON/JSONL,
+every Parquet reader and in-memory routes reject
 nontrivial sampling requests with `ValueError`. `SamplingStrategy.none()` is
 accepted.
 
@@ -788,6 +717,13 @@ StopCondition.never()              # process everything (default)
 report = dp.profile("huge.csv", stop_condition=stop)
 ```
 
+On CSV files, the default engine (columnar) evaluates `max_rows` and
+`max_bytes`, alone or combined with `|` and `&`. It checks `max_bytes` after
+each batch of rows, so it can read up to one batch past the limit, and reads a
+file that fits in one batch whole. A stop condition with `schema_stable`,
+`confidence_threshold` or a memory limit runs on the incremental engine, which
+`auto` picks for it; `engine="columnar"` rejects it.
+
 ### `ProgressEvent`
 
 Track progress with a callback:
@@ -801,9 +737,12 @@ report = dp.profile("data.csv", on_progress=on_progress)
 ```
 
 Every file route reports at least a `started` and a `finished` event. A CSV on
-the default or incremental engine also reports `schema_detected` and
-`chunk_processed` events while it reads; the columnar engine, JSON and Parquet
-read without reporting, so they send the two bracketing events only.
+the default (columnar) or incremental engine also reports `schema_detected` and
+`chunk_processed` events while it reads, one per decoded batch on the columnar
+engine; JSON and Parquet read without reporting, so they send the two
+bracketing events only. The columnar engine estimates `estimated_total_rows` and
+`percentage` from the bytes read, where the incremental engine counts the
+file's records first.
 
 Event fields: `kind`, `rows_processed`, `bytes_consumed`, `elapsed_ms`, `processing_speed`, `percentage`, `column_names`, `total_rows`, `total_bytes`, `truncated`, `message`, `estimated_total_rows`, `estimated_total_bytes`.
 
@@ -1903,9 +1842,7 @@ For an added or removed column, the side without it says why, from its
 column it selected and this one was not in what it read: for CSV and Parquet
 the source's header or schema, for JSON and JSONL the keys of the records read,
 so a scan that did not reach the end (the `evidence` of `reports.a` or
-`reports.b`) may have missed a key that appears later. The async reader
-(`dataprof.asyncio`) also drops a key first seen after its first chunk, even
-on a complete scan, until #1020 is fixed. With `"reason":
+`reports.b`) may have missed a key that appears later. With `"reason":
 "setting_changed"` and `"setting": "columns"`, its `columns=` selection left
 the column out; `setting_unrecorded` when it was saved before 0.13, which did
 not record the selection.
@@ -2499,114 +2436,33 @@ report.save("report.html")      # HTML fragment (same as to_html())
 report.save("report.md")        # markdown table (same as to_markdown())
 ```
 
-## Partial Analysis
+## Async code and URLs
 
-Fast operations that don't require a full profile:
-
-### `infer_schema()`
+`dataprof` is synchronous and local. To run profiling inside an `async` function without blocking the event loop, offload `dp.profile()` with `asyncio.to_thread()`:
 
 ```python
-result = dp.infer_schema("data.csv")
-print(f"{result.num_columns} columns, {result.rows_sampled} rows sampled")
-for col in result.columns:
-    print(f"  {col['name']}: {col['data_type']}")
+import asyncio
+import dataprof as dp
+
+async def profile_in_background(path: str) -> dp.ProfileReport:
+    return await asyncio.to_thread(dp.profile, path, max_rows=10000)
 ```
 
-Every format runs the same inference `profile()` does. On a Parquet file that
-means the metadata answers for every column it types, and text columns are
-sampled: only their values say whether they hold dates, integers or booleans,
-which is what a writer that did not type its input leaves behind.
-`rows_sampled` reports what that cost -- `0` for a fully typed file.
-
-The sample is bounded in every format, so the type matches a full `profile()`
-whenever `schema_stable` is true -- nothing was left unread that could move it,
-either because the scan reached the end of the file or because the Parquet
-metadata typed every column and no scan was needed. Once inference stops at the
-cap, a later row can still move it.
-
-### `analyze_structure()`
+To profile remote data, fetch it with your HTTP client (`httpx`, `requests`, `urllib`) and pass the downloaded bytes (with `format=`) or temporary file path to `dp.profile()`:
 
 ```python
-structure = dp.analyze_structure("data.parquet")
-for column in structure.columns:
-    print(f"{column.name}: {column.data_type} nulls={column.null_count} ({column.provenance})")
-```
+import dataprof as dp
+import httpx
 
-Every counter it reports describes the whole file or is absent -- it never
-returns a partial count. For CSV and JSON that means checking `truncated`; for
-Parquet the counts come from the file footer, so they cover every row even when
-the type sample stopped at `max_rows`. Distinct counts are absent for Parquet,
-which has no whole-file source for one.
-
-### `quick_row_count()`
-
-```python
-result = dp.quick_row_count("data.parquet")
-print(f"{result.count} rows ({'exact' if result.exact else 'estimated'})")
-print(f"Method: {result.method}, took {result.count_time_ms}ms")
-```
-
-CSV counts scan every logical record, including quoted multiline fields, and
-return `exact=True`, method `full_scan`, and no relative-error estimate. This
-costs a complete read even for large CSV files. Parquet uses footer metadata;
-large JSONL files retain their sampled density estimate.
-
-## Async API
-
-The `dataprof.asyncio` module provides async variants for use in web frameworks, stream processors, and other async contexts. These helpers ship in the published wheels. Use `await` inside an `async` function or a notebook.
-
-```python
-from dataprof.asyncio import profile_file, profile_bytes, profile_url
-
-csv_bytes = b"id,amount\n1,10\n2,20\n"
-
-# Async file profiling
-report = await profile_file("data.csv", max_rows=10000)
-
-# Profile raw bytes (e.g. from an HTTP request body)
-report = await profile_bytes(csv_bytes, format="csv")
-
-# Profile a remote file over HTTP
-report = await profile_url("https://example.com/data.parquet")
-```
-
-Remote Parquet is read with several ranged requests, all tied to the `ETag`
-the server sent first. If the object is replaced while it is being read,
-`profile_url` raises `OSError` naming the URL instead of profiling a mix of the
-two versions. A server that sends no `ETag` leaves nothing to check against.
-Every `profile_url` report records the observed HTTP validators under
-`report.source_identity["http"]` (`etag` and `last_modified` verbatim when
-present, plus `pinned`: `True` for single-response CSV/JSON/JSONL reads and
-ranged Parquet pinned against a strong `ETag`, `False` otherwise).
-
-The report's source, and any error, name the URL without its user name and
-password (`***@`), query (`?***`) or fragment (`#***`), where signed URLs and
-tokens put their secrets. The scheme, host and path stay, so keep secrets out of
-the path, and use `source_version=` to tell apart two sources that differ only
-in the query.
-Reports saved by an earlier version can hold the whole URL.
-
-Async byte streams use the incremental engine; `engine="columnar"` is rejected.
-`profile_file()` records the same `file` source (`source_type == "file"`,
-`path`, `size_bytes`, `modified_at`, and in-pass `content_sha256` on complete
-text reads) as synchronous `profile()` / `profile_file()` across CSV, JSON,
-JSONL, and Parquet. Local async Parquet profiling honors `max_rows` and
-row-limit stop conditions, and rejects stop conditions or sampling strategies
-the Parquet reader cannot apply.
-
-Additional async utilities:
-
-```python
-from dataprof.asyncio import infer_schema_stream, quick_row_count_stream
-
-schema = await infer_schema_stream(csv_bytes, format="csv")
-count = await quick_row_count_stream(csv_bytes, format="csv")
+response = httpx.get("https://example.com/data.csv")
+response.raise_for_status()
+report = dp.profile(response.content, format="csv")
 ```
 
 ## Database Query Results Through ADBC
 
-This is the database route for the published wheel. An
-[ADBC](https://arrow.apache.org/adbc/) driver runs the query and returns the
+Databases reach `dataprof` as Arrow streams or tables. An
+[ADBC](https://arrow.apache.org/adbc/) driver (or DuckDB / ConnectorX) runs the query and returns the
 result as an Arrow `RecordBatchReader`, which `profile()` reads as a stream (see
 [Arrow Interop](#arrow-interop)). dataprof compiles in no database code on this
 route: the driver owns the connection, credentials and transaction.
@@ -2651,99 +2507,6 @@ Known limits of this route:
 
 The matrix behind these notes, per database type and driver version, is in
 [dataprof-adbc-matrix](https://github.com/AndreaBozzo/dataprof-adbc-matrix).
-
-## Database Profiling (Source Build Only)
-
-Async database functions for PostgreSQL, MySQL, and SQLite are **not** in the
-published wheels, and there is no extra that installs them. On a wheel install
-they exist as stubs that raise `ImportError` when called, and
-`dp.capabilities().database` is `False`. They need a source build with
-`python-async`, `database`, and the connector features you want.
-
-### From the published sdist, with pip
-
-No checkout required:
-
-```bash
-pip install dataprof --no-binary dataprof   --config-settings="build-args=--features python,python-async,async-streaming,parquet-async,database,sqlite"
-```
-
-### From a checkout
-
-```bash
-uv sync --no-install-project
-uv run --no-sync maturin develop --features "python,python-async,async-streaming,parquet-async,database,sqlite"
-```
-
-### List every feature you want, not only the extra ones
-
-`--features` **replaces** the `[tool.maturin] features` list in
-`pyproject.toml`; it does not add to it. This is the part that bites, because
-the result looks like it worked:
-
-```bash
-# Wrong: builds database support and silently drops async, URL profiling,
-# and remote Parquet — surface that a plain `pip install dataprof` includes.
---features "python,python-async,database,sqlite"
-```
-
-That command yields `capabilities().database == True` alongside
-`async_streaming == False`, `url_profiling == False`, and
-`remote_parquet == False`. Nothing errors; the package is simply smaller than
-the published wheel. The lists above are the shipped set plus the database
-features, which is why they are long.
-
-`database` on its own is also not enough: the connectors are reported only when
-`python-async` is compiled in as well.
-
-A source build needs a Rust toolchain (1.96 or later; CI compiles the extension
-crate on exactly 1.96, so that floor is tested rather than assumed).
-`postgres` and `mysql` are pure Rust; `sqlite` compiles `libsqlite3-sys`, which
-is C.
-
-Check what you actually got before relying on it:
-
-```python
-import dataprof as dp
-
-caps = dp.capabilities()
-assert caps.database and "sqlite" in caps.database_connectors
-assert caps.async_streaming  # still present, because the list above kept it
-```
-
-Then the following APIs become available:
-
-```python
-import asyncio
-import dataprof as dp
-
-async def main():
-    # Test connection
-    ok = await dp.test_connection_async("postgres://user:pass@localhost/mydb")
-
-    # Profile a query
-    report = await dp.analyze_database_async(
-        "postgres://user:pass@localhost/mydb",
-        "SELECT * FROM users",
-        batch_size=10000,
-    )
-    print(f"{report.rows} rows, quality: {report.quality_score}")
-
-    # Get table schema
-    columns = await dp.get_table_schema_async(
-        "postgres://user:pass@localhost/mydb", "users"
-    )
-
-    # Count rows
-    count = await dp.count_table_rows_async(
-        "postgres://user:pass@localhost/mydb", "users"
-    )
-
-asyncio.run(main())
-```
-
-`batch_size` must be greater than zero. Query result column names must be
-unique; duplicate aliases are rejected before values can be merged.
 
 ## Arrow Interop
 
@@ -2793,23 +2556,10 @@ interface carries producer error text, which is retained as `__cause__`, rather
 than the original Python exception object. Existing Table, C Array, pandas
 DataFrame, and polars DataFrame adapters retain their behavior.
 
-`dataprof.RecordBatch` holds column statistics, one row per profiled column. It supports zero-copy exchange via the [Arrow PyCapsule interface](https://arrow.apache.org/docs/format/CDataInterface/PyCapsuleInterface.html):
+To export column statistics to Arrow, use `report.to_arrow()`:
 
 ```python
-import dataprof.interop as dp_interop
+import dataprof as dp
 
-batch = dp_interop.analyze_csv_to_arrow("data.csv")
-
-# RecordBatch properties
-batch.num_rows
-batch.num_columns
-batch.column_names
-
-# Convert to other formats
-df = batch.to_pandas()
-pl_df = batch.to_polars()
-
-# PyCapsule protocol for zero-copy exchange
-schema_capsule = batch.__arrow_c_schema__()
-array_capsule = batch.__arrow_c_array__()
+table = dp.profile("data.csv").to_arrow()
 ```

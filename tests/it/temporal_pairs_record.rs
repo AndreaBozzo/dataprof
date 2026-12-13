@@ -158,28 +158,6 @@ fn reports(pairs: &[(String, String)]) -> Vec<(String, ProfileReport)> {
             .unwrap_or_else(|e| panic!("[{label}] {e}"));
         reports.push((label.to_string(), report));
     }
-    #[cfg(feature = "async-streaming")]
-    {
-        use dataprof::{AsyncSourceInfo, BytesSource, FileFormat};
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        for (label, format, body) in [
-            ("async csv", FileFormat::Csv, csv_text()),
-            (
-                "async jsonl",
-                FileFormat::Jsonl,
-                records().join("\n") + "\n",
-            ),
-        ] {
-            let source = BytesSource::new(
-                bytes::Bytes::from(body),
-                AsyncSourceInfo::new("upload", format),
-            );
-            let report = runtime
-                .block_on(profiler(pairs).profile_stream(source))
-                .unwrap_or_else(|e| panic!("[{label}] {e}"));
-            reports.push((label.to_string(), report));
-        }
-    }
     reports
 }
 
@@ -438,72 +416,4 @@ fn the_gate_compares_the_recorded_pairs() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
-
-#[cfg(feature = "sqlite")]
-#[test]
-fn a_database_query_records_no_pairs() {
-    use dataprof::DatabaseConfig;
-    use sqlx::sqlite::SqlitePoolOptions;
-
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let db_path = dir.path().join("pairs.db");
-    std::fs::File::create(&db_path).unwrap();
-    let db_path = db_path.display().to_string();
-    runtime.block_on(async {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect(&format!("sqlite://{db_path}"))
-            .await
-            .unwrap();
-        sqlx::query("CREATE TABLE t (alpha TEXT, beta TEXT, gamma TEXT)")
-            .execute(&pool)
-            .await
-            .unwrap();
-        for row in ROWS {
-            sqlx::query("INSERT INTO t VALUES (?, ?, ?)")
-                .bind(row[0])
-                .bind(row[1])
-                .bind(row[2])
-                .execute(&pool)
-                .await
-                .unwrap();
-        }
-        pool.close().await;
-    });
-    let db_config = DatabaseConfig {
-        connection_string: db_path,
-        load_credentials_from_env: false,
-        ..Default::default()
-    };
-    let report = runtime
-        .block_on(
-            Profiler::new()
-                .database(db_config.clone())
-                .analyze_query("SELECT * FROM t"),
-        )
-        .unwrap();
-    for (form, recorded) in recorded_forms(&report) {
-        assert_eq!(recorded, json!([]), "{form}");
-    }
-
-    let hinted = runtime
-        .block_on(
-            Profiler::new()
-                .database(db_config)
-                .temporal_pairs(vec![
-                    ("beta".into(), "gamma".into()),
-                    ("alpha".into(), "beta".into()),
-                ])
-                .analyze_query("SELECT * FROM t"),
-        )
-        .unwrap();
-    let expected = json!([
-        {"start": "alpha", "end": "beta"},
-        {"start": "beta", "end": "gamma"},
-    ]);
-    for (form, recorded) in recorded_forms(&hinted) {
-        assert_eq!(recorded, expected, "{form}");
-    }
 }

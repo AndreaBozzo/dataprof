@@ -12,14 +12,12 @@ gate names the gap as truncation.
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 
 import pytest
 
 try:
     import dataprof as dp
-    from dataprof.asyncio import profile_file
 except ImportError:
     pytest.skip(
         "dataprof native extension not built. Run: maturin develop",
@@ -57,10 +55,7 @@ def test_a_read_stopped_at_a_fault_is_not_exhausted(tmp_path: Path) -> None:
     for label, (data, expected) in CASES.items():
         path = tmp_path / "probe.json"
         path.write_bytes(data)
-        for route, report in (
-            ("file", dp.profile(path)),
-            ("async file", asyncio.run(profile_file(path))),
-        ):
+        for route, report in (("file", dp.profile(path)),):
             shape = _shape(report)
             if shape != expected:
                 wrong[f"[{label}] {route}"] = shape

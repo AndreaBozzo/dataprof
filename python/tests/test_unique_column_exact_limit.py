@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -12,7 +11,6 @@ import pytest
 
 try:
     import dataprof as dp
-    from dataprof import asyncio as dp_async
     from dataprof.check.__main__ import main as check_main
 except ImportError:
     pytest.skip("dataprof native extension not built", allow_module_level=True)
@@ -93,21 +91,6 @@ def _routes(tmp_path: Path, repeated: int) -> dict[str, Callable[..., dp.Profile
         pass
     else:
         routes["polars"] = lambda **k: dp.profile(pl.DataFrame(columns), **k)
-    if dp_async._HAS_ASYNC:
-        routes.update(
-            {
-                "async file": lambda **k: asyncio.run(dp_async.profile_file(csv, **k)),
-                "async CSV bytes": lambda **k: asyncio.run(
-                    dp_async.profile_bytes(csv_data, format="csv", **k)
-                ),
-                "async JSON bytes": lambda **k: asyncio.run(
-                    dp_async.profile_bytes(json_data, format="json", **k)
-                ),
-                "async JSONL bytes": lambda **k: asyncio.run(
-                    dp_async.profile_bytes(jsonl_data, format="jsonl", **k)
-                ),
-            }
-        )
     return routes
 
 
@@ -208,8 +191,8 @@ def test_invalid_requests_use_column_names_in_errors(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="id.*excluded from profiling"):
         dp.profile(data, columns=["label"], unique_count_exact_limits={"id": 10})
     with pytest.raises(ValueError, match="at least 1"):
-        dp.ProfilerConfig(unique_count_exact_limits={"id": 0})
-    config = dp.ProfilerConfig(unique_count_exact_limits={"id": 1})
+        dp._dataprof.ProfilerConfig(unique_count_exact_limits={"id": 0})
+    config = dp._dataprof.ProfilerConfig(unique_count_exact_limits={"id": 1})
     assert config.unique_count_exact_limits == {"id": 1}
     # JSON keys can arrive after the first record, including after a fieldless object.
     jsonl = tmp_path / "late.jsonl"

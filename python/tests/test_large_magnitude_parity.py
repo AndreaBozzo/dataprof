@@ -77,10 +77,12 @@ def test_every_export_rounds_the_moments_as_to_dict_does():
     """``column_to_dict()``, the flat records behind ``to_dataframe()``,
     ``describe()``, ``repr()`` and the markdown, HTML and text views round in
     Python, so they must apply the same rule as the Rust summary."""
+    from dataprof._columns import column_to_dict
+
     report = dp.profile(str(FIXTURE))
     summary = report.to_dict()["columns"][0]["stats"]
     expected = {name: summary[name] for name in MOMENTS}
-    column = dp.column_to_dict(next(iter(report.column_profiles.values())))
+    column = column_to_dict(next(iter(report.column_profiles.values())))
     record = report._records()[0]
     assert {name: column["stats"][name] for name in MOMENTS} == expected
     assert {name: record[name] for name in MOMENTS} == expected

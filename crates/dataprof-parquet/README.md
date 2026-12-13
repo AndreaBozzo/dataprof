@@ -1,8 +1,7 @@
 # dataprof-parquet
 
 The [`dataprof` facade](https://docs.rs/dataprof) handles Parquet files with
-`parquet` and remote Parquet with `parquet-async`. For Arrow batches you
-already hold, use this crate directly.
+`parquet`. For Arrow batches you already hold, use this crate directly.
 
 Enable this crate's `arrow` feature and add `arrow = "60.1"` to your own
 manifest. Cargo can unify versions compatible with `60.1.0`.

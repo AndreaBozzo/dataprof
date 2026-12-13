@@ -117,51 +117,6 @@ fn record_batch_report(values: &[String]) -> ProfileReport {
     .build()
 }
 
-#[cfg(feature = "sqlite")]
-fn sqlite_report(values: &[String]) -> ProfileReport {
-    use dataprof::DatabaseConfig;
-    use sqlx::sqlite::SqlitePoolOptions;
-
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    rt.block_on(async {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("slash_consistency.db");
-        std::fs::File::create(&db_path).unwrap();
-        let db_str = db_path.display().to_string();
-
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect(&format!("sqlite://{db_str}"))
-            .await
-            .unwrap();
-        sqlx::query("CREATE TABLE t (d TEXT)")
-            .execute(&pool)
-            .await
-            .unwrap();
-        for value in values {
-            sqlx::query("INSERT INTO t (d) VALUES (?)")
-                .bind(value)
-                .execute(&pool)
-                .await
-                .unwrap();
-        }
-        pool.close().await;
-
-        Profiler::new()
-            .database(DatabaseConfig {
-                connection_string: db_str,
-                load_credentials_from_env: false,
-                ..Default::default()
-            })
-            .analyze_query(&format!("SELECT {COL} FROM t"))
-            .await
-            .unwrap()
-    })
-}
-
 fn all_route_reports(values: &[String]) -> Vec<(String, ProfileReport)> {
     let csv_body = csv_text(values);
     let csv_file = text_fixture(".csv", &csv_body);
@@ -221,29 +176,6 @@ fn all_route_reports(values: &[String]) -> Vec<(String, ProfileReport)> {
         reports.push((label.to_string(), report));
     }
 
-    #[cfg(feature = "async-streaming")]
-    {
-        use dataprof::{AsyncSourceInfo, BytesSource, FileFormat};
-
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let async_file = rt
-            .block_on(Profiler::new().profile_file(csv_file.path()))
-            .expect("async_file");
-        reports.push(("async_csv_file".to_string(), async_file));
-
-        let source = BytesSource::new(
-            bytes::Bytes::from(csv_body.into_bytes()),
-            AsyncSourceInfo::new("inline.csv", FileFormat::Csv),
-        );
-        let async_bytes = rt
-            .block_on(Profiler::new().profile_stream(source))
-            .expect("async_bytes");
-        reports.push(("async_csv_bytes".to_string(), async_bytes));
-    }
-
     #[cfg(feature = "parquet")]
     {
         let pq_file = parquet_fixture(values);
@@ -265,11 +197,6 @@ fn all_route_reports(values: &[String]) -> Vec<(String, ProfileReport)> {
             .expect("parquet_bytes"),
         ));
         reports.push(("record_batches".to_string(), record_batch_report(values)));
-    }
-
-    #[cfg(feature = "sqlite")]
-    {
-        reports.push(("sqlite".to_string(), sqlite_report(values)));
     }
 
     reports

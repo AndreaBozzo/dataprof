@@ -46,10 +46,6 @@ Issues = "https://github.com/AndreaBozzo/dataprof/issues"
 pandas = ["pandas>=2.0.0"]
 jupyter = ["pandas>=2.0.0"]
 all = ["pandas>=2.0.0", "numpy>=1.23.0"]
-# There is deliberately no `database` extra: database support is a compile-time
-# feature of the extension, not a Python dependency, and the published wheels do
-# not carry it (#588). An extra cannot install it, so offering one only promises
-# an install path that does not exist.
 
 [dependency-groups]
 dev = [
@@ -70,7 +66,7 @@ dev = [
 # The single declaration of the shipped feature set: the release workflow
 # passes no --features, so this list drives both the wheel and the sdist.
 # python/tests/test_wheel_feature_single_source.py fails if that changes.
-features = ["python", "python-async", "async-streaming", "parquet-async"]
+features = ["python"]
 manifest-path = "crates/dataprof-python/Cargo.toml"
 module-name = "dataprof._dataprof"
 python-source = "python"
@@ -101,5 +97,4 @@ addopts = "-v -ra -l --strict-markers -W default"
 markers = [
     "slow: Tests that take longer to run",
     "integration: Integration tests requiring multiple components",
-    "database: Database integration tests (require database feature flags)",
 ]

@@ -55,14 +55,7 @@ fn missing_file_reports_the_real_path_not_unknown() {
 
 #[test]
 fn unsupported_format_does_not_overclaim() {
-    let mut file = tempfile::Builder::new().suffix(".xlsx").tempfile().unwrap();
-    write!(file, "not really a spreadsheet").unwrap();
-    file.flush().unwrap();
-
-    // A genuinely unknown extension is refused by the lightweight entry points.
-    let err = Profiler::new()
-        .infer_schema(file.path())
-        .expect_err("xlsx is not a supported format");
+    let err = DataProfilerError::unsupported_format("xlsx");
 
     assert_eq!(err.category(), "unsupported_format");
     // The surfaced format list must match what this build can actually read.

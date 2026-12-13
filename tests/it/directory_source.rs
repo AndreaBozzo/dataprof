@@ -1,4 +1,4 @@
-use dataprof::{DataProfilerError, DataSource, FileFormat, Profiler};
+use dataprof::{DataProfilerError, DataSource, Profiler};
 
 use std::path::Path;
 
@@ -43,7 +43,6 @@ fn sync_file_routes_report_directory() {
         let path = directory.path().join(name);
         std::fs::create_dir(&path).unwrap();
         let profiler = Profiler::new();
-        let explicit = Profiler::new().format(FileFormat::Csv);
         let source = file_source(&path);
         for (route, result) in [
             (
@@ -61,65 +60,6 @@ fn sync_file_routes_report_directory() {
             (
                 "quick_quality_check_source",
                 dataprof::quick_quality_check_source(&source).map(|_| ()),
-            ),
-            ("infer_schema", dataprof::infer_schema(&path).map(|_| ())),
-            (
-                "quick_row_count",
-                dataprof::quick_row_count(&path).map(|_| ()),
-            ),
-            (
-                "analyze_structure",
-                dataprof::analyze_structure(&path, None).map(|_| ()),
-            ),
-            (
-                "Profiler::infer_schema",
-                profiler.infer_schema(&path).map(|_| ()),
-            ),
-            (
-                "Profiler::quick_row_count",
-                profiler.quick_row_count(&path).map(|_| ()),
-            ),
-            (
-                "Profiler::analyze_structure",
-                profiler.analyze_structure(&path, None).map(|_| ()),
-            ),
-            (
-                "Profiler::infer_schema with format",
-                explicit.infer_schema(&path).map(|_| ()),
-            ),
-            (
-                "Profiler::quick_row_count with format",
-                explicit.quick_row_count(&path).map(|_| ()),
-            ),
-            (
-                "Profiler::analyze_structure with format",
-                explicit.analyze_structure(&path, None).map(|_| ()),
-            ),
-        ] {
-            check_error(&mut wrong, route, &path, result);
-        }
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
-
-#[cfg(feature = "async-streaming")]
-#[tokio::test]
-async fn async_file_routes_report_directory() {
-    let directory = tempfile::tempdir().unwrap();
-    let mut wrong = Vec::new();
-    for name in ["parts", "parts.csv", "parts.parquet"] {
-        let path = directory.path().join(name);
-        std::fs::create_dir(&path).unwrap();
-        let profiler = Profiler::new();
-        let source = file_source(&path);
-        for (route, result) in [
-            (
-                "Profiler::profile_file",
-                profiler.profile_file(&path).await.map(|_| ()),
-            ),
-            (
-                "Profiler::analyze_source_async",
-                profiler.analyze_source_async(&source).await.map(|_| ()),
             ),
         ] {
             check_error(&mut wrong, route, &path, result);

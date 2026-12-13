@@ -1412,7 +1412,7 @@
         },
         {
           "const": "arrow",
-          "description": "An Arrow C stream, whose schema lists every column before the first\nbatch. Only the Arrow stream route records it: no file, bytes or URL\nroute detects or reads this format.",
+          "description": "An Arrow C stream, whose schema lists every column before the first\nbatch. Only the Arrow stream route records it: no file or bytes\nroute detects or reads this format.",
           "type": "string"
         },
         {
@@ -2208,7 +2208,7 @@
       ]
     },
     "ProfileReport": {
-      "description": "Complete profiling report for a data source.\n\nContains column-level statistics, execution metadata, and an optional\nQuality assessment informed by ISO 8000/25012 concepts. This is the primary output of all\nprofiling operations (`Profiler::analyze_file`, `Profiler::analyze_source`,\n`Profiler::profile_stream`, etc.).",
+      "description": "Complete profiling report for a data source.\n\nContains column-level statistics, execution metadata, and an optional\nQuality assessment informed by ISO 8000/25012 concepts. This is the primary output of all\nprofiling operations (`Profiler::analyze_file`, `Profiler::analyze_source`, etc.).",
       "properties": {
         "analysis_settings": {
           "$ref": "#/$defs/AnalysisSettings",

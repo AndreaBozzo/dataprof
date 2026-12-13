@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 from decimal import Decimal
 from typing import Any
 
 import dataprof as dp
-import dataprof.asyncio as dpa
 import pytest
 
 GROUPS = [["country", "amount"], ["id"]]
@@ -154,44 +152,6 @@ def test_composite_keys_match_sync_routes(sources):
             assert checks == gate_checks
         except Exception as exc:
             wrong.append(f"{route}: {exc!r}")
-    assert not wrong, "\n".join(wrong)
-
-
-def test_composite_keys_match_async_routes(sources, monkeypatch):
-    if not dp.capabilities().remote_parquet:
-        pytest.skip("remote Parquet support is required")
-    import test_remote_parquet_versions as remote
-
-    _, csv, json_file, jsonl, _, parquet = sources
-    monkeypatch.setattr(remote, "A", parquet.read_bytes())
-    wrong: list[str] = []
-
-    async def verify():
-        with remote._swap_server(1_000_000, "etag_only") as (url, _):
-            routes = {
-                "HTTP Parquet": lambda: dpa.profile_url(url, unique_keys=GROUPS),
-                "async CSV file": lambda: dpa.profile_file(csv, unique_keys=GROUPS),
-                "async CSV reader": lambda: dpa.profile_bytes(
-                    csv.read_bytes(), format="csv", unique_keys=GROUPS
-                ),
-                "async JSON reader": lambda: dpa.profile_bytes(
-                    json_file.read_bytes(), format="json", unique_keys=GROUPS
-                ),
-                "async JSONL reader": lambda: dpa.profile_bytes(
-                    jsonl.read_bytes(), format="jsonl", unique_keys=GROUPS
-                ),
-                "async Parquet file": lambda: dpa.profile_file(parquet, unique_keys=GROUPS),
-                "async Parquet buffer": lambda: dpa.profile_bytes(
-                    parquet.read_bytes(), format="parquet", unique_keys=GROUPS
-                ),
-            }
-            for route, run in routes.items():
-                try:
-                    verify_report(route, await run(), wrong)
-                except Exception as exc:
-                    wrong.append(f"{route}: {exc!r}")
-
-    asyncio.run(verify())
     assert not wrong, "\n".join(wrong)
 
 

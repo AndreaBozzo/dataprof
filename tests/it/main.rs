@@ -7,22 +7,6 @@ mod analysis_option_parity;
 #[cfg(feature = "parquet")]
 mod arrow_map_duplicate_rows;
 mod arrow_stream_format;
-#[cfg(feature = "async-streaming")]
-mod async_bytes_consumed;
-#[cfg(feature = "async-streaming")]
-mod async_header_gap;
-#[cfg(feature = "async-streaming")]
-mod async_json_late_keys;
-#[cfg(feature = "async-streaming")]
-mod async_json_row_cap;
-#[cfg(feature = "async-streaming")]
-mod async_ragged_row_cap;
-#[cfg(feature = "async-streaming")]
-mod async_source_provenance;
-#[cfg(feature = "async-streaming")]
-mod async_stream_format;
-#[cfg(feature = "async-streaming")]
-mod async_streaming;
 mod baseline_gate;
 mod benchmark_fixtures;
 mod binary_input;
@@ -32,6 +16,8 @@ mod column_order;
 mod column_selection_record;
 mod column_type_contract;
 mod column_type_hint_messages;
+#[cfg(feature = "arrow")]
+mod columnar_default;
 mod columns_without_value_checks;
 mod common;
 mod compare_column_statistics;
@@ -47,10 +33,6 @@ mod csv_delimiter_signal;
 mod csv_encoding;
 mod csv_flexible_delimiter;
 mod csv_without_records;
-#[cfg(feature = "sqlite")]
-mod database_option_parity;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
-mod database_semantic_hints;
 mod date_age_gate;
 mod date_column_names;
 mod date_consistency;
@@ -120,9 +102,6 @@ mod oracle;
 mod outlier_component_units;
 #[cfg(feature = "parquet")]
 mod parquet_encoding_parity;
-mod partial_io_causes;
-#[cfg(feature = "parquet")]
-mod partial_schema_parity;
 mod pattern_detection;
 mod pattern_locale_record;
 mod profile_report_schema;
@@ -134,8 +113,6 @@ mod quick_quality_check;
 mod ragged_rows;
 mod raw_date_forms;
 mod release_baselines;
-#[cfg(feature = "parquet-async")]
-mod remote_parquet_versions;
 mod report_delta;
 mod report_generator;
 mod report_rounding_parity;
@@ -148,6 +125,8 @@ mod row_estimation;
 mod sampled_outlier_fences;
 mod sampled_score_estimate;
 mod sampling_strategies;
+#[cfg(feature = "arrow")]
+mod scan_packs;
 mod schema_rules;
 mod score_drop_intervals;
 mod score_weights_recorded;
@@ -189,8 +168,6 @@ mod unknown_component_coverage;
 mod unlisted_component_coverage;
 mod unsettled_slash_order;
 mod unterminated_quote;
-#[cfg(feature = "async-streaming")]
-mod url_format_redaction;
 mod us_phone_pattern;
 mod value_bounds;
 mod wide_integer_stats;

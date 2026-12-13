@@ -301,16 +301,15 @@ class TestZeroRowSemantics:
         assert reloaded.to_dict() == report.to_dict()
 
     def test_arrow_export_null_not_zero(self, tmp_path):
-        pa = pytest.importorskip("pyarrow")
-        import dataprof.interop as interop
+        pytest.importorskip("pyarrow")
 
         path = tmp_path / "header_only.csv"
         path.write_text("a,b\n")
-        batch = pa.record_batch(interop.analyze_csv_to_arrow(str(path)))
-        assert batch.num_rows == 2  # one row per column profile
+        table = dataprof.profile(path).to_arrow()
+        assert table.num_rows == 2  # one row per column profile
         # The Arrow surface must agree with the report API: absent, not 0.0.
-        assert batch.column("null_percentage").to_pylist() == [None, None]
-        assert batch.column("uniqueness_ratio").to_pylist() == [None, None]
+        assert table.column("null_percentage").to_pylist() == [None, None]
+        assert table.column("uniqueness_ratio").to_pylist() == [None, None]
 
     def test_zero_row_parquet_preserves_schema(self, tmp_path):
         pa = pytest.importorskip("pyarrow")

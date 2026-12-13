@@ -15,7 +15,7 @@ use dataprof::{
     AnalysisOptions, CheckStatus, CsvParserConfig, DistinctRatioUnits, EngineType,
     JsonParserConfig, ProfileReport, Profiler, QualityDimension, QualityPolicy, ReportDelta,
     ReportSide, analyze_csv_file_with_options, analyze_csv_from_reader_with_options,
-    analyze_json_from_reader_with_options, analyze_structure,
+    analyze_json_from_reader_with_options,
 };
 use serde_json::{Value, json};
 use tempfile::NamedTempFile;
@@ -140,53 +140,6 @@ fn parquet_fixture(case: &Case) -> NamedTempFile {
     file
 }
 
-#[cfg(feature = "sqlite")]
-fn sqlite_report(case: &Case, limits: &BTreeMap<String, usize>) -> ProfileReport {
-    use sqlx::sqlite::SqlitePoolOptions;
-
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    rt.block_on(async {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("distinct_ratio.db");
-        std::fs::File::create(&db_path).unwrap();
-        let conn_str = format!("sqlite://{}", db_path.display());
-
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect(&conn_str)
-            .await
-            .unwrap();
-        sqlx::query("CREATE TABLE notes (note TEXT, bucket INTEGER)")
-            .execute(&pool)
-            .await
-            .unwrap();
-        for row in 0..ROWS {
-            sqlx::query("INSERT INTO notes (note, bucket) VALUES (?, ?)")
-                .bind((case.note)(row))
-                .bind((row % 10) as i64)
-                .execute(&pool)
-                .await
-                .unwrap();
-        }
-        pool.close().await;
-
-        let config = dataprof::DatabaseConfig {
-            connection_string: conn_str,
-            load_credentials_from_env: false,
-            ..Default::default()
-        };
-        Profiler::new()
-            .database(config)
-            .unique_count_exact_limits(limits.clone())
-            .analyze_query("SELECT note, bucket FROM notes")
-            .await
-            .unwrap()
-    })
-}
-
 fn reports(case: &Case, limits: &BTreeMap<String, usize>) -> Vec<(String, ProfileReport)> {
     let csv = csv_text(case);
     let csv_file = fixture(".csv", &csv);
@@ -257,37 +210,6 @@ fn reports(case: &Case, limits: &BTreeMap<String, usize>) -> Vec<(String, Profil
             .unwrap(),
         ));
     }
-
-    #[cfg(feature = "async-streaming")]
-    {
-        use dataprof::{AsyncSourceInfo, BytesSource, FileFormat};
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        out.push((
-            "async_file".into(),
-            rt.block_on(profiler().profile_file(csv_file.path()))
-                .unwrap(),
-        ));
-        for (label, format, payload) in [
-            ("async_csv", FileFormat::Csv, csv),
-            ("async_json", FileFormat::Json, json_text),
-            ("async_jsonl", FileFormat::Jsonl, jsonl_text),
-        ] {
-            let source = BytesSource::new(
-                bytes::Bytes::from(payload),
-                AsyncSourceInfo::new(label, format),
-            );
-            out.push((
-                label.into(),
-                rt.block_on(profiler().profile_stream(source)).unwrap(),
-            ));
-        }
-    }
-
-    #[cfg(feature = "sqlite")]
-    out.push(("sqlite".into(), sqlite_report(case, limits)));
 
     out
 }
@@ -405,38 +327,6 @@ fn distinct_value_ratios_count_over_non_null_values_on_every_route() {
                     case.name,
                     note.uniqueness_ratio(),
                     case.expected_ratio
-                ));
-            }
-        }
-
-        // `analyze_structure` computes `uniqueness_ratio` on CSV, JSON and JSONL.
-        let csv_file = fixture(".csv", &csv);
-        let json_file = fixture(".json", &format!("[{}]", records.join(",")));
-        let jsonl_file = fixture(".jsonl", &jsonl_text);
-        for (route, file) in [
-            ("structure_csv", csv_file),
-            ("structure_json", json_file),
-            ("structure_jsonl", jsonl_file),
-        ] {
-            let structure = analyze_structure(file.path(), None).unwrap();
-            let note = structure.columns.iter().find(|c| c.name == "note").unwrap();
-            if !approx_eq(note.uniqueness_ratio, case.expected_ratio, 1e-12) {
-                wrong.push(format!(
-                    "[{route}] {}: StructureColumnSummary.uniqueness_ratio={:?}, want {:?}",
-                    case.name, note.uniqueness_ratio, case.expected_ratio
-                ));
-            }
-        }
-
-        #[cfg(feature = "parquet")]
-        {
-            let pq_file = parquet_fixture(case);
-            let structure = analyze_structure(pq_file.path(), None).unwrap();
-            let note = structure.columns.iter().find(|c| c.name == "note").unwrap();
-            if note.unique_count.is_some() || note.uniqueness_ratio.is_some() {
-                wrong.push(format!(
-                    "[structure_parquet] {}: expected None distinct stats, got count={:?} ratio={:?}",
-                    case.name, note.unique_count, note.uniqueness_ratio
                 ));
             }
         }

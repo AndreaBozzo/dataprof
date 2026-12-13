@@ -4,8 +4,8 @@ use dataprof::{
     ChunkSize, CsvParserConfig, DataSource, DataType, EngineType, FileFormat, JsonFormat,
     JsonParserConfig, LexicalClass, Locale, MetricPack, Profiler, ProfilerConfig, ProgressSink,
     QualityDimension, SamplingStrategy, StopCondition, TypeHomogeneity, analyze_column,
-    analyze_column_fast, analyze_structure, calculate_numeric_stats, calculate_text_stats,
-    classify_lexical_forms, detect_patterns, infer_type, lexical_class,
+    analyze_column_fast, calculate_numeric_stats, calculate_text_stats, classify_lexical_forms,
+    detect_patterns, infer_type, lexical_class,
 };
 
 #[test]
@@ -103,21 +103,6 @@ fn parquet_facade_reexports_compile() {
     let config = ParquetConfig::batch_size(1_024);
     assert_eq!(config.batch_size, 1_024);
     assert_eq!(ParquetConfig::adaptive_batch_size(0), 1_024);
-}
-
-#[cfg(feature = "database")]
-#[test]
-fn database_facade_reexports_compile() {
-    use dataprof::{DataProfilerError, DatabaseConfig, DatabaseConnector, create_connector};
-
-    let _config = DatabaseConfig {
-        connection_string: "sqlite::memory:".to_string(),
-        load_credentials_from_env: false,
-        ..Default::default()
-    };
-
-    let _factory: fn(DatabaseConfig) -> Result<Box<dyn DatabaseConnector>, DataProfilerError> =
-        create_connector;
 }
 
 /// Regression: `Profiler::format()` must override extension-based detection,
@@ -386,7 +371,14 @@ fn auto_engine_without_stop_condition_reads_everything() {
         .expect("auto engine should profile the csv");
 
     assert_eq!(report.execution.rows_processed, 100);
-    assert_eq!(report.execution.engine.as_deref(), Some("incremental"));
+    // `Auto` reads CSV on the columnar engine (#1567), which only a build with
+    // `arrow` has.
+    let engine = if cfg!(feature = "arrow") {
+        "columnar"
+    } else {
+        "incremental"
+    };
+    assert_eq!(report.execution.engine.as_deref(), Some(engine));
     assert!(report.execution.truncation_reason.is_none());
     assert!(report.execution.source_exhausted);
 }
@@ -430,50 +422,6 @@ fn explicit_columnar_engine_is_recorded() {
         .expect("columnar engine should profile the csv");
 
     assert_eq!(report.execution.engine.as_deref(), Some("columnar"));
-}
-
-#[test]
-fn analyze_structure_facade_compiles() {
-    use std::io::Write;
-
-    let mut tmp = tempfile::Builder::new()
-        .suffix(".csv")
-        .tempfile()
-        .expect("tmpfile");
-    writeln!(tmp, "name,age").unwrap();
-    writeln!(tmp, "Alice,30").unwrap();
-    writeln!(tmp, "Bob,").unwrap();
-    tmp.flush().unwrap();
-
-    let report = analyze_structure(tmp.path(), Some(10)).expect("free function");
-    assert_eq!(report.columns.len(), 2);
-    assert_eq!(report.rows_sampled, 2);
-
-    let via_profiler = Profiler::new()
-        .format(FileFormat::Csv)
-        .analyze_structure(tmp.path(), Some(1))
-        .expect("profiler method");
-    assert!(via_profiler.truncated);
-    assert_eq!(
-        via_profiler.truncation_reason.as_deref(),
-        Some("max_rows(1)")
-    );
-}
-
-#[cfg(feature = "async-streaming")]
-#[test]
-fn async_streaming_facade_reexports_compile() {
-    use dataprof::{AsyncSourceInfo, AsyncStreamingProfiler, BytesSource};
-    use dataprof_engines::streaming::{IncrementalProfiler, MemoryMappedCsvReader};
-
-    let info = AsyncSourceInfo::new("inline", FileFormat::Csv).size_hint(Some(4));
-    let _source = BytesSource::new(bytes::Bytes::from_static(b"a\n1\n"), info);
-    let _profiler = AsyncStreamingProfiler::new();
-    let _incremental = IncrementalProfiler::new()
-        .chunk_size(ChunkSize::Fixed(256))
-        .sampling(SamplingStrategy::None)
-        .stop_condition(StopCondition::Never);
-    let _reader_type_size = std::mem::size_of::<MemoryMappedCsvReader>();
 }
 
 /// The quality-gate types are `#[non_exhaustive]` (#894): callers outside the

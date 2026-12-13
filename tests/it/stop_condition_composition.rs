@@ -70,34 +70,3 @@ fn schema_stability_is_evaluated_inside_each_composite() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
-
-#[cfg(feature = "async-streaming")]
-#[tokio::test]
-async fn async_schema_stability_is_evaluated_inside_each_composite() {
-    use dataprof::{AsyncSourceInfo, AsyncStreamingProfiler, BytesSource, FileFormat};
-    let file = fixture();
-    let bytes = std::fs::read(file.path()).unwrap();
-    let mut wrong = Vec::new();
-    for (case, condition, lower, upper) in conditions() {
-        let source = BytesSource::new(
-            bytes.clone().into(),
-            AsyncSourceInfo::new(case, FileFormat::Csv).size_hint(Some(bytes.len() as u64)),
-        );
-        let report = AsyncStreamingProfiler::new()
-            .chunk_size(ChunkSize::Fixed(600))
-            .stop_condition(condition)
-            .analyze_stream(source)
-            .await
-            .unwrap();
-        let rows = report.execution.rows_processed;
-        if rows < lower || rows > upper {
-            wrong.push(format!(
-                "[async] {case}: {rows}, expected {lower}..={upper}"
-            ));
-        }
-        if report.execution.source_exhausted || report.execution.truncation_reason.is_none() {
-            wrong.push(format!("[async] {case}: missing truncation provenance"));
-        }
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}

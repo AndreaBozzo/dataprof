@@ -1,7 +1,7 @@
 """Per-column numeric value bounds (`min_value`, `max_value`) in the quality gate (#908).
 
 `tests/it/value_bounds.rs` is the Rust twin. Here we cover Python routes
-(dicts, list-of-dicts, CSV/JSON/JSONL files and bytes, async bytes, Parquet
+(dicts, list-of-dicts, CSV/JSON/JSONL files and bytes, Parquet
 file and bytes, Arrow Table and C stream, pandas, polars, save/load and
 to_json/from_json), `check()` keywords, validation errors, CLI flags and
 policy-file keys.
@@ -9,7 +9,6 @@ policy-file keys.
 
 from __future__ import annotations
 
-import asyncio
 import io
 import json
 from collections.abc import Callable
@@ -20,7 +19,6 @@ from typing import Any
 
 import dataprof as dp
 import pytest
-from dataprof.asyncio import profile_bytes
 from dataprof.check import __main__ as entrypoint
 
 pa = pytest.importorskip("pyarrow")
@@ -297,18 +295,6 @@ def test_every_python_route_delivers_value_bounds(tmp_path: Path):
             if chk.status != "failed":
                 wrong.append(f"{route} [{col} {code}]: got {chk.status}")
     assert not wrong, "\n".join(wrong)
-
-
-def test_async_bytes_value_bounds():
-    csv_bytes = b"int_col,float_col\n100,10.5\n9007199254740993,-999.99\n"
-    report = asyncio.run(profile_bytes(csv_bytes, format="csv"))
-    result = report.check(
-        max_value={"int_col": 9007199254740992},
-        min_value={"float_col": 0},
-    )
-    assert result.verdict == "fail"
-    assert _check(result, "max_value", "int_col").status == "failed"
-    assert _check(result, "min_value", "float_col").status == "failed"
 
 
 def test_cli_flags_and_policy_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]):

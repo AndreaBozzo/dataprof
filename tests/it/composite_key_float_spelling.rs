@@ -54,14 +54,6 @@ fn json_text(rows: &[(&str, &str)], numeric_v: bool) -> (String, String) {
     (format!("[{}]", objects.join(",")), objects.join("\n"))
 }
 
-#[cfg(any(feature = "async-streaming", feature = "sqlite"))]
-fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-}
-
 struct Expected {
     distinct: usize,
     repeated: usize,
@@ -371,66 +363,6 @@ fn float_spellings_agree_across_every_route() {
                     ),
                 ));
             }
-        }
-
-        #[cfg(feature = "async-streaming")]
-        {
-            use dataprof::{AsyncSourceInfo, BytesSource, FileFormat};
-
-            let rt = runtime();
-            reports.push((
-                "async CSV file",
-                rt.block_on(profiler().profile_file(csv_file.path())),
-            ));
-            for (route, format, contents) in [
-                ("async CSV bytes", FileFormat::Csv, csv.clone()),
-                ("async JSON bytes", FileFormat::Json, json.clone()),
-                ("async JSONL bytes", FileFormat::Jsonl, jsonl.clone()),
-            ] {
-                let source = BytesSource::new(
-                    bytes::Bytes::from(contents),
-                    AsyncSourceInfo::new(route, format),
-                );
-                reports.push((route, rt.block_on(profiler().profile_stream(source))));
-            }
-        }
-
-        #[cfg(feature = "sqlite")]
-        {
-            use sqlx::sqlite::SqlitePoolOptions;
-
-            let db = file(".sqlite", b"");
-            let path = db.path().display().to_string();
-            let rt = runtime();
-            rt.block_on(async {
-                let pool = SqlitePoolOptions::new()
-                    .max_connections(1)
-                    .connect(&format!("sqlite://{path}"))
-                    .await
-                    .unwrap();
-                sqlx::query("CREATE TABLE float_keys (v TEXT, k TEXT)")
-                    .execute(&pool)
-                    .await
-                    .unwrap();
-                for (v, k) in case.rows {
-                    sqlx::query("INSERT INTO float_keys VALUES (?, ?)")
-                        .bind(*v)
-                        .bind(*k)
-                        .execute(&pool)
-                        .await
-                        .unwrap();
-                }
-                pool.close().await;
-            });
-            let db_profiler = profiler().database(dataprof::DatabaseConfig {
-                connection_string: path,
-                load_credentials_from_env: false,
-                ..Default::default()
-            });
-            reports.push((
-                "SQLite",
-                rt.block_on(db_profiler.analyze_query("SELECT v, k FROM float_keys")),
-            ));
         }
 
         let expected = Expected {

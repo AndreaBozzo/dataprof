@@ -315,7 +315,3 @@ def _dominant_pattern(col: ColumnProfile) -> _Pattern | None:
     if not candidates:
         return None
     return max(candidates, key=lambda pattern: pattern.confidence)
-
-
-# Preserve the public import path for introspection and pickled API objects.
-column_to_dict.__module__ = "dataprof"

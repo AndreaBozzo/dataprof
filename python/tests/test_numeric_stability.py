@@ -17,7 +17,6 @@ them and over the serialized report as well as the attribute.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import math
 import random
@@ -35,8 +34,6 @@ except ImportError:
         allow_module_level=True,
     )
 
-from dataprof.asyncio import _HAS_ASYNC
-
 ROUTES = (
     "dict",
     "csv",
@@ -44,7 +41,6 @@ ROUTES = (
     "json",
     "jsonl",
     "bytes",
-    "async",
     "pandas",
     "arrow",
     "parquet",
@@ -73,13 +69,6 @@ def _profile(route, values, tmp_path):
         return dp.profile(path)
     if route == "bytes":
         return dp.profile(f"x\n{text}\n".encode(), format="csv")
-    if route == "async":
-        if not _HAS_ASYNC:
-            pytest.skip(
-                "async streaming not compiled: build with --features "
-                "'python,python-async,async-streaming'"
-            )
-        return asyncio.run(dp.asyncio.profile_bytes(f"x\n{text}\n".encode(), format="csv"))
 
     if route == "pandas":
         pd = pytest.importorskip("pandas")

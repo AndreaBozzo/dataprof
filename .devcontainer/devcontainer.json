@@ -20,9 +20,5 @@
             ]
         }
     },
-    "postCreateCommand": "pip install uv maturin && cargo build --features all-db && uv sync",
-    "remoteEnv": {
-        "POSTGRES_TEST_URL": "postgresql://dataprof:dev_password_123@postgres:5432/dataprof_test",
-        "MYSQL_TEST_URL": "mysql://dataprof:dev_password_123@mysql:3306/dataprof_test"
-    }
+    "postCreateCommand": "pip install uv maturin && cargo build && uv sync"
 }

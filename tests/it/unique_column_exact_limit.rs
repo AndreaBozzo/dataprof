@@ -99,27 +99,6 @@ fn reports(
         reports.push(("Parquet".into(), profiler().analyze_file(parquet.path())));
     }
 
-    #[cfg(feature = "async-streaming")]
-    {
-        use dataprof::{AsyncSourceInfo, BytesSource, FileFormat};
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        reports.push((
-            "async file".into(),
-            rt.block_on(profiler().profile_file(csv_file.path())),
-        ));
-        for (name, format, data) in [
-            ("async CSV", FileFormat::Csv, csv),
-            ("async JSON", FileFormat::Json, json_text),
-            ("async JSONL", FileFormat::Jsonl, jsonl_text),
-        ] {
-            let source =
-                BytesSource::new(bytes::Bytes::from(data), AsyncSourceInfo::new(name, format));
-            reports.push((name.into(), rt.block_on(profiler().profile_stream(source))));
-        }
-    }
     reports
 }
 
@@ -329,56 +308,5 @@ fn named_limit_validation_checks_the_profiled_schema() {
     for (profiler, expected) in cases {
         let error = profiler.analyze_file(csv.path()).unwrap_err().to_string();
         assert!(error.contains(expected), "{error}");
-    }
-}
-
-#[cfg(feature = "sqlite")]
-#[test]
-fn a_database_query_honours_the_named_limit() {
-    use dataprof::DatabaseConfig;
-    use sqlx::sqlite::SqlitePoolOptions;
-
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let db_path = dir.path().join("keys.db");
-    std::fs::File::create(&db_path).unwrap();
-    let db_path = db_path.display().to_string();
-    rt.block_on(async {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect(&format!("sqlite://{db_path}"))
-            .await
-            .unwrap();
-        sqlx::query("CREATE TABLE t (id TEXT, label TEXT)")
-            .execute(&pool)
-            .await
-            .unwrap();
-        let mut transaction = pool.begin().await.unwrap();
-        for (row, id) in (0..DISTINCT).chain(0..REPEATED).enumerate() {
-            sqlx::query("INSERT INTO t VALUES (?, ?)")
-                .bind(format!("O{id}"))
-                .bind(format!("L{row}"))
-                .execute(&mut *transaction)
-                .await
-                .unwrap();
-        }
-        transaction.commit().await.unwrap();
-        pool.close().await;
-    });
-    for limit in [LOW_LIMIT, DISTINCT] {
-        let result = rt.block_on(
-            Profiler::new()
-                .unique_count_exact_limits(limits(limit))
-                .database(DatabaseConfig {
-                    connection_string: db_path.clone(),
-                    load_credentials_from_env: false,
-                    ..Default::default()
-                })
-                .analyze_query("SELECT * FROM t"),
-        );
-        verify_reports(vec![("SQLite".into(), result)], limit, REPEATED);
     }
 }

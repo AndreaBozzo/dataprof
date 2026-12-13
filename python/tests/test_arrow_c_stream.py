@@ -261,17 +261,6 @@ def test_polars_collect_batches_stream_controls_and_nested_rejection():
     assert dataprof.profile(nested_df).rows == 3
 
 
-@pytest.mark.parametrize("entrypoint", ["profile_arrow", "profile_dataframe"])
-def test_polars_collect_batches_direct_interop_entrypoints(entrypoint):
-    pl = _polars_with_collect_batches()
-    from dataprof import interop
-
-    lf = pl.DataFrame({"a": [1, 2, 3, 4], "b": ["p", "q", "r", "s"]}).lazy()
-    report = getattr(interop, entrypoint)(lf.collect_batches(chunk_size=2), max_rows=3)
-    assert report.rows_processed == 3
-    assert report.source_type == "stream"
-
-
 def test_polars_collect_batches_profiler_builder():
     pl = _polars_with_collect_batches()
     lf = pl.DataFrame({"a": [1, 2, 3, 4]}).lazy()
@@ -282,7 +271,6 @@ def test_polars_collect_batches_profiler_builder():
 
 def test_pandas_dataframe_stays_dataframe_while_non_dataframe_stream_routes_by_protocol():
     pd = pytest.importorskip("pandas")
-    from dataprof import interop
 
     df = pd.DataFrame({"a": [1, 2, 3], "b": ["x", "y", "z"]})
     # pandas 3.x DataFrame implements __arrow_c_stream__ and has no to_arrow;
@@ -315,11 +303,6 @@ def test_pandas_dataframe_stays_dataframe_while_non_dataframe_stream_routes_by_p
     stream_report = dataprof.profile(stream_src)
     assert stream_report.rows == 4
     assert stream_report.source_type == "stream"
-
-    for entrypoint in ("profile_arrow", "profile_dataframe"):
-        raw = getattr(interop, entrypoint)(PandasStream(batches[0].schema, iter(batches)))
-        assert raw.rows_processed == 4
-        assert raw.source_type == "stream"
 
 
 def test_batches_are_released_during_consumption():
@@ -509,16 +492,6 @@ def test_validation_respects_row_cap_and_nonzero_offsets():
     assert report.to_dict()["columns"] == reference.to_dict()["columns"]
     with pytest.raises(ValueError, match="Arrow columnar spec"):
         dataprof.profile(StreamProducer(batch.schema, [batch]))
-
-
-@pytest.mark.parametrize("entrypoint", ["profile_arrow", "profile_dataframe"])
-def test_direct_interop_stream_entrypoints(entrypoint):
-    from dataprof import interop
-
-    source = StreamProducer(_batches()[0].schema, _batches())
-    report = getattr(interop, entrypoint)(source, max_rows=3)
-    assert report.rows_processed == 3
-    assert report.source_type == "stream"
 
 
 def test_stream_provenance_and_cap_survive_serialization():

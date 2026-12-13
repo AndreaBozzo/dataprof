@@ -29,7 +29,7 @@ pip install dataprof
 # dataprof = "0.15"
 ```
 
-The published Python wheels cover the package API for local files, DataFrames, and Arrow objects, and the async helpers in `dataprof.asyncio`, URL profiling included. dataprof's own database helpers are not in the wheels: build the extension from source with the corresponding Rust features, or profile a query result on the wheel through the [ADBC route](../python/README.md#database-query-results-through-adbc).
+The published Python wheels cover the package API for local files, DataFrames, Arrow objects, and in-memory bytes/records. dataprof's own database helpers are not in the wheels: build the extension from source with the corresponding Rust features, or profile a query result on the wheel through the [ADBC route](../python/README.md#database-query-results-through-adbc).
 
 Options marked 0.14 or 0.15 below need that release or later.
 
@@ -432,12 +432,7 @@ consistency rather than a domain requirement.
 | polars DataFrame | `dp.profile(frame)` | Install polars and pyarrow for its `to_arrow()` conversion; no pandas required |
 | Arrow table, batch, C array or C stream producer | `dp.profile(source)` | Install the producer, such as pyarrow; Rust `arrow` is enabled by default through `parquet` |
 | Dicts, lists of records, bytes, BytesIO | `dp.profile(source)` | Base wheel; bytes and BytesIO require `format=` |
-| Async files, bytes and HTTP URLs | `dataprof.asyncio.profile_file`, `profile_bytes`, `profile_url` | Base wheel; Rust `async-streaming`, plus `parquet-async` for remote Parquet |
-| Database query through an ADBC driver | `dp.profile(cursor.fetch_record_batch())` | Base wheel; install pyarrow and the driver, such as `adbc-driver-postgresql` or `adbc-driver-sqlite` |
-| PostgreSQL, MySQL, SQLite query | `dp.analyze_database_async(url, query)` | Source build with `python-async,database` and `postgres`, `mysql` or `sqlite`; no Python database extra |
-
-For a database source build, preserve the full wheel feature list as described
-in the [Python API guide](../python/README.md#database-profiling-source-build-only).
+| Database query through ADBC or DuckDB | `dp.profile(cursor.fetch_record_batch())` / `dp.profile(conn.sql(...).arrow())` | Base wheel; install pyarrow and the driver (e.g. `adbc-driver-postgresql` or `duckdb`) |
 
 ### CSV
 
@@ -457,8 +452,7 @@ asks for `csv_delimiter`.
 
 In a CSV file, rows with another number of fields than the header are read by
 default and reported: `report.ragged_row_count` and the `ragged_rows` finding count them.
-CSV bytes given to `profile()` refuse such a row; `profile_bytes()` in
-`dataprof.asyncio` reads it. `csv_flexible=False` refuses such a file instead:
+CSV bytes given to `profile()` refuse such a row; `csv_flexible=False` refuses such a file instead:
 
 ```python
 report = dp.profile("messy.csv", csv_flexible=False)  # raises on a ragged row
@@ -498,17 +492,16 @@ the input holds two documents. Both are reported rather than profiled, because
 a concatenation that silently reads as clean data is the failure a profiler
 exists to catch.
 
-Every transport applies the same rule: file paths, byte buffers, and the async
-entry points all agree on what a record is.
+Every transport applies the same rule: file paths and byte buffers
+all agree on what a record is.
 
 ### Parquet
 
-Parquet is the most efficient format to profile. Row counting reads only the file metadata, and so does schema inference for every column the metadata types. Text columns are the exception: a writer that did not type its input leaves dates, integers and booleans in string columns, so `infer_schema()` reads a bounded sample of those columns and types them through the same inference `profile()` runs. `rows_sampled` says how many rows that cost, and `schema_stable` says whether the sample reached the end of the file -- once it stops at the cap, a later row can still move a type, exactly as for CSV and JSON.
+Parquet is the most efficient format to profile. Schema-only runs (`metrics=["schema"]`) read column types from metadata for natively typed columns and sample text columns through the same inference `profile()` runs; full profiling reads row groups.
 
 ```python
-schema = dp.infer_schema("data.parquet")      # metadata, plus a bounded sample of text columns
-rows = dp.quick_row_count("data.parquet")     # instant row count from metadata
-report = dp.profile("data.parquet")           # full profiling reads row groups
+schema_report = dp.profile("data.parquet", metrics=["schema"])  # row count and column types
+report = dp.profile("data.parquet")                              # full profiling reads row groups
 ```
 
 ## Scaling Up: Sampling and Stop Conditions
@@ -558,9 +551,9 @@ only be drawn once the source has been seen to the end, so the file is still
 read in full and `reservoir(n)` holds `n` rows in memory. To read less, use a
 [stop condition](#stop-conditions) — the two compose.
 
-Row sampling works for CSV files on the `auto` and `incremental` engines and
-for CSV, JSON and JSONL inputs in `dataprof.asyncio`. Columnar CSV, synchronous
-JSON/JSONL, every Parquet reader and synchronous in-memory routes reject
+Row sampling works for CSV files on the `auto` and `incremental` engines (`auto`
+reads a sampled CSV on the incremental engine). Columnar CSV, JSON/JSONL,
+every Parquet reader and in-memory routes reject
 nontrivial sampling requests. `SamplingStrategy.none()` is accepted.
 
 ### Stop Conditions
@@ -582,95 +575,31 @@ let report = Profiler::new()
     .analyze_file("huge.csv")?;
 ```
 
-## Async and Streaming
+## Async Callers and URLs
 
-When embedding dataprof in a web service or processing live streams, use the async API:
-
-### Python
-
-These helpers ship in the published wheels; `pip install dataprof` is enough.
-Use `await` inside an `async` function or a notebook:
+When embedding dataprof in an `async` application, offload `dp.profile()` with `asyncio.to_thread()`:
 
 ```python
-from dataprof.asyncio import profile_file, profile_url
+import asyncio
+import dataprof as dp
 
-# Profile a local file asynchronously
-report = await profile_file("data.csv")
-
-# Profile a remote file over HTTP
-report = await profile_url("https://example.com/data.parquet")
+report = await asyncio.to_thread(dp.profile, "data.csv")
 ```
 
-### Rust
+To profile remote data, fetch it with your HTTP client (`httpx`, `requests`, `urllib`) and pass the downloaded bytes (`format=...`) or local file path to `dp.profile()`:
 
-Enable `async-streaming` and add `bytes` as a direct dependency:
+```python
+import dataprof as dp
+import httpx
 
-```toml
-[dependencies]
-dataprof = { version = "0.14", features = ["async-streaming"] }
-bytes = "1.10"
-```
-
-```rust
-use bytes::Bytes;
-use dataprof::{Profiler, BytesSource, AsyncSourceInfo, FileFormat};
-
-async fn profile_upload() -> Result<(), dataprof::DataProfilerError> {
-    // Profile an async byte stream
-    let bytes = Bytes::from("name,score\nada,100\n");
-    let info = AsyncSourceInfo::new("upload", FileFormat::Csv)
-        .size_hint(Some(bytes.len() as u64));
-    let source = BytesSource::new(bytes, info);
-    let report = Profiler::new().profile_stream(source).await?;
-    println!("Profiled {} rows", report.execution.rows_processed);
-    Ok(())
-}
+response = httpx.get("https://example.com/data.csv")
+response.raise_for_status()
+report = dp.profile(response.content, format="csv")
 ```
 
 ## Database Profiling
 
-Profile data directly from PostgreSQL, MySQL, or SQLite without exporting to files.
-
-### Python
-
-On the published wheel, use the [ADBC route](../python/README.md#database-query-results-through-adbc):
-pass an ADBC cursor's `fetch_record_batch()` to `dp.profile()`.
-
-The connector API below is not in the published wheels. Build the Python
-extension from a checkout with `python-async,database` and the connector
-feature you need before using it.
-
-```python
-report = await dp.analyze_database_async(
-    "postgres://user:pass@localhost/mydb",
-    "SELECT * FROM users",
-)
-```
-
-### Rust
-
-Enable the PostgreSQL connector:
-
-```toml
-[dependencies]
-dataprof = { version = "0.14", features = ["postgres"] }
-```
-
-```rust
-use dataprof::Profiler;
-
-async fn profile_users() -> Result<(), dataprof::DataProfilerError> {
-    let report = Profiler::new()
-        .connection_string("postgres://user:pass@localhost/mydb")
-        .analyze_query("SELECT * FROM users")
-        .await?;
-
-    println!("Profiled {} rows", report.execution.rows_processed);
-    Ok(())
-}
-```
-
-See the [Database Connectors Guide](database-connectors.md) for connection strings, SSL, retry configuration, and more.
+Profile database tables and queries by fetching them as Arrow through an ADBC driver or DuckDB and passing the reader to `dp.profile()`. See [Profiling a database table](database-connectors.md).
 
 ## Next Steps
 
@@ -679,5 +608,5 @@ See the [Database Connectors Guide](database-connectors.md) for connection strin
 - [Python API Guide](../python/README.md) -- full API reference
 - [Rust Guide](../rust/README.md) for profiling inputs, reports, and policies
 - [Profile a query result](query-results.md) with Arrow and a saved baseline
-- [Database Connectors](database-connectors.md) -- advanced database setup
+- [Profiling a database table](database-connectors.md) -- ADBC and DuckDB Arrow routes
 - [Contributing](../CONTRIBUTING.md) -- how to contribute to dataprof

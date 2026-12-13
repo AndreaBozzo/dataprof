@@ -6,8 +6,6 @@ members = [
     "crates/dataprof-json",
     "crates/dataprof-parquet",
     "crates/dataprof-engines",
-    "crates/dataprof-partial",
-    "crates/dataprof-db",
     "crates/dataprof-python",
     "crates/dataprof-runtime",
 ]
@@ -33,8 +31,6 @@ dataprof-csv = { version = "0.15.1", path = "crates/dataprof-csv" }
 dataprof-json = { version = "0.15.1", path = "crates/dataprof-json" }
 dataprof-parquet = { version = "0.15.1", path = "crates/dataprof-parquet" }
 dataprof-engines = { version = "0.15.1", path = "crates/dataprof-engines" }
-dataprof-partial = { version = "0.15.1", path = "crates/dataprof-partial" }
-dataprof-db = { version = "0.15.1", path = "crates/dataprof-db" }
 dataprof-runtime = { version = "0.15.1", path = "crates/dataprof-runtime" }
 
 # External dependencies
@@ -42,22 +38,18 @@ anyhow = "1.0"
 arrow = { version = "60.1.0", features = ["ffi", "chrono-tz"] }
 arrow-array = "60.1.0"
 arrow-schema = "60.1.0"
-async-trait = "0.1"
 bytes = "1.10"
 chrono = { version = "0.4", features = ["serde"] }
 csv = "1.4"
-futures = { version = "0.3.31", default-features = false, features = ["std"] }
 log = "0.4"
 memchr = "2.7"
 memmap2 = "0.9"
 parquet = { version = "60.1.0", features = ["arrow"] }
 pyo3 = { version = "0.29", features = ["extension-module"] }
-pyo3-async-runtimes = { version = "0.29", features = ["tokio-runtime"] }
 rand = { version = "0.9.3", default-features = false, features = ["std", "small_rng"] }
 rand_chacha = "0.9"
 regex = "1.12"
 regex-syntax = "0.8"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
 schemars = "1.2.1"
 serde = { version = "1.0", features = ["derive"] }
 sha2 = "0.11"
@@ -66,12 +58,8 @@ sha2 = "0.11"
 # float_roundtrip preserves the exact serialized f64 on load, including raw
 # execution metadata, so resaving a canonical report cannot change its last bit.
 serde_json = { version = "1.0.149", features = ["preserve_order", "float_roundtrip"] }
-sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "macros", "chrono", "uuid"] }
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 thiserror = "2.0"
-tokio = "1.49"
-tokio-util = { version = "0.7", features = ["io-util"] }
-url = "2.5.8"
 percent-encoding = "2.3.2"
 uuid = { version = "1.0", features = ["v4"] }
 wide = "1.2.0"
@@ -132,15 +120,8 @@ dataprof-csv = { workspace = true }
 dataprof-engines = { workspace = true }
 dataprof-json = { workspace = true }
 dataprof-parquet = { workspace = true, optional = true }
-dataprof-partial = { workspace = true }
-dataprof-db = { workspace = true, optional = true }
 dataprof-runtime = { workspace = true }
 chrono = { workspace = true }
-
-# Note: Async support is available via async-streaming and database feature flags.
-tokio = { workspace = true, features = ["full"], optional = true }
-bytes = { workspace = true, optional = true }
-reqwest = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
@@ -149,7 +130,6 @@ env_logger = { workspace = true }
 jsonschema = { workspace = true }
 arrow = { workspace = true }
 parquet = { workspace = true }
-sqlx = { workspace = true, features = ["sqlite"] }
 proptest = { workspace = true }
 criterion = { workspace = true }
 csv = { workspace = true }
@@ -162,10 +142,6 @@ predicates = { workspace = true }
 [[bench]]
 name = "benchmarks"
 harness = false
-
-[[example]]
-name = "database_checkpoint"
-required-features = ["sqlite"]
 
 
 # `maturin develop` builds the extension the Python suite runs on with this
@@ -214,31 +190,7 @@ parquet = [
     "dataprof-core/parquet",
     "dataprof-parquet/parquet",
     "dataprof-engines/parquet",
-    "dataprof-partial/parquet",
 ]
-database = ["dep:dataprof-db", "dataprof-core/database"]
-async-streaming = [
-    "dep:tokio",
-    "dep:bytes",
-    "dep:reqwest",
-    "dataprof-core/async-streaming",
-    "dataprof-runtime/async-streaming",
-    "dataprof-engines/async-streaming",
-    "dataprof-partial/async-streaming",
-]
-parquet-async = [
-    "parquet",
-    "dep:reqwest",
-    "async-streaming",
-    "dataprof-parquet/parquet-async",
-    "dataprof-runtime/parquet-async",
-    "dataprof-engines/parquet-async",
-]
-postgres = ["database", "dep:tokio", "dataprof-db/postgres"]
-mysql = ["database", "dep:tokio", "dataprof-db/mysql"]
-sqlite = ["database", "dep:tokio", "dataprof-db/sqlite"]
-
-all-db = ["postgres", "mysql", "sqlite"] 
 
 
 # Library configuration - rlib only for Rust use.

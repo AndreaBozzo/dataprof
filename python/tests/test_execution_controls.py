@@ -1,6 +1,6 @@
 """Execution controls take effect, and execution metadata tells the truth (#460).
 
-Two promises, checked across the sync and async entry points:
+Two promises, checked across the synchronous entry points:
 
 1. ``chunk_size`` and ``memory_limit_mb`` reach the engine that does the work.
    Both were previously accepted and dropped on the default and incremental
@@ -15,24 +15,16 @@ the cap by one chunk, and a parser may extend that chunk to keep one logical
 record intact.
 
 Run after building the extension:
-    maturin develop --features python,python-async,async-streaming
+    maturin develop
     pytest python/tests/test_execution_controls.py -v
 """
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 
 import dataprof as dp
 import pytest
-
-_HAS_ASYNC = dp.capabilities().async_streaming
-requires_async = pytest.mark.skipif(
-    not _HAS_ASYNC,
-    reason="Async streaming not compiled. Build with --features "
-    "'python,python-async,async-streaming'.",
-)
 
 
 def _write_csv(tmp_path: Path, rows: int) -> str:
@@ -65,15 +57,6 @@ def _assert_consistent(report, source_size: int, label: str) -> None:
         assert 0 < consumed <= source_size, f"{label}: consumed {consumed} of {source_size}"
     if report.rows > 0:
         assert consumed > 0, f"{label}: {report.rows} rows were read from 0 bytes"
-
-
-def _async_bytes(data: bytes, fmt: str = "csv", **kwargs):
-    from dataprof.asyncio import profile_bytes
-
-    async def _inner():
-        return await profile_bytes(data, format=fmt, **kwargs)
-
-    return asyncio.run(_inner())
 
 
 # --- Controls are not decorative --------------------------------------------
@@ -263,131 +246,6 @@ def test_byte_cap_stops_at_the_first_record_boundary_past_it(tmp_path):
         _assert_consistent(report, size, f"byte cap, chunk {chunk}")
 
 
-@requires_async
-@pytest.mark.parametrize("budget", [1_000, 4_321, 100_000])
-def test_async_byte_cap_stops_at_the_first_record_boundary_past_it(budget):
-    data = _csv_bytes(20_000)
-    report = _async_bytes(data, stop_condition=dp.StopCondition.max_bytes(budget))
-    assert _bytes_consumed(report) == _first_boundary_at_or_past(data, budget)
-
-
-# --- Async paths ------------------------------------------------------------
-
-
-@requires_async
-@pytest.mark.parametrize("fmt", ["csv", "jsonl", "json"])
-def test_async_row_caps_do_not_overshoot(fmt):
-    if fmt == "csv":
-        data = _csv_bytes(500)
-    elif fmt == "jsonl":
-        data = b"".join(b'{"id":%d,"v":"x%d"}\n' % (i, i) for i in range(500))
-    else:
-        data = b"[" + b",".join(b'{"id":%d,"v":"x%d"}' % (i, i) for i in range(500)) + b"]"
-
-    report = _async_bytes(data, fmt, chunk_size=1024, max_rows=123)
-
-    assert report.rows == 123, f"{fmt}: the cap must be exact, got {report.rows}"
-    assert report.truncation_reason == "max_rows(123)"
-    assert not report.source_exhausted
-
-
-@requires_async
-def test_async_row_cap_equal_to_the_row_count_is_complete():
-    data = _csv_bytes(123)
-
-    report = _async_bytes(data, max_rows=123)
-
-    assert report.rows == 123
-    assert report.source_exhausted, "the cap landed on the final row"
-    assert report.truncation_reason is None
-    _assert_consistent(report, len(data), "async exact-fit cap")
-
-
-@requires_async
-@pytest.mark.parametrize("chunk_size", [512, 65536, None])
-def test_async_chunk_size_never_changes_a_complete_profile(chunk_size):
-    data = _csv_bytes(2_000)
-
-    report = _async_bytes(data, chunk_size=chunk_size)
-
-    assert report.rows == 2_000
-    assert report.columns == 3
-    _assert_consistent(report, len(data), f"async chunk_size={chunk_size}")
-
-
-@requires_async
-@pytest.mark.parametrize(
-    ("fmt", "data"),
-    [
-        ("json", b'[{"id":1},{"id":2}]'),
-        ("jsonl", b'{"id":1}\n{"id":2}\n'),
-    ],
-)
-def test_async_json_bytes_account_for_the_complete_buffer(fmt, data):
-    report = _async_bytes(data, fmt)
-
-    assert report.rows == 2
-    _assert_consistent(report, len(data), f"async {fmt} bytes")
-
-
-@requires_async
-@pytest.mark.parametrize(
-    ("fmt", "data"),
-    [
-        ("json", b'[{"id":1},{"id":2},{"id":3}]'),
-        ("jsonl", b'{"id":1}\n{"id":2}\n{"id":3}\n'),
-    ],
-)
-def test_async_json_row_cap_keeps_partial_byte_accounting(fmt, data):
-    report = _async_bytes(data, fmt, chunk_size=8, max_rows=1)
-
-    assert report.rows == 1
-    assert not report.source_exhausted
-    assert 0 < _bytes_consumed(report) < len(data)
-    _assert_consistent(report, len(data), f"async bounded {fmt} bytes")
-
-
-@requires_async
-@pytest.mark.parametrize("engine", ["columnar", "COLUMNAR", "arrow", "ARROW"])
-def test_async_bytes_reject_columnar_engine(engine):
-    with pytest.raises(ValueError, match="columnar"):
-        _async_bytes(_csv_bytes(3), engine=engine)
-
-
-@requires_async
-def test_async_parquet_honors_row_cap(tmp_path):
-    pa = pytest.importorskip("pyarrow")
-    pq = pytest.importorskip("pyarrow.parquet")
-    from dataprof.asyncio import profile_file
-
-    path = tmp_path / "data.parquet"
-    pq.write_table(pa.table({"id": list(range(10))}), path)
-
-    async def _inner():
-        return await profile_file(path, max_rows=3)
-
-    report = asyncio.run(_inner())
-    assert report.rows == 3
-    assert report.truncation_reason == "max_rows(3)"
-    assert not report.source_exhausted
-
-
-@requires_async
-def test_async_parquet_rejects_unsupported_stop_condition(tmp_path):
-    pa = pytest.importorskip("pyarrow")
-    pq = pytest.importorskip("pyarrow.parquet")
-    from dataprof.asyncio import profile_file
-
-    path = tmp_path / "data.parquet"
-    pq.write_table(pa.table({"id": list(range(10))}), path)
-
-    async def _inner():
-        return await profile_file(path, stop_condition=dp.StopCondition.max_bytes(1))
-
-    with pytest.raises(ValueError, match="only row-limit"):
-        asyncio.run(_inner())
-
-
 # ---------------------------------------------------------------------------
 # A cap of zero rows (#541)
 # ---------------------------------------------------------------------------
@@ -446,18 +304,6 @@ def test_max_rows_zero_on_parquet_reads_nothing_and_says_so(tmp_path):
     assert report.truncation_reason == "max_rows(0)"
 
 
-@requires_async
-@pytest.mark.parametrize("label", ["csv", "jsonl", "json array", "json object"])
-def test_max_rows_zero_on_async_reads_nothing_and_says_so(label, tmp_path):
-    path, _payload, _fmt = _json_fixtures(tmp_path)[label]
-
-    from dataprof.asyncio import profile_file
-
-    report = asyncio.run(profile_file(path, max_rows=0))
-    assert report.rows == 0, f"{label}: a cap of zero is a hard cap"
-    assert report.truncation_reason == "max_rows(0)", f"{label}: got {report.truncation_reason!r}"
-
-
 @pytest.mark.parametrize(
     ("label", "name", "payload"),
     [
@@ -507,7 +353,3 @@ def test_positive_caps_are_unchanged(cap, tmp_path):
     expected = min(cap, rows)
     assert dp.profile(csv_path, max_rows=cap).rows == expected
     assert dp.profile(jsonl_path, max_rows=cap).rows == expected
-    if _HAS_ASYNC:
-        from dataprof.asyncio import profile_file
-
-        assert asyncio.run(profile_file(csv_path, max_rows=cap)).rows == expected

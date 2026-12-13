@@ -7,7 +7,8 @@ from typing import Any
 
 import dataprof
 import pytest
-from dataprof import _dataprof as native, interop
+from dataprof import _dataprof as native
+from dataprof._columns import column_to_dict
 
 
 def _public_values(value: Any) -> Any:
@@ -190,10 +191,10 @@ def test_restored_report_owns_nested_input_collections(raw_report):
     assert report.to_dict() == before
 
 
-def test_interop_column_to_dict_accepts_native_column(tmp_path):
+def test_internal_column_to_dict_accepts_native_column(tmp_path):
     path = tmp_path / "native.csv"
     path.write_text("number\n1\n2\n", encoding="utf-8")
-    raw = interop.analyze_file(path)
+    raw = native.analyze_file(str(path), None)
     column = raw.column_profiles[0]
-    assert isinstance(column, interop.ColumnProfile)
-    assert interop.column_to_dict(column) == dataprof.ProfileReport(raw).to_dict()["columns"][0]
+    assert isinstance(column, native.ColumnProfile)
+    assert column_to_dict(column) == dataprof.ProfileReport(raw).to_dict()["columns"][0]

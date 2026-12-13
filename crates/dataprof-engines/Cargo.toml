@@ -17,33 +17,17 @@ rustdoc-args = ["--cfg", "docsrs"]
 default = []
 arrow = ["dep:dataprof-parquet", "dataprof-parquet/arrow"]
 parquet = ["arrow", "dataprof-parquet/parquet"]
-async-streaming = [
-    "dep:serde_json",
-    "dep:tokio",
-    "dep:tokio-util",
-    "dep:uuid",
-    "dep:dataprof-json",
-    "dataprof-core/async-streaming",
-    "dataprof-runtime/async-streaming",
-]
-parquet-async = ["async-streaming", "dataprof-runtime/parquet-async"]
 
 [dependencies]
 chrono = { workspace = true }
 csv = { workspace = true }
 dataprof-core = { workspace = true }
 dataprof-csv = { workspace = true }
-dataprof-json = { workspace = true, optional = true }
 dataprof-parquet = { workspace = true, optional = true }
 dataprof-runtime = { workspace = true }
 log = { workspace = true }
-serde_json = { workspace = true, optional = true }
-tokio = { workspace = true, features = ["full"], optional = true }
-tokio-util = { workspace = true, optional = true }
-uuid = { workspace = true, optional = true }
 
 [dev-dependencies]
 anyhow = { workspace = true }
 arrow = { workspace = true }
-bytes = { workspace = true }
 tempfile = { workspace = true }

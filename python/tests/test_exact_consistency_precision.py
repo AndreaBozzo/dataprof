@@ -291,3 +291,11 @@ def test_dict_with_null_in_every_column_keeps_consistency_and_precision_exact() 
     assert report.quality.consistency["encoding_issues"] == 1
     assert report.quality.precision is not None
     assert report.quality.precision["inconsistent_precision_values"] == 1
+
+
+def test_encoding_issues_in_multibyte_text() -> None:
+    values = ["東京", "café", "Ãx", "🐱", "CafÃ©", "Ãx\ufffd"]
+    report = dp.profile({"note": values})
+    assert report.quality is not None
+    assert report.quality.consistency is not None
+    assert report.quality.consistency["encoding_issues"] == 2

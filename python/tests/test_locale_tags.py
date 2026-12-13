@@ -10,8 +10,8 @@ match, with nothing in the report saying the tag was not understood.
 
 The common spellings now normalise to the same locale, and anything left over
 raises ``ValueError`` naming the supported set. These tests cover every surface a
-tag can enter through: ``profile()``, ``ProfilerConfig``, the ``Profiler``
-builder, and ``list_patterns()``.
+tag can enter through: ``profile()``, ``ProfilerConfig``, and the ``Profiler``
+builder.
 """
 
 from __future__ import annotations
@@ -74,8 +74,8 @@ def test_an_unknown_tag_never_returns_an_emptier_report():
 
 def test_a_stray_separator_is_tolerated():
     """A trailing separator is a typo for the tag, not a different one."""
-    assert dp.ProfilerConfig(locale="IT-").locale == "IT"
-    assert dp.ProfilerConfig(locale="_it_").locale == "IT"
+    assert dp._dataprof.ProfilerConfig(locale="IT-").locale == "IT"
+    assert dp._dataprof.ProfilerConfig(locale="_it_").locale == "IT"
 
 
 def test_a_blank_tag_means_no_locale():
@@ -89,12 +89,12 @@ def test_a_blank_tag_means_no_locale():
 
 def test_config_rejects_and_normalises_at_construction():
     with pytest.raises(ValueError, match="Unknown locale"):
-        dp.ProfilerConfig(locale="it-IT-u-ca-gregory")
+        dp._dataprof.ProfilerConfig(locale="it-IT-u-ca-gregory")
 
-    assert dp.ProfilerConfig(locale="it-IT").locale == "IT"
-    assert dp.ProfilerConfig(locale="ita").locale == "IT"
-    assert dp.ProfilerConfig(locale="").locale is None
-    assert dp.ProfilerConfig().locale is None
+    assert dp._dataprof.ProfilerConfig(locale="it-IT").locale == "IT"
+    assert dp._dataprof.ProfilerConfig(locale="ita").locale == "IT"
+    assert dp._dataprof.ProfilerConfig(locale="").locale is None
+    assert dp._dataprof.ProfilerConfig().locale is None
 
 
 def test_builder_rejects_an_unknown_tag():
@@ -105,26 +105,3 @@ def test_builder_rejects_an_unknown_tag():
     names = {p.name for p in report.column_profiles["cap"].patterns or []}
     assert "CAP (IT)" in names
     assert "ZIP Code (US)" not in names
-
-
-def test_list_patterns_normalises_and_rejects():
-    catalogue = dp.list_patterns()
-    assert {p["locale"] for p in catalogue if p["locale"]} == set(SUPPORTED)
-
-    reference = dp.list_patterns("IT")
-    assert all(p["locale"] in {None, "IT"} for p in reference)
-    for tag in IT_SPELLINGS:
-        assert dp.list_patterns(tag) == reference, f"tag {tag!r} listed a different catalogue"
-
-    assert dp.list_patterns("") == catalogue
-    assert dp.list_patterns(None) == catalogue
-
-    for tag in UNKNOWN_TAGS:
-        with pytest.raises(ValueError, match="Unknown locale"):
-            dp.list_patterns(tag)
-
-
-def test_every_supported_locale_selects_its_own_patterns():
-    for locale in SUPPORTED:
-        specific = [p for p in dp.list_patterns(locale) if p["locale"] == locale]
-        assert specific, f"{locale} is accepted but selects no patterns"

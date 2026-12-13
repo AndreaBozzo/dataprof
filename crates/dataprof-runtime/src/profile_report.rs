@@ -1026,8 +1026,7 @@ impl SourceIdentity {
 ///
 /// Contains column-level statistics, execution metadata, and an optional
 /// Quality assessment informed by ISO 8000/25012 concepts. This is the primary output of all
-/// profiling operations (`Profiler::analyze_file`, `Profiler::analyze_source`,
-/// `Profiler::profile_stream`, etc.).
+/// profiling operations (`Profiler::analyze_file`, `Profiler::analyze_source`, etc.).
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub struct ProfileReport {
     /// Version of the serialized report schema (see [`REPORT_SCHEMA_VERSION`]).

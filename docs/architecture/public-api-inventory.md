@@ -14,7 +14,6 @@ breaking public API change.
 | Surface | Exports |
 | --- | --- |
 | Main profiler API | `Profiler`, `ProfilerConfig`, `EngineType`, `quick_quality_check`, `quick_quality_check_source` |
-| Partial file APIs | `infer_schema`, `quick_row_count`, `ColumnSchema`, `CountMethod`, `RowCountEstimate`, `SchemaResult` |
 | Error and config primitives | `DataProfilerError`, `IsoQualityConfig`, `QualityScoreWeights`, `validate_unique_column_names` |
 | Execution controls | `ChunkSize`, `SamplingStrategy`, `StopCondition`, `StopEvaluator`, `ProgressEvent`, `ProgressSink` |
 | Core report model | `ProfileReport`, `ColumnProfile`, `ColumnStats`, `DataSource`, `FileFormat`, `DataType`, `ExecutionMetadata`, `RecoveryEvent`, `RecoveryKind`, `MetricPack`, `Pattern`, `PatternCategory`, `QualityAssessment`, `QualityDimension`, `QualityMetrics`, `QueryEngine`, `TruncationReason` |
@@ -31,9 +30,6 @@ implementation crates change.
 | Feature | Exports |
 | --- | --- |
 | `parquet` | `ParquetConfig`, `analyze_parquet_with_config`, `analyze_parquet_with_quality`, `is_parquet_file` |
-| `database` | `DatabaseConfig`, `DatabaseConnector`, `DatabaseCredentials`, `MySqlConnector`, `PostgresConnector`, `SqliteConnector`, `SslConfig`, `analyze_database`, `create_connector` |
-| `async-streaming` | `AsyncDataSource`, `AsyncSourceInfo`, `AsyncStreamingProfiler`, `BytesSource`, `ReqwestSource` |
-| `parquet-async` | `HttpParquetReader`, `analyze_parquet_async_http` |
 
 ## Internal-Only Candidates
 
@@ -46,7 +42,6 @@ available through their owning workspace crates when needed.
 | Parser submodules | Format implementations belong in `dataprof-csv`, `dataprof-json`, and `dataprof-parquet`; the facade exposes only common entry points. |
 | Runtime assembly helpers | Report assembly and streaming stats belong in `dataprof-runtime`. |
 | Low-level acceleration and serialization helpers | Implementation details owned by `dataprof-metrics` and `dataprof-core`. |
-| Database row-processing helpers | Internal database pipeline details owned by `dataprof-db`. |
 
 ## Error Type Compatibility
 
@@ -96,19 +91,15 @@ Public API compile coverage should exercise:
 - default facade imports and builder methods
 - parser and metrics top-level re-exports
 - `--no-default-features`
-- `--no-default-features --features async-streaming`
+- `--no-default-features --features arrow`
 - `--features parquet`
-- `--features database`
-- `--features all-db`
-- `--features async-streaming`
-- `--features parquet-async`
 
 The coverage should prove that paths compile. Behavioral tests can remain
 focused on the owning crates and the end-to-end facade workflows.
 
 CI now enforces the lean facade combinations with `cargo check`,
 `public_api_facade` integration-test runs, and owning-crate unit tests for
-`dataprof-engines`, `dataprof-parquet`, and `dataprof-partial` so the facade
+`dataprof-engines`, and `dataprof-parquet` so the facade
 cannot accidentally grow implementation ownership again.
 
 ## Python Package Surface
@@ -124,19 +115,16 @@ implementation modules and their dependency boundaries behind this surface.
 
 | Module | Exports |
 | --- | --- |
-| `dataprof` | `Capabilities`, `capabilities`, `GATE_RESULT_SCHEMA_VERSION`, `REPORT_SCHEMA_VERSION`, `profile`, `profile_file`, `Profiler`, `ProfileReport`, `ProfilerConfig`, `ColumnProfile`, `DataQualityMetrics`, `SamplingStrategy`, `StopCondition`, `ProgressEvent`, `list_patterns`, `infer_schema`, `quick_row_count`, `analyze_structure`, `SchemaResult`, `RowCountEstimate`, `StructureColumnSummary`, `StructureReport`, `RecordBatch`, `column_to_dict`, `asyncio`, `__version__`, `analyze_database_async`, `count_table_rows_async`, `get_table_schema_async`, `test_connection_async` |
+| `dataprof` | `Capabilities`, `capabilities`, `GATE_RESULT_SCHEMA_VERSION`, `REPORT_SCHEMA_VERSION`, `profile`, `profile_file`, `Profiler`, `ProfileReport`, `ColumnProfile`, `DataQualityMetrics`, `SamplingStrategy`, `StopCondition`, `ProgressEvent`, `__version__` |
 | `dataprof.agent` | `AgentGuard`, `AgentSecurityError`, `AgentTimeoutError`, `PathNotAllowedError`, `ResourceLimitExceededError`, `SandboxPolicy` |
-| `dataprof.asyncio` | `profile_bytes`, `profile_file`, `profile_url`, `infer_schema_stream`, `quick_row_count_stream` |
-| `dataprof.interop` | `analyze_file`, `profile_dataframe`, `profile_arrow`, `analyze_csv_to_arrow`, `analyze_parquet_to_arrow`, `column_to_dict`, `ProfilerConfig`, `ProfileReport`, `ColumnProfile`, `DataQualityMetrics`, `RecordBatch` |
 
 ### Not Public
 
 Everything the implementation imports for its own use is bound under a private
 alias — `import os as _os`, `from typing import Any as _Any` — so it does not
 land in the package namespace. Before this was enforced, `dataprof.os`,
-`dataprof.json` and `dataprof.pathlib` were all importable, and
-`dataprof.asyncio` declared no `__all__` at all.
+`dataprof.json` and `dataprof.pathlib` were all importable.
 
-The package's own submodules (`dataprof.agent`, `dataprof.interop`) become
+The package's own submodules (`dataprof.agent`) become
 attributes of `dataprof` once imported anywhere in the process. That is normal
 package behaviour rather than a leak, and the guard ignores it.

@@ -448,28 +448,12 @@ class TestReprImproved:
 
 class TestColumnToDict:
     def test_column_to_dict_shape_matches_report(self, tmp_path):
+        from dataprof._columns import column_to_dict
+
         path = tmp_path / "data.csv"
         path.write_text("x\n1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n")
         r = dataprof.profile(str(path))
         col = r["x"]
-        d = dataprof.column_to_dict(col)
+        d = column_to_dict(col)
         from_report = r.to_dict()["columns"][0]
         assert d == from_report
-
-    def test_column_to_dict_is_exported_from_both_namespaces(self, tmp_path):
-        """#514 settled this: the name is public, so __all__ declares it.
-
-        It was reachable, documented in the stub and used in
-        docs/guides/examples.md while __all__ omitted it — public in every way
-        except the one that counts.
-        """
-        import dataprof.interop as interop
-
-        path = tmp_path / "data.csv"
-        path.write_text("x\n1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n")
-        r = dataprof.profile(str(path))
-
-        assert hasattr(dataprof, "column_to_dict")
-        assert "column_to_dict" in dataprof.__all__
-        assert "column_to_dict" in interop.__all__
-        assert interop.column_to_dict(r["x"]) == dataprof.column_to_dict(r["x"])

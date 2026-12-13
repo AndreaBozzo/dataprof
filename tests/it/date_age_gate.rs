@@ -430,26 +430,6 @@ fn a_partial_read_passes_a_fresh_date_only_when_the_source_declared_its_type() {
         run(capped(), &jsonl),
         run(whole(), &jsonl),
     ));
-    #[cfg(feature = "async-streaming")]
-    {
-        use dataprof::{AsyncSourceInfo, BytesSource, FileFormat};
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let stream = |profiler: Profiler| {
-            let source = BytesSource::new(
-                bytes::Bytes::from_static(CORRUPT.as_bytes()),
-                AsyncSourceInfo::new("upload", FileFormat::Csv),
-            );
-            rt.block_on(profiler.profile_stream(source)).unwrap()
-        };
-        runs.push((
-            "async csv bytes capped".to_string(),
-            stream(capped()),
-            stream(whole()),
-        ));
-    }
     let mut expected: Vec<(String, &str, &str)> = runs
         .iter()
         .map(|(route, _, _)| (route.clone(), "evidence_incomplete", "not_assessed"))

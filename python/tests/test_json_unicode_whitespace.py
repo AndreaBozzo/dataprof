@@ -5,15 +5,12 @@ the file and async routes. The array branch skipped only ASCII whitespace
 before ``[`` and allowed only JSON's four after ``]``, and synchronous bytes
 used ``json.loads``, which allows only those four around a document. Characters
 outside the White_Space set (U+001C to U+001F) stay refused around a document.
-``quick_row_count`` parsed the document with serde_json and refused the
-same characters around a single object and an array.
 
 ``tests/it/json_unicode_whitespace.rs`` is the Rust twin.
 """
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
@@ -22,7 +19,6 @@ import pytest
 
 try:
     import dataprof as dp
-    from dataprof.asyncio import profile_bytes, profile_file
 except ImportError:
     pytest.skip(
         "dataprof native extension not built. Run: maturin develop",
@@ -62,25 +58,11 @@ class _HasRows(Protocol):
     def rows(self) -> int: ...
 
 
-class _Counted:
-    """A row count in the shape the report routes are read in."""
-
-    def __init__(self, rows: int) -> None:
-        self.rows = rows
-
-
 def _routes(path: Path, data: bytes, fmt: str) -> dict[str, Callable[[], _HasRows]]:
-    routes: dict[str, Callable[[], _HasRows]] = {
+    return {
         "file": lambda: dp.profile(path, jsonl_on_error="strict"),
         "bytes": lambda: dp.profile(data, format=fmt, jsonl_on_error="strict"),
-        "quick_row_count": lambda: _Counted(dp.quick_row_count(path).count),
     }
-    if dp.capabilities().async_streaming:
-        routes["async file"] = lambda: asyncio.run(profile_file(path, jsonl_on_error="strict"))
-        routes["async bytes"] = lambda: asyncio.run(
-            profile_bytes(data, format=fmt, jsonl_on_error="strict")
-        )
-    return routes
 
 
 def test_unicode_white_space_around_a_record_reads_on_every_route(tmp_path: Path) -> None:
@@ -141,8 +123,6 @@ def test_white_space_after_a_malformed_array_is_not_unread_input(tmp_path: Path)
         # Synchronous bytes decode the document whole and refuse a truncated
         # array, so they have no read to leave unfinished.
         routes = {"file": lambda: dp.profile(path)}
-        if dp.capabilities().async_streaming:
-            routes["async bytes"] = lambda: asyncio.run(profile_bytes(data, format="json"))
         for route, run in routes.items():
             report = run()
             seen = (report.rows, report.source_exhausted, report.error_count)

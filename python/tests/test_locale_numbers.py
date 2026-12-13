@@ -197,9 +197,11 @@ def test_both_summary_backings_write_the_count(csv_path: Path):
     native = report.to_dict()
     reloaded = dp.ProfileReport.from_dict(native).to_dict()
 
+    from dataprof._columns import column_to_dict
+
     assert native["columns"][0]["locale_number_count"] == 6
     assert reloaded == native
-    assert dp.column_to_dict(report["importo"])["locale_number_count"] == 6
+    assert column_to_dict(report["importo"])["locale_number_count"] == 6
 
 
 def test_a_count_over_every_value_past_the_sample_claims_no_scope(tmp_path: Path):

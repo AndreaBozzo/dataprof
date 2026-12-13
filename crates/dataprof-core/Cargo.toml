@@ -27,7 +27,6 @@ schemars = { workspace = true }
 sha2 = { workspace = true }
 sysinfo = { workspace = true }
 arrow = { workspace = true, optional = true }
-tokio = { workspace = true, features = ["sync"], optional = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
@@ -35,8 +34,6 @@ tempfile = { workspace = true }
 [features]
 default = []
 arrow = ["dep:arrow"]
-async-streaming = ["dep:tokio"]
-database = []
 # Message-only flag: lets error diagnostics advertise Parquet support accurately
 # when the workspace is built with the facade's `parquet` feature. Enables no code.
 parquet = []

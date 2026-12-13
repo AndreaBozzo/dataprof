@@ -230,6 +230,37 @@ pub fn diagnose_non_utf8(path: &Path) -> Option<EncodingDiagnostic> {
     })
 }
 
+/// Diagnose a UTF-8 fault a reader already located at `offset`, wherever it
+/// lies in the file.
+///
+/// [`diagnose_non_utf8`] only sees the first 1 MiB. A streaming reader that
+/// checks every byte knows the position of a later fault, so this takes the
+/// offset as given and guesses from the byte there: one in `0x80..=0x9F` points
+/// at windows-1252, anything else at latin-1.
+pub fn diagnose_non_utf8_at(path: &Path, offset: u64) -> EncodingDiagnostic {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut byte = [0u8; 1];
+    // decode-audit: unknown -- this only enriches an error the caller already
+    // has, and the offset in it is true either way. If the byte cannot be
+    // re-read, the guess falls back to latin-1 and the fault is still reported.
+    let found = std::fs::File::open(path)
+        .and_then(|mut file| {
+            file.seek(SeekFrom::Start(offset))?;
+            file.read_exact(&mut byte)
+        })
+        .is_ok();
+    let guess = if found && (0x80..=0x9F).contains(&byte[0]) {
+        "windows-1252"
+    } else {
+        "latin-1"
+    };
+    EncodingDiagnostic {
+        guess,
+        first_invalid_byte: Some(offset as usize),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -311,6 +342,15 @@ mod tests {
         let f = write_bytes(&[0xFF, 0xFE, b'a', 0x00]);
         let d = diagnose_non_utf8(f.path()).expect("utf-16 BOM should be flagged");
         assert_eq!(d.guess, "utf-16le");
+    }
+
+    #[test]
+    fn diagnose_non_utf8_at_guesses_from_the_byte_at_the_offset() {
+        let f = write_bytes(b"name\ncaf\xE9\n\x93");
+        let d = diagnose_non_utf8_at(f.path(), 8);
+        assert_eq!((d.guess, d.first_invalid_byte), ("latin-1", Some(8)));
+        let d = diagnose_non_utf8_at(f.path(), 10);
+        assert_eq!((d.guess, d.first_invalid_byte), ("windows-1252", Some(10)));
     }
 
     #[test]

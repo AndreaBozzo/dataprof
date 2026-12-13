@@ -118,27 +118,6 @@ fn reports(limit: Option<usize>) -> Vec<(String, ProfileReport)> {
         reports.push((label.to_string(), report));
     }
 
-    #[cfg(feature = "async-streaming")]
-    {
-        use dataprof::{AsyncSourceInfo, BytesSource, FileFormat};
-
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let bytes = BytesSource::new(
-            bytes::Bytes::from(csv_text(DISTINCT, DUPLICATES)),
-            AsyncSourceInfo::new("pipe", FileFormat::Csv),
-        );
-        let stream = rt
-            .block_on(profiler(limit).profile_stream(bytes))
-            .expect("async stream");
-        reports.push(("async stream".to_string(), stream));
-        let async_file = rt
-            .block_on(profiler(limit).profile_file(csv.path()))
-            .expect("async file");
-        reports.push(("async file".to_string(), async_file));
-    }
     reports
 }
 
@@ -264,65 +243,6 @@ fn every_route_counts_exactly_under_a_limit_and_records_it() {
 fn without_a_limit_every_route_records_the_default() {
     let wrong = wrong_routes(None, false);
     assert!(wrong.is_empty(), "routes off the default: {wrong:#?}");
-}
-
-#[cfg(feature = "sqlite")]
-#[test]
-fn a_database_query_honours_the_limit() {
-    use dataprof::DatabaseConfig;
-    use sqlx::sqlite::SqlitePoolOptions;
-
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let db_path = dir.path().join("duplicates.db");
-    std::fs::File::create(&db_path).unwrap();
-    let db_path = db_path.display().to_string();
-    rt.block_on(async {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect(&format!("sqlite://{db_path}"))
-            .await
-            .unwrap();
-        sqlx::query("CREATE TABLE t (id INTEGER, label TEXT)")
-            .execute(&pool)
-            .await
-            .unwrap();
-        for id in (0..DISTINCT).chain(0..DUPLICATES) {
-            sqlx::query("INSERT INTO t VALUES (?, ?)")
-                .bind(id as i64)
-                .bind(format!("row-{id}"))
-                .execute(&pool)
-                .await
-                .unwrap();
-        }
-        pool.close().await;
-    });
-    let query = |limit: usize| {
-        rt.block_on(
-            Profiler::new()
-                .duplicate_rows_exact_limit(limit)
-                .database(DatabaseConfig {
-                    connection_string: db_path.clone(),
-                    load_credentials_from_env: false,
-                    ..Default::default()
-                })
-                .analyze_query("SELECT * FROM t"),
-        )
-        .unwrap()
-    };
-    let low = query(LOW_LIMIT);
-    assert!(uniqueness(&low).duplicate_rows_approximate);
-    assert_eq!(uniqueness(&low).duplicate_rows_exact_limit, Some(LOW_LIMIT));
-    let high = query(HIGH_LIMIT);
-    assert!(!uniqueness(&high).duplicate_rows_approximate);
-    assert_eq!(uniqueness(&high).duplicate_rows, DUPLICATES);
-    assert_eq!(
-        uniqueness(&high).duplicate_rows_exact_limit,
-        Some(HIGH_LIMIT)
-    );
 }
 
 /// The memory budget spills the row tracker on the engines that hold one; a

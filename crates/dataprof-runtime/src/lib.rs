@@ -2,17 +2,13 @@
 //!
 //! Most callers use the [`dataprof` facade](https://docs.rs/dataprof), which
 //! re-exports [`ProfileReport`], [`QualityPolicy`], and [`ReportDelta`]
-//! without a feature flag. Its `async-streaming` feature re-exports this
-//! crate's async source types. [`ReportAssembler`] is a lower-level builder
+//! without a feature flag. [`ReportAssembler`] is a lower-level builder
 //! for callers who already hold column profiles and execution metadata.
 //! See [#720](https://github.com/AndreaBozzo/dataprof/issues/720) for the
 //! facade tiers.
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![doc = include_str!("../README.md")]
-
-#[cfg(feature = "async-streaming")]
-mod async_source;
 
 pub mod findings;
 pub mod memory_config;
@@ -23,10 +19,6 @@ pub mod report_assembler;
 pub mod report_delta;
 pub mod streaming_stats;
 
-#[cfg(feature = "async-streaming")]
-pub use async_source::ReqwestSource;
-#[cfg(feature = "async-streaming")]
-pub use async_source::{AsyncDataSource, AsyncSourceInfo, BytesSource};
 pub use dataprof_metrics::stats::composite_keys::{
     CompositeKeySummary, CompositeKeyTracker, UniqueKeySettings,
 };

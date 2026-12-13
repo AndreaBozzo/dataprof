@@ -2009,7 +2009,7 @@ from earlier reports and remains absent when they are loaded and saved.
 | `distinct_ratio_units` | `"non_null_values"` | what `uniqueness_ratio` and `high_cardinality_warning` divide a column's distinct values by |
 
 Both `uniqueness_ratio` (in the flat Python summary, `ColumnProfile`,
-`analyze_structure`, and Arrow exports) and `high_cardinality_warning` (in
+and Arrow exports) and `high_cardinality_warning` (in
 `quality.metrics.uniqueness` / `quality.uniqueness`) now divide `unique_count`
 by `total_count - null_count` (#1050), matching `key_uniqueness`. A nullable
 column whose non-null values are all distinct now reports `uniqueness_ratio`

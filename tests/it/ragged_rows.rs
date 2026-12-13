@@ -102,66 +102,53 @@ fn strict_file_parsing_keeps_its_own_diagnostic() {
     assert!(message.contains("3 fields"), "unexpected error: {message}");
 }
 
-/// Async byte streams follow the same policy as the default file path: recover
-/// the row, count it. The two transports must not disagree about the same
-/// bytes, or a caller can launder a broken source through the async API. #462.
-#[cfg(feature = "async-streaming")]
-mod async_parity {
-    use super::write_csv;
+#[test]
+fn csv_engines_count_no_ragged_row_past_the_cap() {
+    use dataprof::{EngineType, StopCondition};
 
-    use dataprof::{AsyncSourceInfo, BytesSource, FileFormat, Profiler};
+    let cases = [
+        (
+            "ragged rows only past the cap",
+            1u64,
+            "name,age,city\nAlice,25,Rome\nBob,30\nCarl,40,Milan,x\n",
+            0usize,
+        ),
+        (
+            "ragged rows on both sides of the cap",
+            2,
+            "name,age,city\nAlice,25\nBob,30,Rome\nCarl,40\nDan,50,Turin,x\n",
+            1,
+        ),
+        (
+            "cap of zero",
+            0,
+            "name,age,city\nAlice,25\nBob,30,Rome\n",
+            0,
+        ),
+        (
+            "cap the file never reaches",
+            10,
+            "name,age,city\nAlice,25\nBob,30,Rome\nCarl,40,Milan,x\n",
+            2,
+        ),
+    ];
 
-    const RAGGED: &[u8] = b"name,age,city\nAlice,25,NYC\nBob,30\nCarol,35,LA,EXTRA\nDave,40,SF\n";
-    const CLEAN: &[u8] = b"name,age,city\nAlice,25,NYC\nBob,30,LA\n";
-
-    fn source(data: &'static [u8]) -> BytesSource {
-        BytesSource::new(
-            bytes::Bytes::from_static(data),
-            AsyncSourceInfo::new("ragged-parity", FileFormat::Csv)
-                .size_hint(Some(data.len() as u64)),
-        )
+    let mut wrong = Vec::new();
+    for (case, cap, data, expected) in cases {
+        let csv = write_csv(data);
+        for engine in [EngineType::Incremental, EngineType::Columnar] {
+            let report = Profiler::new()
+                .engine(engine)
+                .stop_when(StopCondition::MaxRows(cap))
+                .analyze_file(csv.path())
+                .unwrap();
+            let count = report.execution.ragged_row_count;
+            if count != Some(expected) {
+                wrong.push(format!(
+                    "{engine:?}, {case}: {count:?}, expected Some({expected})"
+                ));
+            }
+        }
     }
-
-    #[tokio::test]
-    async fn async_bytes_match_the_file_path_ragged_count() {
-        let file = write_csv(std::str::from_utf8(RAGGED).unwrap());
-        let from_file = Profiler::new().analyze_file(file.path()).unwrap();
-        let from_stream = Profiler::new()
-            .profile_stream(source(RAGGED))
-            .await
-            .unwrap();
-
-        assert_eq!(from_file.execution.ragged_row_count, Some(2));
-        assert_eq!(
-            from_stream.execution.ragged_row_count, from_file.execution.ragged_row_count,
-            "async bytes and the file path must agree on the same input"
-        );
-        assert_eq!(
-            from_stream.execution.rows_processed,
-            from_file.execution.rows_processed
-        );
-    }
-
-    #[tokio::test]
-    async fn async_bytes_report_clean_input_as_clean() {
-        let report = Profiler::new().profile_stream(source(CLEAN)).await.unwrap();
-        assert_eq!(report.execution.ragged_row_count, Some(0));
-        assert_eq!(report.execution.error_count, 0);
-    }
-
-    #[tokio::test]
-    async fn async_bytes_honor_csv_flexible_false() {
-        // The option was previously accepted and ignored on this path; a caller
-        // asking for strict parsing must get a rejection, not a repaired report.
-        let err = Profiler::new()
-            .csv_flexible(false)
-            .profile_stream(source(RAGGED))
-            .await
-            .expect_err("strict parsing must reject a ragged record");
-
-        assert!(
-            err.to_string().contains("csv_flexible"),
-            "strict failure must name the recovering option: {err}"
-        );
-    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

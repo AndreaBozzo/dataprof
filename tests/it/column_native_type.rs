@@ -6,8 +6,6 @@
 //! carries `native_type`: the declaration, in the spelling of the type system
 //! it belongs to, or `None` where the source declares none.
 //!
-//! The database connectors are covered in `crates/dataprof-db/tests/native_types.rs`,
-//! the remote Parquet reader in `tests/it/remote_parquet_versions.rs`.
 //! `python/tests/test_column_native_type.py` is the Python twin.
 
 use std::io::Write;

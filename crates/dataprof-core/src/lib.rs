@@ -3,7 +3,7 @@
 //! Most callers use the [`dataprof` facade](https://docs.rs/dataprof).
 //! It re-exports [`DataSource`], [`AnalysisOptions`], [`ColumnProfile`],
 //! [`ExecutionMetadata`], and [`DataProfilerError`] without a feature flag.
-//! The facade's `arrow`, `database`, `parquet`, and `async-streaming`
+//! The facade's `arrow` and `parquet`
 //! features enable the corresponding support here.
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
@@ -25,7 +25,6 @@ pub mod io;
 pub mod locale;
 pub mod memory_sampler;
 pub mod null_tokens;
-pub mod partial;
 pub mod pattern;
 pub mod profile;
 pub mod progress;
@@ -48,7 +47,7 @@ pub const COLUMN_SAMPLE_CAPACITY: usize = 10_000;
 pub use analysis_options::AnalysisOptions;
 pub use classification::{DataType, LexicalClass, PatternCategory, TypeHomogeneity};
 pub use config::{IsoQualityConfig, QualityScoreWeights};
-pub use errors::{DataProfilerError, redact_url};
+pub use errors::DataProfilerError;
 pub use execution::{ExecutionMetadata, RecoveryEvent, RecoveryKind, TruncationReason};
 #[doc(hidden)]
 pub use io::Utf8BomReader;
@@ -58,16 +57,14 @@ pub use null_tokens::{
     ColumnNullMatcher, NULL_MARKERS, NullTokenDefinition, NullTokenRule, NullTokenSet,
     NullTokensComparison, NullValues, NumericNullRule, TrimRule, TypedNullRule, is_null_like_token,
 };
-pub use partial::{
-    ColumnSchema, CountMethod, RowCountEstimate, SchemaResult, StructureColumnSummary,
-    StructureReport,
-};
 pub use pattern::{Pattern, PatternMatchCount};
 pub use profile::{
     BooleanStats, ColumnProfile, ColumnStats, DATE_GAP_YEAR_LIMIT, DateGap, DateTimeStats,
     ExactNumericStats, FrequencyItem, NativeType, NumericStats, Quartiles, ShapeMomentEstimator,
     SlashDateOrder, StatisticRounding, TextStats,
 };
+#[doc(hidden)]
+pub use progress::ProgressTracker;
 pub use progress::{ProgressEvent, ProgressSink};
 pub use quality::{
     AccuracyComparison, AccuracyScoring, CompletenessScoring, DateForms, DateStatistics,
@@ -80,7 +77,7 @@ pub use sampling::{ChunkSize, ReservoirSampler, RowSampler, SamplingStrategy};
 pub use semantic::{SemanticHintBinding, SemanticHintKind, SemanticHints};
 pub use source::{
     CsvEncoding, CsvSourceMetadata, DataFrameLibrary, DataSource, DelimiterDetection, FileFormat,
-    JsonErrorPolicy, ParquetMetadata, QueryEngine, StreamSourceSystem,
+    JsonErrorPolicy, ParquetMetadata, QueryEngine, StreamSourceSystem, detect_format,
 };
 pub use stop_condition::{
     SchemaStabilityTracker, StopCondition, StopEvaluator, schema_stable_threshold,

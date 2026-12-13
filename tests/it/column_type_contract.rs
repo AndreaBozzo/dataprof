@@ -100,23 +100,6 @@ fn pass_fail_all_null_and_not_profiled_across_routes() {
         ),
     ];
 
-    #[cfg(feature = "async-streaming")]
-    {
-        use dataprof::{AsyncSourceInfo, BytesSource, FileFormat};
-
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let csv_bytes_report = runtime
-            .block_on(Profiler::new().profile_stream(BytesSource::new(
-                csv_body.as_bytes().to_vec().into(),
-                AsyncSourceInfo::new("inline.csv", FileFormat::Csv),
-            )))
-            .unwrap();
-        routes.push(("csv bytes".into(), csv_bytes_report, None));
-    }
-
     #[cfg(feature = "parquet")]
     {
         use std::sync::Arc;

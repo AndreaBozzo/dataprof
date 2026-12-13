@@ -8,8 +8,6 @@ named the cap of five. ``tests/it/systematic_row_cap.rs`` is the Rust twin.
 
 from __future__ import annotations
 
-import asyncio
-
 import pytest
 
 try:
@@ -91,28 +89,4 @@ def test_incremental_row_cap_does_not_depend_on_the_chunk_size(tmp_path) -> None
                     chunk_size=chunk_size,
                 )
                 _check(route, sampler, cap, report, wrong)
-    assert not wrong, "\n".join(wrong)
-
-
-@pytest.mark.skipif(not dp.capabilities().async_streaming, reason="Async streaming not compiled.")
-def test_async_row_cap_does_not_depend_on_the_chunk_size() -> None:
-    from dataprof.asyncio import profile_bytes
-
-    wrong: list[str] = []
-    # Chunk sizes are records on this route.
-    for fmt, data in (("csv", _csv()), ("jsonl", _jsonl())):
-        for sampler, sampling in SAMPLERS.items():
-            for condition, stop, cap in CONDITIONS:
-                for chunk_size in (1, 4, None):
-                    route = f"async {fmt}, {sampler}, {condition}, chunk_size={chunk_size}"
-                    report = asyncio.run(
-                        profile_bytes(
-                            data,
-                            format=fmt,
-                            sampling=sampling,
-                            stop_condition=stop,
-                            chunk_size=chunk_size,
-                        )
-                    )
-                    _check(route, sampler, cap, report, wrong)
     assert not wrong, "\n".join(wrong)

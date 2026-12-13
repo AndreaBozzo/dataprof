@@ -120,24 +120,6 @@ fn x100_route_pairs() -> Vec<(String, ProfileReport, ProfileReport)> {
         analyze_csv_file(csv_b.path(), &CsvParserConfig::default()).unwrap(),
     )];
 
-    #[cfg(feature = "async-streaming")]
-    {
-        use dataprof::{AsyncSourceInfo, BytesSource, FileFormat};
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let bytes_report = |text: &str| {
-            let source = BytesSource::new(
-                text.as_bytes().to_vec().into(),
-                AsyncSourceInfo::new("inline.csv", FileFormat::Csv),
-            );
-            rt.block_on(Profiler::new().profile_stream(source)).unwrap()
-        };
-        pairs.push((
-            "csv bytes".to_string(),
-            bytes_report(&csv_a_text),
-            bytes_report(&csv_b_text),
-        ));
-    }
-
     for engine in [
         EngineType::Auto,
         EngineType::Incremental,

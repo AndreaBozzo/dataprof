@@ -11,13 +11,11 @@ says so next to the score in the text and HTML renderings.
 
 from __future__ import annotations
 
-import asyncio
 import html
 import json
 from pathlib import Path
 
 import dataprof as dp
-import dataprof.asyncio as dp_async
 import pytest
 
 pa = pytest.importorskip("pyarrow", reason="pyarrow builds the typed fixtures")
@@ -52,12 +50,6 @@ def _routes(tmp_path: Path) -> dict[str, dp.ProfileReport]:
         "list of dicts": dp.profile(RECORDS),
         "json bytes": dp.profile(json_bytes, format="json"),
         "jsonl file": dp.profile(str(jsonl)),
-        "async jsonl bytes": asyncio.run(dp_async.profile_bytes(jsonl_bytes, format="jsonl")),
-        "async jsonl sampled": asyncio.run(
-            dp_async.profile_bytes(
-                jsonl_bytes, format="jsonl", sampling=dp.SamplingStrategy.reservoir(10)
-            )
-        ),
         "pyarrow table": dp.profile(table),
         "parquet file": dp.profile(str(parquet)),
         "parquet bytes": dp.profile(parquet.read_bytes(), format="parquet"),
@@ -88,7 +80,9 @@ def test_nested_columns_are_named_on_every_path(tmp_path):
 
 
 def test_the_sampled_route_takes_the_mixed_branch(tmp_path):
-    report = _routes(tmp_path)["async jsonl sampled"]
+    csv_path = tmp_path / "rows.csv"
+    csv_path.write_text("id\n" + "\n".join(str(i) for i in range(50)) + "\n", encoding="utf-8")
+    report = dp.profile(csv_path, sampling=dp.SamplingStrategy.reservoir(10))
     confidence = json.loads(report.to_json())["quality"]["confidence"]
     assert isinstance(confidence, dict) and "Mixed" in confidence, (
         f"the reservoir route must take the Mixed branch, got {confidence!r}"

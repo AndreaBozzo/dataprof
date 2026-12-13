@@ -11,7 +11,6 @@ ragged record inside the cap still fails everywhere.
 
 from __future__ import annotations
 
-import asyncio
 import csv
 from collections.abc import Callable
 from pathlib import Path
@@ -20,7 +19,6 @@ import pytest
 
 try:
     import dataprof as dp
-    from dataprof.asyncio import profile_bytes, profile_file
 except ImportError:
     pytest.skip(
         "dataprof native extension not built. Run: maturin develop",
@@ -56,13 +54,6 @@ def _routes(path: Path, data: bytes, cap: int) -> dict[str, Callable[[], dp.Prof
         )
         for engine in ("auto", "incremental", "columnar")
     }
-    if dp.capabilities().async_streaming:
-        routes["async file"] = lambda: asyncio.run(
-            profile_file(path, csv_flexible=False, max_rows=cap)
-        )
-        routes["async bytes"] = lambda: asyncio.run(
-            profile_bytes(data, format="csv", csv_flexible=False, max_rows=cap)
-        )
     # Always strict: it refuses csv_flexible=True rather than ignore it.
     routes["bytes"] = lambda: dp.profile(data, format="csv", max_rows=cap)
     return routes

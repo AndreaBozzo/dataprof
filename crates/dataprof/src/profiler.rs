@@ -4,20 +4,18 @@ use std::time::Duration;
 
 use dataprof_core::{
     AnalysisOptions, ChunkSize, CsvSourceMetadata, DataProfilerError, DataSource, FileFormat,
-    Locale, MetricPack, ProgressEvent, ProgressSink, QualityDimension, RowCountEstimate,
-    SamplingStrategy, SchemaResult, SemanticHints, StopCondition, StructureReport,
+    Locale, MetricPack, ProgressEvent, ProgressSink, QualityDimension, SamplingStrategy,
+    SemanticHints, StopCondition,
 };
 use dataprof_csv::{CsvEncoding, CsvTextReader, validate_csv_syntax};
-#[cfg(feature = "database")]
-use dataprof_db::DatabaseConfig;
 use dataprof_engines::adaptive::AdaptiveProfiler;
-use dataprof_partial as partial;
 use dataprof_runtime::{ProfileReport, QualityPolicy, SourceIdentity};
 
 /// Which engine to use for profiling
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum EngineType {
-    /// Automatically select the best engine based on file characteristics (default)
+    /// Pick the columnar engine, and the incremental one where a request needs
+    /// what only it applies (default)
     #[default]
     Auto,
     /// True streaming engine with bounded memory (online algorithms)
@@ -61,9 +59,8 @@ pub struct ProfilerConfig {
     /// `None` = no locale preference (default).
     ///
     /// Applies everywhere patterns are detected: every file format (CSV,
-    /// JSON/JSONL, Parquet), DataFrame and Arrow sources, the async streaming
-    /// entry points, and database queries. A locale ranks the same patterns
-    /// whichever path read the data.
+    /// JSON/JSONL, Parquet), and DataFrame and Arrow sources.
+    /// A locale ranks the same patterns whichever path read the data.
     pub locale: Option<Locale>,
     /// The date timeliness measures against. `None` (the default) reads
     /// today's UTC date when the run starts, so an unchanged source's
@@ -95,9 +92,6 @@ pub struct ProfilerConfig {
     /// Caller-supplied version of the source, recorded verbatim under
     /// `source_identity.version`.
     pub source_version: Option<String>,
-    /// Database connection configuration. Required for `analyze_query()`.
-    #[cfg(feature = "database")]
-    pub database_config: Option<DatabaseConfig>,
 }
 
 impl Default for ProfilerConfig {
@@ -130,8 +124,6 @@ impl Default for ProfilerConfig {
             temporal_pairs: Vec::new(),
             content_digest: None,
             source_version: None,
-            #[cfg(feature = "database")]
-            database_config: None,
         }
     }
 }
@@ -203,19 +195,19 @@ impl Profiler {
 
     /// Set a stop condition for early termination.
     ///
-    /// Fully evaluated for CSV sources by `EngineType::Auto` (which routes to the
-    /// incremental engine) and `EngineType::Incremental`.
-    #[cfg_attr(
-        feature = "async-streaming",
-        doc = "It is also fully evaluated by [`Profiler::profile_stream`]."
-    )]
+    /// Row and byte limits ([`StopCondition::MaxRows`], [`StopCondition::MaxBytes`]
+    /// and `Any` or `All` over them) are evaluated for CSV sources by the
+    /// columnar engine, which `EngineType::Auto` picks, after each batch of
+    /// rows: a byte limit can overshoot by one batch. Every other condition
+    /// is fully evaluated by `EngineType::Incremental`, which `EngineType::Auto`
+    /// routes to when one is set.
     ///
-    /// The columnar engine and the JSON/Parquet parsers cannot evaluate a
-    /// condition per chunk, so they honour a plain row limit
-    /// ([`StopCondition::MaxRows`]) and reject richer conditions — byte caps,
-    /// schema stability, confidence thresholds — with
+    /// The JSON/Parquet parsers cannot evaluate a condition per chunk, so they
+    /// honour a plain row limit ([`StopCondition::MaxRows`]) and reject richer
+    /// conditions — byte caps, schema stability, confidence thresholds — with
     /// [`DataProfilerError::InvalidConfiguration`] rather than silently scanning
-    /// the whole source.
+    /// the whole source. The columnar CSV engine also accepts byte limits and
+    /// rejects the rest.
     pub fn stop_when(mut self, condition: StopCondition) -> Self {
         self.config.stop_condition = condition;
         self
@@ -256,23 +248,6 @@ impl Profiler {
     /// on the first malformed record.
     pub fn json_error_policy(mut self, policy: dataprof_json::JsonErrorPolicy) -> Self {
         self.config.json_error_policy = policy;
-        self
-    }
-
-    /// Set database connection configuration for `analyze_query()`.
-    #[cfg(feature = "database")]
-    pub fn database(mut self, config: DatabaseConfig) -> Self {
-        self.config.database_config = Some(config);
-        self
-    }
-
-    /// Convenience: set a database connection string with default config.
-    #[cfg(feature = "database")]
-    pub fn connection_string(mut self, conn: &str) -> Self {
-        self.config.database_config = Some(DatabaseConfig {
-            connection_string: conn.to_string(),
-            ..Default::default()
-        });
         self
     }
 
@@ -465,10 +440,10 @@ impl Profiler {
     /// Set a progress sink for receiving structured progress events.
     ///
     /// Every run reports at least `Started` and `Finished`. Chunk events come
-    /// from the incremental engine, which a CSV source reaches with
-    /// `EngineType::Incremental` or, when a sink is set, `EngineType::Auto`.
-    /// Other routes (the columnar engine, JSON, Parquet) read without
-    /// reporting, so they are bracketed by `Started` and `Finished` alone.
+    /// from the CSV engines, the columnar one that `EngineType::Auto` picks
+    /// and the incremental one, once per batch or chunk read. Other routes
+    /// (JSON, Parquet) read without reporting, so they are bracketed by
+    /// `Started` and `Finished` alone.
     pub fn progress_sink(mut self, sink: ProgressSink) -> Self {
         self.progress_sink = sink;
         self
@@ -486,33 +461,10 @@ impl Profiler {
         self
     }
 
-    /// Set an async channel for progress events (requires `async-streaming` feature).
-    ///
-    /// Intermediate events (such as [`ProgressEvent::ChunkProcessed`]) are best-effort
-    /// and dropped if the channel is full rather than blocking profiling.
-    /// The terminal [`ProgressEvent::Finished`] event uses a slot reserved up front via
-    /// `try_reserve_owned()`, guaranteeing delivery without blocking even when the consumer
-    /// drains the channel only after profiling completes.
-    #[cfg(feature = "async-streaming")]
-    pub fn progress_channel(mut self, tx: tokio::sync::mpsc::Sender<ProgressEvent>) -> Self {
-        self.progress_sink = ProgressSink::Channel(tx);
-        self
-    }
-
     /// Set a source-wide or per-column null vocabulary.
     pub fn null_values(mut self, values: dataprof_core::NullValues) -> Self {
         self.config.null_values = values;
         self
-    }
-
-    fn validate_partial(&self) -> Result<(), DataProfilerError> {
-        if self.config.null_values != Default::default() {
-            return Err(DataProfilerError::invalid_config(
-                "null_values requires a full profile",
-                "Use analyze_file or profile_stream.",
-            ));
-        }
-        Ok(())
     }
 
     /// Analyze a file and return a quality report
@@ -549,17 +501,10 @@ impl Profiler {
         }
         let is_csv = matches!(format, FileFormat::Csv);
 
-        // Only the incremental CSV engine reports progress as it reads; every
-        // other route is bracketed here, so a sink always sees a run start and
-        // finish. A sink on `Auto` routes CSV to the incremental engine.
-        let bracket = self.progress_sink.is_active()
-            && !(is_csv && !matches!(self.config.engine, EngineType::Columnar));
-        #[cfg(feature = "async-streaming")]
-        let terminal_permit = if bracket {
-            self.progress_sink.reserve_terminal()
-        } else {
-            None
-        };
+        // The CSV engines, columnar and incremental, report progress as they
+        // read; every other route is bracketed here, so a sink always sees a
+        // run start and finish.
+        let bracket = self.progress_sink.is_active() && !is_csv;
         let source_bytes = metadata.ok().map(|meta| meta.len());
         let started = std::time::Instant::now();
         if bracket {
@@ -608,13 +553,6 @@ impl Profiler {
                 elapsed: started.elapsed(),
                 truncated: !execution.source_exhausted,
             };
-            #[cfg(feature = "async-streaming")]
-            if let Some(permit) = terminal_permit {
-                permit.send(event);
-            } else {
-                self.progress_sink.emit(event);
-            }
-            #[cfg(not(feature = "async-streaming"))]
             self.progress_sink.emit(event);
         }
         Ok(report)
@@ -622,107 +560,23 @@ impl Profiler {
 
     /// Analyze a DataSource and return a quality report.
     ///
-    /// Supports `DataSource::File` synchronously. For `DataSource::Query`, use
-    /// `analyze_source_async()` or `analyze_query()` (requires `database` feature).
+    /// Supports `DataSource::File` synchronously.
     pub fn analyze_source(&self, source: &DataSource) -> Result<ProfileReport, DataProfilerError> {
         match source {
             DataSource::File { path, .. } => self.analyze_file(Path::new(path)),
             _ => Err(DataProfilerError::UnsupportedDataSource {
-                message: "Only File DataSource is supported in synchronous API. \
-                          Use analyze_source_async() for Query/Stream sources."
-                    .to_string(),
+                message: "Only File DataSource is supported.".to_string(),
             }),
-        }
-    }
-
-    /// Analyze a DataSource asynchronously.
-    ///
-    /// Supports `DataSource::File` and `DataSource::Query`. For queries, a database
-    /// connection must be configured via `.database()` or `.connection_string()`
-    /// (requires `database` feature).
-    pub async fn analyze_source_async(
-        &self,
-        source: &DataSource,
-    ) -> Result<ProfileReport, DataProfilerError> {
-        match source {
-            DataSource::File { path, .. } => self.analyze_file(Path::new(path)),
-            #[cfg(feature = "database")]
-            DataSource::Query { statement, .. } => self.analyze_query(statement).await,
-            _ => Err(DataProfilerError::UnsupportedDataSource {
-                message: "Unsupported DataSource variant for this configuration.".to_string(),
-            }),
-        }
-    }
-
-    /// Infer the schema (column names + data types) of a file.
-    ///
-    /// Respects the builder's format override. This is much faster than a full
-    /// `analyze_file` — it reads only a small sample of rows. A Parquet file is
-    /// answered from its metadata except for text columns, whose type only
-    /// their values decide (#693).
-    pub fn infer_schema<P: AsRef<Path>>(&self, path: P) -> Result<SchemaResult, DataProfilerError> {
-        self.validate_partial()?;
-        let path = path.as_ref();
-        // `.format()` is a selection even when it repeats the extension.
-        // `infer_schema_with_format` for an inferred read would name that
-        // format (#1356).
-        match self.config.format_override.clone() {
-            Some(format) => partial::infer_schema_with_format(path, format),
-            None => partial::infer_schema(path),
-        }
-    }
-
-    /// Quick row count (exact or estimated) for a file.
-    ///
-    /// Respects the builder's format override. Returns an exact count for small
-    /// files and Parquet; an estimate for large CSV/JSON files.
-    pub fn quick_row_count<P: AsRef<Path>>(
-        &self,
-        path: P,
-    ) -> Result<RowCountEstimate, DataProfilerError> {
-        let path = path.as_ref();
-        // `.format()` is a selection even when it repeats the extension.
-        // `quick_row_count_with_format` for an inferred read would name that
-        // format (#1356).
-        match self.config.format_override.clone() {
-            Some(format) => partial::quick_row_count_with_format(path, format),
-            None => partial::quick_row_count(path),
-        }
-    }
-
-    /// Analyze file structure with a bounded, lightweight pass.
-    ///
-    /// Respects the builder's format override. This returns schema, row count,
-    /// and sampled per-column counters without running full profiling, quality
-    /// metrics, pattern detection, or recommendations.
-    pub fn analyze_structure<P: AsRef<Path>>(
-        &self,
-        path: P,
-        max_rows: Option<usize>,
-    ) -> Result<StructureReport, DataProfilerError> {
-        self.validate_partial()?;
-        let path = path.as_ref();
-        // `.format()` is a selection even when it repeats the extension.
-        // `analyze_structure_with_format` for an inferred read would name that
-        // format (#1356).
-        match self.config.format_override.clone() {
-            Some(format) => partial::analyze_structure_with_format(path, format, max_rows),
-            None => partial::analyze_structure(path, max_rows),
         }
     }
 
     /// Detect file format from extension
     pub fn detect_format(file_path: &Path) -> FileFormat {
-        partial::detect_format(file_path)
+        dataprof_core::detect_format(file_path)
     }
 
     /// The format a path is read as: the `.format()` override, else what its
     /// extension says.
-    ///
-    /// Path-taking entry points ask here, except [`Self::infer_schema`],
-    /// [`Self::quick_row_count`], and [`Self::analyze_structure`]. Those three
-    /// branch on `format_override` themselves, so a `.format()` that repeats
-    /// the extension stays a selection (#1356).
     fn resolve_format(&self, path: &Path) -> FileFormat {
         self.config
             .format_override
@@ -818,7 +672,7 @@ impl Profiler {
     ///
     /// Built in one place and passed whole, so a path cannot pick up the
     /// dimensions and hints while quietly dropping the metric packs or the
-    /// locale — which is exactly how JSON, Parquet, and the async pipeline came
+    /// locale — which is exactly how JSON and Parquet came
     /// to compute work the caller had deselected. This is the only place that
     /// reads the analysis fields of [`ProfilerConfig`]: a new option added here
     /// reaches every parser and engine a `Profiler` entry point runs (#717).
@@ -843,22 +697,11 @@ impl Profiler {
             .with_semantic_hints(hints)
     }
 
-    /// The metric packs to compute, with an empty quality-dimension selection
-    /// folded in.
-    ///
-    /// Resolved on read rather than in the setters so the outcome does not
-    /// depend on whether `quality_dimensions` or `metric_packs` was called
-    /// first.
-    #[cfg(feature = "database")]
-    fn effective_metric_packs(&self) -> Option<Vec<MetricPack>> {
-        self.analysis_options().effective_metric_packs()
-    }
-
     /// Reject a stop condition richer than a plain row limit.
     ///
-    /// Row-oriented parsers (JSON, Parquet, the Arrow CSV reader) can enforce a
-    /// row cap but cannot evaluate byte caps, schema stability, or confidence
-    /// thresholds. Silently ignoring those would leave the report claiming
+    /// Row-oriented parsers (JSON, Parquet) can enforce a row cap but cannot
+    /// evaluate byte caps, schema stability, or confidence thresholds.
+    /// Silently ignoring those would leave the report claiming
     /// `source_exhausted` with no truncation reason — indistinguishable from a
     /// complete profile, which is exactly the wrong answer for a caller that
     /// asked to stop early.
@@ -897,9 +740,26 @@ impl Profiler {
         ))
     }
 
+    /// Reject the stop conditions a CSV read on the columnar engine cannot
+    /// evaluate. It counts the rows and bytes of each batch, so row and byte
+    /// limits, alone or combined, stop it; schema stability, a confidence
+    /// threshold and memory pressure need a measure it does not keep.
+    fn ensure_columnar_csv(&self, what: &str) -> Result<(), DataProfilerError> {
+        if !self.config.stop_condition.is_row_or_byte_limit_only() {
+            return Err(DataProfilerError::invalid_config(
+                &format!(
+                    "{what} supports only row and byte limit stop conditions (max_rows, max_bytes), not the one supplied"
+                ),
+                "Use StopCondition::MaxRows or StopCondition::MaxBytes, profile a CSV source \
+                 with the auto or incremental engine, or remove the stop condition.",
+            ));
+        }
+        self.ensure_no_sampling(what)
+    }
+
     /// Reject the stop conditions and sampling a reader that materialises
     /// batches cannot apply: the JSON and Parquet parsers, and the columnar
-    /// engine on every format.
+    /// engine on every format but CSV.
     fn ensure_batch_reader(&self, what: &str) -> Result<(), DataProfilerError> {
         self.ensure_row_limit_only(what)?;
         self.ensure_no_sampling(what)
@@ -993,10 +853,15 @@ impl Profiler {
         format: FileFormat,
         options: &AnalysisOptions,
     ) -> Result<ProfileReport, DataProfilerError> {
-        // Every columnar path enforces a row cap, but none can evaluate a
-        // richer stop condition per chunk, and none samples row by row.
+        // Every columnar path enforces a row cap and none samples row by row.
+        // Only the CSV one also counts bytes, so it alone accepts a byte limit.
         if self.config.engine == EngineType::Columnar {
-            self.ensure_batch_reader("the columnar engine")?;
+            match format {
+                FileFormat::Json | FileFormat::Jsonl | FileFormat::Parquet => {
+                    self.ensure_batch_reader("the columnar engine")?;
+                }
+                _ => self.ensure_columnar_csv("the columnar engine")?,
+            }
         }
         match format {
             FileFormat::Json | FileFormat::Jsonl => {
@@ -1028,13 +893,24 @@ impl Profiler {
         }
     }
 
+    /// Whether `Auto` must keep a CSV request on the incremental engine,
+    /// because it asks for something the columnar engine does not apply: a
+    /// sampling strategy row by row, a stop condition beyond row and byte
+    /// limits, or a read in chunks of a size it fixed. Sending those to the
+    /// columnar engine would return a full profile, or one cut elsewhere, in
+    /// place of what was asked.
+    fn auto_needs_incremental(&self) -> bool {
+        self.has_sampling()
+            || !self.config.stop_condition.is_row_or_byte_limit_only()
+            || !matches!(self.config.chunk_size, ChunkSize::Adaptive)
+    }
+
     /// Which CSV engine runs this request.
     ///
-    /// `Auto` selects between the engines by file shape, except that only the
-    /// incremental engine evaluates early-stop conditions, applies a sampling
-    /// strategy row by row and reports progress while it reads: a request that
-    /// asks for any of them goes there rather than silently scanning the whole
-    /// source, returning a full profile, or going quiet.
+    /// `Auto` picks the columnar engine, with the incremental one as the
+    /// fallback when it fails on a parser-specific error, unless the request
+    /// asks for something only the incremental engine applies (see
+    /// [`auto_needs_incremental`](Self::auto_needs_incremental)).
     fn csv_route(&self) -> Result<CsvRoute, DataProfilerError> {
         match self.config.engine {
             EngineType::Columnar => {
@@ -1051,13 +927,7 @@ impl Profiler {
                 }
             }
             EngineType::Incremental => Ok(CsvRoute::Incremental),
-            EngineType::Auto
-                if !matches!(self.config.stop_condition, StopCondition::Never)
-                    || self.has_sampling()
-                    || self.progress_sink.is_active() =>
-            {
-                Ok(CsvRoute::Incremental)
-            }
+            EngineType::Auto if self.auto_needs_incremental() => Ok(CsvRoute::Incremental),
             EngineType::Auto => Ok(CsvRoute::Adaptive),
         }
     }
@@ -1164,12 +1034,15 @@ impl Profiler {
         options: &AnalysisOptions,
         csv_config: dataprof_csv::CsvParserConfig,
     ) -> dataprof_engines::columnar::ArrowProfiler {
-        // ArrowProfiler reads the row cap off the CSV config; the incremental
-        // engine evaluates the stop condition itself, so only set it here.
+        // ArrowProfiler bounds its decode at the row cap the CSV config
+        // carries, and evaluates the byte limits of the stop condition after
+        // each batch.
         let profiler = dataprof_engines::columnar::ArrowProfiler::new()
             .analysis_options(options.clone())
             .csv_config(csv_config.max_rows(self.stop_max_rows()))
             .csv_encoding(self.config.csv_encoding)
+            .progress(self.progress_sink.clone(), self.config.progress_interval)
+            .stop_condition(self.config.stop_condition.clone())
             .content_digest(self.text_content_digest());
         match self.config.memory_limit_mb {
             Some(mb) => profiler.memory_limit_mb(mb),
@@ -1204,483 +1077,6 @@ fn with_csv_metadata(
 impl Default for Profiler {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Database API (feature-gated)
-// ---------------------------------------------------------------------------
-
-#[cfg(feature = "database")]
-impl Profiler {
-    /// Profile a database query or table asynchronously.
-    ///
-    /// Requires a database backend feature (`postgres`, `mysql`, or `sqlite`)
-    /// and a connection configured via [`Self::database`] or
-    /// [`Self::connection_string`].
-    ///
-    /// Quality metrics are computed by default. Use [`.quality_dimensions()`](Self::quality_dimensions)
-    /// to select a subset.
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// use dataprof::Profiler;
-    ///
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let report = Profiler::new()
-    ///     .connection_string("sqlite:///tmp/test.db")
-    ///     .analyze_query("SELECT * FROM users")
-    ///     .await?;
-    /// println!("Rows: {}", report.execution.rows_processed);
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub async fn analyze_query(&self, query: &str) -> Result<ProfileReport, DataProfilerError> {
-        self.validate_source_version()?;
-        // Semantic hints are applied and validated inside
-        // `analyze_database_with_options`, matching the file routes.
-        let report = dataprof_db::analyze_database_with_options(
-            self.database_config()?,
-            query,
-            &self.analysis_options(),
-        )
-        .await?;
-        Ok(self.apply_source_version(report))
-    }
-
-    /// Profile a database query without computing quality metrics.
-    ///
-    /// Faster than `analyze_query()` since it skips
-    /// ISO 25012 quality metric computation.
-    pub async fn analyze_query_no_quality(
-        &self,
-        query: &str,
-    ) -> Result<ProfileReport, DataProfilerError> {
-        self.validate_source_version()?;
-        // The configured selection minus the quality pack, rather than a
-        // separate code path: statistics, patterns, and the locale still apply.
-        let packs = self
-            .effective_metric_packs()
-            .unwrap_or_else(MetricPack::all)
-            .into_iter()
-            .filter(|pack| *pack != MetricPack::Quality)
-            .collect();
-        let options = self.analysis_options().with_metric_packs(Some(packs));
-
-        let report =
-            dataprof_db::analyze_database_with_options(self.database_config()?, query, &options)
-                .await?;
-        Ok(self.apply_source_version(report))
-    }
-
-    /// The configured database connection, or the error that says none was set.
-    fn database_config(&self) -> Result<DatabaseConfig, DataProfilerError> {
-        self.config
-            .database_config
-            .clone()
-            .ok_or(DataProfilerError::DatabaseConfigError {
-            message:
-                "No database connection configured. Use .database() or .connection_string() first."
-                    .to_string(),
-        })
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Async streaming API (feature-gated)
-// ---------------------------------------------------------------------------
-
-#[cfg(feature = "async-streaming")]
-impl Profiler {
-    /// Profile data from any async byte stream.
-    ///
-    /// With `async-streaming`, this method consumes CSV, JSON, or JSONL
-    /// incrementally and returns a [`ProfileReport`]. The streaming path
-    /// ignores [`EngineType`].
-    ///
-    /// With `parquet` also enabled, a fully materialized [`crate::BytesSource`]
-    /// can provide the random access Parquet needs. For paths use
-    /// [`Self::profile_file`]. HTTP Parquet uses [`Self::profile_url`] with
-    /// `parquet-async`.
-    ///
-    /// See the [byte-buffer example](crate#profile-bytes) for the direct
-    /// `bytes` and `tokio` dependencies.
-    pub async fn profile_stream(
-        &self,
-        source: impl dataprof_engines::streaming::AsyncDataSource,
-    ) -> Result<ProfileReport, DataProfilerError> {
-        self.profile_stream_with_digest(source, false).await
-    }
-
-    async fn profile_stream_with_digest(
-        &self,
-        source: impl dataprof_engines::streaming::AsyncDataSource,
-        content_digest: bool,
-    ) -> Result<ProfileReport, DataProfilerError> {
-        use dataprof_engines::streaming::AsyncStreamingProfiler;
-
-        self.validate_source_version()?;
-        let source_info = source.source_info();
-        // A fully materialized byte buffer supports random access: route it to
-        // the same blocking Parquet reader the sync path uses, so
-        // `profile_bytes(..., format="parquet")` stops being refused (gh #551).
-        // A Parquet source that is a true stream is handed back unconsumed and
-        // reaches the streaming profiler below, which refuses it by name.
-        let source = if source_info.format == FileFormat::Parquet {
-            match source.take_bytes() {
-                Ok(data) => {
-                    return self.profile_parquet_buffer(data, &source_info.label).await;
-                }
-                Err(unconsumed) => unconsumed,
-            }
-        } else {
-            source
-        };
-
-        let mut profiler = AsyncStreamingProfiler::new()
-            .chunk_size(self.config.chunk_size.clone())
-            .sampling(self.config.sampling.clone())
-            .stop_condition(self.config.stop_condition.clone())
-            .json_error_policy(self.config.json_error_policy)
-            .progress(self.progress_sink.clone(), self.config.progress_interval)
-            .content_digest(content_digest);
-
-        if let Some(mb) = self.config.memory_limit_mb {
-            profiler = profiler.memory_limit_mb(mb);
-        }
-        if let Some(flexible) = self.config.csv_flexible {
-            profiler = profiler.csv_flexible(flexible);
-        }
-        if let Some(delimiter) = self.config.csv_delimiter {
-            profiler = profiler.csv_delimiter(delimiter);
-        }
-        let options = self.analysis_options();
-        profiler = profiler.analysis_options(options.clone());
-
-        let report = self.apply_source_version(profiler.analyze_stream(source).await?);
-        self.validate_semantic_hints(&options, &report)?;
-        Ok(report)
-    }
-
-    /// Profile a materialized Parquet buffer on the blocking reader.
-    ///
-    /// Split out of [`profile_stream`](Self::profile_stream) so the feature gate
-    /// lives in one place instead of inside a match arm that must still yield a
-    /// source on the other branch.
-    async fn profile_parquet_buffer(
-        &self,
-        data: bytes::Bytes,
-        label: &str,
-    ) -> Result<ProfileReport, DataProfilerError> {
-        #[cfg(feature = "parquet")]
-        {
-            self.ensure_batch_reader("the async Parquet reader")?;
-            let name = label.to_string();
-            let options = self.analysis_options();
-            let task_options = options.clone();
-            let parquet_config = self.parquet_config_for_stop();
-            let report = tokio::task::spawn_blocking(move || {
-                dataprof_parquet::analyze_parquet_bytes_with_options(
-                    data,
-                    &name,
-                    &parquet_config,
-                    &task_options,
-                )
-            })
-            .await
-            // A JoinError means the blocking task panicked or was cancelled;
-            // nothing the caller can change about the call avoids it.
-            .map_err(|e| {
-                DataProfilerError::streaming_error(&format!("Blocking task failed: {e}"))
-            })??;
-            let report = self.apply_source_version(report);
-            self.validate_semantic_hints(&options, &report)?;
-            Ok(report)
-        }
-        #[cfg(not(feature = "parquet"))]
-        {
-            let _ = (data, label);
-            Err(DataProfilerError::UnsupportedFormat {
-                format: "parquet (enable the `parquet` feature)".to_string(),
-            })
-        }
-    }
-
-    /// Profile a local file asynchronously.
-    ///
-    /// Detects the format from the file extension (override with [`.format()`](Self::format)).
-    /// All formats are supported, including Parquet (handled via `spawn_blocking`).
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// use dataprof::Profiler;
-    ///
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let report = Profiler::new().profile_file("data.csv").await?;
-    /// println!("Rows: {}", report.execution.rows_processed);
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub async fn profile_file<P: AsRef<Path>>(
-        &self,
-        file_path: P,
-    ) -> Result<ProfileReport, DataProfilerError> {
-        use dataprof_engines::streaming::async_source::AsyncSourceInfo;
-
-        self.validate_source_version()?;
-        let path = file_path.as_ref();
-        let metadata = tokio::fs::metadata(path).await;
-        DataProfilerError::reject_directory(path, metadata.as_ref().ok())?;
-        let format = self.resolve_format(path);
-        if !matches!(format, FileFormat::Parquet) {
-            dataprof_core::binary_input::reject_binary_input_with_format(
-                path,
-                self.config.format_override.as_ref(),
-            )?;
-        }
-
-        match format {
-            FileFormat::Parquet => {
-                #[cfg(feature = "parquet")]
-                {
-                    self.ensure_batch_reader("the async Parquet parser")?;
-                    // Parquet requires seeking — delegate to sync parser on a blocking thread.
-                    let path = path.to_path_buf();
-                    let options = self.analysis_options();
-                    let task_options = options.clone();
-                    let parquet_config = self.parquet_config_for_stop();
-                    let report = tokio::task::spawn_blocking(move || {
-                        dataprof_parquet::analyze_parquet_with_options(
-                            &path,
-                            &parquet_config,
-                            &task_options,
-                        )
-                    })
-                    .await
-                    .map_err(|e| {
-                        // A JoinError means the blocking task panicked or was
-                        // cancelled; there is nothing the caller can change
-                        // about the call to avoid it, so offer no remedy —
-                        // the same answer the other JoinError sites give.
-                        DataProfilerError::streaming_error(&format!("Blocking task failed: {e}"))
-                    })??;
-                    let report = self.apply_source_version(report);
-                    self.validate_semantic_hints(&options, &report)?;
-                    Ok(report)
-                }
-                #[cfg(not(feature = "parquet"))]
-                {
-                    Err(DataProfilerError::UnsupportedFormat {
-                        format: "parquet (enable the `parquet` feature)".to_string(),
-                    })
-                }
-            }
-            FileFormat::Csv | FileFormat::Json | FileFormat::Jsonl => {
-                let file = tokio::fs::File::open(path).await.map_err(|e| {
-                    DataProfilerError::io_with_source(format!("{}: {e}", path.display()), e)
-                })?;
-                // From the handle that is read and hashed, so size and mtime
-                // describe the same file even if the path is replaced meanwhile.
-                let metadata = file.metadata().await.map_err(|e| {
-                    DataProfilerError::io_with_source(format!("{}: {e}", path.display()), e)
-                })?;
-                let path_str = path.display().to_string();
-                let size_bytes = metadata.len();
-                let modified_at = dataprof_core::source::file_modified_at(&metadata);
-                let info = AsyncSourceInfo::new(path_str.clone(), format.clone())
-                    .size_hint(Some(size_bytes));
-                let mut report = self
-                    .profile_stream_with_digest((file, info), self.text_content_digest())
-                    .await?;
-                report.data_source = DataSource::File {
-                    path: path_str,
-                    format,
-                    size_bytes,
-                    modified_at,
-                    parquet_metadata: None,
-                    csv_metadata: report.data_source.csv_metadata().cloned(),
-                };
-                Ok(report)
-            }
-            FileFormat::Unknown(ref ext) => Err(DataProfilerError::UnsupportedDataSource {
-                message: format!(
-                    "Unknown file format '.{ext}'. Use .format() to override detection."
-                ),
-            }),
-            // `Arrow` names an Arrow C stream, which a file path never is.
-            other => Err(DataProfilerError::UnsupportedDataSource {
-                message: format!(
-                    "The {other} format has no file reader. \
-                     Use .format() with csv, json, jsonl or parquet."
-                ),
-            }),
-        }
-    }
-
-    /// Infer schema from any async byte stream.
-    ///
-    /// True async — no file path needed. Reads up to 1000 rows for
-    /// CSV/JSON/JSONL. Parquet is not supported (requires seeking).
-    pub async fn infer_schema_stream(
-        &self,
-        source: impl dataprof_engines::streaming::AsyncDataSource,
-    ) -> Result<SchemaResult, DataProfilerError> {
-        self.validate_partial()?;
-        partial::infer_schema_stream(source).await
-    }
-
-    /// Quick row count from any async byte stream.
-    ///
-    /// True async — always a full scan (no sampling, since stream size is
-    /// unknown). Parquet is not supported (requires seeking).
-    pub async fn quick_row_count_stream(
-        &self,
-        source: impl dataprof_engines::streaming::AsyncDataSource,
-    ) -> Result<RowCountEstimate, DataProfilerError> {
-        partial::quick_row_count_stream(source).await
-    }
-}
-
-#[cfg(feature = "async-streaming")]
-impl Profiler {
-    /// Profile data from a remote URL.
-    ///
-    /// Supports CSV, JSON, and JSONL when `async-streaming` is enabled. Remote
-    /// Parquet additionally requires the `parquet-async` feature so the footer
-    /// can be fetched via HTTP Range requests without downloading the entire
-    /// file.
-    ///
-    /// Format is detected from the URL path extension. Use [`.format()`](Self::format)
-    /// to override when the URL has no extension (e.g., API endpoints).
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// use dataprof::{Profiler, FileFormat};
-    ///
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let report = Profiler::new()
-    ///     .format(FileFormat::Csv)
-    ///     .profile_url("https://example.com/api/data")
-    ///     .await?;
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub async fn profile_url(&self, url: &str) -> Result<ProfileReport, DataProfilerError> {
-        use dataprof_engines::streaming::async_source::{AsyncSourceInfo, ReqwestSource};
-
-        self.validate_source_version()?;
-        // Validate URL shape up-front so callers get a clear error instead of
-        // reqwest's opaque "builder error" when the scheme is missing or wrong.
-        if !(url.starts_with("http://") || url.starts_with("https://")) {
-            return Err(DataProfilerError::UnsupportedDataSource {
-                message: format!(
-                    "Invalid URL '{}': expected an http:// or https:// scheme. \
-                     For local files use `analyze_file()` instead.",
-                    dataprof_core::redact_url(url)
-                ),
-            });
-        }
-
-        // Detect format from URL path, respecting format_override.
-        // Extract the last path segment to avoid OS-specific Path parsing issues
-        // (e.g., Windows treating "https:" as a drive prefix).
-        let format = self.resolve_format(Path::new(url_last_path_segment(url)));
-
-        match format {
-            FileFormat::Parquet => {
-                #[cfg(feature = "parquet-async")]
-                {
-                    self.ensure_batch_reader("the remote Parquet reader")?;
-                    let options = self.analysis_options();
-                    let report = dataprof_parquet::analyze_parquet_async_http_with_options(
-                        url,
-                        &self.parquet_config_for_stop(),
-                        &options,
-                    )
-                    .await?;
-                    let report = self.apply_source_version(report);
-                    self.validate_semantic_hints(&options, &report)?;
-                    Ok(report)
-                }
-
-                #[cfg(not(feature = "parquet-async"))]
-                {
-                    Err(DataProfilerError::UnsupportedDataSource {
-                        message: "Remote Parquet profiling requires the 'parquet-async' feature. Rebuild with 'parquet-async' to read Parquet over HTTP.".to_string(),
-                    })
-                }
-            }
-            FileFormat::Csv | FileFormat::Json | FileFormat::Jsonl => {
-                let response = reqwest::get(url).await.map_err(|e| {
-                    // The error prints the requested URL with its query.
-                    let e = e.without_url();
-                    DataProfilerError::streaming_with_source(
-                        format!(
-                            "HTTP request failed: {e} for url ({})",
-                            dataprof_core::redact_url(url)
-                        ),
-                        "Check the URL and network connectivity",
-                        e,
-                    )
-                })?;
-
-                let status = response.status();
-                if !status.is_success() {
-                    return Err(DataProfilerError::streaming_with_suggestion(
-                        format!("HTTP {status} for {}", dataprof_core::redact_url(url)),
-                        "Check that the URL is public and the server is up",
-                    ));
-                }
-
-                let size_hint = response.content_length();
-                let source = ReqwestSource::new(
-                    response,
-                    AsyncSourceInfo::new(dataprof_core::redact_url(url), format)
-                        .size_hint(size_hint)
-                        .source_system(dataprof_core::StreamSourceSystem::Http),
-                );
-                self.profile_stream(source).await
-            }
-            // The URL, not the extension, names what failed: an extension read
-            // from a malformed URL can hold part of a password.
-            FileFormat::Unknown(_) => Err(DataProfilerError::UnsupportedDataSource {
-                message: format!(
-                    "Cannot tell the data format of {} from its path. \
-                     Use .format() to specify the data format.",
-                    dataprof_core::redact_url(url)
-                ),
-            }),
-            // `Arrow` names an Arrow C stream, which a URL body never is.
-            other => Err(DataProfilerError::UnsupportedDataSource {
-                message: format!(
-                    "The {other} format has no URL reader. \
-                     Use .format() with csv, json, jsonl or parquet."
-                ),
-            }),
-        }
-    }
-}
-
-/// The last segment of a URL's path: never the user name, password, host,
-/// query or fragment. A URL without a path gives the empty string.
-#[cfg(feature = "async-streaming")]
-fn url_last_path_segment(url: &str) -> &str {
-    let location = &url[..url.find(['?', '#']).unwrap_or(url.len())];
-    let after_scheme = location
-        .find("://")
-        .map_or(location, |index| &location[index + 3..]);
-    // URL parsers skip extra slashes before the authority and read a backslash
-    // as a slash, as `redact_url` does.
-    let after_scheme = after_scheme.trim_start_matches(['/', '\\']);
-    match after_scheme.find(['/', '\\']) {
-        Some(path_start) => after_scheme[path_start..]
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or(""),
-        None => "",
     }
 }
 

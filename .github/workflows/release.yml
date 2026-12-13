@@ -137,7 +137,7 @@ jobs:
           echo ""
           echo "### Rust"
           echo "- **Crates.io**: \`cargo add dataprof@$VERSION\`"
-          echo "- The published \`dataprof\` crate is the stable Rust facade for profiling files, streams, tables, and database queries."
+          echo "- The published \`dataprof\` crate is the stable Rust facade for profiling files, streams, and tables."
           echo "- Internal workspace crates are published so the facade can depend on versioned packages."
           echo "- This release ships libraries and Python packages; a CLI binary is not part of the release surface."
           echo ""
@@ -186,14 +186,11 @@ jobs:
       run: |
         cargo check --locked -p dataprof --all-features
         cargo check --locked -p dataprof --lib --no-default-features
-        cargo check --locked -p dataprof --lib --no-default-features --features async-streaming
         cargo test --locked --test public_api_facade --no-default-features
-        cargo test --locked --test public_api_facade --no-default-features --features async-streaming
         cargo test --locked --test public_api_facade --all-features
         cargo test --locked -p dataprof-engines --all-features
         cargo test --locked -p dataprof-json --all-features
         cargo test --locked -p dataprof-parquet --all-features
-        cargo test --locked -p dataprof-partial --all-features
         cargo check --locked -p dataprof-python --all-features
       shell: bash
 
@@ -259,10 +256,8 @@ jobs:
         check_package_contents dataprof-runtime
         check_package_contents dataprof-csv
         check_package_contents dataprof-json
-        check_package_contents dataprof-db
         check_package_contents dataprof-parquet
         check_package_contents dataprof-engines
-        check_package_contents dataprof-partial
         check_package_contents dataprof
       shell: bash
 
@@ -375,10 +370,8 @@ jobs:
           dataprof-runtime
           dataprof-csv
           dataprof-json
-          dataprof-db
           dataprof-parquet
           dataprof-engines
-          dataprof-partial
           dataprof
         )
 

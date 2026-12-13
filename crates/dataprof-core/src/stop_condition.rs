@@ -27,7 +27,10 @@ pub enum StopCondition {
     /// including the header, and exceeds the value by less than one record.
     /// Fraction stops or progress can require a separate CSV row-count scan
     /// before this budget takes effect. The async JSON reader still evaluates
-    /// it after whole chunks.
+    /// it after whole chunks. The columnar CSV engine counts the bytes it
+    /// pulls from the file and evaluates the budget after each decoded batch,
+    /// so it can overshoot by up to one batch of rows; a file that fits in
+    /// one batch is read whole.
     MaxBytes(u64),
     /// Stop when column types have not changed for approximately N rows
     /// after the initial schema baseline (accumulated across chunks).
@@ -152,6 +155,23 @@ impl StopCondition {
             StopCondition::Any(conditions) | StopCondition::All(conditions) => {
                 conditions.iter().all(StopCondition::is_row_limit_only)
             }
+            _ => false,
+        }
+    }
+
+    /// Whether this condition is expressible as row and byte limits alone.
+    ///
+    /// The sibling of [`is_row_limit_only`](Self::is_row_limit_only) for a
+    /// reader that counts the bytes it pulls from the source and evaluates the
+    /// condition after each batch: `Never`, `MaxRows` and `MaxBytes`, and an
+    /// `Any` or `All` over them. Schema stability, a confidence threshold and
+    /// memory pressure still need an engine that tracks what they measure.
+    pub fn is_row_or_byte_limit_only(&self) -> bool {
+        match self {
+            StopCondition::Never | StopCondition::MaxRows(_) | StopCondition::MaxBytes(_) => true,
+            StopCondition::Any(conditions) | StopCondition::All(conditions) => conditions
+                .iter()
+                .all(StopCondition::is_row_or_byte_limit_only),
             _ => false,
         }
     }
@@ -528,6 +548,32 @@ mod tests {
         // `evaluate` never fires on an empty `All`.
         assert_eq!(StopCondition::All(vec![]).max_rows(), None);
         assert_eq!(StopCondition::Any(vec![]).max_rows(), None);
+    }
+
+    #[test]
+    fn test_is_row_or_byte_limit_only_accepts_byte_caps_and_nothing_else() {
+        assert!(StopCondition::Never.is_row_or_byte_limit_only());
+        assert!(StopCondition::MaxRows(10).is_row_or_byte_limit_only());
+        assert!(StopCondition::MaxBytes(10).is_row_or_byte_limit_only());
+        assert!(
+            StopCondition::Any(vec![
+                StopCondition::MaxRows(10),
+                StopCondition::All(vec![StopCondition::MaxBytes(1), StopCondition::MaxRows(2)]),
+            ])
+            .is_row_or_byte_limit_only()
+        );
+        assert!(!StopCondition::schema_inference().is_row_or_byte_limit_only());
+        assert!(!StopCondition::quality_sample().is_row_or_byte_limit_only());
+        assert!(!StopCondition::MemoryPressure(0.5).is_row_or_byte_limit_only());
+        assert!(
+            !StopCondition::All(vec![
+                StopCondition::MaxBytes(1),
+                StopCondition::ConfidenceThreshold(0.5),
+            ])
+            .is_row_or_byte_limit_only()
+        );
+        // The row-only predicate is unchanged: a byte cap is still not one.
+        assert!(!StopCondition::MaxBytes(10).is_row_limit_only());
     }
 
     #[test]

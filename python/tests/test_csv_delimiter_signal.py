@@ -11,7 +11,6 @@ no finding. Detection itself does not change.
 
 from __future__ import annotations
 
-import asyncio
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -21,7 +20,6 @@ import pytest
 
 try:
     import dataprof as dp
-    from dataprof.asyncio import profile_bytes, profile_file
 except ImportError:
     pytest.skip(
         "dataprof native extension not built. Run: maturin develop",
@@ -61,9 +59,6 @@ def _routes(path: Path, data: bytes, **kwargs: Any) -> dict[str, Callable[[], dp
         for engine in ("auto", "incremental", "columnar")
     }
     routes["bytes"] = lambda: dp.profile(data, format="csv", **kwargs)
-    if dp.capabilities().async_streaming:
-        routes["async file"] = lambda: asyncio.run(profile_file(path, **kwargs))
-        routes["async bytes"] = lambda: asyncio.run(profile_bytes(data, format="csv", **kwargs))
     return routes
 
 
