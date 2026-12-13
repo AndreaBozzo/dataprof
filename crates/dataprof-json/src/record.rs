@@ -1,5 +1,4 @@
-//! The JSON record tokenizer shared by the file reader and the async stream
-//! reader, so a payload profiles identically whichever way it arrives.
+//! Record tokenizer for JSON and JSONL input.
 
 use std::io::{BufRead, Read};
 
@@ -115,20 +114,6 @@ pub fn may_hold_wide_integer(value: &Value) -> bool {
 /// shorter than 19 digits, which always fits, is not parsed.
 pub fn has_wide_integer_literal(raw: &[u8]) -> bool {
     integer_literals(raw).any(|(_, token)| is_wide_integer(token))
-}
-
-/// Whether `raw` JSON text is a single float literal that names a value its
-/// `f64` does not hold, like `1000000000000000.01` (#1156).
-///
-/// Numbers inside an array or object are not looked at: a container is
-/// profiled as its JSON text, with each float as its `f64`, as
-/// [`object_record`] keeps it, so equal containers stay equal.
-pub fn is_lossy_float_scalar(raw: &[u8]) -> bool {
-    number_literals(raw).next().is_some_and(|literal| {
-        literal.depth == 0
-            && is_float_literal(literal.token)
-            && is_lossy_float_literal(literal.token)
-    })
 }
 
 /// The integer literals (no fraction, no exponent) of `raw` JSON text, each
@@ -341,7 +326,7 @@ fn is_wide_integer(token: &[u8]) -> bool {
 /// [`JsonRecord::WideInteger`]. serde_json reads the integer literal `-0` as
 /// the float `-0.0`, while Python's `json` reads it as the integer `0`, so
 /// `{"v":0}` and `{"v":-0}` were duplicates over Python bytes and distinct
-/// floats over the file and async readers. Such an object is read again with
+/// floats for files. Such an object is read again with
 /// each `-0` as `0`, which keeps its type and its duplicates the same on every
 /// route. A float literal like `-0.0` keeps its sign on every route already.
 ///
@@ -529,24 +514,10 @@ pub(crate) fn skip_ascii_whitespace<R: BufRead>(reader: &mut R) -> Result<(), Da
     }
 }
 
-/// The text a JSON value is profiled as: scalars as themselves, `null` as the
-/// empty string, and an array or object as compact JSON with every object's
-/// keys sorted.
-///
-/// The sort makes the text canonical. With `preserve_order` an object keeps
-/// its source key order, so `{"x":1,"y":2}` and `{"y":2,"x":1}` would render
-/// differently and two equal rows would not count as duplicates (#767). Keys
-/// sort by code point, as Python's `json.dumps(..., sort_keys=True)` does for
-/// in-memory inputs.
-pub fn json_value_text(value: &Value) -> String {
-    // decode-audit: no-data — public string adapter: JSON `null` renders as
-    // `""` for callers that consume plain strings.
-    json_value_cell(value).0.unwrap_or_default()
-}
-
 /// Render a JSON value alongside its [`CellTag`](dataprof_core::ingested::CellTag),
 /// preserving `Value::Null` as `(None, CellTag::Null)` apart from an explicit
 /// empty string `(Some(""), CellTag::Text)` and containers.
+/// Object keys are sorted so key order cannot change duplicate counts (#767).
 #[doc(hidden)]
 pub fn json_value_cell(value: &Value) -> (Option<String>, dataprof_core::ingested::CellTag) {
     use dataprof_core::ingested::CellTag;
@@ -962,12 +933,12 @@ mod tests {
         };
 
         for obj in [from_line, from_array] {
-            assert_eq!(json_value_text(&obj["v"]), "0");
-            assert_eq!(json_value_text(&obj["w"]), r#"[0,{"k":0}]"#);
-            assert_eq!(json_value_text(&obj["s"]), "-0");
+            assert_eq!(json_value_cell(&obj["v"]).0.unwrap(), "0");
+            assert_eq!(json_value_cell(&obj["w"]).0.unwrap(), r#"[0,{"k":0}]"#);
+            assert_eq!(json_value_cell(&obj["s"]).0.unwrap(), "-0");
             assert!(obj.contains_key("-0"));
-            assert_eq!(json_value_text(&obj["f"]), "-0.0");
-            assert_eq!(json_value_text(&obj["e"]), "-0.0");
+            assert_eq!(json_value_cell(&obj["f"]).0.unwrap(), "-0.0");
+            assert_eq!(json_value_cell(&obj["e"]).0.unwrap(), "-0.0");
         }
     }
 
@@ -990,22 +961,6 @@ mod tests {
             .expect("the original I/O error must survive serde's wrapper");
         assert_eq!(source.kind(), io::ErrorKind::PermissionDenied);
         assert!(source.get_ref().unwrap().is::<LocalReadFailure>());
-    }
-
-    #[test]
-    fn only_a_lossy_float_scalar_is_reported() {
-        for raw in [" 1000000000000000.01 ", "1e-400", "-12345678901234567890.0"] {
-            assert!(is_lossy_float_scalar(raw.as_bytes()), "{raw}");
-        }
-        for raw in [
-            r#"{"v":1000000000000000.01}"#,
-            r#"[1e-400]"#,
-            r#""1000000000000000.01""#,
-            "1.50",
-            "18446744073709551615",
-        ] {
-            assert!(!is_lossy_float_scalar(raw.as_bytes()), "{raw}");
-        }
     }
 
     #[test]
@@ -1061,9 +1016,12 @@ mod tests {
             panic!("not an object record");
         };
         assert_eq!(obj["a"], Value::String("1000000000000000.01".into()));
-        assert_eq!(json_value_text(&obj["b"]), "[1000000000000000.0]");
-        assert_eq!(json_value_text(&obj["c"]), "0");
-        assert_eq!(json_value_text(&obj["d"]), "1.5");
+        assert_eq!(
+            json_value_cell(&obj["b"]).0.unwrap(),
+            "[1000000000000000.0]"
+        );
+        assert_eq!(json_value_cell(&obj["c"]).0.unwrap(), "0");
+        assert_eq!(json_value_cell(&obj["d"]).0.unwrap(), "1.5");
         assert_eq!(obj["e"], Value::String("1e-400".into()));
     }
 }

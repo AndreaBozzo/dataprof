@@ -46,25 +46,19 @@ That breadth is useful, but it created adoption friction:
 The workspace now has clear ownership lines:
 
 - `dataprof-core` owns shared classification, execution, source,
-   partial-analysis, output, progress, config, and column/profile model types
+   output, progress, config, and column/profile model types
 - `dataprof-metrics` owns `analysis/`, `stats/`, pattern detection,
    validators, the SIMD numeric helper, and the quality metric result types
 - `dataprof-runtime` owns `ProfileReport`, report assembly, streaming stats,
    and profile-building helpers that used to live under `src/core/`
-- `dataprof-runtime` also owns shared engine-facing runtime helpers such as
-   `MemoryConfig` and the async source abstractions used by async streaming
 - `dataprof-csv` now owns the standard CSV parser, delimiter detection, and
    CSV report-building flow
 - `dataprof-json` now owns both the low-level JSON scanner and the higher-level
    JSON/JSONL report-building flow
-- `dataprof-parquet` now owns the synchronous Parquet parser plus the shared
-  `RecordBatchAnalyzer` used by Parquet-backed and Arrow-backed batch analysis
-- `dataprof-parquet` now also owns async HTTP Range Parquet profiling
-- `dataprof-engines` holds the columnar CSV engine entry point; the incremental
-   and adaptive engines and the memory-mapped reader were removed in 0.16 (#1567)
-- `dataprof-parquet` still owns the Arrow-backed profiler implementation used
-   by the columnar engine path
-- `dataprof-core` now owns `MemoryTracker`
+- `dataprof-parquet` owns the Parquet parser, the shared `RecordBatchAnalyzer`
+  and the columnar CSV engine `ArrowProfiler`. The facade calls the latter
+  with the `arrow` feature and uses `dataprof-csv` directly without it.
+- `dataprof-core` owns `PeakMemorySampler`
 - `dataprof-python` now owns the PyO3 extension module and Python-facing report
   wrappers; `pyproject.toml` points maturin at that crate
 - the CLI implementation and CLI-only output module have been removed from the
@@ -90,13 +84,13 @@ of real boundaries instead of hypothetical ones:
 
 | Area | What is already true | What is still coupled |
 | --- | --- | --- |
-| Packaging | The repo is now a workspace with `dataprof-core`, `dataprof-metrics`, `dataprof-runtime`, `dataprof-csv`, `dataprof-json`, `dataprof-parquet`, `dataprof-engines`, and `dataprof-python`, and the facade crate supports meaningful library builds | The facade still owns the high-level `Profiler` orchestration API |
-| Shared model | Core report and profiling DTOs live in `dataprof-core`, `MemoryTracker` lives in `dataprof-core`, and `ProfileReport` plus report assembly live in `dataprof-runtime` | The facade still owns top-level API wiring by design |
-| Parser boundary | Standard CSV, JSON/JSONL, synchronous Parquet parsing, async HTTP Parquet, and the memory-mapped CSV reader now live outside the facade crate | New format behavior should start in owning crates |
+| Packaging | The repo is now a workspace with `dataprof-core`, `dataprof-metrics`, `dataprof-runtime`, `dataprof-csv`, `dataprof-json`, `dataprof-parquet`, and `dataprof-python`, and the facade crate supports meaningful library builds | The facade still owns the high-level `Profiler` orchestration API |
+| Shared model | Core report and profiling DTOs live in `dataprof-core`, `PeakMemorySampler` lives in `dataprof-core`, and `ProfileReport` plus report assembly live in `dataprof-runtime` | The facade still owns top-level API wiring by design |
+| Parser boundary | Standard CSV, JSON/JSONL, Parquet and columnar CSV parsing now live outside the facade crate | New format behavior should start in owning crates |
 | Metrics boundary | `analysis/`, `stats/`, quality result types, pattern detection, and validators now live in `dataprof-metrics` | Parser and engine code still reach metrics through runtime or facade re-exports rather than a smaller explicit adapter boundary |
-| Public API | Existing top-level exports remain available through facade re-exports, including async source types | `crates/dataprof/src/profiler.rs` remains the facade-owned builder/orchestration surface |
+| Public API | Existing top-level exports remain available through facade re-exports | `crates/dataprof/src/profiler.rs` remains the facade-owned builder/orchestration surface |
 | Python boundary | PyO3 classes, functions, and extension registration now live in `dataprof-python`; the root facade no longer exposes Python alias features | Python wrappers still depend on the facade API rather than smaller leaf crates directly |
-| Product surfaces | The facade crate is now a compact top-level API over workspace crates; engine implementations live in `dataprof-engines` | The high-level `Profiler` builder remains facade-owned by design |
+| Product surfaces | `dataprof-parquet` owns the columnar CSV engine | The facade owns the `Profiler` builder and routes requests to the readers |
 
 ## End-State Workspace
 
@@ -106,11 +100,10 @@ The likely workspace shape is:
 | --- | --- |
 | `dataprof-core` | Core report types, errors, data model, profiler traits, metric selection, stop conditions |
 | `dataprof-metrics` | ISO 8000/25012 quality metrics, pattern detection, validators, statistical summaries |
-| `dataprof-runtime` | Shared runtime composition helpers, report assembly, streaming stats, async source abstractions, and cross-crate profiling adapters |
+| `dataprof-runtime` | Shared runtime composition helpers, report assembly, streaming stats, and cross-crate profiling adapters |
 | `dataprof-csv` | Standard CSV parsing, delimiter detection, robust CSV recovery helpers, diagnostics, and CSV report assembly |
 | `dataprof-json` | JSON and JSONL scanning plus JSON report assembly |
-| `dataprof-parquet` | Synchronous Parquet profiling plus shared Arrow `RecordBatchAnalyzer` and `ArrowProfiler` support used by Parquet-adjacent paths |
-| `dataprof-engines` | The columnar CSV engine entry point |
+| `dataprof-parquet` | Parquet files and buffers, shared Arrow `RecordBatchAnalyzer` and columnar CSV `ArrowProfiler` |
 | `dataprof-python` | PyO3 extension and Python report wrappers |
 | `dataprof` | Compact facade crate for common Rust users, re-exporting stable top-level APIs behind features |
 
@@ -127,21 +120,18 @@ The implemented sequence ended up looking like this:
 | 1 | `dataprof-core` | Completed. Shared report types, progress/error/config primitives, and profiling model types now have a stable internal home |
 | 2 | `dataprof-metrics` | Completed. `analysis/` and `stats/` proved isolated enough to move behind the new core boundary |
 | 3 | `dataprof-runtime`, `dataprof-csv`, and full `dataprof-json` ownership | Completed. Shared report-building helpers moved first, then standard CSV and JSON parser ownership followed |
-| 4 | `dataprof-parquet` | Completed. The synchronous Parquet reader, async HTTP Parquet, and shared `RecordBatchAnalyzer` moved behind a new crate |
-| 5 | `dataprof-db`, `dataprof-python`, `dataprof-engines`, facade polish | Completed for this redesign slice (partial analysis was later removed in 0.16.0). Database, Python, engine, async HTTP Parquet, CLI retirement, and removal of the old `src/` shell are in place; remaining work is release validation |
+| 4 | `dataprof-parquet` | The Parquet reader and shared Arrow analysis moved behind one feature boundary. |
+| 5 | `dataprof-python` and facade | The extension builds separately. The facade routes columnar CSV directly to `dataprof-parquet`. |
 
 ## Feature Boundary Proposal
 
-In the current layout, `--no-default-features` no longer pulls in Arrow,
-Parquet, or engine optional dependencies. The
-main product boundaries now live at crate level; the remaining work is release
-validation:
+The facade builds without Arrow or Parquet under `--no-default-features`.
 
 | Feature | Intended dependency boundary |
 | --- | --- |
 | default | Library-friendly default feature set; no CLI binary |
 | always-on | CSV plus JSON/JSONL parsing through lightweight workspace crates |
-| `arrow` | Columnar engine internals, not the whole public facade |
+| `arrow` | Columnar CSV through `dataprof-parquet/arrow` |
 | `parquet` | Parquet reader plus Arrow-backed dependencies |
 
 The facade crate now optimizes for `dataprof = "0.14"` as a Rust dependency. A
@@ -198,17 +188,12 @@ Completed for the extracted reader crates in the current workspace:
 
 ### Phase 4: Heavy Optional Crates
 
-- Database connectors have moved to `dataprof-db`, with common entry points
-   re-exported at the facade top level.
+- Database connectors were removed in 0.16. Callers can supply Arrow batches.
 - Python bindings have moved to `dataprof-python`, with maturin configured to
    build the extension crate directly.
-- The first engine-helper follow-up is now complete: `ArrowProfiler` moved into
-   `dataprof-parquet`, and
-   `MemoryConfig` plus async source types moved into `dataprof-runtime`.
-- The streaming and adaptive engine implementations moved into
-   `dataprof-engines`, and were removed in 0.16 (#1567); the columnar engine is
-   the only synchronous CSV engine.
-- Async HTTP Parquet handling moved into `dataprof-parquet`.
+- In 0.16 the facade calls `dataprof_parquet::ArrowProfiler` directly.
+  The incremental and adaptive engines, the memory-mapped reader and
+  async HTTP profiling have been removed.
 - The remaining `src/` tree has been removed. The published `dataprof` crate
    now builds from `crates/dataprof/src`, with a compact facade and no broad
    compatibility module shell.

@@ -460,7 +460,6 @@ dependencies = [
  "chrono",
  "dataprof-core",
  "dataprof-csv",
- "dataprof-engines",
  "dataprof-json",
  "dataprof-metrics",
  "dataprof-parquet",
@@ -493,14 +492,6 @@ dependencies = [
  "dataprof-core",
  "dataprof-runtime",
  "memchr",
-]
-
-[[package]]
-name = "dataprof-engines"
-version = "0.15.1"
-dependencies = [
- "dataprof-parquet",
- "dataprof-runtime",
 ]
 
 [[package]]

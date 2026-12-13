@@ -284,8 +284,8 @@ fn public_detectors_keep_default_double_quote_rules() {
         assert_eq!(detection.delimiter, char::from(delimiter).to_string());
         assert_eq!(detection.header_fields, fields);
         let (with_head, head) =
-            dataprof_csv::detect_delimiter_with_head(&mut Cursor::new(bytes)).unwrap();
-        assert_eq!(with_head, delimiter);
+            dataprof_csv::detect_delimiter_detailed_with_head(&mut Cursor::new(bytes)).unwrap();
+        assert_eq!(with_head, detection);
         assert_eq!(head, bytes);
     }
 }

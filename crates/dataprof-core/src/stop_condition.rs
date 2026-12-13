@@ -151,24 +151,9 @@ impl StopEvaluator {
         }
     }
 
-    /// Returns `true` if a stop condition has already been triggered.
-    pub fn should_stop(&self) -> bool {
-        self.triggered_reason.is_some()
-    }
-
     /// The reason profiling stopped, mapped to [`TruncationReason`].
     pub fn truncation_reason(&self) -> Option<TruncationReason> {
         self.triggered_reason.clone()
-    }
-
-    /// Total rows processed so far.
-    pub fn rows_processed(&self) -> u64 {
-        self.rows_processed
-    }
-
-    /// Total bytes consumed so far.
-    pub fn bytes_consumed(&self) -> u64 {
-        self.bytes_consumed
     }
 }
 
@@ -313,9 +298,7 @@ mod tests {
     fn test_max_rows_stops() {
         let mut eval = StopEvaluator::new(StopCondition::MaxRows(100));
         assert!(!eval.update(50, 0));
-        assert!(!eval.should_stop());
         assert!(eval.update(50, 0));
-        assert!(eval.should_stop());
         assert_eq!(
             eval.truncation_reason(),
             Some(TruncationReason::MaxRows(100))
@@ -339,7 +322,6 @@ mod tests {
         for _ in 0..100 {
             assert!(!eval.update(1_000_000, 1_000_000));
         }
-        assert!(!eval.should_stop());
     }
 
     #[test]
@@ -386,15 +368,5 @@ mod tests {
         assert!(eval.update(10, 0));
         // Calling update again still returns true
         assert!(eval.update(5, 0));
-        assert!(eval.should_stop());
-    }
-
-    #[test]
-    fn test_rows_and_bytes_accessors() {
-        let mut eval = StopEvaluator::new(StopCondition::Never);
-        eval.update(100, 500);
-        eval.update(200, 1000);
-        assert_eq!(eval.rows_processed(), 300);
-        assert_eq!(eval.bytes_consumed(), 1500);
     }
 }

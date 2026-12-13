@@ -25,8 +25,6 @@ use dataprof_runtime::{
 
 mod encoding;
 mod quote_state;
-#[doc(hidden)]
-pub mod row_count;
 
 pub use dataprof_core::CsvEncoding;
 pub use encoding::{
@@ -296,17 +294,8 @@ const HEADER_TOO_LONG_HINT: &str = "Set the delimiter explicitly (csv_delimiter 
 /// Detection reads 4 KB, or up to 1 MiB when the header record is longer. A
 /// source with no complete header in its first 1 MiB is an error, never a
 /// guess. Quoted fields use the default double-quote character.
-pub fn detect_delimiter_with_head<R: Read>(
-    reader: &mut R,
-) -> Result<(u8, Vec<u8>), DataProfilerError> {
-    let (detection, head) = detect_delimiter_detailed_with_head(reader)?;
-    Ok((detection_byte(&detection), head))
-}
-
-/// [`detect_delimiter_with_head`], returning what detection saw with the
-/// delimiter it chose: the header's field count and a candidate that read the
-/// sampled records as well, so a report can say when the choice was not
-/// clear (#1100).
+/// The result includes the header field count and any equally plausible
+/// delimiter so a report can explain an ambiguous choice (#1100).
 pub fn detect_delimiter_detailed_with_head<R: Read>(
     reader: &mut R,
 ) -> Result<(DelimiterDetection, Vec<u8>), DataProfilerError> {
@@ -347,7 +336,7 @@ pub fn detection_byte(detection: &DelimiterDetection) -> u8 {
 }
 
 /// Detect the most likely CSV delimiter by sampling 4 KB of data, or more
-/// when the header record is longer (see [`detect_delimiter_with_head`]).
+/// when the header record is longer (see [`detect_delimiter_detailed_with_head`]).
 ///
 /// The sample is split into logical records with double-quote handling, so quoted
 /// fields containing embedded newlines or delimiter characters do not skew
@@ -492,12 +481,6 @@ fn unlisted_delimiter(records: &[&[u8]], quote: u8) -> Option<u8> {
         let in_header = occurrences(header);
         in_header > 0 && rows.iter().all(|row| occurrences(row) == in_header)
     })
-}
-
-/// Detect the most likely CSV delimiter from a file path.
-pub fn detect_delimiter_from_path(path: &Path) -> std::io::Result<u8> {
-    let file = std::fs::File::open(path)?;
-    detect_delimiter(std::io::BufReader::new(file))
 }
 
 /// Analyze CSV data from any `Read` source using streaming statistics.
@@ -1202,12 +1185,6 @@ mod tests {
     }
 
     #[test]
-    fn test_detect_delimiter_from_path_semicolon() {
-        let csv = write_csv("id;name;salary\n1;Alice;50000\n2;Bob;60000\n");
-        assert_eq!(detect_delimiter_from_path(csv.path()).unwrap(), b';');
-    }
-
-    #[test]
     fn test_detect_delimiter_blank_records_do_not_outvote_header() {
         // A header-only file with trailing blank lines: the blank records are
         // single-field for every candidate, so counting them made `;` win on
@@ -1394,16 +1371,16 @@ mod tests {
         let mut exact = "a".repeat(4093).into_bytes();
         exact.extend_from_slice(b";b\n1;2\n");
         let mut reader = Cursor::new(exact.as_slice());
-        let (delimiter, head) = detect_delimiter_with_head(&mut reader).unwrap();
-        assert_eq!((delimiter, head.len()), (b';', 4097));
+        let (detection, head) = detect_delimiter_detailed_with_head(&mut reader).unwrap();
+        assert_eq!((detection_byte(&detection), head.len()), (b';', 4097));
     }
 
     #[test]
-    fn test_detect_delimiter_with_head_returns_every_byte_it_read() {
+    fn test_detect_delimiter_detailed_with_head_returns_every_byte_it_read() {
         let data = format!("{};value\n1;2\n", "a".repeat(20_000));
         let mut reader = Cursor::new(data.as_bytes());
-        let (delimiter, head) = detect_delimiter_with_head(&mut reader).unwrap();
-        assert_eq!(delimiter, b';');
+        let (detection, head) = detect_delimiter_detailed_with_head(&mut reader).unwrap();
+        assert_eq!(detection_byte(&detection), b';');
         assert_eq!(head.len(), 32_768.min(data.len()));
         let mut rest = Vec::new();
         reader.read_to_end(&mut rest).unwrap();
@@ -1416,7 +1393,8 @@ mod tests {
         let error = detect_delimiter(Cursor::new(data.as_bytes())).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
         assert!(error.to_string().contains("csv_delimiter"), "{error}");
-        let error = detect_delimiter_with_head(&mut Cursor::new(data.as_bytes())).unwrap_err();
+        let error =
+            detect_delimiter_detailed_with_head(&mut Cursor::new(data.as_bytes())).unwrap_err();
         assert!(matches!(error, DataProfilerError::CsvParsingError { .. }));
 
         // A whole source no longer than the bound is never refused.

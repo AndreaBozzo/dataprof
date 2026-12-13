@@ -49,6 +49,7 @@ from pathlib import Path
 # list in `.github/workflows/release.yml`.
 FEATURE_GRAPHS: list[tuple[str, list[str]]] = [
     ("facade, no default features", ["-p", "dataprof", "--no-default-features"]),
+    ("facade, columnar CSV", ["-p", "dataprof", "--no-default-features", "--features", "arrow"]),
     ("facade, default features (parquet)", ["-p", "dataprof"]),
     ("facade, all features", ["-p", "dataprof", "--all-features"]),
     # docs/python/README.md tells users a source build needs Rust 1.96 or later,

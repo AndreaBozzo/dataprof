@@ -854,11 +854,11 @@ impl Profiler {
         &self,
         options: &AnalysisOptions,
         csv_config: dataprof_csv::CsvParserConfig,
-    ) -> dataprof_engines::columnar::ArrowProfiler {
+    ) -> dataprof_parquet::ArrowProfiler {
         // ArrowProfiler bounds its decode at the row cap the CSV config
         // carries, and evaluates the byte limits of the stop condition after
         // each batch.
-        let profiler = dataprof_engines::columnar::ArrowProfiler::new()
+        let profiler = dataprof_parquet::ArrowProfiler::new()
             .analysis_options(options.clone())
             .csv_config(csv_config.max_rows(self.stop_max_rows()))
             .csv_encoding(self.config.csv_encoding)

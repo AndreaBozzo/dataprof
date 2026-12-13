@@ -14,7 +14,6 @@ pub struct Utf8BomReader<R> {
     prefix: [u8; UTF8_BOM.len()],
     prefix_len: usize,
     prefix_pos: usize,
-    stripped: bool,
 }
 
 impl<R: Read> Utf8BomReader<R> {
@@ -36,8 +35,7 @@ impl<R: Read> Utf8BomReader<R> {
             }
         }
 
-        let stripped = prefix_len == UTF8_BOM.len() && prefix == UTF8_BOM;
-        if stripped {
+        if prefix_len == UTF8_BOM.len() && prefix == UTF8_BOM {
             prefix_len = 0;
         }
 
@@ -46,13 +44,7 @@ impl<R: Read> Utf8BomReader<R> {
             prefix,
             prefix_len,
             prefix_pos: 0,
-            stripped,
         })
-    }
-
-    /// Number of source bytes removed from the decoded view.
-    pub fn stripped_len(&self) -> usize {
-        usize::from(self.stripped) * UTF8_BOM.len()
     }
 }
 
@@ -119,20 +111,18 @@ mod tests {
         )
     }
 
-    fn read_all(data: &[u8]) -> (Vec<u8>, usize) {
+    fn read_all(data: &[u8]) -> Vec<u8> {
         let (chunked, _) = one_byte_reader(data);
         let mut reader = Utf8BomReader::new(chunked).unwrap();
-        let stripped = reader.stripped_len();
         let mut output = Vec::new();
         reader.read_to_end(&mut output).unwrap();
-        (output, stripped)
+        output
     }
 
     #[test]
     fn strips_one_leading_utf8_bom_across_small_buffers() {
-        let (output, stripped) = read_all(b"\xEF\xBB\xBF{\"id\":1}");
+        let output = read_all(b"\xEF\xBB\xBF{\"id\":1}");
         assert_eq!(output, b"{\"id\":1}");
-        assert_eq!(stripped, 3);
     }
 
     #[test]
@@ -142,7 +132,7 @@ mod tests {
             b" \xEF\xBB\xBF{}".as_slice(),
             b"\xEF\xBB\xBF\xEF\xBB\xBF{}".as_slice(),
         ] {
-            let (output, _) = read_all(data);
+            let output = read_all(data);
             let expected = data.strip_prefix(&UTF8_BOM).unwrap_or(data);
             assert_eq!(output, expected);
         }
@@ -158,7 +148,6 @@ mod tests {
             let mut output = Vec::new();
             reader.read_to_end(&mut output).unwrap();
             assert_eq!(output, data);
-            assert_eq!(reader.stripped_len(), 0);
         }
     }
 }

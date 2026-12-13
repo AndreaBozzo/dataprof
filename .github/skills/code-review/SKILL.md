@@ -31,8 +31,8 @@ When a diff touches any of these, check the others for the same behaviour:
 | --- | --- |
 | CSV parser (shared by file and reader entry points) | `crates/dataprof-csv/src/lib.rs` |
 | JSON / JSONL parser | `crates/dataprof-json/src/lib.rs` |
-| Parquet | `crates/dataprof-parquet/src/arrow_profiler.rs`, `record_batch_analyzer.rs` |
-| columnar (Arrow) engine | `crates/dataprof-parquet/src/arrow_profiler.rs` |
+| Parquet | `crates/dataprof-parquet/src/parser.rs`, `record_batch_analyzer.rs` |
+| columnar CSV engine | `crates/dataprof-parquet/src/arrow_profiler.rs` |
 | shared profile construction | `crates/dataprof-runtime/src/profile_builder.rs` |
 
 Flag it when a fix lands in one of these and the same input would still be

@@ -5,7 +5,6 @@ members = [
     "crates/dataprof-csv",
     "crates/dataprof-json",
     "crates/dataprof-parquet",
-    "crates/dataprof-engines",
     "crates/dataprof-python",
     "crates/dataprof-runtime",
 ]
@@ -30,7 +29,6 @@ dataprof-metrics = { version = "0.15.1", path = "crates/dataprof-metrics" }
 dataprof-csv = { version = "0.15.1", path = "crates/dataprof-csv" }
 dataprof-json = { version = "0.15.1", path = "crates/dataprof-json" }
 dataprof-parquet = { version = "0.15.1", path = "crates/dataprof-parquet" }
-dataprof-engines = { version = "0.15.1", path = "crates/dataprof-engines" }
 dataprof-runtime = { version = "0.15.1", path = "crates/dataprof-runtime" }
 
 # External dependencies
@@ -58,7 +56,6 @@ sha2 = "0.11"
 serde_json = { version = "1.0.149", features = ["preserve_order", "float_roundtrip"] }
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 thiserror = "2.0"
-percent-encoding = "2.3.2"
 uuid = { version = "1.0", features = ["v4"] }
 wide = "1.2.0"
 # Dev dependencies
@@ -115,7 +112,6 @@ all = "deny"
 dataprof-core = { workspace = true }
 dataprof-metrics = { workspace = true }
 dataprof-csv = { workspace = true }
-dataprof-engines = { workspace = true }
 dataprof-json = { workspace = true }
 dataprof-parquet = { workspace = true, optional = true }
 dataprof-runtime = { workspace = true }
@@ -181,13 +177,11 @@ arrow = [
     "dataprof-core/arrow",
     "dep:dataprof-parquet",
     "dataprof-parquet/arrow",
-    "dataprof-engines/arrow",
 ]
 parquet = [
     "arrow",
     "dataprof-core/parquet",
     "dataprof-parquet/parquet",
-    "dataprof-engines/parquet",
 ]
 
 

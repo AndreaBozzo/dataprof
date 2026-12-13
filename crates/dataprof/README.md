@@ -37,8 +37,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | Facade feature | Enables | Pulls in |
 | --- | --- | --- |
 | `default` | Local Parquet and the Arrow-backed CSV engine | `parquet`, which enables `arrow` |
-| `arrow` | Columnar CSV engine and conversion from Arrow errors | Arrow 60.1-compatible crates and the Arrow support in `dataprof-parquet`, `dataprof-core`, and `dataprof-engines` |
-| `parquet` | Local Parquet files and Parquet buffers | `arrow`, Parquet 60.1-compatible crates, `bytes`, and Parquet support in the engines |
+| `arrow` | Columnar CSV engine and conversion from Arrow errors | Arrow 60.1-compatible crates and the Arrow support in `dataprof-parquet` and `dataprof-core` |
+| `parquet` | Local Parquet files and Parquet buffers | `arrow`, Parquet 60.1-compatible crates, `bytes`, and Parquet support in `dataprof-parquet` |
 
 ## Embed dataprof
 

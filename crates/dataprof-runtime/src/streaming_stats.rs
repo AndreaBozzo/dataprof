@@ -3,10 +3,8 @@ use rand::{Rng, SeedableRng};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
-use crate::profile_builder::infer_data_type_streaming;
 use dataprof_core::ingested::{CellKind, IngestedCell};
 use dataprof_core::{IsoQualityConfig, char_len};
-use dataprof_metrics::analysis::inference::is_null_like_token;
 use dataprof_metrics::{
     CardinalityEstimator, DateTimeAccumulator, DualDate, EXACT_CARDINALITY_THRESHOLD, LexicalTally,
     NumericAccumulator, ParsedNumber, RowCompletenessSummary, RowDuplicateSummary,
@@ -75,32 +73,12 @@ impl StreamReservoirSampler {
         }
     }
 
-    /// Keep a uniformly chosen `new_capacity` of the retained values.
-    ///
-    /// A reservoir is a uniform sample as a set, not slot by slot: the values
-    /// that filled it first keep their slots until replaced, so truncating
-    /// kept the head of the stream. Under early memory pressure that made the
-    /// quality sample the first rows of the source. A uniform subset of a
-    /// uniform sample is a uniform sample, and later offers keep it one.
-    pub fn shrink_to(&mut self, new_capacity: usize) {
-        let new_capacity = new_capacity.max(1);
-        let retained = self.reservoir.len();
-        if retained > new_capacity {
-            for slot in 0..new_capacity {
-                let pick = self.rng.random_range(slot..retained);
-                self.reservoir.swap(slot, pick);
-            }
-            self.reservoir.truncate(new_capacity);
-        }
-        self.capacity = new_capacity;
-        self.reservoir.shrink_to_fit();
-    }
-
     pub fn samples(&self) -> &[String] {
         &self.reservoir
     }
 
-    pub fn memory_usage_bytes(&self) -> usize {
+    #[cfg(test)]
+    fn memory_usage_bytes(&self) -> usize {
         self.reservoir
             .iter()
             .map(|value| std::mem::size_of::<String>() + value.capacity())
@@ -119,10 +97,7 @@ impl StreamReservoirSampler {
     /// side follows the hypergeometric distribution over the two population
     /// counts instead, which is the split a single pass would have produced.
     ///
-    /// A sampler shrunk under memory pressure holds fewer values than its
-    /// population earns it. Nothing can be conjured in their place, so the
-    /// shortfall is filled from the other side rather than returning a sample
-    /// shorter than the capacity allows.
+    /// If one side has a smaller capacity, fill any shortfall from the other side.
     pub fn merge(&mut self, other: &StreamReservoirSampler) {
         if other.count == 0 {
             return;
@@ -315,7 +290,8 @@ impl StreamingStatistics {
         }
     }
 
-    pub fn with_sample_capacity(max_sample: usize) -> Self {
+    #[cfg(test)]
+    fn with_sample_capacity(max_sample: usize) -> Self {
         Self {
             sampler: StreamReservoirSampler::new(max_sample),
             ..Self::new()
@@ -448,19 +424,6 @@ impl StreamingStatistics {
         self.distinct.distinct_lower_bound()
     }
 
-    /// Answer distinct counts from the sketch from here on, freeing the exact
-    /// set, for memory pressure; the count is then reported approximate. A
-    /// column named in `unique_count_exact_limits` keeps its set and stays exact.
-    pub fn spill_distinct(&mut self) {
-        self.distinct.spill();
-    }
-
-    /// Heap held by the exact distinct set: zero once it has spilled, and zero
-    /// for a column that has seen no value, so spilling it would free nothing.
-    pub fn exact_distinct_bytes(&self) -> usize {
-        self.distinct.exact_bytes()
-    }
-
     pub fn sample_values(&self) -> &[String] {
         self.sampler.samples()
     }
@@ -516,11 +479,8 @@ impl StreamingStatistics {
         self.text_length_tracker.clone()
     }
 
-    pub fn reduce_sample_capacity(&mut self) {
-        self.sampler.shrink_to(self.sampler.capacity / 2);
-    }
-
-    pub fn memory_usage_bytes(&self) -> usize {
+    #[cfg(test)]
+    fn memory_usage_bytes(&self) -> usize {
         let struct_size = std::mem::size_of::<Self>();
         let distinct_size = self.distinct.memory_usage_bytes();
         let reservoir_size = self.sampler.memory_usage_bytes();
@@ -760,10 +720,6 @@ impl RowUniquenessTracker {
         self.incomparable_signatures |= other.incomparable_signatures;
     }
 
-    pub fn memory_usage_bytes(&self) -> usize {
-        self.distinct.memory_usage_bytes()
-    }
-
     /// Heap held by the exact set of row signatures. [`Self::spill`] frees it
     /// unless the caller set the limit.
     pub fn exact_bytes(&self) -> usize {
@@ -772,8 +728,7 @@ impl RowUniquenessTracker {
 
     /// The part of [`Self::exact_bytes`] a memory budget answers for: all of
     /// it, unless the caller set the limit. That set is the caller's choice
-    /// of memory and stays outside the budget, so it neither spills the
-    /// column sets nor shrinks the reservoirs on every chunk (#1292).
+    /// of memory and stays outside the budget (#1292).
     pub fn budgeted_exact_bytes(&self) -> usize {
         if self.limit_requested {
             0
@@ -845,26 +800,6 @@ impl RowCompletenessTracker {
         self.complete_rows = 0;
     }
 
-    /// Count complete records across columns that are already row-aligned
-    /// and hold every value, as the database and ad-hoc input paths do.
-    ///
-    /// A row shorter than `total_rows` in some column is missing that field,
-    /// which is the same as holding a null there — the reading
-    /// [`StreamingColumnCollection::process_record`] gives ragged records.
-    pub fn observe_aligned_columns(&mut self, columns: &[&[String]], total_rows: usize) {
-        if columns.is_empty() {
-            return;
-        }
-        for row_index in 0..total_rows {
-            let had_null = columns.iter().any(|cells| {
-                cells
-                    .get(row_index)
-                    .is_none_or(|value| is_null_like_token(value))
-            });
-            self.observe(had_null);
-        }
-    }
-
     pub fn merge(&mut self, other: &RowCompletenessTracker) {
         self.rows_seen += other.rows_seen;
         self.complete_rows += other.complete_rows;
@@ -886,7 +821,6 @@ pub struct StreamingColumnCollection {
     null_values: dataprof_core::NullValues,
     columns: HashMap<String, StreamingStatistics>,
     ordered_names: Vec<String>,
-    memory_limit_bytes: usize,
     row_tracker: RowUniquenessTracker,
     row_signature: Option<RowSignature>,
     // Merge needs row counts even for fieldless records without quality.
@@ -915,7 +849,6 @@ impl StreamingColumnCollection {
             columns: HashMap::new(),
             null_values: Default::default(),
             ordered_names: Vec::new(),
-            memory_limit_bytes: 100 * 1024 * 1024,
             row_tracker: RowUniquenessTracker::default(),
             row_signature: Some(RowSignature::default()),
             rows_seen: 0,
@@ -929,13 +862,6 @@ impl StreamingColumnCollection {
             timeliness_clock_mode,
             temporal_pairs: TemporalPairTracker::default(),
             row_dates: Vec::new(),
-        }
-    }
-
-    pub fn memory_limit(limit_mb: usize) -> Self {
-        Self {
-            memory_limit_bytes: limit_mb * 1024 * 1024,
-            ..Self::new()
         }
     }
 
@@ -1282,110 +1208,6 @@ impl StreamingColumnCollection {
         self.temporal_pairs.retain_columns(names);
     }
 
-    pub fn memory_usage_bytes(&self) -> usize {
-        self.columns
-            .values()
-            .map(|stats| stats.memory_usage_bytes())
-            .sum::<usize>()
-            + self.row_tracker.memory_usage_bytes()
-    }
-
-    pub fn is_memory_pressure(&self) -> bool {
-        self.budgeted_usage_bytes() > (self.memory_limit_bytes * 80 / 100)
-    }
-
-    /// Caller-pinned row and column sets do not spend the memory budget.
-    fn budgeted_usage_bytes(&self) -> usize {
-        self.columns
-            .values()
-            .map(|stats| {
-                stats.memory_usage_bytes() - stats.distinct.exact_bytes()
-                    + stats.distinct.budgeted_exact_bytes()
-            })
-            .sum::<usize>()
-            + self.row_tracker.memory_usage_bytes()
-            - self.row_tracker.exact_bytes()
-            + self.row_tracker.budgeted_exact_bytes()
-    }
-
-    pub fn reduce_memory_usage(&mut self) {
-        // Exact distinct sets grow with the data and are spilled first: the
-        // largest first, and only while still over the line, so the columns
-        // that stay exact are the ones that cost least to keep. Ties go by
-        // column order, so the choice does not depend on hash order. The row
-        // tracker goes last of the exact sets: its duplicate count feeds the
-        // score, and once spilled it is reported approximate.
-        //
-        // The reservoirs are shrunk only if spilling was not enough. They are
-        // small by comparison, and halving them on every chunk under pressure
-        // degrades every sampled statistic, which is too high a price to pay
-        // for memory the distinct sets can give back.
-        //
-        // Usage is measured once and each spill subtracts what it frees:
-        // measuring walks every reservoir, too slow to repeat per column.
-        let limit = self.memory_limit_bytes * 80 / 100;
-        let mut usage = self.budgeted_usage_bytes();
-        if usage <= limit {
-            return;
-        }
-        usage -= self.spill_distinct_sets(usage - limit);
-        if usage > limit {
-            usage -= self.row_tracker.spill();
-        }
-        if usage > limit {
-            for stats in self.columns.values_mut() {
-                stats.reduce_sample_capacity();
-            }
-        }
-    }
-
-    /// Spill column exact sets, largest first, until at least `excess` bytes
-    /// are freed or none is left. Returns the bytes freed.
-    fn spill_distinct_sets(&mut self, excess: usize) -> usize {
-        let mut by_size: Vec<(usize, usize)> = self
-            .ordered_names
-            .iter()
-            .enumerate()
-            .filter_map(|(position, name)| {
-                let bytes = self.columns.get(name)?.distinct.budgeted_exact_bytes();
-                (bytes > 0).then_some((position, bytes))
-            })
-            .collect();
-        by_size.sort_by(|left, right| right.1.cmp(&left.1).then(left.0.cmp(&right.0)));
-        let mut freed = 0;
-        for (position, bytes) in by_size {
-            if freed >= excess {
-                break;
-            }
-            let name = &self.ordered_names[position];
-            if let Some(stats) = self.columns.get_mut(name) {
-                stats.spill_distinct();
-                freed += bytes;
-            }
-        }
-        freed
-    }
-
-    /// Fingerprint of each column's currently inferred data type.
-    ///
-    /// Returns a `u64` hash suitable for cheap comparison in a schema
-    /// stability tracker.
-    pub fn column_type_fingerprint(&self) -> u64 {
-        use std::collections::hash_map::DefaultHasher;
-        use std::hash::{Hash, Hasher};
-
-        let mut hasher = DefaultHasher::new();
-        let mut names: Vec<&String> = self.columns.keys().collect();
-        names.sort();
-        for name in names {
-            let stats = &self.columns[name];
-            let data_type = infer_data_type_streaming(stats);
-            name.hash(&mut hasher);
-            std::mem::discriminant(&data_type).hash(&mut hasher);
-        }
-        hasher.finish()
-    }
-
     /// Fold another collection into this one, as if a single pass had read
     /// both sides.
     ///
@@ -1425,7 +1247,6 @@ impl StreamingColumnCollection {
             null_values: _,
             columns,
             ordered_names,
-            memory_limit_bytes: _,
             row_tracker,
             mut completeness_tracker,
             mut typed_completeness_tracker,
@@ -1535,8 +1356,7 @@ mod row_tracker_tests {
         (summary.complete_rows, summary.rows_checked)
     }
 
-    /// The date statistics' year maps count toward the memory the incremental
-    /// and async engines limit (Copilot review on #1301).
+    /// Include the date statistics' year maps in the heap estimate.
     #[test]
     fn memory_usage_counts_the_date_statistics() {
         let mut stats = StreamingStatistics::new();
@@ -1614,28 +1434,6 @@ mod row_tracker_tests {
     fn test_no_rows_means_no_completeness_summary() {
         let collection = StreamingColumnCollection::new();
         assert!(collection.row_completeness_summary().is_none());
-    }
-
-    #[test]
-    fn test_aligned_columns_count_the_same_complete_rows() {
-        let a: Vec<String> = ["", "x", "y"].iter().map(|v| v.to_string()).collect();
-        let b: Vec<String> = ["", "1", "2"].iter().map(|v| v.to_string()).collect();
-        let mut tracker = RowCompletenessTracker::default();
-        tracker.observe_aligned_columns(&[a.as_slice(), b.as_slice()], 3);
-
-        let summary = tracker.summary().expect("rows were observed");
-        assert_eq!((summary.complete_rows, summary.rows_checked), (2, 3));
-    }
-
-    #[test]
-    fn test_aligned_columns_treat_a_short_column_as_missing() {
-        let a: Vec<String> = ["x", "y"].iter().map(|v| v.to_string()).collect();
-        let b: Vec<String> = ["1"].iter().map(|v| v.to_string()).collect();
-        let mut tracker = RowCompletenessTracker::default();
-        tracker.observe_aligned_columns(&[a.as_slice(), b.as_slice()], 2);
-
-        let summary = tracker.summary().expect("rows were observed");
-        assert_eq!((summary.complete_rows, summary.rows_checked), (1, 2));
     }
 
     #[test]
@@ -1781,61 +1579,6 @@ mod row_tracker_tests {
         assert_eq!(constant.unique_count(), 1);
         assert!(!ids.unique_count_is_approximate());
         assert_eq!(ids.unique_count(), 50_000);
-    }
-
-    #[test]
-    fn memory_pressure_spills_the_largest_exact_set_first() {
-        let headers = vec!["id".to_string(), "flag".to_string()];
-        // 300,000 fingerprints per exact set is ~4.7 MB; the row tracker
-        // holds as much again. At 8 MB (pressure above 6.4 MB), spilling `id`
-        // alone brings the collection back under the line.
-        let mut collection = StreamingColumnCollection::memory_limit(8);
-        for id in 0..300_000 {
-            let flag = if id % 2 == 0 { "yes" } else { "no" };
-            record(&mut collection, &headers, &[&id.to_string(), flag]);
-        }
-        assert!(
-            collection.is_memory_pressure(),
-            "300,000 exact fingerprints no longer exceed the limit; this test reaches nothing"
-        );
-        collection.reduce_memory_usage();
-
-        let id = collection.get_column_stats("id").unwrap();
-        let flag = collection.get_column_stats("flag").unwrap();
-        assert!(id.unique_count_is_approximate(), "the large set spills");
-        assert!(!flag.unique_count_is_approximate(), "the small one is kept");
-        assert_eq!(flag.unique_count(), 2);
-        // Spilling was enough, so the sampled statistics keep their full
-        // reservoirs rather than being halved on every chunk under pressure.
-        assert_eq!(id.sample_values().len(), 10_000);
-        assert_eq!(flag.sample_values().len(), 10_000);
-    }
-
-    #[test]
-    fn memory_pressure_spills_the_row_tracker_before_shrinking_reservoirs() {
-        let headers = vec!["id".to_string(), "flag".to_string(), "blank".to_string()];
-        // At 5 MB (pressure above 4 MB) spilling every column set still
-        // leaves the row tracker's ~4.1 MB plus the reservoirs over the line.
-        let mut collection = StreamingColumnCollection::memory_limit(5);
-        for id in 0..300_000 {
-            let flag = if id % 2 == 0 { "yes" } else { "no" };
-            record(&mut collection, &headers, &[&id.to_string(), flag, ""]);
-        }
-        collection.reduce_memory_usage();
-
-        let rows = collection.row_duplicate_summary().unwrap();
-        assert!(rows.approximate, "the row tracker spills");
-        assert!(!collection.is_memory_pressure());
-        // A column that has seen no value holds no exact set to give back,
-        // so it keeps its exact count of zero.
-        let blank = collection.get_column_stats("blank").unwrap();
-        assert!(!blank.unique_count_is_approximate());
-        assert_eq!(blank.unique_count(), 0);
-        for name in ["id", "flag"] {
-            let stats = collection.get_column_stats(name).unwrap();
-            assert!(stats.unique_count_is_approximate(), "{name} spills first");
-            assert_eq!(stats.sample_values().len(), 10_000, "{name} reservoir kept");
-        }
     }
 
     #[test]
@@ -2207,7 +1950,7 @@ mod tests {
         assert_eq!(stats.unique_count(), 3);
         assert!(!stats.unique_count_is_approximate());
 
-        stats.spill_distinct();
+        stats.distinct.spill();
         assert!(stats.unique_count_is_approximate());
         assert_eq!(stats.unique_count(), 3);
     }
@@ -2222,33 +1965,6 @@ mod tests {
         }
 
         assert_eq!(left.samples(), right.samples());
-    }
-
-    #[test]
-    fn shrinking_a_reservoir_keeps_a_uniform_subset_not_its_head() {
-        // A full reservoir that has not replaced anything yet holds the stream
-        // in order, so truncating it kept exactly the first values.
-        let mut sampler = StreamReservoirSampler::new(1_000);
-        for value in 0..1_000 {
-            sampler.offer(&value.to_string());
-        }
-        sampler.shrink_to(100);
-
-        let retained: Vec<usize> = sampler
-            .samples()
-            .iter()
-            .map(|value| value.parse().unwrap())
-            .collect();
-        assert_eq!(retained.len(), 100);
-        let mean = retained.iter().sum::<usize>() as f64 / retained.len() as f64;
-        assert!(
-            (350.0..650.0).contains(&mean),
-            "mean {mean} of {retained:?}"
-        );
-        let mut distinct = retained.clone();
-        distinct.sort_unstable();
-        distinct.dedup();
-        assert_eq!(distinct.len(), 100, "a value was kept twice");
     }
 
     #[test]

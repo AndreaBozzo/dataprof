@@ -31,4 +31,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 # fn main() {}
 ```
 
+The facade uses this crate's `ArrowProfiler` for columnar CSV files. With
+`arrow` enabled, you can also call it directly.
+
+```rust,no_run
+# #[cfg(feature = "arrow")]
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+use dataprof_parquet::ArrowProfiler;
+use std::path::Path;
+
+let report = ArrowProfiler::new().analyze_csv_file(Path::new("orders.csv"))?;
+println!("Rows read: {}", report.execution.rows_processed);
+# Ok(())
+# }
+# #[cfg(not(feature = "arrow"))]
+# fn main() {}
+```
+
 [API reference](https://docs.rs/dataprof-parquet)

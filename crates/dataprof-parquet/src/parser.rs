@@ -342,19 +342,6 @@ pub fn analyze_parquet_with_quality_dims(
     analyze_parquet_with_config_dims(file_path, &ParquetConfig::default(), quality_dimensions)
 }
 
-pub fn analyze_parquet_with_quality_dims_and_hints(
-    file_path: &Path,
-    quality_dimensions: Option<&[QualityDimension]>,
-    semantic_hints: &SemanticHints,
-) -> Result<ProfileReport, DataProfilerError> {
-    analyze_parquet_with_config_dims_and_hints(
-        file_path,
-        &ParquetConfig::default(),
-        quality_dimensions,
-        semantic_hints,
-    )
-}
-
 /// Analyze a Parquet file with an explicit [`ParquetConfig`].
 ///
 /// Columns come back in schema order, which is the same ordering contract the
