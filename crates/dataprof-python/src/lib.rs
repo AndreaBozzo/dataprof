@@ -109,7 +109,6 @@ pub fn dataprof(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Dependency-free columnar profiling (dict, list-of-dicts, decoded bytes)
     m.add_function(wrap_pyfunction!(profile_columns, m)?)?;
 
-
     // Async streaming functions (feature-gated)
     #[cfg(all(feature = "python-async", feature = "async-streaming"))]
     {
