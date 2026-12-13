@@ -9,7 +9,7 @@ validity or overall change.
 
 ``tests/it/metric_packs_settings.rs`` is the Rust twin. Here the routes are the
 Python ones: every file engine, bytes, dicts, pandas, polars and Arrow
-inputs, the async functions and SQLite, each report also rebuilt from its
+inputs and the async functions, each report also rebuilt from its
 ``to_dict()`` summary and saved and loaded.
 """
 
@@ -17,9 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-import sqlite3
 from collections.abc import Callable
-from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -143,32 +141,6 @@ def test_every_route_records_the_packs_it_computed(tmp_path: Path) -> None:
 def test_the_summary_writes_the_packs(tmp_path: Path) -> None:
     report = dp.profile(COLUMNS, metrics=["quality"])
     assert report.to_dict()["analysis_settings"]["metric_packs"] == ["schema", "quality"]
-
-
-def test_a_database_query_records_its_packs(tmp_path: Path) -> None:
-    from dataprof import _dataprof
-
-    if not hasattr(_dataprof, "analyze_database_async"):
-        pytest.skip("database features not compiled")
-    path = tmp_path / "t.db"
-    with closing(sqlite3.connect(path)) as connection, connection:
-        connection.execute("CREATE TABLE t (id INTEGER, email TEXT)")
-        connection.executemany("INSERT INTO t VALUES (?, ?)", list(zip(*COLUMNS.values())))
-
-    def run(**kwargs: Any) -> Any:
-        return asyncio.run(dp.analyze_database_async(str(path), "SELECT * FROM t", **kwargs))
-
-    cases = [
-        ("default", run(), EVERY),
-        (
-            "quality only",
-            run(config=_dataprof.ProfilerConfig(metrics=["quality"])),
-            ["schema", "quality"],
-        ),
-        ("calculate_quality=False", run(calculate_quality=False), EVERY[:3]),
-    ]
-    wrong = [f"{label}: {_packs(r)!r}" for label, r, want in cases if _packs(r) != want]
-    assert not wrong, "\n".join(wrong)
 
 
 def _legacy(report: dp.ProfileReport) -> dict[str, Any]:

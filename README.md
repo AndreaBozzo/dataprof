@@ -110,7 +110,7 @@ cargo add dataprof
 Use Rust 1.96 or later. The
 [Rust guide](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/rust/README.md)
 shows how to profile a file, check the columns your pipeline relies on, and
-choose features for readers, Arrow batches, and database queries.
+choose features for readers and Arrow batches.
 
 ## What you can count on
 
@@ -136,7 +136,7 @@ Found something wrong? [Open an issue](https://github.com/AndreaBozzo/dataprof/i
 - [Examples](https://github.com/AndreaBozzo/dataprof/blob/HEAD/examples/README.md): runnable recipes, from a messy CSV to a checkpoint against the last accepted run
 - [Agent workflows](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/guides/agent-workflows.md): AGENTS.md, Cursor rules and Claude Code skills
 - [Report schema](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/schema/README.md): the saved document and its guarantees
-- [Database connectors](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/guides/database-connectors.md) and [feature flags](https://docs.rs/dataprof): Rust-side options
+- [Profiling a database table](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/guides/database-connectors.md) via Arrow (ADBC / DuckDB) and [feature flags](https://docs.rs/dataprof): Rust-side options
 - [Changelog](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/CHANGELOG.md) and [contributing](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/CONTRIBUTING.md)
 
 ## Citing dataprof

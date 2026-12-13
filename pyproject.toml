@@ -46,10 +46,6 @@ Issues = "https://github.com/AndreaBozzo/dataprof/issues"
 pandas = ["pandas>=2.0.0"]
 jupyter = ["pandas>=2.0.0"]
 all = ["pandas>=2.0.0", "numpy>=1.23.0"]
-# There is deliberately no `database` extra: database support is a compile-time
-# feature of the extension, not a Python dependency, and the published wheels do
-# not carry it (#588). An extra cannot install it, so offering one only promises
-# an install path that does not exist.
 
 [dependency-groups]
 dev = [
@@ -101,5 +97,4 @@ addopts = "-v -ra -l --strict-markers -W default"
 markers = [
     "slow: Tests that take longer to run",
     "integration: Integration tests requiring multiple components",
-    "database: Database integration tests (require database feature flags)",
 ]

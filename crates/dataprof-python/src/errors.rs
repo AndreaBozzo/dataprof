@@ -17,12 +17,10 @@ use dataprof::{DataProfilerError, ProfileReport, SemanticHints};
 ///
 /// The category drives the exception type so callers can `except` on the
 /// idiomatic Python class instead of string-matching a `RuntimeError`:
-///   * bad user input (config, semantic hints, unsupported format, a malformed
-///     or unsupported database connection string) → `ValueError`
+///   * bad user input (config, semantic hints, or unsupported format) → `ValueError`
 ///   * malformed data — CSV *and* JSON alike → `ValueError`
 ///   * a missing file → `FileNotFoundError`
 ///   * permission / other I/O trouble → `PermissionError` / `IOError`
-///   * database connection failures → `OSError` (not necessarily retryable)
 ///   * everything else → `RuntimeError`
 ///
 /// The `DataProfilerError` `Display` already carries the actionable suggestion,

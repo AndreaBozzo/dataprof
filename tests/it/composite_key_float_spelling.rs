@@ -54,7 +54,7 @@ fn json_text(rows: &[(&str, &str)], numeric_v: bool) -> (String, String) {
     (format!("[{}]", objects.join(",")), objects.join("\n"))
 }
 
-#[cfg(any(feature = "async-streaming", feature = "sqlite"))]
+#[cfg(feature = "async-streaming")]
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -393,44 +393,6 @@ fn float_spellings_agree_across_every_route() {
                 );
                 reports.push((route, rt.block_on(profiler().profile_stream(source))));
             }
-        }
-
-        #[cfg(feature = "sqlite")]
-        {
-            use sqlx::sqlite::SqlitePoolOptions;
-
-            let db = file(".sqlite", b"");
-            let path = db.path().display().to_string();
-            let rt = runtime();
-            rt.block_on(async {
-                let pool = SqlitePoolOptions::new()
-                    .max_connections(1)
-                    .connect(&format!("sqlite://{path}"))
-                    .await
-                    .unwrap();
-                sqlx::query("CREATE TABLE float_keys (v TEXT, k TEXT)")
-                    .execute(&pool)
-                    .await
-                    .unwrap();
-                for (v, k) in case.rows {
-                    sqlx::query("INSERT INTO float_keys VALUES (?, ?)")
-                        .bind(*v)
-                        .bind(*k)
-                        .execute(&pool)
-                        .await
-                        .unwrap();
-                }
-                pool.close().await;
-            });
-            let db_profiler = profiler().database(dataprof::DatabaseConfig {
-                connection_string: path,
-                load_credentials_from_env: false,
-                ..Default::default()
-            });
-            reports.push((
-                "SQLite",
-                rt.block_on(db_profiler.analyze_query("SELECT v, k FROM float_keys")),
-            ));
         }
 
         let expected = Expected {

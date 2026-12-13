@@ -19,7 +19,7 @@ from conftest import CSV_FILE, FIXTURES, JSON_FILE, JSONL_FILE, PARQUET_FILE
 
 try:
     import dataprof
-    from dataprof import _capabilities, _database
+    from dataprof import _capabilities
 except ImportError:
     pytest.skip(
         "dataprof native extension not built. Run: maturin develop --features python",
@@ -54,26 +54,15 @@ class TestCapabilities:
         assert snapshot.async_streaming is compiled["async_streaming"]
         assert snapshot.url_profiling is compiled["async_streaming"]
         assert snapshot.remote_parquet is compiled["parquet_async"]
-        assert snapshot.database is compiled["database"]
-        assert snapshot.database_connectors == tuple(
-            name
-            for name in ("postgres", "mysql", "sqlite")
-            if compiled["database"] and compiled[name]
-        )
 
-    def test_connectors_are_hidden_without_database_api(self, monkeypatch):
-        from dataprof._dataprof import _compiled_capabilities
-
-        monkeypatch.setitem(_compiled_capabilities, "database", False)
-        monkeypatch.setitem(_compiled_capabilities, "sqlite", True)
-
+    def test_snapshot_has_no_database_flags(self):
         snapshot = dataprof.capabilities()
-        assert not snapshot.database
-        assert snapshot.database_connectors == ()
+        assert not hasattr(snapshot, "database")
+        assert not hasattr(snapshot, "database_connectors")
 
     def test_snapshot_is_immutable(self):
         with pytest.raises(dataclasses.FrozenInstanceError):
-            setattr(dataprof.capabilities(), "database", True)
+            setattr(dataprof.capabilities(), "local_csv", False)
 
     def test_discovery_does_not_import_optional_dependencies(self):
         code = """
@@ -761,12 +750,6 @@ class TestNamespace:
             "ProgressEvent",
             "asyncio",
             "__version__",
-            # Database helpers: exported unconditionally. Without a `database`
-            # feature build they are stubs that raise ImportError on call.
-            "analyze_database_async",
-            "count_table_rows_async",
-            "get_table_schema_async",
-            "test_connection_async",
         }
         assert expected == set(dataprof.__all__), (
             f"__all__ drift detected. "
@@ -779,24 +762,18 @@ class TestNamespace:
         for name in dataprof.__all__:
             assert hasattr(dataprof, name), f"{name!r} in __all__ but not accessible"
 
-    def test_database_helpers_exported_at_top_level(self):
-        """The documented call path is dp.<fn>, not dp._dataprof.<fn>."""
+    def test_database_helpers_are_not_exposed(self):
+        """Database connector helpers were removed in 0.16.0 (#511)."""
         for name in (
             "analyze_database_async",
             "count_table_rows_async",
             "get_table_schema_async",
             "test_connection_async",
         ):
-            assert callable(getattr(dataprof, name))
-
-    def test_database_helpers_fail_loudly_without_feature(self):
-        """On the published wheels the stubs must explain the rebuild, not AttributeError."""
-        if _database._HAS_DATABASE:
-            pytest.skip("built with database support; stubs not installed")
-        with pytest.raises(ImportError, match="requires database support"):
-            # The ImportError stub raises at call time, before any coroutine
-            # exists; .close() only runs (and is a no-op) on a real build.
-            dataprof.test_connection_async("sqlite:x.db").close()
+            assert not hasattr(dataprof, name), f"dataprof.{name} should not exist"
+            assert not hasattr(dataprof._dataprof, name), (
+                f"dataprof._dataprof.{name} should not exist"
+            )
 
     def test_asyncio_discoverable(self):
         assert hasattr(dataprof, "asyncio")

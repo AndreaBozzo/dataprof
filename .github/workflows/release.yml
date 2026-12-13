@@ -137,7 +137,7 @@ jobs:
           echo ""
           echo "### Rust"
           echo "- **Crates.io**: \`cargo add dataprof@$VERSION\`"
-          echo "- The published \`dataprof\` crate is the stable Rust facade for profiling files, streams, tables, and database queries."
+          echo "- The published \`dataprof\` crate is the stable Rust facade for profiling files, streams, and tables."
           echo "- Internal workspace crates are published so the facade can depend on versioned packages."
           echo "- This release ships libraries and Python packages; a CLI binary is not part of the release surface."
           echo ""
@@ -258,7 +258,6 @@ jobs:
         check_package_contents dataprof-runtime
         check_package_contents dataprof-csv
         check_package_contents dataprof-json
-        check_package_contents dataprof-db
         check_package_contents dataprof-parquet
         check_package_contents dataprof-engines
         check_package_contents dataprof
@@ -373,7 +372,6 @@ jobs:
           dataprof-runtime
           dataprof-csv
           dataprof-json
-          dataprof-db
           dataprof-parquet
           dataprof-engines
           dataprof

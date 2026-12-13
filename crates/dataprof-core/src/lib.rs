@@ -3,7 +3,7 @@
 //! Most callers use the [`dataprof` facade](https://docs.rs/dataprof).
 //! It re-exports [`DataSource`], [`AnalysisOptions`], [`ColumnProfile`],
 //! [`ExecutionMetadata`], and [`DataProfilerError`] without a feature flag.
-//! The facade's `arrow`, `database`, `parquet`, and `async-streaming`
+//! The facade's `arrow`, `parquet`, and `async-streaming`
 //! features enable the corresponding support here.
 
 #![cfg_attr(docsrs, feature(doc_cfg))]

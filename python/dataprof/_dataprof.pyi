@@ -501,17 +501,3 @@ async def profile_bytes_async(
 async def profile_url_async(
     url: str, format: str | None, config: ProfilerConfig | None
 ) -> ProfileReport: ...
-
-# Database functions (available only with the `database` feature build)
-async def analyze_database_async(
-    connection_string: str,
-    query: str,
-    batch_size: int = 10000,
-    calculate_quality: bool | None = None,
-    config: ProfilerConfig | None = None,
-    *,
-    null_values: _NullValuesInput | None = None,
-) -> ProfileReport: ...
-async def count_table_rows_async(connection_string: str, table_name: str) -> int: ...
-async def get_table_schema_async(connection_string: str, table_name: str) -> list[str]: ...
-async def test_connection_async(connection_string: str) -> bool: ...

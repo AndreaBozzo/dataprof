@@ -6,7 +6,6 @@ members = [
     "crates/dataprof-json",
     "crates/dataprof-parquet",
     "crates/dataprof-engines",
-    "crates/dataprof-db",
     "crates/dataprof-python",
     "crates/dataprof-runtime",
 ]
@@ -32,7 +31,6 @@ dataprof-csv = { version = "0.15.1", path = "crates/dataprof-csv" }
 dataprof-json = { version = "0.15.1", path = "crates/dataprof-json" }
 dataprof-parquet = { version = "0.15.1", path = "crates/dataprof-parquet" }
 dataprof-engines = { version = "0.15.1", path = "crates/dataprof-engines" }
-dataprof-db = { version = "0.15.1", path = "crates/dataprof-db" }
 dataprof-runtime = { version = "0.15.1", path = "crates/dataprof-runtime" }
 
 # External dependencies
@@ -64,7 +62,6 @@ sha2 = "0.11"
 # float_roundtrip preserves the exact serialized f64 on load, including raw
 # execution metadata, so resaving a canonical report cannot change its last bit.
 serde_json = { version = "1.0.149", features = ["preserve_order", "float_roundtrip"] }
-sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "macros", "chrono", "uuid"] }
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 thiserror = "2.0"
 tokio = "1.49"
@@ -130,11 +127,10 @@ dataprof-csv = { workspace = true }
 dataprof-engines = { workspace = true }
 dataprof-json = { workspace = true }
 dataprof-parquet = { workspace = true, optional = true }
-dataprof-db = { workspace = true, optional = true }
 dataprof-runtime = { workspace = true }
 chrono = { workspace = true }
 
-# Note: Async support is available via async-streaming and database feature flags.
+# Note: Async support is available via the async-streaming feature flag.
 tokio = { workspace = true, features = ["full"], optional = true }
 bytes = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
@@ -146,7 +142,6 @@ env_logger = { workspace = true }
 jsonschema = { workspace = true }
 arrow = { workspace = true }
 parquet = { workspace = true }
-sqlx = { workspace = true, features = ["sqlite"] }
 proptest = { workspace = true }
 criterion = { workspace = true }
 csv = { workspace = true }
@@ -159,10 +154,6 @@ predicates = { workspace = true }
 [[bench]]
 name = "benchmarks"
 harness = false
-
-[[example]]
-name = "database_checkpoint"
-required-features = ["sqlite"]
 
 
 # `maturin develop` builds the extension the Python suite runs on with this
@@ -212,7 +203,6 @@ parquet = [
     "dataprof-parquet/parquet",
     "dataprof-engines/parquet",
 ]
-database = ["dep:dataprof-db", "dataprof-core/database"]
 async-streaming = [
     "dep:tokio",
     "dep:bytes",
@@ -229,11 +219,6 @@ parquet-async = [
     "dataprof-runtime/parquet-async",
     "dataprof-engines/parquet-async",
 ]
-postgres = ["database", "dep:tokio", "dataprof-db/postgres"]
-mysql = ["database", "dep:tokio", "dataprof-db/mysql"]
-sqlite = ["database", "dep:tokio", "dataprof-db/sqlite"]
-
-all-db = ["postgres", "mysql", "sqlite"] 
 
 
 # Library configuration - rlib only for Rust use.

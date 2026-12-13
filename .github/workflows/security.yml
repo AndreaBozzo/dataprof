@@ -45,10 +45,9 @@ jobs:
         run: cargo deny check
 
       # The default graph omits optional features that are nonetheless
-      # published — notably the database connectors, which pull in the whole
-      # SQLx client stack. Auditing only the default build reported green while
-      # a shipped feature graph carried an unreviewed advisory (#464), so every
-      # feature a user can turn on is checked here too.
+      # published (async-streaming, parquet-async). Auditing only the default
+      # build reported green while a shipped feature graph carried an unreviewed
+      # advisory (#464), so every feature a user can turn on is checked here too.
       - name: Audit complete feature graph
         run: cargo deny --all-features check
 

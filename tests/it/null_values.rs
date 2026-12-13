@@ -652,101 +652,104 @@ async fn parquet_async_range_and_buffer_use_the_same_decision() {
     assert_eq!(metrics(&a), metrics(&b));
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
-async fn query(url: &str, statement: &str, values: NullValues) -> ProfileReport {
-    dataprof::analyze_database_with_options(
-        dataprof::DatabaseConfig {
-            connection_string: url.to_owned(),
-            load_credentials_from_env: false,
-            batch_size: 3,
-            ..Default::default()
-        },
-        statement,
-        &options(values),
-    )
-    .await
-    .unwrap()
-}
+#[cfg(feature = "arrow")]
+#[test]
+fn aligned_quality_fallback_skips_configured_dates_and_arrow_nulls() {
+    use std::sync::Arc;
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
-#[tokio::test]
-async fn database_masks_keep_sql_nulls_distinct_and_filter_native_numbers() {
-    let mut urls = Vec::<String>::new();
-    #[cfg(feature = "sqlite")]
-    let db = file(".sqlite", []);
-    #[cfg(feature = "sqlite")]
-    urls.push(format!("sqlite://{}", db.path().display()));
-    #[cfg(feature = "postgres")]
-    urls.extend(std::env::var("POSTGRES_TEST_URL"));
-    #[cfg(feature = "mysql")]
-    urls.extend(std::env::var("MYSQL_TEST_URL"));
-    for url in urls {
-        let statement = "SELECT 'NA' AS v UNION ALL SELECT 'ND' UNION ALL SELECT '-' UNION ALL SELECT '?' UNION ALL SELECT 'n.d.' UNION ALL SELECT '' UNION ALL SELECT NULL";
-        for (values, count) in [
-            (NullValues::default(), 3),
-            (NullValues::typed_only(), 1),
-            (NullValues::replace(["ND"]), 2),
-            (NullValues::add(["ND", "-", "?", "n.d."]), 7),
-        ] {
-            let report = query(&url, statement, values).await;
-            assert_eq!(report.column_profiles[0].null_count, count);
-            if count == 7 {
-                assert!(metrics(&report)["consistency"].is_null());
+    use arrow::array::{ArrayRef, StringArray};
+    use arrow::datatypes::{DataType, Field, Schema};
+    use arrow::record_batch::RecordBatch;
+    use dataprof::{DataFrameLibrary, DataSource, ExecutionMetadata};
+    use dataprof_parquet::RecordBatchAnalyzer;
+    use dataprof_runtime::ReportAssembler;
+
+    let mut fields = vec![
+        Field::new("alpha_start", DataType::Utf8, true),
+        Field::new("beta_end", DataType::Utf8, true),
+    ];
+    let mut arrays: Vec<ArrayRef> = vec![
+        Arc::new(StringArray::from(vec![
+            Some("2024-01-03"),
+            Some("2024-01-02"),
+            None,
+            Some("2025-01-01"),
+        ])),
+        Arc::new(StringArray::from(vec![
+            Some("2024-01-01"),
+            Some("2024-01-01"),
+            Some("2021-01-01"),
+            None,
+        ])),
+    ];
+    // More candidate pairs than the streaming tracker holds. Only the two
+    // date columns qualify, so row comparison falls back to the quality values.
+    for i in 0..16 {
+        fields.push(Field::new(format!("s{i}_start"), DataType::Utf8, false));
+        fields.push(Field::new(format!("e{i}_end"), DataType::Utf8, false));
+        arrays.push(Arc::new(StringArray::from(vec!["x"; 4])));
+        arrays.push(Arc::new(StringArray::from(vec!["x"; 4])));
+    }
+    let schema = Arc::new(Schema::new(fields));
+    let batch = RecordBatch::try_new(schema.clone(), arrays).unwrap();
+
+    let opt = options(NullValues::replace(["2024-01-03"]));
+    let mut analyzer = RecordBatchAnalyzer::new().with_analysis_options(&opt);
+    analyzer.initialize_schema(schema.as_ref()).unwrap();
+    analyzer.process_batch(&batch).unwrap();
+
+    let mut aligned_data = std::collections::HashMap::new();
+    let mut aligned_validity = std::collections::HashMap::new();
+    for (idx, field) in schema.fields().iter().enumerate() {
+        let matcher = opt.null_values().for_column(field.name());
+        let col = batch
+            .column(idx)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+        let mut values = Vec::with_capacity(batch.num_rows());
+        let mut valid = Vec::with_capacity(batch.num_rows());
+        for row in 0..batch.num_rows() {
+            let present = arrow::array::Array::is_valid(col, row)
+                && matcher
+                    .as_present(dataprof_core::ingested::IngestedCell::Present {
+                        value: col.value(row),
+                        kind: dataprof_core::ingested::CellKind::Text,
+                    })
+                    .is_some();
+            if present {
+                values.push(col.value(row).to_string());
+                valid.push(true);
             } else {
-                assert_eq!(metrics(&report)["consistency"]["values_checked"], 7 - count);
+                values.push(String::new());
+                valid.push(false);
             }
         }
-        let base = (1..=20)
-            .map(|i| format!("SELECT {i} AS v"))
-            .collect::<Vec<_>>()
-            .join(" UNION ALL ");
-        let statement = format!("{base} UNION ALL SELECT -200 UNION ALL SELECT -200");
-        let control = format!("{base} UNION ALL SELECT NULL UNION ALL SELECT NULL");
-        assert_numeric(&query(&url, &statement, Default::default()).await, false);
-        let nulls = query(&url, &control, Default::default()).await;
-        assert_numeric(&nulls, true);
-        let matched = query(&url, &statement, NullValues::add(["-200.0"])).await;
-        assert_numeric(&matched, true);
-        assert_eq!(
-            column(&matched.column_profiles[0]),
-            column(&nulls.column_profiles[0])
-        );
-        assert_eq!(metrics(&matched), metrics(&nulls));
-        let pair = query(
-            &url,
-            "SELECT -200 AS a, -200 AS b",
-            NullValues::default().with_column("a", NullValues::add(["-200"])),
-        )
-        .await;
-        assert_eq!(
-            (
-                pair.column_profiles[0].null_count,
-                pair.column_profiles[1].null_count
-            ),
-            (1, 0)
-        );
+        aligned_data.insert(field.name().clone(), values);
+        aligned_validity.insert(field.name().clone(), valid);
     }
-}
 
-#[cfg(feature = "sqlite")]
-#[tokio::test]
-async fn aligned_quality_fallback_skips_configured_dates_and_sql_nulls() {
-    let db = file(".sqlite", []);
-    let url = format!("sqlite://{}", db.path().display());
-    // More candidate pairs than the streaming tracker holds. Only the two
-    // date columns qualify, so row comparison falls back to the query mask.
-    let fillers = (0..16)
-        .map(|i| format!(", 'x' AS s{i}_start, 'x' AS e{i}_end"))
-        .collect::<String>();
-    let sql = [
-        ("'2024-01-03'", "'2024-01-01'"),
-        ("'2024-01-02'", "'2024-01-01'"),
-        ("NULL", "'2021-01-01'"),
-        ("'2025-01-01'", "NULL"),
-    ]
-    .map(|(a, b)| format!("SELECT {a} AS alpha_start, {b} AS beta_end{fillers}"))
-    .join(" UNION ALL ");
-    let r = query(&url, &sql, NullValues::replace(["2024-01-03"])).await;
+    let r = ReportAssembler::new(
+        DataSource::DataFrame {
+            name: "arrow_fallback".to_string(),
+            source_library: DataFrameLibrary::PyArrow,
+            row_count: batch.num_rows(),
+            column_count: batch.num_columns(),
+            memory_bytes: None,
+            columns_declared: Some(true),
+        },
+        ExecutionMetadata::new(batch.num_rows(), batch.num_columns(), 0),
+    )
+    .columns(analyzer.to_profiles(false, false, None))
+    .with_row_duplicates(analyzer.row_duplicate_summary())
+    .with_composite_keys(analyzer.composite_key_summaries().unwrap())
+    .with_row_completeness(analyzer.row_completeness_summary())
+    .with_aligned_quality_data(aligned_data, aligned_validity)
+    .with_lexical_tallies(analyzer.lexical_tallies())
+    .with_timeliness_tallies(analyzer.timeliness_tallies())
+    .with_analysis_options(&opt)
+    .build();
+
     let t = &metrics(&r)["timeliness"];
     assert_eq!(t["temporal_pairs_checked"], 1);
     assert_eq!(t["temporal_violations"], 1);

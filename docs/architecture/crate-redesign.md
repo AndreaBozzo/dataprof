@@ -66,9 +66,6 @@ The workspace now has clear ownership lines:
    and async streaming profilers
 - `dataprof-parquet` still owns the Arrow-backed profiler implementation used
    by the columnar engine path
-- `dataprof-db` now owns database configuration, connector traits, SQL
-  validation/security helpers, retry/sampling/streaming helpers, and the
-  feature-gated PostgreSQL, MySQL, and SQLite connectors
 - `dataprof-core` now owns `MemoryTracker`
 - `dataprof-python` now owns the PyO3 extension module and Python-facing report
   wrappers; `pyproject.toml` points maturin at that crate
@@ -79,7 +76,7 @@ The workspace now has clear ownership lines:
    facade source and exposes common APIs through top-level re-exports
 - the former top-level `src/` shell has been removed instead of carried
    forward as a compatibility layer
-- parser, database, and engine implementation modules are
+- parser and engine implementation modules are
   accessed through their owning workspace crates when callers need low-level
   control
 
@@ -95,12 +92,11 @@ of real boundaries instead of hypothetical ones:
 
 | Area | What is already true | What is still coupled |
 | --- | --- | --- |
-| Packaging | The repo is now a workspace with `dataprof-core`, `dataprof-metrics`, `dataprof-runtime`, `dataprof-csv`, `dataprof-json`, `dataprof-parquet`, `dataprof-engines`, `dataprof-db`, and `dataprof-python`, and the facade crate supports meaningful library builds | The facade still owns the high-level `Profiler` orchestration API |
+| Packaging | The repo is now a workspace with `dataprof-core`, `dataprof-metrics`, `dataprof-runtime`, `dataprof-csv`, `dataprof-json`, `dataprof-parquet`, `dataprof-engines`, and `dataprof-python`, and the facade crate supports meaningful library builds | The facade still owns the high-level `Profiler` orchestration API |
 | Shared model | Core report and profiling DTOs live in `dataprof-core`, `MemoryTracker` lives in `dataprof-core`, and `ProfileReport` plus report assembly live in `dataprof-runtime` | The facade still owns top-level API wiring by design |
 | Parser boundary | Standard CSV, JSON/JSONL, synchronous Parquet parsing, async HTTP Parquet, and the memory-mapped CSV reader now live outside the facade crate | New format behavior should start in owning crates |
 | Metrics boundary | `analysis/`, `stats/`, quality result types, pattern detection, and validators now live in `dataprof-metrics` | Parser and engine code still reach metrics through runtime or facade re-exports rather than a smaller explicit adapter boundary |
 | Public API | Existing top-level exports remain available through facade re-exports, including async source types | `crates/dataprof/src/profiler.rs` remains the facade-owned builder/orchestration surface |
-| Database boundary | Database config, connector traits, SQL validation/security helpers, retry/sampling/streaming helpers, and concrete SQL connectors now live in `dataprof-db` | `dataprof-python` depends on the facade/database surface for Python async database bindings |
 | Python boundary | PyO3 classes, functions, and extension registration now live in `dataprof-python`; the root facade no longer exposes Python alias features | Python wrappers still depend on the facade API rather than smaller leaf crates directly |
 | Product surfaces | The facade crate is now a compact top-level API over workspace crates; engine implementations live in `dataprof-engines` | The high-level `Profiler` builder remains facade-owned by design |
 
@@ -117,7 +113,6 @@ The likely workspace shape is:
 | `dataprof-json` | JSON and JSONL scanning plus JSON report assembly |
 | `dataprof-parquet` | Synchronous Parquet profiling plus shared Arrow `RecordBatchAnalyzer` and `ArrowProfiler` support used by Parquet-adjacent paths |
 | `dataprof-engines` | Adaptive selection plus incremental and async streaming engine implementations |
-| `dataprof-db` | PostgreSQL, MySQL, SQLite connectors and SQL validation |
 | `dataprof-python` | PyO3 extension and Python report wrappers |
 | `dataprof` | Compact facade crate for common Rust users, re-exporting stable top-level APIs behind features |
 
@@ -140,7 +135,7 @@ The implemented sequence ended up looking like this:
 ## Feature Boundary Proposal
 
 In the current layout, `--no-default-features` no longer pulls in Arrow,
-Parquet, engine optional dependencies, or database connector dependencies. The
+Parquet, or engine optional dependencies. The
 main product boundaries now live at crate level; the remaining work is release
 validation:
 
@@ -152,9 +147,6 @@ validation:
 | `parquet` | Parquet reader plus Arrow-backed dependencies |
 | `async-streaming` | Tokio-based async profiling and streaming runtime support |
 | `parquet-async` | Async HTTP Parquet support layered on `parquet` and `async-streaming` |
-| `database` | `dataprof-db` facade dependency without concrete SQL backend dependencies |
-| `postgres`, `mysql`, `sqlite` | Individual SQL backends through `dataprof-db` features |
-| `all-db` | Convenience bundle for all three SQL backends |
 
 The facade crate now optimizes for `dataprof = "0.14"` as a Rust dependency. A
 CLI could return later as a separate product if it becomes useful, but it is
@@ -260,7 +252,7 @@ Completed for the extracted reader crates in the current workspace:
 
 ## Near-Term Next Steps
 
-1. Keep tightening the `dataprof-db` and `dataprof-python` split by moving
+1. Keep tightening the `dataprof-python` split by moving
    Python internals toward owning crates where it is practical.
 2. Review the full branch diff against `master`, fix PR-readiness issues, and
    open the release-oriented redesign PR.

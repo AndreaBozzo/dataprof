@@ -51,15 +51,11 @@ EXPECTED_SURFACE: dict[str, frozenset[str]] = {
             "SamplingStrategy",
             "StopCondition",
             "__version__",
-            "analyze_database_async",
             "asyncio",
             "capabilities",
             "combine_verdicts",
-            "count_table_rows_async",
-            "get_table_schema_async",
             "profile",
             "profile_file",
-            "test_connection_async",
         }
     ),
     "dataprof.agent": frozenset(

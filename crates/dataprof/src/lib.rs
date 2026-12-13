@@ -28,14 +28,6 @@
     not(feature = "parquet"),
     doc = "[Parquet bytes]: https://docs.rs/dataprof/latest/dataprof/fn.analyze_parquet_bytes.html"
 )]
-#![cfg_attr(
-    feature = "database",
-    doc = "[query profiling]: Profiler::analyze_query"
-)]
-#![cfg_attr(
-    not(feature = "database"),
-    doc = "[query profiling]: https://docs.rs/dataprof/latest/dataprof/struct.Profiler.html#method.analyze_query"
-)]
 
 mod profiler;
 
@@ -116,10 +108,4 @@ pub use dataprof_engines::streaming::ReqwestSource;
 #[cfg(feature = "async-streaming")]
 pub use dataprof_engines::streaming::{
     AsyncDataSource, AsyncSourceInfo, AsyncStreamingProfiler, BytesSource,
-};
-
-#[cfg(feature = "database")]
-pub use dataprof_db::{
-    DatabaseConfig, DatabaseConnector, DatabaseCredentials, MySqlConnector, PostgresConnector,
-    SqliteConnector, SslConfig, analyze_database, analyze_database_with_options, create_connector,
 };

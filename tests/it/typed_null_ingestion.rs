@@ -281,200 +281,107 @@ fn arrow_batches_preserve_typed_validity_across_strings_dictionaries_nulls_float
     );
 }
 
-#[cfg(feature = "sqlite")]
-#[tokio::test]
-async fn sqlite_connector_preserves_sql_null_across_decoding_projection_and_batches() {
-    use dataprof::NullTokenSet;
-    use dataprof_core::AnalysisOptions;
-    use dataprof_core::ingested::{CellKind, CellTag, MissingReason};
-    use dataprof_db::{
-        DatabaseConfig, DatabaseConnector, SqliteConnector, analyze_database_with_options,
-    };
-    use sqlx::sqlite::SqlitePoolOptions;
-
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("typed_nulls.sqlite");
-    let url = format!("sqlite://{}?mode=rwc", path.display());
-    let setup = SqlitePoolOptions::new().connect(&url).await.unwrap();
-    sqlx::query("CREATE TABLE items (id INTEGER, v TEXT, raw BLOB)")
-        .execute(&setup)
-        .await
-        .unwrap();
-    let values: [Option<&str>; 8] = [
-        None,
-        Some(""),
-        Some(" "),
-        Some("NA"),
-        Some("None"),
-        Some("null"),
-        Some("N/A"),
-        Some("ok"),
-    ];
-    for (idx, value) in values.iter().enumerate() {
-        let blob: Option<&[u8]> = if idx == 0 { None } else { Some(b"\x01\x02") };
-        sqlx::query("INSERT INTO items (id, v, raw) VALUES (?, ?, ?)")
-            .bind(idx as i64)
-            .bind(value)
-            .bind(blob)
-            .execute(&setup)
-            .await
-            .unwrap();
-    }
-    setup.close().await;
-
-    let mut connector = SqliteConnector::new(DatabaseConfig {
-        connection_string: url.clone(),
-        batch_size: 2,
-        load_credentials_from_env: false,
-        ..Default::default()
-    })
-    .unwrap();
-    connector.connect().await.unwrap();
-
-    let batch_cols = connector
-        .profile_query("SELECT id, v, raw FROM items ORDER BY id")
-        .await
-        .unwrap();
-    let stream_cols = connector
-        .profile_query_streaming("SELECT id, v, raw FROM items ORDER BY id", 2)
-        .await
-        .unwrap();
-
-    for (label, cols) in [("batch", &batch_cols), ("streaming", &stream_cols)] {
-        let v = cols.cells("v").expect("column v");
-        assert_eq!(v.len(), 8, "{label}");
-        assert_eq!(v.missing_count(), 1, "{label}: only SQL NULL is missing");
-        assert_eq!(v.present_count(), 7, "{label}: all 7 strings are present");
-        assert_eq!(
-            v.get(0).and_then(|c| c.missing_reason()),
-            Some(MissingReason::Null),
-            "{label}"
-        );
-        for (row, value) in values.iter().enumerate().skip(1) {
-            assert_eq!(
-                v.get(row).and_then(|c| c.as_present_with_kind()),
-                Some((value.unwrap(), CellKind::Text)),
-                "{label} row {row}"
-            );
-        }
-
-        // Binary values stay distinct from SQL NULL internally.
-        let raw = cols.cells("raw").expect("column raw");
-        assert_eq!(raw.tag(0), Some(CellTag::Null), "{label}");
-        assert_eq!(raw.tag(1), Some(CellTag::UnsupportedBinary), "{label}");
-    }
-
-    // Projection preserves per-cell presence.
-    let mut projected = stream_cols.clone();
-    projected.retain_names(&["v".to_string()]);
-    let v_proj = projected.cells("v").expect("projected v");
-    assert_eq!((v_proj.missing_count(), v_proj.present_count()), (1, 7));
-
-    // Batch concatenation preserves presence across batches.
-    let mut first = connector
-        .profile_query("SELECT id, v FROM items WHERE id < 4 ORDER BY id")
-        .await
-        .unwrap();
-    let second = connector
-        .profile_query("SELECT id, v FROM items WHERE id >= 4 ORDER BY id")
-        .await
-        .unwrap();
-    first.extend_from(&second).unwrap();
-    let v_concat = first.cells("v").expect("concatenated v");
-    assert_eq!((v_concat.missing_count(), v_concat.present_count()), (1, 7));
-
-    // Empty result preserves zero missing / zero present cells.
-    let empty = connector
-        .profile_query_streaming("SELECT id, v FROM items WHERE 1 = 0", 2)
-        .await
-        .unwrap();
-    let v_empty = empty.cells("v").expect("empty v");
-    assert_eq!(
-        (
-            v_empty.len(),
-            v_empty.missing_count(),
-            v_empty.present_count()
-        ),
-        (0, 0, 0)
-    );
-
-    connector.disconnect().await.unwrap();
-
-    // Default end-to-end database report stays unchanged under common_markers.
-    let report = analyze_database_with_options(
-        DatabaseConfig {
-            connection_string: url,
-            batch_size: 2,
-            load_credentials_from_env: false,
-            ..Default::default()
-        },
-        "SELECT v FROM items ORDER BY id",
-        &AnalysisOptions::default(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(report.execution.rows_processed, 8);
-    assert_eq!(report.column_profiles[0].total_count, 8);
-    assert_eq!(report.column_profiles[0].null_count, 7);
-    assert_eq!(
-        report.metric_semantics.and_then(|s| s.null_tokens),
-        Some(NullTokenSet::CommonMarkers)
-    );
-}
-
 /// The temporal-pair fallback, reached when the row tracker drops a pair past
 /// its cap, compares two columns only while their quality values line up row
-/// by row. SQL NULL must keep its row there, or a pair with a NULL on either
-/// side goes unchecked.
-#[cfg(feature = "sqlite")]
-#[tokio::test]
-async fn sqlite_temporal_pair_fallback_keeps_rows_with_sql_null() {
-    use dataprof_core::AnalysisOptions;
-    use dataprof_db::{DatabaseConfig, analyze_database_with_options};
-    use sqlx::sqlite::SqlitePoolOptions;
+/// by row. Typed nulls must keep their row there, or a pair with a null on
+/// either side goes unchecked.
+#[cfg(feature = "arrow")]
+#[test]
+fn arrow_temporal_pair_fallback_keeps_rows_with_typed_null() {
+    use std::sync::Arc;
 
-    // 17 start and 17 end names with no shared stem cross the tracker's
+    use arrow::array::{ArrayRef, Int64Array, StringArray};
+    use arrow::datatypes::{DataType, Field, Schema};
+    use arrow::record_batch::RecordBatch;
+    use dataprof::{AnalysisOptions, DataFrameLibrary, DataSource, ExecutionMetadata};
+    use dataprof_parquet::RecordBatchAnalyzer;
+    use dataprof_runtime::ReportAssembler;
+
+    // 16 start and 16 end names with no shared stem cross the tracker's
     // 256-pair cap, so the one date pair falls back to the quality values.
-    let fillers: Vec<String> = (1..=16)
-        .flat_map(|i| [format!("s{i:02}_start"), format!("e{i:02}_end")])
-        .collect();
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("pair_fallback.sqlite");
-    let url = format!("sqlite://{}?mode=rwc", path.display());
-    let setup = SqlitePoolOptions::new().connect(&url).await.unwrap();
-    let filler_decl: String = fillers.iter().map(|f| format!(", {f} TEXT")).collect();
-    sqlx::query(::sqlx::AssertSqlSafe(format!(
-        "CREATE TABLE spans (id INTEGER, alpha_start TEXT, beta_end TEXT{filler_decl})"
-    )))
-    .execute(&setup)
-    .await
-    .unwrap();
-    let filler_values = ", 'x'".repeat(fillers.len());
-    for (id, start, end) in [
-        (0, "'2030-01-01'", "'2020-01-01'"),
-        (1, "NULL", "'2021-01-01'"),
-        (2, "'2031-01-01'", "NULL"),
-    ] {
-        sqlx::query(::sqlx::AssertSqlSafe(format!(
-            "INSERT INTO spans VALUES ({id}, {start}, {end}{filler_values})"
-        )))
-        .execute(&setup)
-        .await
-        .unwrap();
+    let mut fields = vec![
+        Field::new("id", DataType::Int64, false),
+        Field::new("alpha_start", DataType::Utf8, true),
+        Field::new("beta_end", DataType::Utf8, true),
+    ];
+    let mut arrays: Vec<ArrayRef> = vec![
+        Arc::new(Int64Array::from(vec![0, 1, 2])),
+        Arc::new(StringArray::from(vec![
+            Some("2030-01-01"),
+            None,
+            Some("2031-01-01"),
+        ])),
+        Arc::new(StringArray::from(vec![
+            Some("2020-01-01"),
+            Some("2021-01-01"),
+            None,
+        ])),
+    ];
+    for i in 1..=16 {
+        fields.push(Field::new(format!("s{i:02}_start"), DataType::Utf8, false));
+        fields.push(Field::new(format!("e{i:02}_end"), DataType::Utf8, false));
+        arrays.push(Arc::new(StringArray::from(vec!["x"; 3])));
+        arrays.push(Arc::new(StringArray::from(vec!["x"; 3])));
     }
-    setup.close().await;
+    let schema = Arc::new(Schema::new(fields));
+    let batch = RecordBatch::try_new(schema.clone(), arrays).unwrap();
 
-    let report = analyze_database_with_options(
-        DatabaseConfig {
-            connection_string: url,
-            load_credentials_from_env: false,
-            ..Default::default()
+    let options = AnalysisOptions::default();
+    let mut analyzer = RecordBatchAnalyzer::new().with_analysis_options(&options);
+    analyzer.initialize_schema(schema.as_ref()).unwrap();
+    analyzer.process_batch(&batch).unwrap();
+
+    let mut aligned_data = std::collections::HashMap::new();
+    let mut aligned_validity = std::collections::HashMap::new();
+    for (idx, field) in schema.fields().iter().enumerate() {
+        let mut values = Vec::with_capacity(batch.num_rows());
+        let mut valid = Vec::with_capacity(batch.num_rows());
+        if let Some(col) = batch.column(idx).as_any().downcast_ref::<StringArray>() {
+            for row in 0..batch.num_rows() {
+                if arrow::array::Array::is_valid(col, row) {
+                    values.push(col.value(row).to_string());
+                    valid.push(true);
+                } else {
+                    values.push(String::new());
+                    valid.push(false);
+                }
+            }
+        } else if let Some(col) = batch.column(idx).as_any().downcast_ref::<Int64Array>() {
+            for row in 0..batch.num_rows() {
+                if arrow::array::Array::is_valid(col, row) {
+                    values.push(col.value(row).to_string());
+                    valid.push(true);
+                } else {
+                    values.push(String::new());
+                    valid.push(false);
+                }
+            }
+        }
+        aligned_data.insert(field.name().clone(), values);
+        aligned_validity.insert(field.name().clone(), valid);
+    }
+
+    let report = ReportAssembler::new(
+        DataSource::DataFrame {
+            name: "pair_fallback".to_string(),
+            source_library: DataFrameLibrary::PyArrow,
+            row_count: batch.num_rows(),
+            column_count: batch.num_columns(),
+            memory_bytes: None,
+            columns_declared: Some(true),
         },
-        "SELECT * FROM spans ORDER BY id",
-        &AnalysisOptions::default(),
+        ExecutionMetadata::new(batch.num_rows(), batch.num_columns(), 0),
     )
-    .await
-    .unwrap();
+    .columns(analyzer.to_profiles(false, false, None))
+    .with_row_duplicates(analyzer.row_duplicate_summary())
+    .with_composite_keys(analyzer.composite_key_summaries().unwrap())
+    .with_row_completeness(analyzer.row_completeness_summary())
+    .with_aligned_quality_data(aligned_data, aligned_validity)
+    .with_lexical_tallies(analyzer.lexical_tallies())
+    .with_timeliness_tallies(analyzer.timeliness_tallies())
+    .with_analysis_options(&options)
+    .build();
+
     let timeliness = report
         .quality
         .as_ref()
@@ -484,42 +391,55 @@ async fn sqlite_temporal_pair_fallback_keeps_rows_with_sql_null() {
     assert_eq!(timeliness.temporal_violations, 1);
 }
 
-/// An all-NULL query still analyzes every row: the quality input keeps one
-/// value per row, so the sample is not judged too small to score.
-#[cfg(feature = "sqlite")]
-#[tokio::test]
-async fn sqlite_all_null_query_keeps_its_rows_as_the_quality_sample() {
-    use dataprof_core::AnalysisOptions;
-    use dataprof_db::{DatabaseConfig, analyze_database_with_options};
-    use sqlx::sqlite::SqlitePoolOptions;
+/// An all-null Arrow batch still analyzes every row: the quality input keeps
+/// one value per row, so the sample is not judged too small to score.
+#[cfg(feature = "arrow")]
+#[test]
+fn arrow_all_null_batch_keeps_its_rows_as_the_quality_sample() {
+    use std::sync::Arc;
 
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("all_null.sqlite");
-    let url = format!("sqlite://{}?mode=rwc", path.display());
-    let setup = SqlitePoolOptions::new().connect(&url).await.unwrap();
-    sqlx::query("CREATE TABLE gaps (v TEXT)")
-        .execute(&setup)
-        .await
-        .unwrap();
-    for _ in 0..12 {
-        sqlx::query("INSERT INTO gaps (v) VALUES (NULL)")
-            .execute(&setup)
-            .await
-            .unwrap();
-    }
-    setup.close().await;
+    use arrow::array::{ArrayRef, StringArray};
+    use arrow::datatypes::{DataType, Field, Schema};
+    use arrow::record_batch::RecordBatch;
+    use dataprof::{AnalysisOptions, DataFrameLibrary, DataSource, ExecutionMetadata};
+    use dataprof_parquet::RecordBatchAnalyzer;
+    use dataprof_runtime::ReportAssembler;
 
-    let report = analyze_database_with_options(
-        DatabaseConfig {
-            connection_string: url,
-            load_credentials_from_env: false,
-            ..Default::default()
+    let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Utf8, true)]));
+    let array: ArrayRef = Arc::new(StringArray::from(vec![None::<&str>; 12]));
+    let batch = RecordBatch::try_new(schema.clone(), vec![array]).unwrap();
+
+    let options = AnalysisOptions::default();
+    let mut analyzer = RecordBatchAnalyzer::new().with_analysis_options(&options);
+    analyzer.initialize_schema(schema.as_ref()).unwrap();
+    analyzer.process_batch(&batch).unwrap();
+
+    let mut aligned_data = std::collections::HashMap::new();
+    let mut aligned_validity = std::collections::HashMap::new();
+    aligned_data.insert("v".to_string(), vec![String::new(); batch.num_rows()]);
+    aligned_validity.insert("v".to_string(), vec![false; batch.num_rows()]);
+
+    let report = ReportAssembler::new(
+        DataSource::DataFrame {
+            name: "all_null".to_string(),
+            source_library: DataFrameLibrary::PyArrow,
+            row_count: batch.num_rows(),
+            column_count: batch.num_columns(),
+            memory_bytes: None,
+            columns_declared: Some(true),
         },
-        "SELECT v FROM gaps",
-        &AnalysisOptions::default(),
+        ExecutionMetadata::new(batch.num_rows(), batch.num_columns(), 0),
     )
-    .await
-    .unwrap();
+    .columns(analyzer.to_profiles(false, false, None))
+    .with_row_duplicates(analyzer.row_duplicate_summary())
+    .with_composite_keys(analyzer.composite_key_summaries().unwrap())
+    .with_row_completeness(analyzer.row_completeness_summary())
+    .with_aligned_quality_data(aligned_data, aligned_validity)
+    .with_lexical_tallies(analyzer.lexical_tallies())
+    .with_timeliness_tallies(analyzer.timeliness_tallies())
+    .with_analysis_options(&options)
+    .build();
+
     assert_eq!(report.column_profiles[0].null_count, 12);
     let quality = report.quality.as_ref().expect("quality");
     assert!(!quality.metrics.low_sample_warning);

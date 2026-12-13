@@ -130,26 +130,10 @@ fn reports(limit: usize) -> Vec<(&'static str, Result<ProfileReport, DataProfile
             ));
         }
     }
-    #[cfg(feature = "sqlite")]
-    {
-        let db = dir.path().join("rows.sqlite");
-        fs::File::create(&db).unwrap();
-        let query = format!(
-            "WITH RECURSIVE seq(id) AS (SELECT 0 UNION ALL SELECT id+1 FROM seq WHERE id+1<{DISTINCT}) \
-             SELECT id, 'row-' || id AS label FROM seq UNION ALL \
-             SELECT id, 'row-' || id AS label FROM seq WHERE id<{DUPLICATES}"
-        );
-        let database = profiler(limit).database(dataprof::DatabaseConfig {
-            connection_string: db.display().to_string(),
-            load_credentials_from_env: false,
-            ..Default::default()
-        });
-        reports.push(("SQLite", runtime().block_on(database.analyze_query(&query))));
-    }
     reports
 }
 
-#[cfg(any(feature = "async-streaming", feature = "sqlite"))]
+#[cfg(feature = "async-streaming")]
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()

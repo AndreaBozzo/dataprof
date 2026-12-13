@@ -28,8 +28,6 @@ class Capabilities:
     async_streaming: bool
     url_profiling: bool
     remote_parquet: bool
-    database: bool
-    database_connectors: tuple[str, ...]
     #: The full git hash this build was compiled from. A development build
     #: carries the version of the release it follows, so this is what tells
     #: them apart. None where the build did not record it, as from an sdist.
@@ -51,18 +49,8 @@ def capabilities() -> Capabilities:
     """Return a side-effect-free snapshot of installed dataprof capabilities.
 
     Optional Python packages are discovered without importing them. Compiled
-    async and database support reflects the feature flags of the native module.
+    async support reflects the feature flags of the native module.
     """
-    database = bool(_compiled_capabilities.get("database", False))
-    connectors = (
-        tuple(
-            name
-            for name in ("postgres", "mysql", "sqlite")
-            if _compiled_capabilities.get(name, False)
-        )
-        if database
-        else ()
-    )
     async_streaming = bool(_compiled_capabilities.get("async_streaming", False))
 
     return Capabilities(
@@ -80,8 +68,6 @@ def capabilities() -> Capabilities:
         async_streaming=async_streaming,
         url_profiling=async_streaming,
         remote_parquet=bool(_compiled_capabilities.get("parquet_async", False)),
-        database=database,
-        database_connectors=connectors,
         commit=_build_commit,
         dirty=_build_dirty,
     )

@@ -23,9 +23,6 @@ pub mod sampling;
 pub mod stop_condition;
 pub mod types;
 
-#[cfg(all(feature = "python-async", feature = "database"))]
-pub mod database_async;
-
 #[cfg(all(feature = "python-async", feature = "async-streaming"))]
 pub mod async_streaming;
 
@@ -78,22 +75,6 @@ pub fn dataprof(m: &Bound<'_, PyModule>) -> PyResult<()> {
         cfg!(all(feature = "python-async", feature = "async-streaming")),
     )?;
     compiled_capabilities.set_item("parquet_async", cfg!(feature = "parquet-async"))?;
-    compiled_capabilities.set_item(
-        "database",
-        cfg!(all(feature = "python-async", feature = "database")),
-    )?;
-    compiled_capabilities.set_item(
-        "postgres",
-        cfg!(all(feature = "python-async", feature = "postgres")),
-    )?;
-    compiled_capabilities.set_item(
-        "mysql",
-        cfg!(all(feature = "python-async", feature = "mysql")),
-    )?;
-    compiled_capabilities.set_item(
-        "sqlite",
-        cfg!(all(feature = "python-async", feature = "sqlite")),
-    )?;
     m.add("_compiled_capabilities", compiled_capabilities)?;
 
     // Configuration
@@ -127,15 +108,6 @@ pub fn dataprof(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     // Dependency-free columnar profiling (dict, list-of-dicts, decoded bytes)
     m.add_function(wrap_pyfunction!(profile_columns, m)?)?;
-
-    // Async database functions (feature-gated)
-    #[cfg(all(feature = "python-async", feature = "database"))]
-    {
-        m.add_function(wrap_pyfunction!(database_async::analyze_database_async, m)?)?;
-        m.add_function(wrap_pyfunction!(database_async::test_connection_async, m)?)?;
-        m.add_function(wrap_pyfunction!(database_async::get_table_schema_async, m)?)?;
-        m.add_function(wrap_pyfunction!(database_async::count_table_rows_async, m)?)?;
-    }
 
     // Async streaming functions (feature-gated)
     #[cfg(all(feature = "python-async", feature = "async-streaming"))]

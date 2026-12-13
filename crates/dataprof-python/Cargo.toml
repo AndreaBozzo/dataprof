@@ -41,10 +41,6 @@ python = []
 python-async = ["dep:bytes", "dep:csv", "dep:pyo3-async-runtimes", "dep:reqwest", "dataprof/async-streaming"]
 async-streaming = ["python-async", "dataprof/async-streaming"]
 parquet-async = ["async-streaming", "dataprof/parquet-async"]
-database = ["dataprof/database"]
-postgres = ["database", "dataprof/postgres"]
-mysql = ["database", "dataprof/mysql"]
-sqlite = ["database", "dataprof/sqlite"]
 
 [dev-dependencies]
 tempfile = { workspace = true }

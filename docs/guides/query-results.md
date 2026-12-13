@@ -62,7 +62,7 @@ to get a fresh reader for another profile.
 
 Execute the query through an ADBC driver and pass the reader from
 `fetch_record_batch()` to `dp.profile()` while the cursor is open. See the
-[PostgreSQL ADBC example](database-connectors.md#python) and the
+[PostgreSQL ADBC example](database-connectors.md#adbc) and the
 [ADBC notes in the Python guide](../python/README.md#database-query-results-through-adbc).
 
 ## Check against a baseline

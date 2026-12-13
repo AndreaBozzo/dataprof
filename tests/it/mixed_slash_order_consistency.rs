@@ -117,51 +117,6 @@ fn record_batch_report(values: &[String]) -> ProfileReport {
     .build()
 }
 
-#[cfg(feature = "sqlite")]
-fn sqlite_report(values: &[String]) -> ProfileReport {
-    use dataprof::DatabaseConfig;
-    use sqlx::sqlite::SqlitePoolOptions;
-
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    rt.block_on(async {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("slash_consistency.db");
-        std::fs::File::create(&db_path).unwrap();
-        let db_str = db_path.display().to_string();
-
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect(&format!("sqlite://{db_str}"))
-            .await
-            .unwrap();
-        sqlx::query("CREATE TABLE t (d TEXT)")
-            .execute(&pool)
-            .await
-            .unwrap();
-        for value in values {
-            sqlx::query("INSERT INTO t (d) VALUES (?)")
-                .bind(value)
-                .execute(&pool)
-                .await
-                .unwrap();
-        }
-        pool.close().await;
-
-        Profiler::new()
-            .database(DatabaseConfig {
-                connection_string: db_str,
-                load_credentials_from_env: false,
-                ..Default::default()
-            })
-            .analyze_query(&format!("SELECT {COL} FROM t"))
-            .await
-            .unwrap()
-    })
-}
-
 fn all_route_reports(values: &[String]) -> Vec<(String, ProfileReport)> {
     let csv_body = csv_text(values);
     let csv_file = text_fixture(".csv", &csv_body);
@@ -265,11 +220,6 @@ fn all_route_reports(values: &[String]) -> Vec<(String, ProfileReport)> {
             .expect("parquet_bytes"),
         ));
         reports.push(("record_batches".to_string(), record_batch_report(values)));
-    }
-
-    #[cfg(feature = "sqlite")]
-    {
-        reports.push(("sqlite".to_string(), sqlite_report(values)));
     }
 
     reports
