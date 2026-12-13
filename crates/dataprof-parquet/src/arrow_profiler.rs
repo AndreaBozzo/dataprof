@@ -8,7 +8,9 @@ use dataprof_core::{
     FileFormat, IsoQualityConfig, LexicalClass, Locale, MetricPack, PeakMemorySampler,
     QualityDimension, SemanticHints, TruncationReason, char_len, content_digest::HashingReader,
 };
-use dataprof_csv::{CsvEncoding, CsvParserConfig, CsvTextReader, validate_csv_syntax};
+use dataprof_csv::{
+    CsvEncoding, CsvParserConfig, CsvTextReader, raw_csv_byte_offset, validate_csv_syntax,
+};
 use dataprof_metrics::{
     CardinalityEstimator, DateTimeAccumulator, LexicalTally, NumericAccumulator, ParsedNumber,
     TemporalPairTracker, TimelinessClockMode, TimelinessTallies, TimelinessWindow,
@@ -18,7 +20,7 @@ use dataprof_runtime::{
     StreamReservoirSampler, TextLengths, build_column_profile,
 };
 use std::fs::File;
-use std::io::Seek;
+use std::io::{BufReader, Seek};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -338,7 +340,9 @@ impl ArrowProfiler {
         let mut rows_scanned = 0;
         let mut record = csv::ByteRecord::new();
         while max_rows.is_none_or(|max| rows_scanned < max)
-            && reader.read_byte_record(&mut record)?
+            && reader
+                .read_byte_record(&mut record)
+                .map_err(|error| self.pre_scan_error(file, error))?
         {
             rows_scanned += 1;
             if record.len() != header_width {
@@ -366,6 +370,39 @@ impl ArrowProfiler {
             has_more_rows,
             unterminated_quote: quote_outcome.at_end(),
         })
+    }
+
+    fn pre_scan_error(&self, mut file: &File, error: csv::Error) -> DataProfilerError {
+        let Some(encoding) = self.csv_encoding.filter(|encoding| encoding.is_legacy()) else {
+            return error.into();
+        };
+        let csv::ErrorKind::UnequalLengths {
+            pos: Some(position),
+            expected_len,
+            len,
+        } = error.kind()
+        else {
+            return error.into();
+        };
+
+        // The parser stopped on this error, so rewind the same file to translate
+        // its position. If the reread fails, keep the parse error.
+        let Ok(byte) = file
+            .rewind()
+            .and_then(|()| raw_csv_byte_offset(BufReader::new(file), encoding, position.byte()))
+        else {
+            return error.into();
+        };
+        let message = format!(
+            "CSV record {} (line {}, byte: {byte}) has {len} fields, expected {expected_len}",
+            position.record(),
+            position.line(),
+        );
+        let mut diagnostic = DataProfilerError::csv_parsing(&message, None);
+        if let DataProfilerError::CsvParsingError { source, .. } = &mut diagnostic {
+            *source = Some(Box::new(error));
+        }
+        diagnostic
     }
 
     /// One Arrow decode of the whole file at a given schema width.
@@ -1702,6 +1739,63 @@ mod tests {
             }
             other => panic!("expected CsvParsingError, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn csv_encoding_reports_raw_byte_for_capped_strict_arrow() -> Result<(), DataProfilerError> {
+        for (encoding, high_byte) in [
+            (CsvEncoding::Latin1, b'\xe9'),
+            (CsvEncoding::Windows1252, b'\x80'),
+        ] {
+            for padding in [0, 8192] {
+                let mut file = NamedTempFile::new()?;
+                file.write_all(&[b'c', b'\n', high_byte])?;
+                file.write_all(&vec![b'a'; padding])?;
+                file.write_all(b"\na,b\n")?;
+                file.flush()?;
+
+                let error = ArrowProfiler::new()
+                    .csv_config(CsvParserConfig::strict().max_rows(Some(2)))
+                    .csv_encoding(Some(encoding))
+                    .analyze_csv_file(file.path())
+                    .expect_err("the ragged row is within the cap");
+                let DataProfilerError::CsvParsingError { message, .. } = error else {
+                    panic!("expected CsvParsingError, got {error:?}");
+                };
+                let raw_byte = 4 + padding;
+                assert!(
+                    message.contains(&format!("byte: {raw_byte})")),
+                    "{encoding:?}: {message}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn csv_encoding_keeps_the_parse_error_if_the_offset_cannot_be_read()
+    -> Result<(), DataProfilerError> {
+        let mut reader = csv::Reader::from_reader("c\né\na,b\n".as_bytes());
+        let parse_error = reader.byte_records().nth(1).unwrap().unwrap_err();
+        let expected = parse_error.to_string();
+
+        let directory = tempfile::tempdir()?;
+        let write_only = File::create(directory.path().join("unreadable.csv"))?;
+        let error = ArrowProfiler::new()
+            .csv_encoding(Some(CsvEncoding::Latin1))
+            .pre_scan_error(&write_only, parse_error);
+
+        let DataProfilerError::CsvParsingError {
+            message,
+            source: Some(source),
+            ..
+        } = error
+        else {
+            panic!("expected the original CSV parse error, got {error:?}");
+        };
+        assert_eq!(message, expected);
+        assert!(source.downcast_ref::<csv::Error>().is_some());
+        Ok(())
     }
 
     #[test]

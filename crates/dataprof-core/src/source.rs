@@ -179,8 +179,8 @@ impl std::str::FromStr for CsvEncoding {
     fn from_str(name: &str) -> Result<Self, Self::Err> {
         match name.to_ascii_lowercase().as_str() {
             "utf-8" => Ok(Self::Utf8),
-            "latin-1" => Ok(Self::Latin1),
-            "windows-1252" => Ok(Self::Windows1252),
+            "latin-1" | "latin1" | "iso-8859-1" => Ok(Self::Latin1),
+            "windows-1252" | "cp1252" => Ok(Self::Windows1252),
             _ => Err(format!(
                 "Unsupported CSV encoding {name:?}; choose utf-8, latin-1 or windows-1252."
             )),
@@ -582,6 +582,19 @@ pub fn format_system_time_rfc3339_secs(time: std::time::SystemTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn csv_encoding_aliases_use_canonical_report_names() {
+        for (alias, canonical) in [
+            ("latin1", "latin-1"),
+            ("iso-8859-1", "latin-1"),
+            ("cp1252", "windows-1252"),
+        ] {
+            let encoding = alias.parse::<CsvEncoding>().unwrap();
+            assert_eq!(encoding.name(), canonical);
+            assert_eq!(serde_json::to_value(encoding).unwrap(), canonical);
+        }
+    }
 
     #[test]
     fn test_data_source_file_identifier() {

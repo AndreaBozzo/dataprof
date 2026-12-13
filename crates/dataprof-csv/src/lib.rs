@@ -30,7 +30,9 @@ mod quote_state;
 pub mod row_count;
 
 pub use dataprof_core::CsvEncoding;
-pub use encoding::{CsvTextReader, EncodingDiagnostic, diagnose_non_utf8, validate_csv_syntax};
+pub use encoding::{
+    CsvTextReader, EncodingDiagnostic, diagnose_non_utf8, raw_csv_byte_offset, validate_csv_syntax,
+};
 pub use memmap_reader::MemoryMappedCsvReader;
 pub use quote_state::{QuoteOutcome, QuoteTrackingReader, unterminated_quote_error};
 

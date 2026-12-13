@@ -4,7 +4,7 @@ use std::fs::File;
 use std::path::Path;
 
 use crate::{
-    CsvEncoding, CsvParserConfig, CsvTextReader, encoding::raw_offset, validate_csv_syntax,
+    CsvEncoding, CsvParserConfig, CsvTextReader, raw_csv_byte_offset, validate_csv_syntax,
 };
 
 /// Memory-mapped CSV reader for efficient processing of large files.
@@ -70,11 +70,12 @@ impl MemoryMappedCsvReader {
         // Each source byte decodes to at least one UTF-8 byte.
         let limit = usize::try_from(decoded_offset).unwrap_or(usize::MAX);
         chunk_start
-            + raw_offset(
+            + raw_csv_byte_offset(
                 self.chunk_bytes(chunk_start, limit),
                 encoding,
                 decoded_offset,
             )
+            .expect("reading a byte slice cannot fail")
     }
 
     /// Parse CSV records from memory-mapped data in chunks.

@@ -165,6 +165,7 @@ def profile_file(
         csv_delimiter: Single-character CSV delimiter (default: detected
             from the data).
         encoding: Explicit CSV encoding ("utf-8", "latin-1", or "windows-1252").
+            "latin1" and "iso-8859-1" select Latin-1. "cp1252" selects Windows-1252.
             The default requires UTF-8. An explicit choice is recorded in
             the report's CSV metadata.
         csv_flexible: Allow variable-length CSV records. Applies to file and
@@ -386,6 +387,7 @@ def profile(
         csv_delimiter: Single-character CSV delimiter (default: detected
             from the data).
         encoding: Explicit CSV encoding ("utf-8", "latin-1", or "windows-1252").
+            "latin1" and "iso-8859-1" select Latin-1. "cp1252" selects Windows-1252.
             The default requires UTF-8. An explicit choice is recorded in
             the report's CSV metadata.
         csv_flexible: Allow variable-length CSV records. Applies to file and
