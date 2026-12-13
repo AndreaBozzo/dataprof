@@ -105,23 +105,18 @@ table = pq.read_table("data.parquet")
 report = dp.profile(table)
 ```
 
-### Use sampling to limit processing
+### Profile a prefix of a large file
 
 ```python
 import dataprof as dp
-from dataprof import SamplingStrategy
 
-# A uniform random sample of exactly 50,000 rows.
-# Holds 50,000 rows in memory: the sample is not settled until the file ends.
-report = dp.profile("huge.csv", sampling=SamplingStrategy.reservoir(50000))
-print(f"Sampled {report.rows} rows, sampling_ratio: {report.sampling_ratio}")
-
-# Systematic: every 10th row. Decided per row, so no extra memory.
-report = dp.profile("huge.csv", sampling=SamplingStrategy.systematic(10))
+# The first 50,000 rows. The report records that the read stopped early.
+report = dp.profile("huge.csv", max_rows=50_000)
+print(f"Read {report.rows} rows, truncation: {report.truncation_reason}")
 ```
 
-Sampling limits how much data is **analyzed**, not how much is **read**: pair it
-with a `StopCondition` to bound I/O as well.
+`sampling=` and `SamplingStrategy` were removed in 0.16: every strategy read
+the whole file before sampling it. Use `max_rows` or a `StopCondition`.
 
 ### Early termination with stop conditions
 
@@ -831,7 +826,7 @@ import polars as pl
 import dataprof as dp
 
 df = pl.scan_parquet("events/*.parquet").collect()
-report = dp.profile(df, engine="columnar")
+report = dp.profile(df)
 
 # Turn the profile into a Polars DataFrame natively
 profile_df = report.to_polars()
@@ -921,22 +916,6 @@ println!("Rows: {}", report.execution.rows_processed);
 println!("Columns: {}", report.execution.columns_detected);
 ```
 
-### Explicit engine selection
-
-```rust
-use dataprof::{Profiler, EngineType};
-
-// Force the incremental (streaming) engine
-let report = Profiler::new()
-    .engine(EngineType::Incremental)
-    .analyze_file("large.csv")?;
-
-// Force the columnar (Arrow) engine
-let report = Profiler::new()
-    .engine(EngineType::Columnar)
-    .analyze_file("data.parquet")?;
-```
-
 ### Streaming with stop conditions
 
 ```rust
@@ -959,18 +938,6 @@ let report = Profiler::new()
     .csv_delimiter(b';')
     .csv_flexible(true)
     .analyze_file("european_data.csv")?;
-```
-
-### Sampling
-
-```rust
-use dataprof::{Profiler, SamplingStrategy};
-
-let report = Profiler::new()
-    .sampling(SamplingStrategy::Reservoir { size: 10_000 })
-    .analyze_file("huge.csv")?;
-
-println!("Sampling applied: {}", report.execution.sampling_applied);
 ```
 
 ### Memory limits

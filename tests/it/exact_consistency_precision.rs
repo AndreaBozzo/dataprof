@@ -12,8 +12,8 @@
 use std::io::Write;
 
 use dataprof::{
-    CsvParserConfig, EngineType, ProfileReport, Profiler, QualityDimension, StopCondition,
-    ValueFacts, analyze_csv_file,
+    CsvParserConfig, ProfileReport, Profiler, QualityDimension, StopCondition, ValueFacts,
+    analyze_csv_file,
 };
 use serde_json::Value;
 use tempfile::NamedTempFile;
@@ -160,16 +160,11 @@ fn all_route_reports(cols: &FixtureColumns) -> Vec<(String, ProfileReport)> {
         "standard".to_string(),
         analyze_csv_file(csv.path(), &CsvParserConfig::default()).expect("standard CSV"),
     )];
-    for engine in [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ] {
+    {
         let report = Profiler::new()
-            .engine(engine)
             .analyze_file(csv.path())
-            .unwrap_or_else(|e| panic!("[{engine:?}] {e}"));
-        reports.push((format!("{engine:?}"), report));
+            .unwrap_or_else(|e| panic!("[columnar] {e}"));
+        reports.push(("columnar".to_string(), report));
     }
 
     let mut files = vec![("json", json_fixture(cols)), ("jsonl", jsonl_fixture(cols))];

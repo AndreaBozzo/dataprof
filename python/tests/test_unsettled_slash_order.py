@@ -128,22 +128,20 @@ def test_unsettled_slash_order_sync(tmp_path):
     for case in CASES:
         path.write_text(case.csv, encoding="utf-8")
         for cap in (case.cap, None):
-            for route in ("auto", "incremental", "columnar", "row stop", "CSV bytes"):
+            for route in ("file", "row stop", "CSV bytes"):
                 label = f"{case.name}/{route}/{cap}"
                 try:
                     options = profile_options(case)
                     if route == "row stop":
                         if cap is not None:
                             options["stop_condition"] = dp.StopCondition.max_rows(cap)
-                        report = dp.profile_file(path, engine="incremental", **options)
+                        report = dp.profile_file(path, **options)
                     elif route == "CSV bytes":
                         report = dp.profile(
                             case.csv.encode(), format="csv", max_rows=cap, **options
                         )
                     else:
-                        if route == "columnar" and not dp.capabilities().arrow_interop:
-                            continue
-                        report = dp.profile_file(path, engine=route, max_rows=cap, **options)
+                        report = dp.profile_file(path, max_rows=cap, **options)
                     verify_report(label, report, case, cap is not None, wrong)
                     if route == "CSV bytes":
                         saved = tmp_path / "report.json"
@@ -157,18 +155,6 @@ def test_unsettled_slash_order_sync(tmp_path):
                         )
                 except Exception as exc:
                     wrong.append(f"{label}: {exc!r}")
-        header, *rows = case.csv.splitlines()
-        sampled_csv = (
-            header + "\n" + "".join(f"{row}\n{rows[case.cap]}\n" for row in rows[: case.cap])
-        )
-        path.write_text(sampled_csv, encoding="utf-8")
-        try:
-            sampled = dp.profile_file(
-                path, sampling=dp.SamplingStrategy.systematic(2), **profile_options(case)
-            )
-            verify_report(f"{case.name}/systematic sample", sampled, case, True, wrong)
-        except Exception as exc:
-            wrong.append(f"{case.name}/systematic sample: {exc!r}")
     assert not wrong, "\n".join(wrong)
 
 

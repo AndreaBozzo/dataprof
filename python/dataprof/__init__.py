@@ -11,7 +11,6 @@ from ._capabilities import Capabilities as Capabilities, capabilities as capabil
 from ._dataprof import (
     NullValues as NullValues,
     ProgressEvent as ProgressEvent,
-    SamplingStrategy as SamplingStrategy,
     StopCondition as StopCondition,
     __version__ as __version__,
 )
@@ -31,6 +30,18 @@ from ._report_schema import (
     REPORT_SCHEMA_VERSION as REPORT_SCHEMA_VERSION,
 )
 
+
+def __getattr__(name: str) -> object:
+    # `dp.SamplingStrategy` was removed with the incremental CSV engine; say so
+    # instead of the bare "no attribute" a caller would read as a typo.
+    if name == "SamplingStrategy":
+        raise AttributeError(
+            "dataprof.SamplingStrategy was removed in 0.16: every strategy read the "
+            "whole file before sampling it. Use max_rows to profile a prefix."
+        )
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 __all__ = [
     "Capabilities",
     "capabilities",
@@ -48,7 +59,6 @@ __all__ = [
     "NullValues",
     "ColumnProfile",
     "DataQualityMetrics",
-    "SamplingStrategy",
     "StopCondition",
     "ProgressEvent",
     "__version__",

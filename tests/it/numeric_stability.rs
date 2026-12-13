@@ -18,8 +18,7 @@
 use std::io::Write;
 
 use dataprof::{
-    ColumnStats, CsvParserConfig, EngineType, NumericStats, ProfileReport, Profiler,
-    analyze_csv_file,
+    ColumnStats, CsvParserConfig, NumericStats, ProfileReport, Profiler, analyze_csv_file,
 };
 use serde_json::Value;
 use tempfile::NamedTempFile;
@@ -45,23 +44,8 @@ fn reports_per_engine(path: &std::path::Path) -> Vec<(&'static str, ProfileRepor
             analyze_csv_file(path, &CsvParserConfig::default()).expect("standard analysis"),
         ),
         (
-            "auto",
-            Profiler::new()
-                .engine(EngineType::Auto)
-                .analyze_file(path)
-                .expect("auto analysis"),
-        ),
-        (
-            "incremental",
-            Profiler::new()
-                .engine(EngineType::Incremental)
-                .analyze_file(path)
-                .expect("incremental analysis"),
-        ),
-        (
             "columnar",
             Profiler::new()
-                .engine(EngineType::Columnar)
                 .analyze_file(path)
                 .expect("columnar analysis"),
         ),

@@ -104,7 +104,7 @@ fn strict_file_parsing_keeps_its_own_diagnostic() {
 
 #[test]
 fn csv_engines_count_no_ragged_row_past_the_cap() {
-    use dataprof::{EngineType, StopCondition};
+    use dataprof::StopCondition;
 
     let cases = [
         (
@@ -136,16 +136,15 @@ fn csv_engines_count_no_ragged_row_past_the_cap() {
     let mut wrong = Vec::new();
     for (case, cap, data, expected) in cases {
         let csv = write_csv(data);
-        for engine in [EngineType::Incremental, EngineType::Columnar] {
+        {
             let report = Profiler::new()
-                .engine(engine)
                 .stop_when(StopCondition::MaxRows(cap))
                 .analyze_file(csv.path())
                 .unwrap();
             let count = report.execution.ragged_row_count;
             if count != Some(expected) {
                 wrong.push(format!(
-                    "{engine:?}, {case}: {count:?}, expected Some({expected})"
+                    "columnar, {case}: {count:?}, expected Some({expected})"
                 ));
             }
         }

@@ -15,8 +15,7 @@
 use std::io::Write;
 
 use dataprof::{
-    ColumnStats, DataType, EngineType, NaiveDate, ProfileReport, Profiler, QualityPolicy,
-    analyze_column,
+    ColumnStats, DataType, NaiveDate, ProfileReport, Profiler, QualityPolicy, analyze_column,
 };
 use serde_json::Value;
 use tempfile::NamedTempFile;
@@ -131,16 +130,11 @@ fn reports() -> Vec<(String, ProfileReport)> {
     };
     let csv = fixture(".csv", &csv_text());
     let mut reports = Vec::new();
-    for engine in [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ] {
+    {
         let report = profiler()
-            .engine(engine)
             .analyze_file(csv.path())
-            .unwrap_or_else(|e| panic!("[csv {engine:?}] {e}"));
-        reports.push((format!("csv {engine:?}"), report));
+            .unwrap_or_else(|e| panic!("[csv columnar] {e}"));
+        reports.push(("csv columnar".to_string(), report));
     }
     let records = records();
     for (label, file) in [
@@ -261,24 +255,19 @@ fn column_analysis_types_them_as_dates() {
 fn an_undecided_slash_column_without_seconds_is_read_day_first() {
     let csv = fixture(".csv", "t\n01/05/2026 12:00\n02/05/2026 08:30\n");
     let mut prints = Vec::new();
-    for engine in [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ] {
+    {
         let report = Profiler::new()
-            .engine(engine)
             .analyze_file(csv.path())
-            .unwrap_or_else(|e| panic!("[{engine:?}] {e}"));
+            .unwrap_or_else(|e| panic!("[columnar] {e}"));
         let profile = &report.column_profiles[0];
-        assert_eq!(profile.data_type, DataType::Date, "[{engine:?}]");
+        assert_eq!(profile.data_type, DataType::Date, "[columnar]");
         let ColumnStats::DateTime(stats) = &profile.stats else {
-            panic!("[{engine:?}] stats {:?}", profile.stats);
+            panic!("[columnar] stats {:?}", profile.stats);
         };
         assert_eq!(
             (stats.min_datetime.as_str(), stats.max_datetime.as_str()),
             ("2026-05-01", "2026-05-02"),
-            "[{engine:?}]"
+            "[columnar]"
         );
         prints.push(profile.fingerprint.clone());
     }
@@ -296,15 +285,12 @@ fn forms_past_the_grammar_are_not_dates() {
         ["01.06.2026 12:00Z", "02.06.2026 12:00Z"],
     ] {
         let csv = fixture(".csv", &format!("t\n{}\n{}\n", values[0], values[1]));
-        for engine in [EngineType::Incremental, EngineType::Columnar] {
-            let report = Profiler::new()
-                .engine(engine)
-                .analyze_file(csv.path())
-                .unwrap();
+        {
+            let report = Profiler::new().analyze_file(csv.path()).unwrap();
             assert_eq!(
                 report.column_profiles[0].data_type,
                 DataType::String,
-                "[{engine:?}] {values:?}"
+                "[columnar] {values:?}"
             );
         }
     }

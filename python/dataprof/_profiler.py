@@ -2,21 +2,17 @@
 
 from __future__ import annotations as _annotations
 
-from collections.abc import Callable as _Callable
 from datetime import date as _date
-from typing import Any as _Any
+from typing import Any as _Any, NoReturn as _NoReturn
 
 from ._api import profile
-from ._arguments import _NullValuesInput
-from ._dataprof import ProfilerConfig, SamplingStrategy, StopCondition
+from ._arguments import _NullValuesInput, _removed_option_error
+from ._dataprof import ProfilerConfig, StopCondition
 from ._report import ProfileReport
 
-# Stop-when shorthand strings for the Profiler builder
-_STOP_SHORTHANDS: dict[str, _Callable[[], StopCondition]] = {
-    "schema_stable": lambda: StopCondition.schema_stable(1000),
-    "schema_inference": lambda: StopCondition.schema_inference(),
-    "quality_sample": lambda: StopCondition.quality_sample(),
-}
+# Stop-when shorthand strings removed in 0.16 with the incremental CSV engine,
+# the only engine that evaluated them.
+_REMOVED_STOP_SHORTHANDS = ("schema_stable", "schema_inference", "quality_sample")
 
 # Valid metric pack names
 _VALID_METRIC_PACKS = {"schema", "statistics", "patterns", "quality"}
@@ -29,28 +25,20 @@ class Profiler:
 
     Example::
 
-        report = dp.Profiler().engine("incremental").max_rows(5000).profile("data.csv")
-        report = dp.Profiler().stop_when("schema_stable").profile(df)
+        report = dp.Profiler().max_rows(5000).profile("data.csv")
         report = dp.Profiler().metrics(["quality"]).profile("data.csv")
     """
 
     def __init__(self) -> None:
         self._kwargs: dict[str, _Any] = {}
 
-    def engine(self, engine: str) -> Profiler:
-        """Set file profiling engine ("auto", "incremental", "columnar").
+    def engine(self, engine: object) -> _NoReturn:
+        """Removed in 0.16: raises ``ValueError``. The columnar engine reads every CSV file."""
+        raise _removed_option_error("engine")
 
-        "streaming" aliases "incremental"; "arrow" aliases "columnar".
-        Names are case-insensitive. CSV execution metadata reports the selected
-        canonical engine ("incremental" or "columnar").
-        """
-        self._kwargs["engine"] = engine
-        return self
-
-    def chunk_size(self, n: int) -> Profiler:
-        """Set fixed chunk size for streaming (None = adaptive)."""
-        self._kwargs["chunk_size"] = n
-        return self
+    def chunk_size(self, n: object) -> _NoReturn:
+        """Removed in 0.16: raises ``ValueError``. Use :meth:`max_rows` for a prefix."""
+        raise _removed_option_error("chunk_size")
 
     def memory_limit_mb(self, mb: int) -> Profiler:
         """Set memory limit in MB."""
@@ -96,10 +84,9 @@ class Profiler:
         self._kwargs["csv_flexible"] = flexible
         return self
 
-    def sampling(self, strategy: SamplingStrategy) -> Profiler:
-        """Set sampling strategy."""
-        self._kwargs["sampling"] = strategy
-        return self
+    def sampling(self, strategy: object) -> _NoReturn:
+        """Removed in 0.16: raises ``ValueError``. Use :meth:`max_rows` for a prefix."""
+        raise _removed_option_error("sampling")
 
     def stop_condition(self, cond: StopCondition) -> Profiler:
         """Set early stop condition."""
@@ -107,7 +94,7 @@ class Profiler:
         return self
 
     def on_progress(self, cb: object) -> Profiler:
-        """Set progress callback (engine="incremental" only).
+        """Set progress callback, called once per batch of CSV rows.
 
         Files that finish faster than ``progress_interval_ms`` may emit only
         start and finish events.
@@ -134,18 +121,22 @@ class Profiler:
         return self
 
     def stop_when(self, condition: StopCondition | str) -> Profiler:
-        """Set stop condition from a StopCondition or a shorthand string.
+        """Set the stop condition from a :class:`StopCondition`.
 
-        Shorthand strings: "schema_stable", "schema_inference", "quality_sample".
+        The shorthand strings "schema_stable", "schema_inference" and
+        "quality_sample" were removed in 0.16 and raise ``ValueError``.
         """
         if isinstance(condition, str):
-            factory = _STOP_SHORTHANDS.get(condition)
-            if factory is None:
+            if condition in _REMOVED_STOP_SHORTHANDS:
                 raise ValueError(
-                    f"Unknown stop_when shorthand: {condition!r}. "
-                    f"Valid shorthands: {sorted(_STOP_SHORTHANDS)}"
+                    f"stop_when({condition!r}) was removed in 0.16 with the incremental "
+                    "CSV engine, the only engine that evaluated it. Use "
+                    "StopCondition.max_rows(n) or StopCondition.max_bytes(n)."
                 )
-            condition = factory()
+            raise ValueError(
+                f"Unknown stop_when shorthand: {condition!r}. Pass a StopCondition, "
+                "such as StopCondition.max_rows(n)."
+            )
         self._kwargs["stop_condition"] = condition
         return self
 

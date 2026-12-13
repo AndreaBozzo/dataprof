@@ -6,9 +6,8 @@
 use std::io::Write;
 
 use dataprof::{
-    CheckCode, CheckStatus, EngineType, Locale, MetricPack, NotEvaluated, PatternLocale,
-    ProfileReport, Profiler, QualityDimension, QualityPolicy, ReportDelta, ReportSide,
-    analyze_csv_file,
+    CheckCode, CheckStatus, Locale, MetricPack, NotEvaluated, PatternLocale, ProfileReport,
+    Profiler, QualityDimension, QualityPolicy, ReportDelta, ReportSide, analyze_csv_file,
 };
 use serde_json::{Value, json};
 
@@ -38,18 +37,16 @@ fn every_engine_and_file_format_records_the_locale() {
         ".jsonl",
         "{\"email\": \"a@example.com\"}\n{\"email\": \"b@example.com\"}\n",
     );
-    let routes: Vec<(&str, &std::path::Path, Option<EngineType>)> = vec![
-        ("csv auto", csv.path(), Some(EngineType::Auto)),
-        ("csv incremental", csv.path(), Some(EngineType::Incremental)),
-        ("csv columnar", csv.path(), Some(EngineType::Columnar)),
-        ("json", json.path(), None),
-        ("jsonl", jsonl.path(), None),
+    let routes: Vec<(&str, &std::path::Path)> = vec![
+        ("csv columnar", csv.path()),
+        ("json", json.path()),
+        ("jsonl", jsonl.path()),
     ];
     let mut wrong = Vec::new();
     // Without the quality pack the engines take another branch, which must
     // record the settings too: patterns are still ranked.
     let packs = [None, Some(vec![MetricPack::Schema, MetricPack::Patterns])];
-    for ((name, path, engine), packs) in routes
+    for ((name, path), packs) in routes
         .iter()
         .flat_map(|route| packs.iter().map(move |packs| (route, packs)))
     {
@@ -60,9 +57,6 @@ fn every_engine_and_file_format_records_the_locale() {
             let mut profiler = Profiler::new();
             if let Some(packs) = packs {
                 profiler = profiler.metric_packs(packs.clone());
-            }
-            if let Some(engine) = engine {
-                profiler = profiler.engine(*engine);
             }
             if let Some(locale) = locale {
                 profiler = profiler.locale(locale);

@@ -8,10 +8,7 @@
 
 use std::io::Write;
 
-use dataprof::{
-    ChunkSize, CsvParserConfig, EngineType, ProfileReport, Profiler, StopCondition,
-    TruncationReason,
-};
+use dataprof::{CsvParserConfig, ProfileReport, Profiler, StopCondition, TruncationReason};
 
 /// `(case, cap, source)`: in each source the cap admits only well-formed rows,
 /// and a ragged record or one that opens a quote it never closes follows them.
@@ -60,32 +57,12 @@ fn file_routes(
     path: &std::path::Path,
     cap: u64,
 ) -> Vec<(&'static str, Result<ProfileReport, String>)> {
-    let engines = [
-        ("auto", strict_profiler(cap).engine(EngineType::Auto)),
-        (
-            "incremental",
-            strict_profiler(cap).engine(EngineType::Incremental),
-        ),
-        (
-            "incremental, one-record chunks",
-            strict_profiler(cap)
-                .engine(EngineType::Incremental)
-                .chunk_size(ChunkSize::Fixed(1)),
-        ),
-        (
-            "columnar",
-            strict_profiler(cap).engine(EngineType::Columnar),
-        ),
-    ];
-    let mut routes: Vec<_> = engines
-        .into_iter()
-        .map(|(route, profiler)| {
-            (
-                route,
-                profiler.analyze_file(path).map_err(|e| e.to_string()),
-            )
-        })
-        .collect();
+    let mut routes: Vec<_> = vec![(
+        "columnar",
+        strict_profiler(cap)
+            .analyze_file(path)
+            .map_err(|e| e.to_string()),
+    )];
     routes.push((
         "analyze_csv_file",
         dataprof::analyze_csv_file(

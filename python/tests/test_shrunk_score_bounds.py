@@ -78,9 +78,7 @@ def _routes(
     ]
 
     routes: dict[str, Callable[[], dp.ProfileReport]] = {
-        "csv_auto": lambda: dp.profile(str(csv_path), engine="auto", **kwargs),
-        "csv_incremental": lambda: dp.profile(str(csv_path), engine="incremental", **kwargs),
-        "csv_columnar": lambda: dp.profile(str(csv_path), engine="columnar", **kwargs),
+        "csv_columnar": lambda: dp.profile(str(csv_path), **kwargs),
         "json": lambda: dp.profile(str(json_path), **kwargs),
         "jsonl": lambda: dp.profile(str(jsonl_path), **kwargs),
         "parquet_file": lambda: dp.profile(str(pq_path), **kwargs),

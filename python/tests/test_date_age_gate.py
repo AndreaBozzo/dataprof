@@ -214,15 +214,6 @@ def test_a_partial_read_passes_a_fresh_date_only_when_the_source_declared_its_ty
             "evidence_incomplete",
             "not_assessed",
         ),
-        "csv path sampled": (
-            lambda part: dp.profile(
-                str(path),
-                sampling=dp.SamplingStrategy.systematic(2) if part else None,
-                reference_date=ref,
-            ),
-            "evidence_incomplete",
-            "not_assessed",
-        ),
         "csv bytes": (
             lambda part: dp.profile(
                 _corrupt_csv(), format="csv", max_rows=1 if part else None, reference_date=ref

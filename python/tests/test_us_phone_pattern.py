@@ -44,9 +44,8 @@ def csv_path(tmp_path: Path) -> Path:
     return path
 
 
-@pytest.mark.parametrize("engine", ["auto", "incremental", "columnar"])
-def test_only_phone_columns_are_sensitive(csv_path: Path, engine: str):
-    assert _sensitive(dp.profile(str(csv_path), engine=engine)) == PHONES
+def test_only_phone_columns_are_sensitive(csv_path: Path):
+    assert _sensitive(dp.profile(str(csv_path))) == PHONES
 
 
 def test_pandas():

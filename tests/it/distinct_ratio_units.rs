@@ -12,9 +12,9 @@ use std::collections::BTreeMap;
 use std::io::{Cursor, Write};
 
 use dataprof::{
-    AnalysisOptions, CheckStatus, CsvParserConfig, DistinctRatioUnits, EngineType,
-    JsonParserConfig, ProfileReport, Profiler, QualityDimension, QualityPolicy, ReportDelta,
-    ReportSide, analyze_csv_file_with_options, analyze_csv_from_reader_with_options,
+    AnalysisOptions, CheckStatus, CsvParserConfig, DistinctRatioUnits, JsonParserConfig,
+    ProfileReport, Profiler, QualityDimension, QualityPolicy, ReportDelta, ReportSide,
+    analyze_csv_file_with_options, analyze_csv_from_reader_with_options,
     analyze_json_from_reader_with_options,
 };
 use serde_json::{Value, json};
@@ -159,18 +159,8 @@ fn reports(case: &Case, limits: &BTreeMap<String, usize>) -> Vec<(String, Profil
                 .unwrap(),
         ),
         (
-            "csv_auto".into(),
-            profiler()
-                .engine(EngineType::Auto)
-                .analyze_file(csv_file.path())
-                .unwrap(),
-        ),
-        (
-            "csv_incremental".into(),
-            profiler()
-                .engine(EngineType::Incremental)
-                .analyze_file(csv_file.path())
-                .unwrap(),
+            "csv_file".into(),
+            profiler().analyze_file(csv_file.path()).unwrap(),
         ),
         (
             "json".into(),
@@ -185,10 +175,7 @@ fn reports(case: &Case, limits: &BTreeMap<String, usize>) -> Vec<(String, Profil
     #[cfg(feature = "arrow")]
     out.push((
         "csv_columnar".into(),
-        profiler()
-            .engine(EngineType::Columnar)
-            .analyze_file(csv_file.path())
-            .unwrap(),
+        profiler().analyze_file(csv_file.path()).unwrap(),
     ));
 
     #[cfg(feature = "parquet")]

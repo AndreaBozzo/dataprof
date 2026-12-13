@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from _provenance import as_sampled
 
 try:
     import dataprof as dp
@@ -125,12 +126,8 @@ def test_pass_fail_all_null_not_profiled_across_every_python_route(tmp_path: Pat
     }
 
     routes: dict[str, tuple[Callable[[], dp.ProfileReport], tuple[str, str] | None]] = {
-        "csv file (incremental)": (
-            lambda: dp.profile_file(csv_path, engine="incremental"),
-            None,
-        ),
         "csv file (columnar)": (
-            lambda: dp.profile_file(csv_path, engine="columnar"),
+            lambda: dp.profile_file(csv_path),
             None,
         ),
         "csv bytes": (lambda: dp.profile(csv_bytes, format="csv"), None),
@@ -270,12 +267,7 @@ def test_identifier_satisfies_string_and_identifier_requires_identifier(tmp_path
     df = pd.DataFrame({"code": ["A-1", "A-2", "A-3"], "label": ["alpha", "beta", "gamma"]})
 
     routes: dict[str, Callable[[], dp.ProfileReport]] = {
-        "csv incremental": lambda: dp.profile_file(
-            csv_path, engine="incremental", identifier_columns=["code"]
-        ),
-        "csv columnar": lambda: dp.profile_file(
-            csv_path, engine="columnar", identifier_columns=["code"]
-        ),
+        "csv columnar": lambda: dp.profile_file(csv_path, identifier_columns=["code"]),
         "jsonl": lambda: dp.profile_file(jsonl_path, identifier_columns=["code"]),
         "parquet": lambda: dp.profile_file(pq_path, identifier_columns=["code"]),
         "arrow": lambda: dp.profile(table, identifier_columns=["code"]),
@@ -319,7 +311,7 @@ def test_partial_scan_on_text_inferred_vs_declared_schema_columns(tmp_path: Path
         encoding="utf-8",
     )
     truncated = dp.profile_file(csv_path, max_rows=20)
-    sampled = dp.profile_file(csv_path, sampling=dp.SamplingStrategy.systematic(5))
+    sampled = as_sampled(dp.profile_file(csv_path))
 
     wrong: list[str] = []
     for label, report, gap in (

@@ -1,8 +1,10 @@
 use crate::record_batch_analyzer::classify_batch;
 use crate::record_batch_analyzer::{BatchRowTracker, in_column_order};
-use arrow::array::{Array, StringArray};
+use arrow::array::{Array, ArrayRef, BooleanBufferBuilder, StringArray, make_array};
+use arrow::buffer::NullBuffer;
 use arrow::csv::ReaderBuilder;
 use arrow::datatypes::{Field, Schema};
+use arrow::record_batch::RecordBatch;
 use dataprof_core::{
     AnalysisOptions, ColumnProfile, DataProfilerError, DataSource, DataType, ExecutionMetadata,
     FileFormat, IsoQualityConfig, LexicalClass, Locale, MetricPack, PeakMemorySampler,
@@ -213,9 +215,8 @@ fn has_unread_record(reader: &mut impl std::io::BufRead) -> std::io::Result<bool
 }
 
 /// Rows the whole file is expected to hold, extrapolated from how many bytes
-/// the rows read so far took. The incremental engine counts the records of the
-/// whole file first, a full extra pass; this keeps a progress percentage
-/// without one.
+/// the rows read so far took. Counting the records of the whole file first
+/// would be a full extra pass; this keeps a progress percentage without one.
 fn estimated_total_rows(rows: usize, bytes_read: u64, file_size_bytes: u64) -> Option<usize> {
     if bytes_read == 0 {
         return None;
@@ -237,6 +238,143 @@ struct CsvPreScan {
     /// Whether the file ended inside a quoted field, when the pass reached
     /// the end of the file.
     unterminated_quote: Option<bool>,
+}
+
+/// Records shorter than the header, as `(row index, fields present)`.
+///
+/// `arrow-csv` pads a short record with empty fields, so a decode cannot tell a
+/// padded field from an explicit blank one. A `null_values` vocabulary that
+/// keeps blank fields as values needs the difference: an explicit blank is a
+/// value there, a padded field is a field the record never had.
+type ShortRows = Vec<(u64, u32)>;
+
+/// The short records of a file, read beside the decode that needs them.
+///
+/// It walks the same file with a `csv` reader of its own and is asked for the
+/// rows one decoded batch covers, so it never reads past the decode: a row cap
+/// or a byte stop ends it where they end the decode, and what it holds at one
+/// time is one batch's worth of entries, not one per short row of the file.
+struct ShortRowTracker<R: Read> {
+    reader: csv::Reader<R>,
+    header_width: usize,
+    record: csv::ByteRecord,
+    next_row: u64,
+}
+
+impl<R: Read> ShortRowTracker<R> {
+    fn new(builder: &csv::ReaderBuilder, source: R) -> Result<Self, csv::Error> {
+        let mut reader = builder.from_reader(source);
+        let header_width = reader.headers()?.len();
+        Ok(Self {
+            reader,
+            header_width,
+            record: csv::ByteRecord::new(),
+            next_row: 0,
+        })
+    }
+
+    /// The short records among the rows from the last call up to `end`
+    /// (exclusive), as `(row index, fields present)`.
+    fn until(&mut self, end: u64) -> Result<ShortRows, csv::Error> {
+        let mut short_rows = ShortRows::new();
+        while self.next_row < end && self.reader.read_byte_record(&mut self.record)? {
+            if self.record.len() < self.header_width {
+                short_rows.push((
+                    self.next_row,
+                    u32::try_from(self.record.len()).unwrap_or(u32::MAX),
+                ));
+            }
+            self.next_row += 1;
+        }
+        Ok(short_rows)
+    }
+}
+
+/// Reads an open file from the start with positional reads, so it leaves the
+/// handle's own cursor where whoever else reads that handle expects it.
+struct PositionalReader {
+    file: File,
+    position: u64,
+}
+
+impl Read for PositionalReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        // `seek_read` moves the cursor on Windows, so put it back for the
+        // decode that shares the handle.
+        #[cfg(windows)]
+        let read = {
+            let cursor = (&self.file).stream_position()?;
+            let read = std::os::windows::fs::FileExt::seek_read(&self.file, buf, self.position)?;
+            (&self.file).seek(SeekFrom::Start(cursor))?;
+            read
+        };
+        #[cfg(unix)]
+        let read = std::os::unix::fs::FileExt::read_at(&self.file, buf, self.position)?;
+        self.position += read as u64;
+        Ok(read)
+    }
+}
+
+/// A regex that matches no string: with it `arrow-csv` keeps an empty field as
+/// the empty string instead of reading it as null.
+fn never_null_regex() -> regex::Regex {
+    regex::Regex::new(r"[^\s\S]").expect("a fixed pattern")
+}
+
+/// `array` with the given rows made null, sharing its values.
+fn with_rows_null(array: &ArrayRef, rows: &[usize]) -> Result<ArrayRef, arrow::error::ArrowError> {
+    let mut bits = BooleanBufferBuilder::new(array.len());
+    match array.nulls() {
+        Some(validity) => bits.append_buffer(validity.inner()),
+        None => bits.append_n(array.len(), true),
+    }
+    for &row in rows {
+        bits.set_bit(row, false);
+    }
+    let data = array
+        .to_data()
+        .into_builder()
+        .nulls(Some(NullBuffer::new(bits.finish())))
+        .build()?;
+    Ok(make_array(data))
+}
+
+/// Make the fields a short record never had null again, for a decode that kept
+/// blank fields as values.
+///
+/// `batch` holds the rows from `first_row` on, projected to `projection` (the
+/// source column index of each of its columns). `short_rows` are the short
+/// records among exactly those rows.
+fn null_padded_fields(
+    batch: RecordBatch,
+    first_row: u64,
+    projection: &[usize],
+    short_rows: &[(u64, u32)],
+) -> Result<RecordBatch, arrow::error::ArrowError> {
+    let mut padded: Vec<Vec<usize>> = vec![Vec::new(); batch.num_columns()];
+    for &(row, present) in short_rows {
+        for (column, source) in projection.iter().enumerate() {
+            if *source >= present as usize {
+                padded[column].push((row - first_row) as usize);
+            }
+        }
+    }
+    if padded.iter().all(Vec::is_empty) {
+        return Ok(batch);
+    }
+    let columns = batch
+        .columns()
+        .iter()
+        .zip(&padded)
+        .map(|(array, rows)| {
+            if rows.is_empty() {
+                Ok(array.clone())
+            } else {
+                with_rows_null(array, rows)
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    RecordBatch::try_new(batch.schema(), columns)
 }
 
 /// Everything one Arrow decode of the file accumulated.
@@ -313,7 +451,7 @@ impl ArrowProfiler {
 
     /// Report progress to `sink` as the CSV decode reads, at most once per
     /// `interval`: `Started`, `SchemaDetected`, a `ChunkProcessed` per decoded
-    /// batch and `Finished`, the events the incremental engine sends.
+    /// batch and `Finished`.
     pub fn progress(mut self, sink: ProgressSink, interval: Duration) -> Self {
         self.progress_sink = sink;
         self.progress_interval = interval;
@@ -429,9 +567,6 @@ impl ArrowProfiler {
                     builder.delimiter(delim);
                 }
                 builder.quote(config.quote_char);
-                if config.trim_whitespace {
-                    builder.trim(csv::Trim::All);
-                }
                 (config.has_header, config.flexible, config.max_rows)
             }
             None => (true, false, None),
@@ -592,6 +727,29 @@ impl ArrowProfiler {
         diagnostic
     }
 
+    /// The tracker of short records for a decode that keeps blank fields as
+    /// values: see [`ShortRowTracker`]. Strict parsing refuses a short record
+    /// before the decode reads it, so there is nothing to track.
+    fn short_row_tracker(
+        &self,
+        file: &File,
+    ) -> Result<Option<ShortRowTracker<impl Read>>, DataProfilerError> {
+        let flexible = self
+            .csv_config
+            .as_ref()
+            .is_some_and(|config| config.flexible);
+        if !flexible {
+            return Ok(None);
+        }
+        let (builder, _) = self.csv_reader_builder();
+        let source = PositionalReader {
+            file: file.try_clone()?,
+            position: 0,
+        };
+        let source = CsvTextReader::new(source, self.csv_encoding);
+        Ok(Some(ShortRowTracker::new(&builder, source)?))
+    }
+
     /// One Arrow decode of the whole file at a given schema width.
     ///
     /// Restartable on purpose: a record wider than `max_fields` aborts the scan
@@ -612,6 +770,7 @@ impl ArrowProfiler {
         track_rows: bool,
         progress: &mut ProgressTracker,
         file_size_bytes: u64,
+        keeps_blanks: bool,
     ) -> Result<CsvDecodeOutcome, CsvDecodeFailure> {
         let header_width = header_names.len();
         let mut fields = Vec::with_capacity(max_fields.max(header_width));
@@ -623,8 +782,8 @@ impl ArrowProfiler {
         // `arrow-csv` has no counterpart to `with_truncated_rows` for a row that
         // is *wider* than the schema: it aborts the scan. Widening the schema to
         // the widest record in the file gives those surplus fields somewhere to
-        // land; they are projected away below, which is the same recovery the
-        // incremental engine performs when it truncates a record to header width.
+        // land; they are projected away below, which truncates a record to
+        // header width.
         for overflow in header_width..max_fields {
             fields.push(Field::new(
                 format!("__dataprof_overflow_{overflow}"),
@@ -701,6 +860,15 @@ impl ArrowProfiler {
                 .with_quote(config.quote_char)
                 .with_truncated_rows(config.flexible);
         }
+        // A vocabulary that keeps blank fields as values needs them as the
+        // empty string, which `arrow-csv` reads as null unless told otherwise.
+        let mut short_rows = if keeps_blanks {
+            arrow_builder = arrow_builder.with_null_regex(never_null_regex());
+            self.short_row_tracker(file)
+                .map_err(CsvDecodeFailure::Other)?
+        } else {
+            None
+        };
         let source = self.quote_tracked(text);
         let quote_outcome = source.outcome();
         // The buffer is held here, not inside the Arrow reader, so that after
@@ -730,8 +898,7 @@ impl ArrowProfiler {
         let mut total_rows = 0;
         // Full-stream duplicate-row tracking: without it, files whose sample
         // reservoirs are misaligned (any column with nulls) would silently
-        // skip the duplicate component of the uniqueness dimension, breaking
-        // cross-engine score parity with the incremental engine.
+        // skip the duplicate component of the uniqueness dimension.
         let mut row_tracker =
             BatchRowTracker::with_exact_limit(self.options.duplicate_rows_exact_limit());
         let mut key_tracker = dataprof_runtime::CompositeKeyTracker::new(&self.options);
@@ -740,8 +907,7 @@ impl ArrowProfiler {
         temporal_pairs.register_columns(projected_header_names);
 
         let mut memory_sampler = PeakMemorySampler::new();
-        // The share of the memory limit the exact distinct sets may hold, the
-        // same share the incremental engine treats as memory pressure.
+        // The share of the memory limit the exact distinct sets may hold.
         let exact_sets_budget = self.memory_limit_mb.saturating_mul(1024 * 1024) / 100 * 80;
 
         // A byte limit is checked after each batch, against what the file has
@@ -761,7 +927,17 @@ impl ArrowProfiler {
                 CsvDecodeFailure::Other(DataProfilerError::arrow_error_from(error))
             })?;
 
+            let first_row = total_rows as u64;
             total_rows += batch.num_rows();
+            if let Some(tracker) = short_rows.as_mut() {
+                let short = tracker
+                    .until(first_row + batch.num_rows() as u64)
+                    .map_err(|error| CsvDecodeFailure::Other(error.into()))?;
+                batch =
+                    null_padded_fields(batch, first_row, projection, &short).map_err(|error| {
+                        CsvDecodeFailure::Other(DataProfilerError::arrow_error_from(error))
+                    })?;
+            }
             let (classified, _) = classify_batch(&batch, self.options.null_values(), &[], &[])
                 .map_err(|error| {
                     CsvDecodeFailure::Other(DataProfilerError::arrow_error(&error.to_string()))
@@ -829,7 +1005,7 @@ impl ArrowProfiler {
             }
 
             // The exact distinct sets are what grows with the data; keep them
-            // within the memory limit, as the incremental engine does.
+            // within the memory limit.
             let held: usize = column_analyzers
                 .values()
                 .map(|analyzer| analyzer.cardinality.budgeted_exact_bytes())
@@ -857,7 +1033,7 @@ impl ArrowProfiler {
                 estimated_total_rows(total_rows, bytes_read, file_size_bytes),
             );
             if let Some(ref mut evaluator) = stop_evaluator
-                && evaluator.update(batch.num_rows() as u64, bytes_in_batch, 0.0)
+                && evaluator.update(batch.num_rows() as u64, bytes_in_batch)
             {
                 fired = evaluator.truncation_reason();
                 break;
@@ -931,6 +1107,16 @@ impl ArrowProfiler {
                 config.quote_char,
             )?;
         }
+        if self
+            .csv_config
+            .as_ref()
+            .is_some_and(|config| config.trim_whitespace)
+        {
+            return Err(DataProfilerError::invalid_config(
+                "The columnar CSV engine does not trim whitespace from fields",
+                "Leave `trim_whitespace` off: no `Profiler` or Python option sets it.",
+            ));
+        }
         let start = std::time::Instant::now();
         let metadata = file.metadata()?;
         let file_size_bytes = metadata.len();
@@ -966,15 +1152,12 @@ impl ArrowProfiler {
             .map(|index| header_names[*index].clone())
             .collect::<Vec<_>>();
 
-        if projected_header_names
+        // A vocabulary that keeps blank fields as values: the decode keeps them
+        // as the empty string, and the fields short records never had are
+        // found beside the decode, one batch at a time.
+        let keeps_blanks = projected_header_names
             .iter()
-            .any(|name| !options.null_values().for_column(name).is_text_null(""))
-        {
-            return Err(DataProfilerError::invalid_config(
-                "Columnar CSV cannot distinguish explicit empty fields from padded fields with these null_values",
-                "Use the incremental engine or include an empty string in the null vocabulary.",
-            ));
-        }
+            .any(|name| !options.null_values().for_column(name).is_text_null(""));
         // The row cap is the smaller of the CSV config's and the stop
         // condition's: the decoder and the pre-scan bound on it, so a
         // `MaxRows` in the stop condition stops the read at that row too.
@@ -1033,6 +1216,7 @@ impl ArrowProfiler {
                 track_rows,
                 &mut progress,
                 file_size_bytes,
+                keeps_blanks,
             ) {
                 Ok(outcome) => break outcome,
                 Err(CsvDecodeFailure::Other(error)) => return Err(error),
@@ -1153,7 +1337,7 @@ impl ArrowProfiler {
         let num_columns = column_profiles.len();
 
         // A complete scan read the whole file; a bounded one read what the
-        // counter says, as the incremental engine records it.
+        // counter says.
         let bytes_consumed = if truncated {
             bytes_read
         } else {
@@ -1256,7 +1440,7 @@ fn map_arrow_csv_error(file_path: &Path, error: arrow::error::ArrowError) -> Dat
 
     if is_field_count_error(&error) {
         let suggestion = format!(
-            "The columnar engine sizes its schema from a pre-scan of '{}', so a row Arrow still finds ragged means the two parsers disagree on where records end — most often unbalanced quotes or an embedded newline. Use engine='auto' or engine='incremental', which parse the file only once.",
+            "The columnar engine sizes its schema from a pre-scan of '{}', so a row Arrow still finds ragged means the two parsers disagree on where records end — most often unbalanced quotes or an embedded newline. Check the quoting of the file near the reported row.",
             file_path.display()
         );
         return DataProfilerError::csv_parsing_with_source(message, suggestion, error);
@@ -1774,8 +1958,7 @@ mod tests {
     #[test]
     fn test_arrow_profiler_recovers_and_counts_extra_fields() -> Result<(), DataProfilerError> {
         // Arrow aborts on a row wider than its schema, so the pre-scan widens
-        // the schema and the surplus fields are projected away — the same
-        // recovery the incremental engine performs, with the same count.
+        // the schema and the surplus fields are projected away.
         let mut temp_file = NamedTempFile::new()?;
         writeln!(temp_file, "name,age,city")?;
         writeln!(temp_file, "Alice,25,Rome")?;
@@ -2241,6 +2424,82 @@ mod tests {
         assert_eq!(report.execution.rows_processed, 3_000);
         assert_eq!(report.execution.ragged_row_count, Some(1));
         assert_eq!(report.column_profiles.len(), 2);
+        Ok(())
+    }
+
+    /// A reader that counts the bytes it hands out.
+    struct Counted<R> {
+        inner: R,
+        read: std::rc::Rc<std::cell::Cell<usize>>,
+    }
+
+    impl<R: Read> Read for Counted<R> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.read.set(self.read.get() + n);
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn the_short_row_tracker_reads_no_further_than_the_rows_it_is_asked_for() {
+        let mut text = String::from("a,b,c\n");
+        for i in 0..200_000 {
+            text.push_str(&format!("{i}\n"));
+        }
+        let read = std::rc::Rc::new(std::cell::Cell::new(0));
+        let source = Counted {
+            inner: std::io::Cursor::new(text.clone().into_bytes()),
+            read: read.clone(),
+        };
+        let builder = {
+            let mut builder = csv::ReaderBuilder::new();
+            builder.flexible(true);
+            builder
+        };
+        let mut tracker = ShortRowTracker::new(&builder, source).unwrap();
+
+        let first = tracker.until(1_000).unwrap();
+        assert_eq!(first.len(), 1_000);
+        assert_eq!(first[0], (0, 1));
+        assert_eq!(first[999].0, 999);
+        // The reader's own buffer reads ahead a few KiB, not the file.
+        assert!(
+            read.get() < 32 * 1024,
+            "read {} of {} bytes for 1000 rows",
+            read.get(),
+            text.len()
+        );
+        let second = tracker.until(1_500).unwrap();
+        assert_eq!(second.len(), 500);
+        assert_eq!(second[0].0, 1_000);
+    }
+
+    #[test]
+    fn a_byte_limited_run_with_a_blank_vocabulary_reads_no_further_than_the_decode()
+    -> Result<(), DataProfilerError> {
+        let mut text = String::from("a,b,c\n");
+        for i in 0..400_000 {
+            text.push_str(&format!("{i}\n"));
+        }
+        let mut file = NamedTempFile::new()?;
+        file.write_all(text.as_bytes())?;
+        file.flush()?;
+
+        let report = ArrowProfiler::new()
+            .csv_config(CsvParserConfig::default())
+            .null_values(dataprof_core::NullValues::replace([] as [&str; 0]))
+            .stop_condition(StopCondition::MaxBytes(100_000))
+            .analyze_csv_file(file.path())?;
+
+        let consumed = report.execution.bytes_consumed.expect("bytes consumed");
+        assert!(consumed < text.len() as u64 / 4, "read {consumed} bytes");
+        // Every short row of the rows read has its padded fields null.
+        let rows = report.execution.rows_processed;
+        assert!(rows > 0 && rows < 400_000);
+        for column in &report.column_profiles[1..] {
+            assert_eq!(column.null_count, rows, "{}", column.name);
+        }
         Ok(())
     }
 

@@ -350,9 +350,7 @@ def _all_routes(
     df_pd = pd.DataFrame(columns)
 
     routes: dict[str, Callable[[], dp.ProfileReport]] = {
-        "csv_auto": lambda: dp.profile(str(csv_path), engine="auto", **kwargs),
-        "csv_incremental": lambda: dp.profile(str(csv_path), engine="incremental", **kwargs),
-        "csv_columnar": lambda: dp.profile(str(csv_path), engine="columnar", **kwargs),
+        "csv_columnar": lambda: dp.profile(str(csv_path), **kwargs),
         "csv_bytes": lambda: dp.profile(csv_bytes, format="csv", **kwargs),
         "json": lambda: dp.profile(str(json_path), **kwargs),
         "jsonl": lambda: dp.profile(str(jsonl_path), **kwargs),
@@ -592,7 +590,7 @@ def test_40k_mixed_population_sampled_recompute_on_every_route(tmp_path: Path) -
             assert restored.explain("accuracy") == report.explain("accuracy")
 
     # `from_dict` rejects sampled coverage missing `population` or with invalid types.
-    sample_report = routes["csv_auto"]()
+    sample_report = routes["csv_columnar"]()
     for bad_cov in (
         {"sampled": {"sample_size": 10_000}},
         {"sampled": {"sample_size": 10_000, "population": -1}},

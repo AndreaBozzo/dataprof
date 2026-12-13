@@ -66,7 +66,7 @@ def _routes(tmp_path: Path) -> dict[str, Route]:
             path = tmp_path / f"{engine}.csv"
             lines = [",".join(table), *(",".join(map(str, row.values())) for row in rows(table))]
             path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-            return dp.profile(str(path), engine=engine, identifier_columns=declared)
+            return dp.profile(str(path), identifier_columns=declared)
 
         return route
 
@@ -108,8 +108,6 @@ def _routes(tmp_path: Path) -> dict[str, Route]:
         return dp.profile(pl.DataFrame(table), identifier_columns=declared)
 
     routes: dict[str, Route] = {
-        "auto": csv_file("auto"),
-        "incremental": csv_file("incremental"),
         "columnar": csv_file("columnar"),
         "json": json_file,
         "jsonl": jsonl_file,

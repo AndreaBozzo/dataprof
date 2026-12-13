@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use dataprof::{
-    CheckStatus, DataProfilerError, EngineType, Evidence, FindingCode, MetricValue, NotEvaluated,
+    CheckStatus, DataProfilerError, Evidence, FindingCode, MetricValue, NotEvaluated,
     NotEvaluatedReason, PolicyScope, ProfileReport, Profiler, QualityPolicy, ReportSide, Verdict,
 };
 
@@ -70,23 +70,10 @@ fn reports(limit: usize) -> Vec<(&'static str, Result<ProfileReport, DataProfile
     fs::write(&jsonl_path, &jsonl).unwrap();
     let mut reports = Vec::new();
     reports.extend([
-        ("CSV auto", profiler(limit).analyze_file(&csv_path)),
-        (
-            "CSV incremental",
-            profiler(limit)
-                .engine(EngineType::Incremental)
-                .analyze_file(&csv_path),
-        ),
+        ("CSV file", profiler(limit).analyze_file(&csv_path)),
         ("JSON", profiler(limit).analyze_file(&json_path)),
         ("JSONL", profiler(limit).analyze_file(&jsonl_path)),
     ]);
-    #[cfg(feature = "arrow")]
-    reports.push((
-        "CSV columnar",
-        profiler(limit)
-            .engine(EngineType::Columnar)
-            .analyze_file(&csv_path),
-    ));
     #[cfg(feature = "parquet")]
     {
         let path = dir.path().join("rows.parquet");

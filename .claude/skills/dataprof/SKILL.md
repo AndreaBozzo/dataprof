@@ -24,7 +24,7 @@ python scripts/dp_context.py data.csv --root /srv/data   # untrusted path
 ```
 
 Write Python directly when you need something the script does not cover —
-narrowing metric packs, semantic policies, sampling strategies, or feeding a
+narrowing metric packs, semantic policies, row caps, or feeding a
 DataFrame. The workflow below is that path.
 
 ## Workflow

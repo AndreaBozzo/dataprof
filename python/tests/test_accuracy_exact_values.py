@@ -76,7 +76,7 @@ def _wide_routes(tmp_path: Path) -> dict[str, Route]:
         def route(values: list[Any]) -> Any:
             path = tmp_path / f"{engine}.csv"
             path.write_text("\n".join(["v", *map(str, values)]) + "\n", encoding="utf-8")
-            return dp.profile(str(path), engine=engine)
+            return dp.profile(str(path))
 
         return route
 
@@ -103,8 +103,6 @@ def _wide_routes(tmp_path: Path) -> dict[str, Route]:
         return dp.profile(str(path))
 
     routes: dict[str, Route] = {
-        "auto": csv_file("auto"),
-        "incremental": csv_file("incremental"),
         "columnar": csv_file("columnar"),
         "bytes": lambda values: dp.profile(
             ("v\n" + "\n".join(map(str, values)) + "\n").encode(), format="csv"
@@ -152,10 +150,7 @@ def test_range_rules_compare_each_value_with_its_bounds_exactly(tmp_path: Path):
         path.write_text(text, encoding="utf-8")
         sources: list[tuple[str, Any, dict[str, Any]]] = [
             ("bytes", text.encode(), {"format": "csv"}),
-            *[
-                (engine, str(path), {"engine": engine})
-                for engine in ("auto", "incremental", "columnar")
-            ],
+            ("file", str(path), {}),
         ]
         for label, source, options in sources:
             accuracy = dp.profile(source, **options).to_dict()["quality"]["accuracy"]

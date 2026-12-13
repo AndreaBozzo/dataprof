@@ -1,13 +1,13 @@
 //! The columnar engine keeps its exact distinct sets within `memory_limit_mb`.
 //!
 //! Distinct counts stay exact up to a million values per column, about 19 MB
-//! of fingerprints for a fully distinct column. The incremental engine spills
-//! those sets under memory pressure; the columnar engine accepted a memory
-//! limit and never read it, so a wide table of such columns grew without bound.
+//! of fingerprints for a fully distinct column. The removed incremental engine
+//! spilled those sets under memory pressure; the columnar engine accepted a
+//! memory limit and never read it, so a wide table of such columns grew without bound.
 
 use std::io::Write;
 
-use dataprof::{EngineType, Profiler};
+use dataprof::Profiler;
 
 fn write_csv(rows: usize) -> tempfile::NamedTempFile {
     let mut file = tempfile::Builder::new().suffix(".csv").tempfile().unwrap();
@@ -45,7 +45,6 @@ fn the_columnar_engine_spills_the_largest_sets_past_its_memory_limit() {
     // column sets spill, `id` first on the tie, and the row tracker then fits.
     let csv = write_csv(200_000);
     let report = Profiler::new()
-        .engine(EngineType::Columnar)
         .memory_limit_mb(4)
         .analyze_file(csv.path())
         .unwrap();
@@ -55,10 +54,7 @@ fn the_columnar_engine_spills_the_largest_sets_past_its_memory_limit() {
     assert!(!rows_approximate(&report), "the row tracker spills last");
 
     // The default limit leaves every count exact.
-    let report = Profiler::new()
-        .engine(EngineType::Columnar)
-        .analyze_file(csv.path())
-        .unwrap();
+    let report = Profiler::new().analyze_file(csv.path()).unwrap();
     for column in ["id", "code", "flag"] {
         assert!(!approximate(&report, column), "{column}");
     }

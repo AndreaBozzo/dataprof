@@ -1,6 +1,6 @@
 //! A valid boundary sequence cannot replace a later UTF-8 decoding error.
 //! Python twin: test_encoding_sample_boundary.py.
-use dataprof::{EngineType, Profiler};
+use dataprof::Profiler;
 use std::io::Write;
 /// The `\xff` after 1 MiB less one byte of header and padding, the two-byte `é`
 /// that straddles the 1 MiB sample boundary and its newline.
@@ -16,22 +16,14 @@ fn valid_utf8_at_the_sample_boundary_preserves_the_later_error() {
     file.write_all(&payload).unwrap();
     file.flush().unwrap();
     let mut wrong = Vec::new();
-    for engine in [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ] {
-        let error = Profiler::new()
-            .engine(engine)
-            .analyze_file(file.path())
-            .unwrap_err();
+    {
+        let error = Profiler::new().analyze_file(file.path()).unwrap_err();
         // An error that carries an encoding guess must name the true fault,
-        // never the boundary sequence that is valid UTF-8. The incremental
-        // engine's own parse error carries no guess and stays allowed.
+        // never the boundary sequence that is valid UTF-8.
         if let dataprof::DataProfilerError::EncodingError { detail, .. } = &error
             && !detail.ends_with(&format!("offset {TRUE_OFFSET}"))
         {
-            wrong.push(format!("[{engine:?}] {error}"));
+            wrong.push(format!("[columnar] {error}"));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));

@@ -19,7 +19,6 @@ mod count_arg;
 pub mod errors;
 mod null_values;
 pub mod progress;
-pub mod sampling;
 pub mod stop_condition;
 pub mod types;
 
@@ -29,7 +28,6 @@ pub use arrow_export::{profile_arrow, profile_dataframe};
 pub use columns::profile_columns;
 pub use config::PyProfilerConfig;
 pub use progress::PyProgressEvent;
-pub use sampling::PySamplingStrategy;
 pub use stop_condition::PyStopCondition;
 pub use types::{
     PyColumnProfile, PyDataQualityMetrics, PyProfileReport, decode_null_tokens_json, finding_codes,
@@ -73,8 +71,7 @@ pub fn dataprof(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyColumnProfile>()?;
     m.add_class::<PyDataQualityMetrics>()?;
 
-    // Sampling, stop conditions, and progress
-    m.add_class::<PySamplingStrategy>()?;
+    // Stop conditions and progress
     m.add_class::<PyStopCondition>()?;
     m.add_class::<PyProgressEvent>()?;
 

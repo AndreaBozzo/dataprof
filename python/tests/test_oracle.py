@@ -202,11 +202,10 @@ def _routes(case: dict[str, Any], directory: Path) -> Iterator[Route]:
         text = buffer.getvalue()
         path = directory / f"{case['id']}.csv"
         path.write_text(text, encoding="utf-8", newline="")
-        for engine in ("incremental", "columnar"):
-            yield (
-                f"csv_{engine}",
-                lambda engine=engine, path=path: dp.profile(str(path), engine=engine),
-            )
+        yield (
+            "csv_columnar",
+            lambda path=path: dp.profile(str(path)),
+        )
         yield "csv_bytes", lambda: dp.profile(text.encode(), format="csv")
 
     if case["kind"] == "numeric":

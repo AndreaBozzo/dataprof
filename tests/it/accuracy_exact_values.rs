@@ -19,7 +19,7 @@
 
 use std::io::Write;
 
-use dataprof::{ColumnStats, EngineType, MetricPack, ProfileReport, Profiler};
+use dataprof::{ColumnStats, MetricPack, ProfileReport, Profiler};
 use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 
@@ -50,20 +50,10 @@ fn fixture(suffix: &str, body: String) -> NamedTempFile {
 
 fn csv_reports(body: String) -> Vec<(String, ProfileReport)> {
     let csv = fixture(".csv", body);
-    [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ]
-    .into_iter()
-    .map(|engine| {
-        let report = Profiler::new()
-            .engine(engine)
-            .analyze_file(csv.path())
-            .unwrap_or_else(|e| panic!("[{engine:?}] {e}"));
-        (format!("{engine:?}"), report)
-    })
-    .collect()
+    let report = Profiler::new()
+        .analyze_file(csv.path())
+        .unwrap_or_else(|e| panic!("[columnar] {e}"));
+    vec![("columnar".to_string(), report)]
 }
 
 #[cfg(feature = "parquet")]

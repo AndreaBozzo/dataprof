@@ -12,8 +12,8 @@
 use std::io::Write;
 
 use dataprof::{
-    CheckStatus, EngineType, Evidence, FindingCode, NotEvaluated, ProfileReport, Profiler,
-    QualityDimension, QualityPolicy, UniquenessMetrics,
+    CheckStatus, Evidence, FindingCode, NotEvaluated, ProfileReport, Profiler, QualityDimension,
+    QualityPolicy, UniquenessMetrics,
 };
 use tempfile::NamedTempFile;
 
@@ -87,20 +87,14 @@ fn profiler(limit: Option<usize>) -> Profiler {
     }
 }
 
-/// Every engine over the CSV, every other file format, and the async routes.
+/// The CSV, every other file format, and the in-memory routes.
 fn reports(limit: Option<usize>) -> Vec<(String, ProfileReport)> {
     let csv = file(".csv", &csv_text(DISTINCT, DUPLICATES));
     let mut reports = Vec::new();
-    let mut engines = vec![EngineType::Auto, EngineType::Incremental];
-    #[cfg(feature = "arrow")]
-    engines.push(EngineType::Columnar);
-    for engine in engines {
-        let report = profiler(limit)
-            .engine(engine)
-            .analyze_file(csv.path())
-            .unwrap_or_else(|e| panic!("[{engine:?}] {e}"));
-        reports.push((format!("{engine:?}"), report));
-    }
+    let report = profiler(limit)
+        .analyze_file(csv.path())
+        .unwrap_or_else(|e| panic!("[csv] {e}"));
+    reports.push(("csv".to_string(), report));
 
     let mut files = vec![
         (
@@ -250,6 +244,7 @@ fn without_a_limit_every_route_records_the_default() {
 /// the machine's memory. The kept set is outside the budget, so it does not
 /// spill a column set the budget holds either.
 #[test]
+#[cfg(feature = "arrow")]
 fn a_set_limit_survives_the_memory_budget() {
     // 400,000 distinct rows hold about 6 MB of fingerprints, over a 2 MB
     // budget; column `c` has 20,000 values, which the budget holds alone.
@@ -265,40 +260,32 @@ fn a_set_limit_survives_the_memory_budget() {
             .find(|profile| profile.name == "c")
             .and_then(|profile| profile.unique_count_is_approximate)
     };
-    let mut engines = vec![EngineType::Incremental];
-    #[cfg(feature = "arrow")]
-    engines.push(EngineType::Columnar);
     let mut wrong = Vec::new();
-    for engine in engines {
+    {
         let run = |limit: Option<usize>| {
             profiler(limit)
-                .engine(engine)
                 .memory_limit_mb(2)
                 .analyze_file(csv.path())
-                .unwrap_or_else(|e| panic!("[{engine:?}] {e}"))
+                .unwrap_or_else(|e| panic!("[columnar] {e}"))
         };
         let spilled = run(None);
         if !uniqueness(&spilled).duplicate_rows_approximate {
-            wrong.push(format!(
-                "{engine:?}: the budget no longer spills; test reaches nothing"
-            ));
+            wrong.push("the budget no longer spills; test reaches nothing".to_string());
         }
         if c_estimated(&spilled) != Some(true) {
-            wrong.push(format!(
-                "{engine:?}: column c no longer spills; test reaches nothing"
-            ));
+            wrong.push("column c no longer spills; test reaches nothing".to_string());
         }
         let kept = run(Some(500_000));
         let metrics = uniqueness(&kept);
         if metrics.duplicate_rows_approximate || metrics.duplicate_rows != 9 {
             wrong.push(format!(
-                "{engine:?}: approximate {} count {}",
+                "approximate {} count {}",
                 metrics.duplicate_rows_approximate, metrics.duplicate_rows
             ));
         }
         if c_estimated(&kept) != Some(false) {
             wrong.push(format!(
-                "{engine:?}: the kept row set spilled column c: {:?}",
+                "the kept row set spilled column c: {:?}",
                 c_estimated(&kept)
             ));
         }
@@ -312,12 +299,7 @@ fn a_set_limit_survives_the_memory_budget() {
 #[test]
 fn a_raised_limit_decides_max_duplicate_rows_past_one_million_rows() {
     let csv = file(".csv", &csv_text(DEFAULT_LIMIT + 100, 7));
-    let run = |limit: Option<usize>| {
-        profiler(limit)
-            .engine(EngineType::Incremental)
-            .analyze_file(csv.path())
-            .unwrap()
-    };
+    let run = |limit: Option<usize>| profiler(limit).analyze_file(csv.path()).unwrap();
     let policy = QualityPolicy::new()
         .max_duplicate_rows(0)
         .forbid_findings([FindingCode::DuplicateRows]);

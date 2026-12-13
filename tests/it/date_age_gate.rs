@@ -12,8 +12,8 @@
 use std::io::Write;
 
 use dataprof::{
-    CheckCode, CheckStatus, EngineType, GateResult, MetricPack, NaiveDate, PolicyScope,
-    ProfileReport, Profiler, QualityPolicy, StopCondition, Verdict,
+    CheckCode, CheckStatus, GateResult, MetricPack, NaiveDate, PolicyScope, ProfileReport,
+    Profiler, QualityPolicy, StopCondition, Verdict,
 };
 use serde_json::{Value, json};
 
@@ -88,16 +88,11 @@ fn routes(dates: &[&str], reference: &str) -> Vec<(String, ProfileReport)> {
     let profiler = || Profiler::new().reference_date(day(reference));
     let csv = file(".csv", &csv_text(dates));
     let mut reports = Vec::new();
-    for engine in [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ] {
+    {
         let report = profiler()
-            .engine(engine)
             .analyze_file(csv.path())
-            .unwrap_or_else(|e| panic!("[{engine:?}] {e}"));
-        reports.push((format!("csv {engine:?}"), report));
+            .unwrap_or_else(|e| panic!("[columnar] {e}"));
+        reports.push(("csv columnar".to_string(), report));
     }
     let records = records(dates);
     let jsonl: String = records.iter().map(|record| format!("{record}\n")).collect();
@@ -245,10 +240,9 @@ fn a_newest_date_past_the_sample_is_decided_on_a_complete_scan() {
     let complete = json!({ "coverage": "complete" });
     let sampled = json!({ "coverage": "incomplete", "reason": "quality_sampled" });
     let mut wrong = Vec::new();
-    for engine in [EngineType::Incremental, EngineType::Columnar] {
+    {
         let profile = |source: &tempfile::NamedTempFile| {
             Profiler::new()
-                .engine(engine)
                 .reference_date(reference)
                 .analyze_file(source.path())
                 .unwrap()
@@ -309,7 +303,7 @@ fn a_newest_date_past_the_sample_is_decided_on_a_complete_scan() {
             let got_evidence = serde_json::to_value(check_of(&result)).unwrap()["evidence"].clone();
             let got = (status(&result), got_evidence);
             if got != (expected.to_string(), evidence.clone()) {
-                wrong.push(format!("{case} [{engine:?}]: {got:?}"));
+                wrong.push(format!("{case} [columnar]: {got:?}"));
             }
         }
     }
@@ -368,24 +362,17 @@ fn parquet_column(column: arrow::array::ArrayRef) -> tempfile::NamedTempFile {
 /// whole, the column is text and has no newest date; read in part, the rows
 /// left out are the ones that would type it so, and a `full_source` pass
 /// would approve the corrupt delivery (#1333). Each route is profiled capped
-/// or sampled and whole; a partial read decides only what the whole column
+/// and whole; a partial read decides only what the whole column
 /// decides. A declared date type keeps every value a date, so there a
 /// partial read still passes a fresh date.
 #[test]
 fn a_partial_read_passes_a_fresh_date_only_when_the_source_declared_its_type() {
-    use dataprof::SamplingStrategy;
-
     const CORRUPT: &str = "published_at,x\n2026-06-01,0\ncorrupt,1\n";
     let reference = day("2026-06-01");
     let capped = || {
         Profiler::new()
             .reference_date(reference)
             .stop_when(StopCondition::MaxRows(1))
-    };
-    let sampled = || {
-        Profiler::new()
-            .reference_date(reference)
-            .sampling(SamplingStrategy::Systematic { interval: 2 })
     };
     let whole = || Profiler::new().reference_date(reference);
     let jsonl = "{\"published_at\": \"2026-06-01\", \"x\": 0}\n\
@@ -400,14 +387,10 @@ fn a_partial_read_passes_a_fresh_date_only_when_the_source_declared_its_type() {
 
     // (route, partial read, whole read)
     let mut runs: Vec<(String, ProfileReport, ProfileReport)> = Vec::new();
-    for engine in [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ] {
-        let run = |profiler: Profiler| profiler.engine(engine).analyze_file(csv.path()).unwrap();
+    {
+        let run = |profiler: Profiler| profiler.analyze_file(csv.path()).unwrap();
         runs.push((
-            format!("csv {engine:?} capped"),
+            "csv columnar capped".to_string(),
             run(capped()),
             run(whole()),
         ));
@@ -415,11 +398,6 @@ fn a_partial_read_passes_a_fresh_date_only_when_the_source_declared_its_type() {
     let run = |profiler: Profiler, source: &tempfile::NamedTempFile| {
         profiler.analyze_file(source.path()).unwrap()
     };
-    runs.push((
-        "csv sampled".to_string(),
-        run(sampled(), &csv),
-        run(whole(), &csv),
-    ));
     runs.push((
         "json capped".to_string(),
         run(capped(), &json),

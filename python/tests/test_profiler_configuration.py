@@ -1,4 +1,4 @@
-"""Profiler configuration, sampling, stop conditions, progress, and metric packs."""
+"""Profiler configuration, stop conditions, progress, and metric packs."""
 
 from __future__ import annotations
 
@@ -19,44 +19,7 @@ except ImportError:
 class TestProfilerConfig:
     def test_basic_config(self):
         cfg = dataprof._dataprof.ProfilerConfig()
-        assert cfg.engine == "auto"
-        assert cfg.chunk_size is None
         assert cfg.max_rows is None
-
-    @pytest.mark.parametrize(
-        ("engine", "canonical"),
-        [
-            ("auto", "auto"),
-            ("incremental", "incremental"),
-            ("streaming", "incremental"),
-            ("columnar", "columnar"),
-            ("arrow", "columnar"),
-        ],
-    )
-    def test_engine_override(self, engine, canonical):
-        for spelling in (engine, engine.upper()):
-            cfg = dataprof._dataprof.ProfilerConfig(engine=spelling)
-            assert cfg.engine == canonical
-
-    @pytest.mark.parametrize("entry_point", ["profile", "profile_file", "builder"])
-    @pytest.mark.parametrize("engine", ["auto", "incremental", "streaming", "columnar", "arrow"])
-    @pytest.mark.parametrize("uppercase", [False, True], ids=["lowercase", "uppercase"])
-    def test_engine_spellings_profile_csv(self, tmp_path, entry_point, engine, uppercase):
-        path = tmp_path / "values.csv"
-        path.write_text("value\n1\n2\n3\n", encoding="utf-8")
-        spelling = engine.upper() if uppercase else engine
-        if entry_point == "builder":
-            report = dataprof.Profiler().engine(spelling).profile(path)
-        else:
-            report = getattr(dataprof, entry_point)(path, engine=spelling)
-
-        assert report.rows == 3
-        canonical = {"streaming": "incremental", "arrow": "columnar"}.get(engine, engine)
-        if canonical == "auto":
-            assert report.engine in {"incremental", "columnar"}
-        else:
-            assert report.engine == canonical
-        assert report.to_dict()["execution"]["engine"] == report.engine
 
     def test_semantic_hint_config(self):
         cfg = dataprof._dataprof.ProfilerConfig(
@@ -68,29 +31,21 @@ class TestProfilerConfig:
         assert cfg.identifier_columns == ["order_id", "customer_id"]
         assert cfg.temporal_columns == ["observed_on"]
 
-    def test_positional_order_remains_backward_compatible(self):
-        # `columns` was added after this positional surface already existed.
-        # Keep every established slot stable and append new options at the end.
+    def test_the_removed_positional_slots_refuse_any_value(self):
+        # `engine` and `chunk_size` were the first two positional slots; they
+        # stay in place so no later slot moves, and any value there raises.
+        with pytest.raises(ValueError, match=r"^engine= was removed in 0\.16"):
+            dataprof._dataprof.ProfilerConfig(None)
+        with pytest.raises(ValueError, match=r"^chunk_size= was removed in 0\.16"):
+            dataprof._dataprof.ProfilerConfig(chunk_size=None)
+
+    def test_keyword_options_after_the_removed_ones(self):
         cfg = dataprof._dataprof.ProfilerConfig(
-            "auto",
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            "it-IT",
-            ["pressure"],
-            ["order_id"],
-            ["observed_on"],
-            ["amount"],
+            locale="it-IT",
+            positive_columns=["pressure"],
+            identifier_columns=["order_id"],
+            temporal_columns=["observed_on"],
+            columns=["amount"],
         )
 
         assert cfg.locale == "IT"
@@ -102,10 +57,8 @@ class TestProfilerConfig:
     def test_max_rows(self):
         if not os.path.exists(CSV_LARGE_FILE):
             pytest.skip("fixture missing")
-        r = dataprof.profile(CSV_LARGE_FILE, max_rows=100, engine="incremental")
-        # Stop condition is evaluated per-chunk, so rows may exceed max_rows
-        # by up to one chunk. The key assertion: fewer rows than the full file.
-        assert r.rows < 10000
+        r = dataprof.profile(CSV_LARGE_FILE, max_rows=100)
+        assert r.rows == 100
         assert not r.source_exhausted
 
     def test_csv_delimiter(self):
@@ -119,50 +72,12 @@ class TestProfilerConfig:
         r = dataprof.profile(CSV_FILE, format="csv")
         assert r.rows > 0
 
-    @pytest.mark.parametrize("entry_point", ["config", "profile", "profile_file", "builder"])
-    def test_invalid_engine_raises(self, tmp_path, entry_point):
-        path = tmp_path / "values.csv"
-        path.write_text("value\n1\n", encoding="utf-8")
-        with pytest.raises(ValueError) as excinfo:
-            if entry_point == "config":
-                dataprof._dataprof.ProfilerConfig(engine="invalid")
-            elif entry_point == "builder":
-                dataprof.Profiler().engine("invalid").profile(path)
-            else:
-                getattr(dataprof, entry_point)(path, engine="invalid")
-        assert str(excinfo.value) == (
-            "Unknown engine 'invalid'. Valid: auto, incremental (alias: streaming), "
-            "columnar (alias: arrow)"
-        )
-
     def test_max_rows_and_stop_condition_conflict(self):
         with pytest.raises(ValueError, match="Cannot specify both"):
             dataprof._dataprof.ProfilerConfig(
                 max_rows=100,
                 stop_condition=dataprof.StopCondition.max_rows(200),
             )
-
-
-class TestSamplingStrategy:
-    def test_none(self):
-        s = dataprof.SamplingStrategy.none()
-        assert s is not None
-
-    def test_random(self):
-        s = dataprof.SamplingStrategy.random(100)
-        assert s is not None
-
-    def test_reservoir(self):
-        s = dataprof.SamplingStrategy.reservoir(100)
-        assert s is not None
-
-    def test_systematic(self):
-        s = dataprof.SamplingStrategy.systematic(10)
-        assert s is not None
-
-    def test_profile_with_sampling(self):
-        r = dataprof.profile(CSV_FILE, sampling=dataprof.SamplingStrategy.random(2))
-        assert r.rows > 0
 
 
 class TestStopCondition:
@@ -186,35 +101,25 @@ class TestStopCondition:
         sc = dataprof.StopCondition.max_rows(100) & dataprof.StopCondition.max_bytes(1000)
         assert sc is not None
 
-    def test_presets(self):
-        assert dataprof.StopCondition.schema_inference() is not None
-        assert dataprof.StopCondition.quality_sample() is not None
-
     def test_profile_with_stop_condition(self):
         if not os.path.exists(CSV_LARGE_FILE):
             pytest.skip("fixture missing")
         r = dataprof.profile(
             CSV_LARGE_FILE,
             stop_condition=dataprof.StopCondition.max_rows(100),
-            engine="incremental",
         )
-        # Stop condition is checked per-chunk; rows may slightly exceed target.
-        assert r.rows < 10000
+        assert r.rows == 100
         assert not r.source_exhausted
 
 
 class TestConstructorArgumentErrors:
-    """A bad sample size or stop count names the argument and the range."""
+    """A bad stop count names the argument and the range."""
 
     @pytest.mark.parametrize(
         ("build", "argument"),
         [
-            (dataprof.SamplingStrategy.random, "size"),
-            (dataprof.SamplingStrategy.reservoir, "size"),
-            (dataprof.SamplingStrategy.systematic, "interval"),
             (dataprof.StopCondition.max_rows, "n"),
             (dataprof.StopCondition.max_bytes, "n"),
-            (dataprof.StopCondition.schema_stable, "consecutive_stable_rows"),
         ],
     )
     @pytest.mark.parametrize("value", [-1, 0, 2**64])
@@ -228,12 +133,8 @@ class TestConstructorArgumentErrors:
     @pytest.mark.parametrize(
         ("build", "argument"),
         [
-            (dataprof.SamplingStrategy.random, "size"),
-            (dataprof.SamplingStrategy.reservoir, "size"),
-            (dataprof.SamplingStrategy.systematic, "interval"),
             (dataprof.StopCondition.max_rows, "n"),
             (dataprof.StopCondition.max_bytes, "n"),
-            (dataprof.StopCondition.schema_stable, "consecutive_stable_rows"),
         ],
     )
     def test_a_non_integer_names_the_argument(self, build, argument):
@@ -246,21 +147,8 @@ class TestConstructorArgumentErrors:
             build("1")
 
     def test_one_is_still_a_valid_count(self):
-        assert repr(dataprof.SamplingStrategy.random(1)) == (
-            "SamplingStrategy(Random sampling (1 records))"
-        )
-        assert repr(dataprof.SamplingStrategy.reservoir(1)) == (
-            "SamplingStrategy(Reservoir sampling (1 records))"
-        )
-        assert repr(dataprof.SamplingStrategy.systematic(1)) == (
-            "SamplingStrategy(Systematic (every 1th record))"
-        )
-        assert repr(dataprof.SamplingStrategy.random(True)) == repr(
-            dataprof.SamplingStrategy.random(1)
-        )
         assert "MaxRows(1)" in repr(dataprof.StopCondition.max_rows(1))
         assert "MaxBytes(1)" in repr(dataprof.StopCondition.max_bytes(1))
-        assert "consecutive_stable_rows: 1" in repr(dataprof.StopCondition.schema_stable(1))
 
 
 class TestProgress:
@@ -268,32 +156,21 @@ class TestProgress:
         events = []
         r = dataprof.profile(
             CSV_FILE,
-            engine="incremental",
             on_progress=lambda e: events.append(e.kind),
             progress_interval_ms=0,
         )
         assert r.rows > 0
 
 
-class TestCsvConfigEngines:
-    """Verify csv_delimiter works with all engine types."""
+class TestCsvConfigDelimiter:
+    """Verify csv_delimiter reaches the CSV engine."""
 
     @pytest.fixture(autouse=True)
     def _check_fixture(self):
         if not os.path.exists(SEMICOLON_FILE):
             pytest.skip("semicolon fixture missing")
 
-    def test_csv_delimiter_incremental(self):
-        r = dataprof.profile(SEMICOLON_FILE, csv_delimiter=";", engine="incremental")
-        assert r.rows > 0
-        assert r.columns > 1, "delimiter not applied — got single column"
-
-    def test_csv_delimiter_columnar(self):
-        r = dataprof.profile(SEMICOLON_FILE, csv_delimiter=";", engine="columnar")
-        assert r.rows > 0
-        assert r.columns > 1, "delimiter not applied — got single column"
-
-    def test_csv_delimiter_auto(self):
+    def test_csv_delimiter(self):
         r = dataprof.profile(SEMICOLON_FILE, csv_delimiter=";")
         assert r.rows > 0
         assert r.columns > 1, "delimiter not applied — got single column"
@@ -306,7 +183,7 @@ class TestProfilerBuilder:
         assert r.columns > 0
 
     def test_chaining(self):
-        r = dataprof.Profiler().engine("auto").max_rows(10).profile(CSV_FILE)
+        r = dataprof.Profiler().max_rows(10).profile(CSV_FILE)
         assert r.rows <= 10
 
     def test_with_dataframe(self):
@@ -315,10 +192,6 @@ class TestProfilerBuilder:
         r = dataprof.Profiler().name("test_df").profile(df)
         assert r.rows == 3
         assert r.columns == 2
-
-    def test_stop_when_string(self):
-        r = dataprof.Profiler().stop_when("schema_stable").profile(CSV_FILE)
-        assert r.rows > 0
 
     def test_stop_when_object(self):
         r = dataprof.Profiler().stop_when(dataprof.StopCondition.max_rows(5)).profile(CSV_FILE)
@@ -350,7 +223,6 @@ class TestProfilerBuilder:
 
     def test_returns_self(self):
         p = dataprof.Profiler()
-        assert p.engine("auto") is p
         assert p.max_rows(10) is p
         assert p.csv_delimiter(",") is p
         assert p.quality_dimensions(["completeness"]) is p
@@ -367,10 +239,9 @@ class TestProfilerBuilder:
         assert r.columns > 1
 
     def test_repr(self):
-        p = dataprof.Profiler().engine("incremental").max_rows(100)
+        p = dataprof.Profiler().max_rows(100)
         r = repr(p)
         assert "Profiler(" in r
-        assert "engine='incremental'" in r
         assert "max_rows=100" in r
 
 

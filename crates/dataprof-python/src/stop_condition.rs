@@ -23,6 +23,16 @@ impl PyStopCondition {
     }
 }
 
+/// The error for a stop condition removed with the incremental CSV engine, the
+/// only engine that evaluated it.
+fn removed(name: &str) -> PyErr {
+    PyValueError::new_err(format!(
+        "StopCondition.{name}() was removed in 0.16 with the incremental CSV engine, \
+         the only engine that evaluated it. Use StopCondition.max_rows(n) or \
+         StopCondition.max_bytes(n), alone or combined with | and &."
+    ))
+}
+
 #[pymethods]
 impl PyStopCondition {
     /// Internal adapter for routes that can enforce a row cap only.
@@ -37,8 +47,6 @@ impl PyStopCondition {
 
     /// Stop after processing this many rows.
     ///
-    /// Under sampling, `systematic` counts the rows it keeps, while `random`
-    /// and `reservoir` count the rows read and sample from those.
     #[staticmethod]
     #[pyo3(signature = (n))]
     fn max_rows(n: &Bound<'_, PyAny>) -> PyResult<Self> {
@@ -50,9 +58,9 @@ impl PyStopCondition {
 
     /// Stop after consuming this many bytes.
     ///
-    /// The budget is checked after whole data chunks. Reported bytes include
-    /// headers, so consumption can exceed the requested value; use smaller
-    /// chunks for a tighter bound.
+    /// The budget is checked after each batch of rows the CSV reader decodes.
+    /// Reported bytes include headers, so consumption can exceed the requested
+    /// value by up to one batch.
     #[staticmethod]
     #[pyo3(signature = (n))]
     fn max_bytes(n: &Bound<'_, PyAny>) -> PyResult<Self> {
@@ -62,47 +70,28 @@ impl PyStopCondition {
         })
     }
 
-    /// Stop when column types have been stable for N consecutive rows.
+    /// Removed in 0.16: raises `ValueError`.
     #[staticmethod]
     #[pyo3(signature = (consecutive_stable_rows))]
     fn schema_stable(consecutive_stable_rows: &Bound<'_, PyAny>) -> PyResult<Self> {
-        let consecutive_stable_rows = crate::count_arg::require_nonzero_u64(
-            consecutive_stable_rows,
-            "consecutive_stable_rows",
-        )?;
-        Ok(Self {
-            inner: StopCondition::SchemaStable {
-                consecutive_stable_rows,
-            },
-        })
+        let _ = consecutive_stable_rows;
+        Err(removed("schema_stable"))
     }
 
-    /// Stop when rows_processed / estimated_total >= threshold.
-    ///
-    /// Only effective when an estimated total row count is available.
+    /// Removed in 0.16: raises `ValueError`.
     #[staticmethod]
-    fn confidence_threshold(threshold: f64) -> PyResult<Self> {
-        if !(0.0..=1.0).contains(&threshold) {
-            return Err(PyValueError::new_err(
-                "threshold must be between 0.0 and 1.0",
-            ));
-        }
-        Ok(Self {
-            inner: StopCondition::ConfidenceThreshold(threshold),
-        })
+    #[pyo3(signature = (threshold))]
+    fn confidence_threshold(threshold: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let _ = threshold;
+        Err(removed("confidence_threshold"))
     }
 
-    /// Stop when memory usage exceeds this fraction (0.0-1.0) of the limit.
+    /// Removed in 0.16: raises `ValueError`.
     #[staticmethod]
-    fn memory_pressure(threshold: f64) -> PyResult<Self> {
-        if !(0.0..=1.0).contains(&threshold) {
-            return Err(PyValueError::new_err(
-                "threshold must be between 0.0 and 1.0",
-            ));
-        }
-        Ok(Self {
-            inner: StopCondition::MemoryPressure(threshold),
-        })
+    #[pyo3(signature = (threshold))]
+    fn memory_pressure(threshold: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let _ = threshold;
+        Err(removed("memory_pressure"))
     }
 
     /// Never stop early — process the entire stream.
@@ -113,20 +102,16 @@ impl PyStopCondition {
         }
     }
 
-    /// Preset: stop after 10K rows or when schema stabilizes (1K stable rows).
+    /// Removed in 0.16: raises `ValueError`.
     #[staticmethod]
-    fn schema_inference() -> Self {
-        Self {
-            inner: StopCondition::schema_inference(),
-        }
+    fn schema_inference() -> PyResult<Self> {
+        Err(removed("schema_inference"))
     }
 
-    /// Preset: stop after 50K rows, 50MB, or 95% of the estimated row count.
+    /// Removed in 0.16: raises `ValueError`.
     #[staticmethod]
-    fn quality_sample() -> Self {
-        Self {
-            inner: StopCondition::quality_sample(),
-        }
+    fn quality_sample() -> PyResult<Self> {
+        Err(removed("quality_sample"))
     }
 
     /// Combine with OR — stop when **either** condition triggers.

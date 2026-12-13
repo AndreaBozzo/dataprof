@@ -1,19 +1,15 @@
 use std::time::Duration;
 
 use dataprof::{
-    ChunkSize, CsvParserConfig, DataSource, DataType, EngineType, FileFormat, JsonFormat,
-    JsonParserConfig, LexicalClass, Locale, MetricPack, Profiler, ProfilerConfig, ProgressSink,
-    QualityDimension, SamplingStrategy, StopCondition, TypeHomogeneity, analyze_column,
-    analyze_column_fast, calculate_numeric_stats, calculate_text_stats, classify_lexical_forms,
-    detect_patterns, infer_type, lexical_class,
+    CsvParserConfig, DataSource, DataType, FileFormat, JsonFormat, JsonParserConfig, LexicalClass,
+    Locale, MetricPack, Profiler, ProfilerConfig, ProgressSink, QualityDimension, StopCondition,
+    TypeHomogeneity, analyze_column, analyze_column_fast, calculate_numeric_stats,
+    calculate_text_stats, classify_lexical_forms, detect_patterns, infer_type, lexical_class,
 };
 
 #[test]
 fn stable_facade_builder_surface_compiles() {
     let _profiler = Profiler::with_config(ProfilerConfig::default())
-        .engine(EngineType::Auto)
-        .chunk_size(ChunkSize::Fixed(128))
-        .sampling(SamplingStrategy::None)
         .memory_limit_mb(32)
         .stop_when(StopCondition::MaxRows(1_000))
         .format(FileFormat::Csv)
@@ -46,7 +42,7 @@ fn recovery_field_types_are_available_through_the_facade() {
     execution.recovery_events = Some(vec![RecoveryEvent {
         kind: RecoveryKind::EngineFallback,
         attempted: "columnar".into(),
-        retry: "incremental".into(),
+        retry: "columnar".into(),
         error: "primary failed".into(),
     }]);
     let event = &execution.recovery_events.as_ref().unwrap()[0];
@@ -129,11 +125,10 @@ fn format_override_beats_extension() {
     assert_eq!(report.execution.columns_detected, 2);
 }
 
-/// Regression: the default `EngineType::Auto` silently ignored `stop_when`,
-/// scanning the whole file and reporting `source_exhausted` with no truncation
-/// reason. Auto must route to an engine that honours the stop condition.
+/// Regression: the default engine silently ignored `stop_when`, scanning the
+/// whole file and reporting `source_exhausted` with no truncation reason.
 #[test]
-fn auto_engine_honours_stop_condition() {
+fn default_engine_honours_stop_condition() {
     use std::io::Write;
 
     let mut tmp = tempfile::Builder::new()
@@ -147,10 +142,9 @@ fn auto_engine_honours_stop_condition() {
     tmp.flush().unwrap();
 
     let report = Profiler::new()
-        .engine(EngineType::Auto)
         .stop_when(StopCondition::MaxRows(50))
         .analyze_file(tmp.path())
-        .expect("auto engine should profile the csv");
+        .expect("the default engine should profile the csv");
 
     assert!(
         report.execution.rows_processed < 500,
@@ -187,7 +181,6 @@ fn columnar_engine_honours_max_rows() {
     csv.flush().unwrap();
 
     let report = Profiler::new()
-        .engine(EngineType::Columnar)
         .stop_when(StopCondition::MaxRows(50))
         .analyze_file(csv.path())
         .expect("columnar should profile the csv");
@@ -197,7 +190,7 @@ fn columnar_engine_honours_max_rows() {
     assert!(!report.execution.source_exhausted);
 }
 
-/// The JSON parser enforces a row cap on every engine that routes to it.
+/// The JSON parser enforces a row cap.
 #[test]
 fn json_honours_max_rows() {
     use std::io::Write;
@@ -211,30 +204,17 @@ fn json_honours_max_rows() {
     }
     jsonl.flush().unwrap();
 
-    for engine in [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ] {
-        let report = Profiler::new()
-            .engine(engine)
-            .stop_when(StopCondition::MaxRows(50))
-            .analyze_file(jsonl.path())
-            .unwrap_or_else(|e| panic!("json profile failed for {engine:?}: {e}"));
+    let report = Profiler::new()
+        .stop_when(StopCondition::MaxRows(50))
+        .analyze_file(jsonl.path())
+        .unwrap_or_else(|e| panic!("json profile failed: {e}"));
 
-        assert_eq!(
-            report.execution.rows_processed, 50,
-            "json ignored max_rows on {engine:?}"
-        );
-        assert!(
-            report.execution.truncation_reason.is_some(),
-            "no truncation reason on {engine:?}"
-        );
-        assert!(
-            !report.execution.source_exhausted,
-            "exhausted on {engine:?}"
-        );
-    }
+    assert_eq!(report.execution.rows_processed, 50, "json ignored max_rows");
+    assert!(
+        report.execution.truncation_reason.is_some(),
+        "no truncation reason"
+    );
+    assert!(!report.execution.source_exhausted, "exhausted");
 }
 
 /// Parquet enforces a row cap by selecting ranges spread across the file.
@@ -252,36 +232,27 @@ fn parquet_honours_max_rows() {
     assert!(!full.execution.sampling_applied);
     assert!(full.execution.sampled_row_ranges.is_none());
 
-    for engine in [EngineType::Auto, EngineType::Columnar] {
-        let report = Profiler::new()
-            .engine(engine)
-            .stop_when(StopCondition::MaxRows(5))
-            .analyze_file(path)
-            .unwrap_or_else(|e| panic!("parquet profile failed for {engine:?}: {e}"));
+    let report = Profiler::new()
+        .stop_when(StopCondition::MaxRows(5))
+        .analyze_file(path)
+        .unwrap_or_else(|e| panic!("parquet profile failed: {e}"));
 
-        assert_eq!(
-            report.execution.rows_processed, 5,
-            "parquet ignored max_rows on {engine:?}"
-        );
-        assert!(
-            report.execution.sampling_applied,
-            "not sampled on {engine:?}"
-        );
-        assert_eq!(report.execution.sampling_ratio, Some(0.25));
-        assert_eq!(
-            report.execution.sampled_row_ranges,
-            Some(vec![[0, 1], [4, 5], [9, 10], [14, 15], [19, 20]]),
-            "wrong selection on {engine:?}",
-        );
-        assert!(
-            report.execution.truncation_reason.is_some(),
-            "no truncation reason on {engine:?}"
-        );
-        assert!(
-            !report.execution.source_exhausted,
-            "exhausted on {engine:?}"
-        );
-    }
+    assert_eq!(
+        report.execution.rows_processed, 5,
+        "parquet ignored max_rows"
+    );
+    assert!(report.execution.sampling_applied, "not sampled");
+    assert_eq!(report.execution.sampling_ratio, Some(0.25));
+    assert_eq!(
+        report.execution.sampled_row_ranges,
+        Some(vec![[0, 1], [4, 5], [9, 10], [14, 15], [19, 20]]),
+        "wrong selection",
+    );
+    assert!(
+        report.execution.truncation_reason.is_some(),
+        "no truncation reason"
+    );
+    assert!(!report.execution.source_exhausted, "exhausted");
 }
 
 /// A row cap must not fire when the source is smaller than the cap.
@@ -350,9 +321,9 @@ fn unsupported_combinations_still_profile_without_stop_condition() {
     assert_eq!(report.execution.rows_processed, 2);
 }
 
-/// Auto must keep using the adaptive engine when no stop condition is set.
+/// Without a stop condition the default engine reads everything.
 #[test]
-fn auto_engine_without_stop_condition_reads_everything() {
+fn default_engine_without_stop_condition_reads_everything() {
     use std::io::Write;
 
     let mut tmp = tempfile::Builder::new()
@@ -366,46 +337,25 @@ fn auto_engine_without_stop_condition_reads_everything() {
     tmp.flush().unwrap();
 
     let report = Profiler::new()
-        .engine(EngineType::Auto)
         .analyze_file(tmp.path())
-        .expect("auto engine should profile the csv");
+        .expect("the default engine should profile the csv");
 
     assert_eq!(report.execution.rows_processed, 100);
-    // `Auto` reads CSV on the columnar engine (#1567), which only a build with
-    // `arrow` has.
+    // The columnar engine reads CSV (#1567); a build without `arrow` has only
+    // the standard parser.
     let engine = if cfg!(feature = "arrow") {
         "columnar"
     } else {
-        "incremental"
+        "csv"
     };
     assert_eq!(report.execution.engine.as_deref(), Some(engine));
     assert!(report.execution.truncation_reason.is_none());
     assert!(report.execution.source_exhausted);
 }
 
-#[test]
-fn explicit_incremental_engine_is_recorded() {
-    use std::io::Write;
-
-    let mut tmp = tempfile::Builder::new()
-        .suffix(".csv")
-        .tempfile()
-        .expect("tmpfile");
-    writeln!(tmp, "n").unwrap();
-    writeln!(tmp, "1").unwrap();
-    tmp.flush().unwrap();
-
-    let report = Profiler::new()
-        .engine(EngineType::Incremental)
-        .analyze_file(tmp.path())
-        .expect("incremental engine should profile the csv");
-
-    assert_eq!(report.execution.engine.as_deref(), Some("incremental"));
-}
-
 #[cfg(feature = "arrow")]
 #[test]
-fn explicit_columnar_engine_is_recorded() {
+fn columnar_engine_is_recorded() {
     use std::io::Write;
 
     let mut tmp = tempfile::Builder::new()
@@ -417,7 +367,6 @@ fn explicit_columnar_engine_is_recorded() {
     tmp.flush().unwrap();
 
     let report = Profiler::new()
-        .engine(EngineType::Columnar)
         .analyze_file(tmp.path())
         .expect("columnar engine should profile the csv");
 

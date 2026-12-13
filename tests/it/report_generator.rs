@@ -5,7 +5,7 @@
 
 use std::io::Write;
 
-use dataprof::{EngineType, ProfileReport, Profiler, ReportGenerator, analyze_csv_file};
+use dataprof::{ProfileReport, Profiler, ReportGenerator, analyze_csv_file};
 use serde_json::{Value, json};
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -36,20 +36,14 @@ fn every_engine_and_file_format_records_the_build() {
     let csv = file(".csv", "id,name\n1,a\n2,b\n");
     let json = file(".json", r#"[{"id": 1}, {"id": 2}]"#);
     let jsonl = file(".jsonl", "{\"id\": 1}\n{\"id\": 2}\n");
-    let routes: Vec<(&str, &std::path::Path, Option<EngineType>)> = vec![
-        ("csv auto", csv.path(), Some(EngineType::Auto)),
-        ("csv incremental", csv.path(), Some(EngineType::Incremental)),
-        ("csv columnar", csv.path(), Some(EngineType::Columnar)),
-        ("json", json.path(), None),
-        ("jsonl", jsonl.path(), None),
+    let routes: Vec<(&str, &std::path::Path)> = vec![
+        ("csv columnar", csv.path()),
+        ("json", json.path()),
+        ("jsonl", jsonl.path()),
     ];
     let mut wrong = Vec::new();
-    for (name, path, engine) in routes {
-        let mut profiler = Profiler::new();
-        if let Some(engine) = engine {
-            profiler = profiler.engine(engine);
-        }
-        let report = profiler.analyze_file(path).unwrap();
+    for (name, path) in routes {
+        let report = Profiler::new().analyze_file(path).unwrap();
         if generator(&report) != recorded() {
             wrong.push(format!("{name}: {}", generator(&report)));
         }

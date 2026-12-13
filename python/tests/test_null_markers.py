@@ -71,9 +71,8 @@ def csv_path(tmp_path: Path) -> Path:
     return path
 
 
-@pytest.mark.parametrize("engine", ["auto", "incremental", "columnar"])
-def test_every_engine_counts_the_markers_as_nulls(csv_path: Path, engine: str):
-    _assert_markers_are_nulls(dp.profile(str(csv_path), engine=engine), engine)
+def test_every_engine_counts_the_markers_as_nulls(csv_path: Path):
+    _assert_markers_are_nulls(dp.profile(str(csv_path)), "columnar")
 
 
 @pytest.mark.parametrize("suffix", [".json", ".jsonl"])

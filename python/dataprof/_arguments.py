@@ -25,11 +25,25 @@ _USIZE_MAX = _sys.maxsize * 2 + 1
 # Option name -> largest value the native side accepts.
 _UNSIGNED_LIMITS = {
     "max_rows": _U64_MAX,
-    "chunk_size": _USIZE_MAX,
     "memory_limit_mb": _USIZE_MAX,
     "progress_interval_ms": _U64_MAX,
     "duplicate_rows_exact_limit": _USIZE_MAX,
     "unique_keys_exact_limit": _USIZE_MAX,
+}
+
+#: Default of an option removed in 0.16, to tell "not passed" from any value.
+_REMOVED: _Any = object()
+
+# Removed option -> why, for the error that names the removal.
+_REMOVED_OPTIONS = {
+    "engine": "the columnar engine reads every CSV file, so there is nothing to choose",
+    "chunk_size": (
+        "it only sized the reads of the incremental engine, which is gone; "
+        "use max_rows to profile a prefix"
+    ),
+    "sampling": (
+        "every strategy read the whole file before sampling it; use max_rows to profile a prefix"
+    ),
 }
 
 # Option name -> what its list holds, for the error message.
@@ -41,6 +55,17 @@ _NAME_LISTS = {
     "identifier_columns": "column names",
     "temporal_columns": "column names",
 }
+
+
+def _removed_option_error(name: str) -> ValueError:
+    return ValueError(f"{name}= was removed in 0.16: {_REMOVED_OPTIONS[name]}. Drop the argument.")
+
+
+def _check_removed_options(**passed: _Any) -> None:
+    """Refuse an option removed with the incremental CSV engine, whatever its value."""
+    for name, value in passed.items():
+        if value is not _REMOVED:
+            raise _removed_option_error(name)
 
 
 def _check_unsigned(name: str, value: _Any) -> None:

@@ -8,11 +8,10 @@ from conftest import REPO_ROOT
 from jsonschema import Draft202012Validator
 
 
-@pytest.mark.parametrize("engine", ["auto", "incremental", "columnar"])
-def test_successful_first_attempt_records_empty_history(tmp_path, engine):
+def test_successful_first_attempt_records_empty_history(tmp_path):
     source = tmp_path / "clean.csv"
     source.write_text("name,value\na,1\nb,2\n", encoding="utf-8")
-    report = dataprof.profile_file(source, engine=engine)
+    report = dataprof.profile_file(source)
     assert report.recovery_events == []
     assert report.to_dict()["execution"]["recovery_events"] == []
     # The extension's Rust document and the Python export agree on provenance.
@@ -29,7 +28,7 @@ def test_successful_first_attempt_records_empty_history(tmp_path, engine):
             {
                 "kind": "engine_fallback",
                 "attempted": "columnar",
-                "retry": "incremental",
+                "retry": "columnar",
                 "error": "Primary parser failed",
             },
             {

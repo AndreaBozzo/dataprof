@@ -821,8 +821,6 @@ dependencies = [
  "chrono",
  "csv",
  "log",
- "rand 0.9.5",
- "rand_chacha",
  "schemars",
  "serde",
  "serde_json",
@@ -841,7 +839,6 @@ dependencies = [
  "dataprof-core",
  "dataprof-runtime",
  "memchr",
- "memmap2",
  "tempfile",
 ]
 
@@ -849,16 +846,8 @@ dependencies = [
 name = "dataprof-engines"
 version = "0.15.1"
 dependencies = [
- "anyhow",
- "arrow",
- "chrono",
- "csv",
- "dataprof-core",
- "dataprof-csv",
  "dataprof-parquet",
  "dataprof-runtime",
- "log",
- "tempfile",
 ]
 
 [[package]]
@@ -905,6 +894,7 @@ dependencies = [
  "dataprof-metrics",
  "dataprof-runtime",
  "parquet",
+ "regex",
  "serde_json",
  "tempfile",
 ]
@@ -1475,15 +1465,6 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
-
-[[package]]
-name = "memmap2"
-version = "0.9.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b0ca1155a9ecc25aa12e8313a119f32edf0255fea2f44839c4ac0a12b2ac157"
-dependencies = [
- "libc",
-]
 
 [[package]]
 name = "micromap"

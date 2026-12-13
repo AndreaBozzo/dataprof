@@ -6,7 +6,7 @@
 
 use std::io::Write;
 
-use dataprof::{EngineType, FileFormat, ProfileReport, Profiler, StopCondition, TruncationReason};
+use dataprof::{FileFormat, ProfileReport, Profiler, StopCondition, TruncationReason};
 use serde_json::Value;
 
 struct Case {
@@ -76,12 +76,7 @@ fn contents(records: &[&str], format: &FileFormat) -> String {
     }
 }
 
-fn from_file(
-    records: &[&str],
-    format: &FileFormat,
-    engine: EngineType,
-    cap: Option<u64>,
-) -> ProfileReport {
+fn from_file(records: &[&str], format: &FileFormat, cap: Option<u64>) -> ProfileReport {
     let suffix = if *format == FileFormat::Json {
         ".json"
     } else {
@@ -90,7 +85,7 @@ fn from_file(
     let mut file = tempfile::NamedTempFile::with_suffix(suffix).unwrap();
     file.write_all(contents(records, format).as_bytes())
         .unwrap();
-    let mut profiler = Profiler::new().engine(engine).format(format.clone());
+    let mut profiler = Profiler::new().format(format.clone());
     if let Some(cap) = cap {
         profiler = profiler.stop_when(StopCondition::MaxRows(cap));
     }
@@ -223,15 +218,11 @@ fn assert_cap(report: &ProfileReport, source_rows: usize, cap: u64) {
 }
 
 #[test]
-fn file_engines_count_every_fieldless_json_record() {
+fn json_files_count_every_fieldless_record() {
     for format in [FileFormat::Json, FileFormat::Jsonl] {
         for case in CASES {
-            for engine in [
-                EngineType::Auto,
-                EngineType::Incremental,
-                EngineType::Columnar,
-            ] {
-                assert_case(&from_file(case.records, &format, engine, None), case);
+            {
+                assert_case(&from_file(case.records, &format, None), case);
             }
         }
     }
@@ -240,14 +231,10 @@ fn file_engines_count_every_fieldless_json_record() {
 #[test]
 fn fieldless_sources_keep_their_shape_and_empty_assessment() {
     for format in [FileFormat::Json, FileFormat::Jsonl] {
-        let empty = from_file(&[], &format, EngineType::Auto, None);
+        let empty = from_file(&[], &format, None);
         assert_fieldless(&empty, 0);
-        for engine in [
-            EngineType::Auto,
-            EngineType::Incremental,
-            EngineType::Columnar,
-        ] {
-            let report = from_file(&["{}", "{}"], &format, engine, None);
+        {
+            let report = from_file(&["{}", "{}"], &format, None);
             assert_fieldless(&report, 2);
             assert!(report.execution.source_exhausted);
             assert_eq!(measured(&report), measured(&empty));
@@ -259,12 +246,7 @@ fn fieldless_sources_keep_their_shape_and_empty_assessment() {
 fn file_caps_count_only_consumed_records_and_columns() {
     for format in [FileFormat::Json, FileFormat::Jsonl] {
         for &(source_rows, cap) in CAPS {
-            let report = from_file(
-                &CAPPED_RECORDS[..source_rows],
-                &format,
-                EngineType::Auto,
-                Some(cap),
-            );
+            let report = from_file(&CAPPED_RECORDS[..source_rows], &format, Some(cap));
             assert_cap(&report, source_rows, cap);
         }
     }

@@ -89,18 +89,16 @@ def reports(tmp_path_factory) -> list[tuple[str, dp.ProfileReport]]:
             ),
         ),
     ]
-    for engine in ("incremental", "columnar"):
-        out.append(
-            (
-                f"csv {engine}",
-                dp.profile(
-                    str(csv),
-                    engine=engine,
-                    reference_date=reference,
-                    duplicate_rows_exact_limit=exact_limit,
-                ),
-            )
+    out.append(
+        (
+            "csv columnar",
+            dp.profile(
+                str(csv),
+                reference_date=reference,
+                duplicate_rows_exact_limit=exact_limit,
+            ),
         )
+    )
     return out
 
 

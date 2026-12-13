@@ -20,7 +20,7 @@ class TestSemanticHints:
 
         # Three values each: too few for the outlier test, and no rule applies,
         # so accuracy measured nothing (#1005).
-        without_hint = dataprof.profile(str(path), engine="incremental")
+        without_hint = dataprof.profile(str(path))
         assert without_hint.quality is not None
         assert without_hint.quality.accuracy is None
         assert without_hint.quality.dimension_scores()["accuracy"] is None
@@ -29,7 +29,6 @@ class TestSemanticHints:
         # its units.
         with_hint = dataprof.profile(
             str(path),
-            engine="incremental",
             positive_columns=["pressure"],
         )
         assert with_hint.quality is not None
@@ -43,7 +42,6 @@ class TestSemanticHints:
 
         report = dataprof.profile(
             str(path),
-            engine="incremental",
             identifier_columns=["order_id"],
         )
         order_id = report["order_id"]

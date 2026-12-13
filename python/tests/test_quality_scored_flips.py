@@ -461,12 +461,7 @@ def test_40k_output_contract_parity_across_every_route(tmp_path: Path) -> None:
     json_path.write_text(json.dumps(records), encoding="utf-8")
 
     routes: list[tuple[str, dp.ProfileReport]] = [
-        ("csv_auto", dp.profile(str(csv_path), engine="auto", reference_date=REFERENCE)),
-        (
-            "csv_incremental",
-            dp.profile(str(csv_path), engine="incremental", reference_date=REFERENCE),
-        ),
-        ("csv_columnar", dp.profile(str(csv_path), engine="columnar", reference_date=REFERENCE)),
+        ("csv_columnar", dp.profile(str(csv_path), reference_date=REFERENCE)),
         ("csv_bytes", dp.profile(csv_bytes, format="csv", reference_date=REFERENCE)),
         ("jsonl", dp.profile(str(jsonl_path), reference_date=REFERENCE)),
         ("json", dp.profile(str(json_path), reference_date=REFERENCE)),
@@ -553,7 +548,7 @@ def test_confidence_tracks_scored_dimensions_only(tmp_path: Path) -> None:
 
     # Only unscored accuracy is sampled: score confidence stays `Exact`,
     # while `sampled_dimensions` records `["accuracy"]`.
-    report = dp.profile(str(csv_path), engine="incremental")
+    report = dp.profile(str(csv_path))
     doc = json.loads(report.to_json())
     summary = report.to_dict()["quality"]
     assert doc["quality"]["confidence"] == "Exact"
@@ -577,7 +572,7 @@ def test_confidence_tracks_scored_dimensions_only(tmp_path: Path) -> None:
 
     # Once a scored dimension is sampled (`duplicate_rows` past its exact limit),
     # confidence becomes `Mixed` and keeps both sampled dimensions listed.
-    mixed = dp.profile(str(csv_path), engine="incremental", duplicate_rows_exact_limit=100)
+    mixed = dp.profile(str(csv_path), duplicate_rows_exact_limit=100)
     mixed_doc = json.loads(mixed.to_json())
     assert isinstance(mixed_doc["quality"]["confidence"], dict)
     assert "Mixed" in mixed_doc["quality"]["confidence"]
@@ -598,7 +593,7 @@ def test_full_source_gate_stays_decided_when_only_unscored_accuracy_is_sampled(
     ]
     csv_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-    report = dp.profile(str(csv_path), engine="incremental")
+    report = dp.profile(str(csv_path))
     assert json.loads(report.to_json())["quality"]["confidence"] == "Exact"
     assert report.quality_sampled_dimensions == ["accuracy"]
 
@@ -657,12 +652,7 @@ def test_40k_unscored_accuracy_provenance_and_confidence_match_every_route(
     json_path.write_text(json.dumps(records), encoding="utf-8")
 
     routes: list[tuple[str, dp.ProfileReport]] = [
-        ("csv_auto", dp.profile(str(csv_path), engine="auto", reference_date=REFERENCE)),
-        (
-            "csv_incremental",
-            dp.profile(str(csv_path), engine="incremental", reference_date=REFERENCE),
-        ),
-        ("csv_columnar", dp.profile(str(csv_path), engine="columnar", reference_date=REFERENCE)),
+        ("csv_columnar", dp.profile(str(csv_path), reference_date=REFERENCE)),
         ("csv_bytes", dp.profile(csv_bytes, format="csv", reference_date=REFERENCE)),
         ("jsonl", dp.profile(str(jsonl_path), reference_date=REFERENCE)),
         ("json", dp.profile(str(json_path), reference_date=REFERENCE)),

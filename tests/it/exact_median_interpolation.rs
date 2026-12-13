@@ -14,7 +14,7 @@
 
 use std::io::Write;
 
-use dataprof::{ColumnStats, EngineType, NumericStats, ProfileReport, Profiler};
+use dataprof::{ColumnStats, NumericStats, ProfileReport, Profiler};
 use tempfile::NamedTempFile;
 
 /// (case, values, median, q1, q2, q3); quartiles `None` below four values.
@@ -59,16 +59,11 @@ fn fixture(suffix: &str, text: &str) -> NamedTempFile {
 fn reports(values: &[&str]) -> Vec<(String, ProfileReport)> {
     let csv = fixture(".csv", &format!("amount\n{}\n", values.join("\n")));
     let mut reports = Vec::new();
-    for engine in [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ] {
+    {
         let report = Profiler::new()
-            .engine(engine)
             .analyze_file(csv.path())
-            .unwrap_or_else(|e| panic!("[csv {engine:?}] {e}"));
-        reports.push((format!("csv {engine:?}"), report));
+            .unwrap_or_else(|e| panic!("[csv columnar] {e}"));
+        reports.push(("csv columnar".to_string(), report));
     }
     let records: Vec<String> = values
         .iter()

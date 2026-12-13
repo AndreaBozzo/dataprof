@@ -15,8 +15,8 @@
 use std::io::Write;
 
 use dataprof::{
-    ColumnProfile, ColumnStats, CsvParserConfig, EngineType, ExactNumericStats, ProfileReport,
-    Profiler, analyze_column, analyze_csv_file,
+    ColumnProfile, ColumnStats, CsvParserConfig, ExactNumericStats, ProfileReport, Profiler,
+    analyze_column, analyze_csv_file,
 };
 use tempfile::NamedTempFile;
 
@@ -76,16 +76,11 @@ fn profiles() -> Vec<(String, Vec<ColumnProfile>)> {
         "standard".to_string(),
         analyze_csv_file(csv.path(), &CsvParserConfig::default()).expect("standard CSV"),
     )];
-    for engine in [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ] {
+    {
         let report = Profiler::new()
-            .engine(engine)
             .analyze_file(csv.path())
-            .unwrap_or_else(|e| panic!("[{engine:?}] {e}"));
-        reports.push((format!("{engine:?}"), report));
+            .unwrap_or_else(|e| panic!("[columnar] {e}"));
+        reports.push(("columnar".to_string(), report));
     }
     let json = table_fixture(".json", |file| {
         write!(file, "[{}]", records().join(",")).unwrap();
@@ -263,18 +258,13 @@ fn exact_extremes_cover_values_past_the_sample() {
         }
     });
     let mut wrong = Vec::new();
-    for engine in [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ] {
+    {
         let report = Profiler::new()
-            .engine(engine)
             .analyze_file(csv.path())
-            .unwrap_or_else(|e| panic!("[{engine:?}] {e}"));
+            .unwrap_or_else(|e| panic!("[columnar] {e}"));
         match exact(&report.column_profiles, "sampled") {
             Ok(Some(got)) if got.min == SAMPLED_MIN && got.max == SAMPLED_MAX => {}
-            other => wrong.push(format!("[{engine:?}] {other:?}")),
+            other => wrong.push(format!("[columnar] {other:?}")),
         }
     }
     // In memory there are no stream aggregates: the column's own pass over

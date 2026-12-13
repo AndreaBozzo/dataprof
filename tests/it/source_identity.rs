@@ -8,8 +8,8 @@ use std::io::Write;
 use std::path::Path;
 
 use dataprof::{
-    EngineType, HttpSourceIdentity, ProfileReport, Profiler, QualityPolicy, ReportDelta,
-    SourceIdentity, StopCondition,
+    HttpSourceIdentity, ProfileReport, Profiler, QualityPolicy, ReportDelta, SourceIdentity,
+    StopCondition,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -235,19 +235,6 @@ fn local_file_routes_record_modified_at_and_non_file_routes_record_none() {
             csv_mtime.clone(),
         ),
         (
-            "csv auto",
-            Profiler::new().analyze_file(&csv_path).unwrap(),
-            csv_mtime.clone(),
-        ),
-        (
-            "csv incremental",
-            Profiler::new()
-                .engine(EngineType::Incremental)
-                .analyze_file(&csv_path)
-                .unwrap(),
-            csv_mtime.clone(),
-        ),
-        (
             "json direct",
             dataprof_json::analyze_json_file(
                 &json_path,
@@ -271,10 +258,7 @@ fn local_file_routes_record_modified_at_and_non_file_routes_record_none() {
     #[cfg(feature = "arrow")]
     file_routes.push((
         "csv columnar",
-        Profiler::new()
-            .engine(EngineType::Columnar)
-            .analyze_file(&csv_path)
-            .unwrap(),
+        Profiler::new().analyze_file(&csv_path).unwrap(),
         csv_mtime,
     ));
 
@@ -479,6 +463,13 @@ fn local_file_routes_record_content_sha256_and_withhold_when_stopped_or_disabled
     let fault_json_path = dir.path().join("fault.json");
     std::fs::write(&fault_json_path, br#"[{"id":1}, bad, {"id":3}]"#).unwrap();
 
+    let long_csv_path = dir.path().join("long.csv");
+    let mut long_csv = String::from("id,score\n");
+    for i in 0..20_000 {
+        long_csv.push_str(&format!("{i},{}\n", i % 97));
+    }
+    std::fs::write(&long_csv_path, long_csv).unwrap();
+
     let csv_sha = independent_sha256(csv_bytes);
     let json_sha = independent_sha256(json_bytes);
     let jsonl_sha = independent_sha256(jsonl_bytes);
@@ -509,52 +500,29 @@ fn local_file_routes_record_content_sha256_and_withhold_when_stopped_or_disabled
             None,
         ),
         (
-            "csv auto",
-            Profiler::new().analyze_file(&csv_path).unwrap(),
-            Some(csv_sha.clone()),
-        ),
-        (
-            "csv incremental",
+            "csv profiler disabled",
             Profiler::new()
-                .engine(EngineType::Incremental)
-                .analyze_file(&csv_path)
-                .unwrap(),
-            Some(csv_sha.clone()),
-        ),
-        (
-            "csv incremental disabled",
-            Profiler::new()
-                .engine(EngineType::Incremental)
                 .content_digest(false)
                 .analyze_file(&csv_path)
                 .unwrap(),
             None,
         ),
         (
-            // The engine's own setting stays on; the CSV configuration's
-            // opt-out alone must still withhold the digest.
-            "csv incremental engine, csv config disabled",
-            dataprof_engines::streaming::IncrementalProfiler::new()
-                .csv_config(dataprof_csv::CsvParserConfig::default().with_content_digest(false))
-                .analyze_file(&csv_path)
-                .unwrap(),
-            None,
-        ),
-        (
-            "csv incremental max_rows",
+            "csv profiler max_rows",
             Profiler::new()
-                .engine(EngineType::Incremental)
                 .stop_when(StopCondition::MaxRows(1))
                 .analyze_file(&csv_path)
                 .unwrap(),
             None,
         ),
         (
-            "csv incremental max_bytes",
+            // The columnar engine checks a byte limit after each batch of 8192
+            // rows, so the file that shows it withholding the digest has more
+            // rows than a batch.
+            "csv profiler max_bytes",
             Profiler::new()
-                .engine(EngineType::Incremental)
                 .stop_when(StopCondition::MaxBytes(18))
-                .analyze_file(&csv_path)
+                .analyze_file(&long_csv_path)
                 .unwrap(),
             None,
         ),
@@ -626,16 +594,12 @@ fn local_file_routes_record_content_sha256_and_withhold_when_stopped_or_disabled
     {
         cases.push((
             "csv columnar",
-            Profiler::new()
-                .engine(EngineType::Columnar)
-                .analyze_file(&csv_path)
-                .unwrap(),
+            Profiler::new().analyze_file(&csv_path).unwrap(),
             Some(csv_sha.clone()),
         ));
         cases.push((
             "csv columnar disabled",
             Profiler::new()
-                .engine(EngineType::Columnar)
                 .content_digest(false)
                 .analyze_file(&csv_path)
                 .unwrap(),
@@ -652,7 +616,6 @@ fn local_file_routes_record_content_sha256_and_withhold_when_stopped_or_disabled
         cases.push((
             "csv columnar max_rows",
             Profiler::new()
-                .engine(EngineType::Columnar)
                 .stop_when(StopCondition::MaxRows(1))
                 .analyze_file(&csv_path)
                 .unwrap(),

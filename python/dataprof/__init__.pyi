@@ -14,7 +14,6 @@ from ._capabilities import Capabilities as Capabilities, capabilities as capabil
 from ._dataprof import (
     NullValues as NullValues,
     ProgressEvent as ProgressEvent,
-    SamplingStrategy as SamplingStrategy,
     StopCondition as StopCondition,
     __version__ as __version__,
 )
@@ -51,7 +50,6 @@ __all__ = [
     "NullValues",
     "ColumnProfile",
     "DataQualityMetrics",
-    "SamplingStrategy",
     "StopCondition",
     "ProgressEvent",
     "__version__",

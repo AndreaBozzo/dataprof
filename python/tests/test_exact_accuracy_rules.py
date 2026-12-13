@@ -145,10 +145,7 @@ def _routes(
         "file_json": lambda: dp.profile(str(json_path), **hints),
         "file_jsonl": lambda: dp.profile(str(jsonl_path), **hints),
     }
-    for engine in ("auto", "incremental", "columnar"):
-        routes[f"file_{engine}"] = lambda engine=engine: dp.profile(
-            str(csv_path), engine=engine, **hints
-        )
+    routes["file_csv"] = lambda: dp.profile(str(csv_path), **hints)
 
     try:
         import pyarrow as pa

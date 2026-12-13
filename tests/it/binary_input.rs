@@ -16,8 +16,8 @@ use arrow::datatypes::{DataType as ArrowType, Field, Schema};
 use arrow::ipc::writer::FileWriter;
 use arrow::record_batch::RecordBatch;
 use dataprof::{
-    CsvParserConfig, DataProfilerError, EngineType, FileFormat, JsonParserConfig, Profiler,
-    analyze_csv_file, analyze_json_file,
+    CsvParserConfig, DataProfilerError, FileFormat, JsonParserConfig, Profiler, analyze_csv_file,
+    analyze_json_file,
 };
 use parquet::arrow::ArrowWriter;
 use tempfile::TempDir;
@@ -110,23 +110,8 @@ type Route = (&'static str, fn(&Path) -> Result<(), DataProfilerError>);
 
 fn routes() -> Vec<Route> {
     vec![
-        ("analyze_file auto", |p| {
-            Profiler::new()
-                .engine(EngineType::Auto)
-                .analyze_file(p)
-                .map(drop)
-        }),
-        ("analyze_file incremental", |p| {
-            Profiler::new()
-                .engine(EngineType::Incremental)
-                .analyze_file(p)
-                .map(drop)
-        }),
-        ("analyze_file columnar", |p| {
-            Profiler::new()
-                .engine(EngineType::Columnar)
-                .analyze_file(p)
-                .map(drop)
+        ("analyze_file", |p| {
+            Profiler::new().analyze_file(p).map(drop)
         }),
         ("analyze_csv_file", |p| {
             analyze_csv_file(p, &CsvParserConfig::default()).map(drop)

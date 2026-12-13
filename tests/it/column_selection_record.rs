@@ -7,7 +7,7 @@
 use std::io::Write;
 
 use dataprof::{
-    ColumnSelection, DiagnosticCode, EngineType, GateResult, MetricPack, ProfileReport, Profiler,
+    ColumnSelection, DiagnosticCode, GateResult, MetricPack, ProfileReport, Profiler,
     QualityPolicy, ReportSide, SettingDifference, analyze_csv_file,
 };
 use serde_json::{Value, json};
@@ -46,18 +46,16 @@ fn every_engine_and_file_format_records_the_selection() {
         ".jsonl",
         "{\"id\": 1, \"amount\": 10, \"note\": \"a\"}\n{\"id\": 2, \"amount\": 20, \"note\": \"b\"}\n",
     );
-    let routes: Vec<(&str, &std::path::Path, Option<EngineType>)> = vec![
-        ("csv auto", csv.path(), Some(EngineType::Auto)),
-        ("csv incremental", csv.path(), Some(EngineType::Incremental)),
-        ("csv columnar", csv.path(), Some(EngineType::Columnar)),
-        ("json", json.path(), None),
-        ("jsonl", jsonl.path(), None),
+    let routes: Vec<(&str, &std::path::Path)> = vec![
+        ("csv", csv.path()),
+        ("json", json.path()),
+        ("jsonl", jsonl.path()),
     ];
     let mut wrong = Vec::new();
     // Without the quality pack the engines take another branch, and with a
     // projection quality is withheld; each must record the selection.
     let packs = [None, Some(vec![MetricPack::Schema])];
-    for ((name, path, engine), packs) in routes
+    for ((name, path), packs) in routes
         .iter()
         .flat_map(|route| packs.iter().map(move |packs| (route, packs)))
     {
@@ -69,9 +67,6 @@ fn every_engine_and_file_format_records_the_selection() {
             let mut profiler = Profiler::new();
             if let Some(packs) = packs {
                 profiler = profiler.metric_packs(packs.clone());
-            }
-            if let Some(engine) = engine {
-                profiler = profiler.engine(*engine);
             }
             if let Some(columns) = &columns {
                 profiler = profiler.columns(columns.clone());

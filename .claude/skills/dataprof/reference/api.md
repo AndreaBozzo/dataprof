@@ -28,9 +28,9 @@ dp.profile_file(path, ...)                 # -> ProfileReport
 `dp.profile()` accepts a path, a URL, bytes, a pandas/polars DataFrame, or an
 Arrow table, subject to `capabilities()`.
 
-Keyword arguments: `engine`, `chunk_size`, `memory_limit_mb`, `format`,
+Keyword arguments: `memory_limit_mb`, `format`,
 `max_rows`, `name`, `csv_delimiter`, `csv_flexible`, `jsonl_on_error`,
-`sampling`, `stop_condition`, `on_progress`, `progress_interval_ms`,
+`stop_condition`, `on_progress`, `progress_interval_ms`,
 `quality_dimensions`, `metrics`, `locale`, `positive_columns`,
 `identifier_columns`, `temporal_columns`, `temporal_pairs`, `source_version`
 (the caller's version of the source, such as a table snapshot ID, recorded
@@ -41,7 +41,6 @@ verbatim in `report.source_identity`).
 ```python
 report = (
     dp.Profiler()
-    .engine("auto")
     .max_rows(100_000)
     .metrics(["schema", "quality"])
     .quality_dimensions(["completeness", "uniqueness"])
@@ -51,8 +50,8 @@ report = (
 ```
 
 Every builder method returns the profiler, so calls chain. Other methods:
-`chunk_size`, `memory_limit_mb`, `format`, `name`, `csv_delimiter`,
-`csv_flexible`, `sampling`, `stop_condition`, `stop_when`, `on_progress`,
+`memory_limit_mb`, `format`, `name`, `csv_delimiter`,
+`csv_flexible`, `stop_condition`, `stop_when`, `on_progress`,
 `progress_interval_ms`, `locale`, `positive_columns`, `temporal_columns`,
 `temporal_pairs`, `source_version`.
 

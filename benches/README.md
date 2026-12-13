@@ -147,7 +147,7 @@ four-tool runs, downloadable raw artifacts and an interpretation of their limits
 
 | Tool | Measured workload |
 | --- | --- |
-| dataprof | `profile(engine="auto", metrics=["schema", "statistics"])` |
+| dataprof | `profile(metrics=["schema", "statistics"])` |
 | pandas | `read_csv`, `describe(include="all")`, null counts |
 | polars | `read_csv`, `describe`, null counts |
 | ydata-profiling | pandas `read_csv`, fresh `ProfileReport(minimal=True).description_set` |

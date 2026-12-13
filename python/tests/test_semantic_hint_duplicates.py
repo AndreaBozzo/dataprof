@@ -21,9 +21,7 @@ DATA = {
     [
         "dict",
         "rows",
-        "auto",
-        "incremental",
-        "columnar",
+        "file",
         "builder",
         "json",
         "jsonl",
@@ -84,7 +82,7 @@ def test_duplicate_hints_preserve_scores_and_bindings(tmp_path, route):
         if route == "polars":
             pl = pytest.importorskip("polars")
             return dp.profile(pl.DataFrame(DATA), **hints)
-        return dp.profile(str(path), engine=route, **hints)
+        return dp.profile(str(path), **hints)
 
     base = profile(["z_old", "a_new"], 1)
     for temporal in (

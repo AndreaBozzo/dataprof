@@ -11,9 +11,9 @@
 use std::io::Write;
 
 use dataprof::{
-    Check, CheckCode, CheckStatus, EngineType, EvidenceGap, GateResult, MetricPack, MetricValue,
-    NaiveDate, NotEvaluated, PolicyError, PolicyScope, ProfileReport, Profiler, QualityPolicy,
-    ReportSide, SlashDateOrder, StopCondition, TimelinessClockRule, Verdict,
+    Check, CheckCode, CheckStatus, EvidenceGap, GateResult, MetricPack, MetricValue, NaiveDate,
+    NotEvaluated, PolicyError, PolicyScope, ProfileReport, Profiler, QualityPolicy, ReportSide,
+    SlashDateOrder, StopCondition, TimelinessClockRule, Verdict,
 };
 use serde_json::{Value, json};
 
@@ -87,16 +87,11 @@ fn parquet_file(dates: &[&str]) -> tempfile::NamedTempFile {
 fn routes(dates: &[&str]) -> Vec<(String, ProfileReport)> {
     let csv = file(".csv", &csv_text(dates));
     let mut reports = Vec::new();
-    for engine in [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ] {
+    {
         let report = Profiler::new()
-            .engine(engine)
             .analyze_file(csv.path())
-            .unwrap_or_else(|e| panic!("[{engine:?}] {e}"));
-        reports.push((format!("csv {engine:?}"), report));
+            .unwrap_or_else(|e| panic!("[columnar] {e}"));
+        reports.push(("csv columnar".to_string(), report));
     }
     let recs = records(dates);
     let jsonl: String = recs.iter().map(|record| format!("{record}\n")).collect();

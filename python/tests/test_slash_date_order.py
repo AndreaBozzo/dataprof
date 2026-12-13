@@ -66,9 +66,8 @@ def csv_path(tmp_path: Path) -> Path:
     return path
 
 
-@pytest.mark.parametrize("engine", ["auto", "incremental", "columnar"])
-def test_every_engine_reads_a_us_column_month_first(csv_path: Path, engine: str):
-    _assert_month_first(dp.profile(str(csv_path), engine=engine), engine)
+def test_every_engine_reads_a_us_column_month_first(csv_path: Path):
+    _assert_month_first(dp.profile(str(csv_path)), "columnar")
 
 
 def test_pandas():

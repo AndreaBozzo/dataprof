@@ -202,8 +202,6 @@ QUALITY_EXCEPTIONS: dict[tuple[str, str, str], Any] = {
 
 ENGINES = (
     "csv",
-    "csv.incremental",
-    "csv.columnar",
     "csv.bytes",
     "csv.buffer",
     "json",
@@ -251,8 +249,7 @@ def build_report(engine: str, tmp_path):
             return dataprof.profile(path.read_bytes(), format="csv")
         if engine == "csv.buffer":
             return dataprof.profile(io.BytesIO(path.read_bytes()), format="csv")
-        selected = engine.partition(".")[2] or "auto"
-        return dataprof.profile(str(path), engine=selected)
+        return dataprof.profile(str(path))
 
     if engine == "json":
         path = tmp_path / "fixture.json"
@@ -324,7 +321,7 @@ def test_fingerprint_comparison_and_gate_match_across_routes(engine, tmp_path):
 def test_fingerprint_comparison_and_gate_ignore_decimal_scale(tmp_path):
     csv_path = tmp_path / "values.csv"
     csv_path.write_bytes(b"v\n1.50\n1\n1.50\nNULL\n")
-    baseline = dataprof.profile(csv_path, engine="columnar")
+    baseline = dataprof.profile(csv_path)
     for b, different in [
         (dataprof.profile(b'[{"v":null},{"v":1.5},{"v":1.00},{"v":1.5}]', format="json"), False),
         (dataprof.profile({"v": [1, Decimal("1.5000"), None, Decimal("1.5")]}), False),
@@ -344,8 +341,7 @@ def test_column_fingerprint_uses_values_multiplicity_and_numeric_scale(tmp_path)
     expected = "b145fdfd90a4bc5933a166681c5adb88"
     csv_path = tmp_path / "values.csv"
     csv_path.write_bytes(b"v\n1.50\n1\n1.50\nNULL\n")
-    for engine in ("auto", "incremental", "columnar"):
-        assert dataprof.profile(csv_path, engine=engine)["v"].fingerprint == expected
+    assert dataprof.profile(csv_path)["v"].fingerprint == expected
 
     document = b'[{"v": null}, {"v": 1.5}, {"v": 1.00}, {"v": 1.5}]'
     assert dataprof.profile(document, format="json")["v"].fingerprint == expected
@@ -383,24 +379,16 @@ def test_padded_float_column_fingerprint_matches_arrow(tmp_path):
     path.write_bytes(b"v\n4.9406564584124654e-324\n1.4999833007740245e-320\n0.10000000000000001\n")
     expected = dataprof.profile(pa.table({"v": [5e-324, 1.5e-320, 0.1]}))["v"].fingerprint
     assert expected is not None
-    for engine in ("auto", "incremental", "columnar"):
-        assert dataprof.profile(path, engine=engine)["v"].fingerprint == expected
+    assert dataprof.profile(path)["v"].fingerprint == expected
 
 
 def test_partial_column_fingerprint_is_absent(tmp_path):
     path = tmp_path / "values.csv"
     path.write_bytes(b"v\n1\n2\n3\n4\n")
-    for engine in ("auto", "incremental", "columnar"):
-        assert dataprof.profile(path, engine=engine, max_rows=4)["v"].fingerprint is not None
-        assert dataprof.profile(path, engine=engine, max_rows=2)["v"].fingerprint is None
+    assert dataprof.profile(path, max_rows=4)["v"].fingerprint is not None
+    assert dataprof.profile(path, max_rows=2)["v"].fingerprint is None
     assert (
-        dataprof.profile(
-            path, engine="incremental", stop_condition=dataprof.StopCondition.max_rows(2)
-        )["v"].fingerprint
-        is None
-    )
-    assert (
-        dataprof.profile(path, sampling=dataprof.SamplingStrategy.reservoir(2))["v"].fingerprint
+        dataprof.profile(path, stop_condition=dataprof.StopCondition.max_rows(2))["v"].fingerprint
         is None
     )
     assert dataprof.profile({"v": [1, 2]}, max_rows=1)["v"].fingerprint is None
@@ -441,8 +429,7 @@ def test_unavailable_column_fingerprints_and_empty_columns(tmp_path):
         assert dataprof.profile(source)["v"].fingerprint == zero
     header = tmp_path / "empty.csv"
     header.write_bytes(b"v\n")
-    for engine in ("auto", "incremental", "columnar"):
-        assert dataprof.profile(header, engine=engine)["v"].fingerprint == zero
+    assert dataprof.profile(header)["v"].fingerprint == zero
 
     wide = "1234567890123456789012345678901234567891"
     assert dataprof.profile({"v": [wide]})["v"].fingerprint is None
@@ -567,8 +554,7 @@ def test_engine_parity(engine, reference, tmp_path):
     assert_profiles_match(engine, report, reference, EXPECTED_EXCEPTIONS)
 
 
-@pytest.mark.parametrize("engine", ["auto", "incremental", "columnar"])
-def test_serialized_parity_preserves_full_precision_accessors(engine, tmp_path):
+def test_serialized_parity_preserves_full_precision_accessors(tmp_path):
     """Characterize the contract: serialized equality, native precision intact.
 
     This pins the two-surface behaviour the contract names; it is not a
@@ -580,8 +566,8 @@ def test_serialized_parity_preserves_full_precision_accessors(engine, tmp_path):
     """
     path = tmp_path / "fractional.csv"
     path.write_text("amount,label\n0,a\n0,東京\n1,café\n", encoding="utf-8")
-    report = dataprof.profile(path, engine=engine)
-    reference = dataprof.profile(path, engine="incremental")
+    report = dataprof.profile(path)
+    reference = dataprof.profile(path.read_bytes(), format="csv")
     document = report.to_dict()
     assert document["columns"] == reference.to_dict()["columns"]
     assert document["quality"] == reference.to_dict()["quality"]
@@ -646,16 +632,15 @@ def test_engine_column_order_follows_source(engine, tmp_path):
     assert list(report) == list(COLUMNS)
 
 
-@pytest.mark.parametrize("engine", ["auto", "incremental", "columnar"])
-def test_whitespace_padded_numeric_stats_match_inference(engine, tmp_path):
+def test_whitespace_padded_numeric_stats_match_inference(tmp_path):
     path = tmp_path / "padded_numeric.csv"
     path.write_bytes(b"name,amount\nAlice, 1 \nBob, 2 \n")
 
-    amount = dataprof.profile(str(path), engine=engine)["amount"]
+    amount = dataprof.profile(str(path))["amount"]
 
-    assert amount.data_type == "integer", engine
-    assert amount.invalid_count == 0, engine
-    assert (amount.min, amount.max, amount.mean) == pytest.approx((1.0, 2.0, 1.5)), engine
+    assert amount.data_type == "integer"
+    assert amount.invalid_count == 0
+    assert (amount.min, amount.max, amount.mean) == pytest.approx((1.0, 2.0, 1.5))
 
 
 # ── High-cardinality regression (issue #386) ──
@@ -667,8 +652,7 @@ def test_whitespace_padded_numeric_stats_match_inference(engine, tmp_path):
 # agree that a fully-distinct column has close to N distinct values.
 
 
-@pytest.mark.parametrize("engine", ["auto", "columnar", "incremental"])
-def test_high_cardinality_unique_count_not_capped(engine, tmp_path):
+def test_high_cardinality_unique_count_not_capped(tmp_path):
     n_rows = 50_000
     path = tmp_path / "high_card.csv"
     with open(path, "w", newline="", encoding="utf-8") as handle:
@@ -677,15 +661,13 @@ def test_high_cardinality_unique_count_not_capped(engine, tmp_path):
         for value in range(n_rows):
             writer.writerow([value])
 
-    report = dataprof.profile(str(path), engine=engine)
+    report = dataprof.profile(str(path))
     unique = report["id"].unique_count
 
-    assert unique is not None, f"{engine}: unique_count missing"
-    assert unique != 1000, f"{engine}: unique_count frozen at the old hard cap"
+    assert unique is not None, "unique_count missing"
+    assert unique != 1000, "unique_count frozen at the old hard cap"
     # HLL carries ~1% relative error; well within 5% of the true distinct count.
-    assert abs(unique - n_rows) / n_rows < 0.05, (
-        f"{engine}: {n_rows} distinct ids reported as {unique}"
-    )
+    assert abs(unique - n_rows) / n_rows < 0.05, f"{n_rows} distinct ids reported as {unique}"
 
 
 # ── Distinct-count provenance (issue #383) ──
@@ -695,8 +677,7 @@ def test_high_cardinality_unique_count_not_capped(engine, tmp_path):
 # estimator threshold is flagged approximate. The flag also survives to_dict().
 
 
-@pytest.mark.parametrize("engine", ["auto", "columnar", "incremental"])
-def test_small_distinct_count_marked_exact(engine, tmp_path):
+def test_small_distinct_count_marked_exact(tmp_path):
     path = tmp_path / "small.csv"
     with open(path, "w", newline="", encoding="utf-8") as handle:
         writer = csv.writer(handle)
@@ -704,18 +685,16 @@ def test_small_distinct_count_marked_exact(engine, tmp_path):
         for value in ["a", "b", "c", "a", "b"]:
             writer.writerow([value])
 
-    report = dataprof.profile(str(path), engine=engine)
+    report = dataprof.profile(str(path))
     col = report["category"]
     assert col.unique_count == 3
     assert col.unique_count_is_approximate is False, (
-        f"{engine}: small exact count must be flagged exact, not "
-        f"{col.unique_count_is_approximate!r}"
+        f"small exact count must be flagged exact, not {col.unique_count_is_approximate!r}"
     )
     assert report.to_dict()["columns"][0]["unique_count_is_approximate"] is False
 
 
-@pytest.mark.parametrize("engine", ["auto", "columnar", "incremental"])
-def test_table_sized_distinct_count_is_exact(engine, tmp_path):
+def test_table_sized_distinct_count_is_exact(tmp_path):
     # Past the old 10,000 estimator bound, which made these counts an HLL
     # estimate on every engine (matches the Rust parity test). The exact
     # regime now reaches a million distinct values; the sketch past it is
@@ -728,10 +707,10 @@ def test_table_sized_distinct_count_is_exact(engine, tmp_path):
         for value in range(n_rows):
             writer.writerow([value])
 
-    report = dataprof.profile(str(path), engine=engine)
+    report = dataprof.profile(str(path))
     col = report["id"]
-    assert col.unique_count_is_approximate is False, engine
-    assert col.unique_count == n_rows, engine
+    assert col.unique_count_is_approximate is False
+    assert col.unique_count == n_rows
 
 
 # ── Duplicate-row detection with nulls (issue #417) ──
@@ -758,28 +737,17 @@ def _dup_rows_csv(tmp_path):
     return path
 
 
-def test_duplicate_rows_with_nulls_agree_across_engines(tmp_path):
+def test_duplicate_rows_with_nulls_are_counted_from_a_csv_file(tmp_path):
     path = _dup_rows_csv(tmp_path)
-    reports = {
-        engine: dataprof.profile(str(path), engine=engine) for engine in ("incremental", "columnar")
-    }
+    report = dataprof.profile(str(path))
 
-    facts = {}
-    for engine, report in reports.items():
-        uniqueness = report.to_dict()["quality"]["uniqueness"]
-        facts[engine] = (
-            uniqueness["rows_checked"],
-            uniqueness["duplicate_rows"],
-            uniqueness["key_uniqueness"],
-        )
-        assert uniqueness["rows_checked"] == 6, f"{engine} must scan every row"
-        assert uniqueness["duplicate_rows"] == 2, f"{engine} must find both duplicates"
-        assert uniqueness["key_uniqueness"] is None, f"{engine} has no declared key"
+    uniqueness = report.to_dict()["quality"]["uniqueness"]
+    assert uniqueness["rows_checked"] == 6, "must scan every row"
+    assert uniqueness["duplicate_rows"] == 2, "must find both duplicates"
+    assert uniqueness["key_uniqueness"] is None, "no declared key"
 
-    assert facts["incremental"] == facts["columnar"]
-    assert reports["incremental"].quality_score == pytest.approx(
-        reports["columnar"].quality_score, abs=0.01
-    ), "overall quality must not depend on the engine"
+    from_bytes = dataprof.profile(path.read_bytes(), format="csv")
+    assert from_bytes.to_dict()["quality"]["uniqueness"] == uniqueness
 
 
 def test_duplicate_rows_tracked_for_dataframe_and_arrow_inputs(tmp_path):
@@ -855,41 +823,37 @@ def test_rectangular_source_has_one_profile_per_column(tmp_path):
     # every column's total_count equals the row count.
     path = tmp_path / "rect.csv"
     path.write_text("a,b,c\n1,2,3\n4,5,6\n")
-    for engine in ("auto", "incremental", "columnar"):
-        report = dataprof.profile(str(path), engine=engine)
-        assert report.columns == len(list(report.column_profiles)) == 3, engine
-        for col in report.column_profiles:
-            assert report[col].total_count == report.rows, f"{engine} {col}"
+    report = dataprof.profile(str(path))
+    assert report.columns == len(list(report.column_profiles)) == 3
+    for col in report.column_profiles:
+        assert report[col].total_count == report.rows, col
 
 
-@pytest.mark.parametrize("engine", ["auto", "incremental", "columnar"])
-def test_non_finite_csv_tokens_keep_numeric_type(engine, tmp_path):
+def test_non_finite_csv_tokens_keep_numeric_type(tmp_path):
     path = tmp_path / "non_finite.csv"
     path.write_text("x\n1.0\nInfinity\n-inf\n2.0\n")
 
-    column = dataprof.profile(path, engine=engine)["x"]
+    column = dataprof.profile(path)["x"]
     assert column.data_type == "float"
     assert column.invalid_count == 2
     assert column.min == 1.0
     assert column.max == 2.0
 
 
-@pytest.mark.parametrize("engine", ["auto", "incremental", "columnar"])
-def test_all_non_finite_csv_tokens_keep_numeric_type(engine, tmp_path):
+def test_all_non_finite_csv_tokens_keep_numeric_type(tmp_path):
     path = tmp_path / "all_non_finite.csv"
     path.write_text("x\nInfinity\n-inf\n")
 
-    column = dataprof.profile(path, engine=engine)["x"]
+    column = dataprof.profile(path)["x"]
     assert column.data_type == "float"
     assert column.invalid_count == 2
 
 
-@pytest.mark.parametrize("engine", ["auto", "incremental", "columnar"])
-def test_unsigned_values_beyond_i64_keep_integer_type(engine, tmp_path):
+def test_unsigned_values_beyond_i64_keep_integer_type(tmp_path):
     path = tmp_path / "unsigned.csv"
     path.write_text(f"x\n{2**64 - 1}\n{2**64 - 2}\n")
 
-    report = dataprof.profile(path, engine=engine)
+    report = dataprof.profile(path)
     column = report["x"]
     assert column.data_type == "integer"
     assert report.quality is not None

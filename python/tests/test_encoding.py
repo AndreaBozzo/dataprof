@@ -21,14 +21,13 @@ import pytest
 REENCODE_TOOL = "python -c" if sys.platform == "win32" else "iconv"
 
 
-@pytest.mark.parametrize("engine", ["auto", "incremental", "columnar"])
-def test_latin1_csv_raises_clean_value_error(tmp_path, engine):
+def test_latin1_csv_raises_clean_value_error(tmp_path):
     path = tmp_path / "latin1.csv"
     # "José" / "Málaga" encoded as latin-1 — invalid UTF-8.
     path.write_bytes("name,city\nJosé,Málaga\n".encode("latin-1"))
 
     try:
-        dataprof.profile(str(path), engine=engine)
+        dataprof.profile(str(path))
     except ValueError as exc:
         message = str(exc)
         assert "utf-8" in message.lower()
@@ -40,21 +39,19 @@ def test_latin1_csv_raises_clean_value_error(tmp_path, engine):
         raise AssertionError("non-UTF-8 CSV must raise, not profile silently")
 
 
-@pytest.mark.parametrize("engine", ["auto", "incremental", "columnar"])
 @pytest.mark.parametrize("data", [b"v\n\xcd\n\x9c\n", b"a,b\n\xcd,\x9c\n"], ids=["rows", "fields"])
-def test_utf8_split_across_fields_is_refused_by_every_engine(tmp_path, engine, data):
+def test_utf8_split_across_fields_is_refused(tmp_path, data):
     """Bytes invalid alone but valid joined used to pass the columnar engine
-    (#963); every engine raises the same encoding error."""
+    (#963); the engine raises the encoding error."""
     path = tmp_path / "split.csv"
     path.write_bytes(data)
     with pytest.raises(ValueError) as excinfo:
-        dataprof.profile(str(path), engine=engine)
+        dataprof.profile(str(path))
     assert "utf-8" in str(excinfo.value).lower()
     assert REENCODE_TOOL in str(excinfo.value)
 
 
-@pytest.mark.parametrize("engine", ["auto", "columnar"])
-def test_utf8_fault_past_the_sniff_window_raises_the_same_value_error(tmp_path, engine):
+def test_utf8_fault_past_the_sniff_window_raises_the_same_value_error(tmp_path):
     """The facade sniffs the first 1 MiB for the encoding diagnosis. A fault
     beyond it is the same ValueError as one inside it, offset included (#1567)."""
     early = tmp_path / "early.csv"
@@ -65,9 +62,9 @@ def test_utf8_fault_past_the_sniff_window_raises_the_same_value_error(tmp_path, 
     assert offset > 1 << 20
 
     with pytest.raises(ValueError) as early_error:
-        dataprof.profile(str(early), engine=engine)
+        dataprof.profile(str(early))
     with pytest.raises(ValueError) as late_error:
-        dataprof.profile(str(late), engine=engine)
+        dataprof.profile(str(late))
 
     assert type(late_error.value) is type(early_error.value)
     message = str(late_error.value)
@@ -108,7 +105,7 @@ def test_valid_utf8_csv_still_profiles(tmp_path):
         ),
     ],
 )
-@pytest.mark.parametrize("route", ["bytes", "auto", "incremental", "columnar"])
+@pytest.mark.parametrize("route", ["bytes", "file"])
 def test_explicit_csv_encoding_matches_utf8(tmp_path, encoding, legacy, original, route):
     reference_bytes = original.encode("utf-8")
     if route == "bytes":
@@ -119,8 +116,8 @@ def test_explicit_csv_encoding_matches_utf8(tmp_path, encoding, legacy, original
         legacy_file = tmp_path / "legacy.csv"
         reference_file.write_bytes(reference_bytes)
         legacy_file.write_bytes(legacy)
-        reference = dataprof.profile_file(reference_file, engine=route)
-        report = dataprof.profile_file(legacy_file, engine=route, encoding=encoding)
+        reference = dataprof.profile_file(reference_file)
+        report = dataprof.profile_file(legacy_file, encoding=encoding)
 
     reference_doc = json.loads(reference.to_json())
     document = json.loads(report.to_json())
@@ -169,14 +166,14 @@ def test_report_loaders_validate_csv_encoding():
 
 
 @pytest.mark.parametrize("encoding", ["latin-1", "windows-1252"])
-def test_strict_incremental_legacy_csv_uses_raw_error_offset(tmp_path, encoding):
+def test_strict_legacy_csv_uses_raw_error_offset(tmp_path, encoding):
     text = "name,price\ncafé,10\n" if encoding == "latin-1" else "name,price\ncafé€,10\n"
     prefix = text.encode(encoding)
     path = tmp_path / "ragged.csv"
     path.write_bytes(prefix + b"short\n")
 
-    with pytest.raises(ValueError, match=rf"data record 2 \(byte {len(prefix)}\)"):
-        dataprof.profile(path, engine="incremental", encoding=encoding, csv_flexible=False)
+    with pytest.raises(ValueError, match=rf"record 2 \(line 3, byte: {len(prefix)}\)"):
+        dataprof.profile(path, encoding=encoding, csv_flexible=False)
 
 
 def test_encoding_option_is_only_for_csv(tmp_path):

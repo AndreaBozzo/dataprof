@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 
 use dataprof::{
-    ColumnStats, DataProfilerError, DataType, EngineType, Locale, NaiveDate, ProfileReport,
-    Profiler, QualityPolicy, analyze_column,
+    ColumnStats, DataProfilerError, DataType, Locale, NaiveDate, ProfileReport, Profiler,
+    QualityPolicy, analyze_column,
 };
 use tempfile::NamedTempFile;
 
@@ -122,14 +122,10 @@ pub(super) fn profile_routes(
         .collect();
     let jsonl = fixture(".jsonl", jsonl.as_bytes());
     let mut reports = Vec::new();
-    for engine in [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ] {
+    {
         reports.push((
-            format!("csv {engine:?}"),
-            profiler().engine(engine).analyze_file(csv.path()),
+            "csv columnar".to_string(),
+            profiler().analyze_file(csv.path()),
         ));
     }
     for (name, file) in [("json", json), ("jsonl", jsonl)] {

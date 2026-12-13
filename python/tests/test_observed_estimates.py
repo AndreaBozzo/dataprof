@@ -79,13 +79,7 @@ def test_duplicate_ceiling_requires_exact_counts(csv_path: Path, tmp_path: Path)
     jsonl_path.write_text(JSONL, encoding="utf-8")
     columns = {"id": IDS, "label": LABELS}
     routes = {
-        "CSV auto": lambda limit: dp.profile(csv_path, duplicate_rows_exact_limit=limit),
-        "CSV incremental": lambda limit: dp.profile(
-            csv_path, engine="incremental", duplicate_rows_exact_limit=limit
-        ),
-        "CSV columnar": lambda limit: dp.profile(
-            csv_path, engine="columnar", duplicate_rows_exact_limit=limit
-        ),
+        "CSV columnar": lambda limit: dp.profile(csv_path, duplicate_rows_exact_limit=limit),
         "profile_file": lambda limit: dp.profile_file(csv_path, duplicate_rows_exact_limit=limit),
         "Profiler": lambda limit: dp.Profiler().duplicate_rows_exact_limit(limit).profile(csv_path),
         "JSON": lambda limit: dp.profile(json_path, duplicate_rows_exact_limit=limit),

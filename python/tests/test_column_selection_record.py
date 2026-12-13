@@ -26,8 +26,6 @@ def _routes(tmp_path: Path) -> dict[str, Any]:
     routes: dict[str, Any] = {
         "dict": ORDERS,
         "rows": rows,
-        "csv auto": (str(csv), "auto"),
-        "csv incremental": (str(csv), "incremental"),
         "csv columnar": (str(csv), "columnar"),
         "jsonl": str(jsonl),
     }
@@ -53,8 +51,8 @@ def _routes(tmp_path: Path) -> dict[str, Any]:
 
 def _profile(source: Any, **options: Any) -> dp.ProfileReport:
     if isinstance(source, tuple):
-        path, engine = source
-        return dp.profile(path, engine=engine, **options)
+        path, _ = source
+        return dp.profile(path, **options)
     return dp.profile(source, **options)
 
 

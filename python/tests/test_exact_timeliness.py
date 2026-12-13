@@ -2,7 +2,7 @@
 
 Rust twin: ``tests/it/exact_timeliness.rs``.
 
-Covers CSV (auto, incremental, columnar), CSV bytes, JSON, JSONL, Parquet,
+Covers CSV, CSV bytes, JSON, JSONL, Parquet,
 Arrow tables and streams, pandas, polars (when installed), Python dicts, list
 of dicts, and quality-only runs at 40,000 rows with the dates that matter past
 the 10,000-value sample, plus the #1422 ``exact_dimensions`` /
@@ -116,12 +116,8 @@ def _all_routes(
             return table.to_reader(max_chunksize=8_192).__arrow_c_stream__(requested_schema)
 
     runners: dict[str, Callable[[], dp.ProfileReport]] = {
-        "csv_auto": lambda: dp.profile(str(csv_path), engine="auto", **kwargs),
-        "csv_incremental": lambda: dp.profile(str(csv_path), engine="incremental", **kwargs),
-        "csv_columnar": lambda: dp.profile(str(csv_path), engine="columnar", **kwargs),
-        "csv_quality_only": lambda: dp.profile(
-            str(csv_path), engine="incremental", metrics=["quality"], **kwargs
-        ),
+        "csv_columnar": lambda: dp.profile(str(csv_path), **kwargs),
+        "csv_quality_only": lambda: dp.profile(str(csv_path), metrics=["quality"], **kwargs),
         "csv_bytes": lambda: dp.profile(csv_text.encode("utf-8"), format="csv", **kwargs),
         "json": lambda: dp.profile(str(json_path), **kwargs),
         "jsonl": lambda: dp.profile(str(jsonl_path), **kwargs),

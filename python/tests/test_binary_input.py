@@ -82,7 +82,7 @@ def _binary_files(tmp_path: Path) -> list[tuple[Path, str]]:
 
 ROUTES: list[tuple[str, Callable[[Path], Any]]] = [
     ("profile", lambda p: dp.profile(p)),
-    ("profile columnar", lambda p: dp.profile(p, engine="columnar")),
+    ("profile columnar", lambda p: dp.profile(p)),
     ("profile_file", lambda p: dp.profile_file(p)),
 ]
 

@@ -40,11 +40,10 @@ def _assert_empty_quality(report, expected):
     assert restored.to_dict()["quality"] == expected
 
 
-@pytest.mark.parametrize("engine", ["auto", "incremental", "columnar"])
 @pytest.mark.parametrize(
     ("fmt", "payload"), [("csv", b""), ("csv", b"a,b\n"), ("json", b"[]"), ("jsonl", b"")]
 )
-def test_empty_quality_matches_across_files_and_buffers(tmp_path, engine, fmt, payload):
+def test_empty_quality_matches_across_files_and_buffers(tmp_path, fmt, payload):
     """Same empty population, same serialized quality across paths (#723)."""
     import io
 
@@ -53,14 +52,11 @@ def test_empty_quality_matches_across_files_and_buffers(tmp_path, engine, fmt, p
     table = _empty_pyarrow_table() if payload == b"a,b\n" else pa.table({})
     expected = dataprof.profile(table).to_dict()["quality"]
     for source in [path, payload, io.BytesIO(payload)]:
-        # Synchronous buffers use the columnar path; engine selection is only
-        # supported on file inputs.
-        selected_engine = engine if source is path else "auto"
-        report = dataprof.profile(source, format=fmt, engine=selected_engine)
+        report = dataprof.profile(source, format=fmt)
         _assert_empty_quality(report, expected)
         if isinstance(source, io.BytesIO):
             source.seek(0)
-        skipped = dataprof.profile(source, format=fmt, engine=selected_engine, metrics=["schema"])
+        skipped = dataprof.profile(source, format=fmt, metrics=["schema"])
         assert skipped.quality is None
         assert skipped.quality_status == "not_requested"
 

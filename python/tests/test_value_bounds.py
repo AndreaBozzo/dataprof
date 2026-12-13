@@ -19,6 +19,7 @@ from typing import Any
 
 import dataprof as dp
 import pytest
+from _provenance import as_sampled
 from dataprof.check import __main__ as entrypoint
 
 pa = pytest.importorskip("pyarrow")
@@ -138,7 +139,7 @@ def test_partial_scan_both_scopes(tmp_path: Path):
     path.write_text("".join(lines), encoding="utf-8")
 
     truncated = dp.profile_file(path, max_rows=20)
-    sampled = dp.profile_file(path, sampling=dp.SamplingStrategy.systematic(5))
+    sampled = as_sampled(dp.profile_file(path))
 
     for label, report, expected_gap in (
         ("truncated", truncated, "truncated"),
@@ -252,8 +253,7 @@ def test_every_python_route_delivers_value_bounds(tmp_path: Path):
     pq_bytes = pq_buf.getvalue()
 
     routes: dict[str, Callable[[], dp.ProfileReport]] = {
-        "csv file (incremental)": lambda: dp.profile_file(csv_path, engine="incremental"),
-        "csv file (columnar)": lambda: dp.profile_file(csv_path, engine="columnar"),
+        "csv file (columnar)": lambda: dp.profile_file(csv_path),
         "csv bytes": lambda: dp.profile(csv_bytes, format="csv"),
         "json file": lambda: dp.profile_file(json_path),
         "json bytes": lambda: dp.profile(json_bytes, format="json"),

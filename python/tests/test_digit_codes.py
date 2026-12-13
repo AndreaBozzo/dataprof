@@ -80,9 +80,8 @@ def _assert_typed(report: dp.ProfileReport, label: str) -> None:
     assert report.quality.dimension_scores()["consistency"] == 100.0, label
 
 
-@pytest.mark.parametrize("engine", ["auto", "incremental", "columnar"])
-def test_every_engine_types_digit_codes_as_text(csv_path: Path, engine: str):
-    _assert_typed(dp.profile(str(csv_path), engine=engine), engine)
+def test_every_engine_types_digit_codes_as_text(csv_path: Path):
+    _assert_typed(dp.profile(str(csv_path)), "columnar")
 
 
 def test_dict_of_strings():

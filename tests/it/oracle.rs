@@ -4,7 +4,7 @@
 //! `tests/fixtures/oracle-v2.json` holds cases whose exact expected values
 //! `python/tests/_oracle_fixture.py` computes with rational arithmetic,
 //! independently of this code. This runs each case that has a text spelling
-//! as CSV through the incremental and columnar engines and as JSON and JSONL,
+//! as CSV through the columnar engine and as JSON and JSONL,
 //! rounds the exact answers as the output contract serializes them (moment
 //! statistics at 4 decimals and at most 12 significant digits), and
 //! collects every disagreement before asserting. `KNOWN` lists the ones an
@@ -18,10 +18,10 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use dataprof::{EngineType, ProfileReport, Profiler};
+use dataprof::{ProfileReport, Profiler};
 use serde_json::{Value, json};
 
-const ROUTES: [&str; 4] = ["csv_incremental", "csv_columnar", "json", "jsonl"];
+const ROUTES: [&str; 3] = ["csv", "json", "jsonl"];
 
 /// How many ulps of the exact answer a binary64 computation may land from it:
 /// a tie at the serialized precision closer than this may round either way.
@@ -96,7 +96,7 @@ fn profile(case: &Value, route: &str, dir: &Path) -> Option<ProfileReport> {
         .collect();
     let id = case["id"].as_str().unwrap();
     let path = match route {
-        "csv_incremental" | "csv_columnar" if allowed(case, "csv") => {
+        "csv" if allowed(case, "csv") => {
             let path = dir.join(format!("{id}.csv"));
             std::fs::write(&path, csv_text(case)).unwrap();
             path
@@ -114,13 +114,8 @@ fn profile(case: &Value, route: &str, dir: &Path) -> Option<ProfileReport> {
         }
         _ => return None,
     };
-    let profiler = match route {
-        "csv_incremental" => Profiler::new().engine(EngineType::Incremental),
-        "csv_columnar" => Profiler::new().engine(EngineType::Columnar),
-        _ => Profiler::new(),
-    };
     Some(
-        profiler
+        Profiler::new()
             .analyze_file(&path)
             .unwrap_or_else(|e| panic!("{id} via {route}: {e}")),
     )

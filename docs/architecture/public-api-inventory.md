@@ -13,9 +13,9 @@ breaking public API change.
 
 | Surface | Exports |
 | --- | --- |
-| Main profiler API | `Profiler`, `ProfilerConfig`, `EngineType`, `quick_quality_check`, `quick_quality_check_source` |
+| Main profiler API | `Profiler`, `ProfilerConfig`, `quick_quality_check`, `quick_quality_check_source` |
 | Error and config primitives | `DataProfilerError`, `IsoQualityConfig`, `QualityScoreWeights`, `validate_unique_column_names` |
-| Execution controls | `ChunkSize`, `SamplingStrategy`, `StopCondition`, `StopEvaluator`, `ProgressEvent`, `ProgressSink` |
+| Execution controls | `StopCondition`, `StopEvaluator`, `ProgressEvent`, `ProgressSink` |
 | Core report model | `ProfileReport`, `ColumnProfile`, `ColumnStats`, `DataSource`, `FileFormat`, `DataType`, `ExecutionMetadata`, `RecoveryEvent`, `RecoveryKind`, `MetricPack`, `Pattern`, `PatternCategory`, `QualityAssessment`, `QualityDimension`, `QualityMetrics`, `QueryEngine`, `TruncationReason` |
 | Quality metric DTOs | `AccuracyMetrics`, `CompletenessMetrics`, `ConsistencyMetrics`, `MetricConfidence`, `TimelinessMetrics`, `UniquenessMetrics` |
 | Format entry points | `CsvParserConfig`, `analyze_csv_file`, `analyze_csv_from_reader`, `JsonFormat`, `JsonParserConfig`, `analyze_json_file`, `analyze_json_from_reader` |
@@ -38,7 +38,7 @@ available through their owning workspace crates when needed.
 
 | Surface | Reason to review |
 | --- | --- |
-| Engine implementation modules | Users should normally go through `Profiler` and `EngineType`; direct engine work belongs in `dataprof-engines`. |
+| Engine implementation modules | Users should normally go through `Profiler`; direct engine work belongs in `dataprof-engines`. |
 | Parser submodules | Format implementations belong in `dataprof-csv`, `dataprof-json`, and `dataprof-parquet`; the facade exposes only common entry points. |
 | Runtime assembly helpers | Report assembly and streaming stats belong in `dataprof-runtime`. |
 | Low-level acceleration and serialization helpers | Implementation details owned by `dataprof-metrics` and `dataprof-core`. |
@@ -115,7 +115,7 @@ implementation modules and their dependency boundaries behind this surface.
 
 | Module | Exports |
 | --- | --- |
-| `dataprof` | `Capabilities`, `capabilities`, `GATE_RESULT_SCHEMA_VERSION`, `REPORT_SCHEMA_VERSION`, `profile`, `profile_file`, `Profiler`, `ProfileReport`, `ColumnProfile`, `DataQualityMetrics`, `SamplingStrategy`, `StopCondition`, `ProgressEvent`, `__version__` |
+| `dataprof` | `Capabilities`, `capabilities`, `GATE_RESULT_SCHEMA_VERSION`, `REPORT_SCHEMA_VERSION`, `profile`, `profile_file`, `Profiler`, `ProfileReport`, `ColumnProfile`, `DataQualityMetrics`, `StopCondition`, `ProgressEvent`, `__version__` |
 | `dataprof.agent` | `AgentGuard`, `AgentSecurityError`, `AgentTimeoutError`, `PathNotAllowedError`, `ResourceLimitExceededError`, `SandboxPolicy` |
 
 ### Not Public

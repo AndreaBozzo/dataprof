@@ -10,7 +10,7 @@
 
 use std::io::Write;
 
-use dataprof::{DataProfilerError, EngineType, ProfileReport, Profiler, SemanticHintKind};
+use dataprof::{DataProfilerError, ProfileReport, Profiler, SemanticHintKind};
 use tempfile::NamedTempFile;
 
 const START: &str = "valid_from";
@@ -75,17 +75,12 @@ fn declared(start: &str, end: &str) -> Vec<(String, String)> {
 fn reports(pairs: &[(String, String)]) -> Vec<(String, ProfileReport)> {
     let csv = csv_fixture();
     let mut reports = Vec::new();
-    for engine in [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ] {
+    {
         let report = Profiler::new()
-            .engine(engine)
             .temporal_pairs(pairs.to_vec())
             .analyze_file(csv.path())
-            .unwrap_or_else(|e| panic!("[{engine:?}] {e}"));
-        reports.push((format!("{engine:?}"), report));
+            .unwrap_or_else(|e| panic!("[columnar] {e}"));
+        reports.push(("columnar".to_string(), report));
     }
 
     let records: Vec<String> = STARTS
@@ -180,9 +175,8 @@ fn assert_hint_error(result: Result<ProfileReport, DataProfilerError>, needles: 
 #[test]
 fn an_unknown_column_in_a_declared_pair_is_rejected() {
     let csv = csv_fixture();
-    for engine in [EngineType::Incremental, EngineType::Columnar] {
+    {
         let result = Profiler::new()
-            .engine(engine)
             .temporal_pairs(declared(START, "valid_untill"))
             .analyze_file(csv.path());
         assert_hint_error(
@@ -206,9 +200,8 @@ fn a_pair_declared_in_both_orders_is_rejected() {
     let csv = csv_fixture();
     let mut pairs = declared(START, END);
     pairs.extend(declared(END, START));
-    for engine in [EngineType::Incremental, EngineType::Columnar] {
+    {
         let result = Profiler::new()
-            .engine(engine)
             .temporal_pairs(pairs.clone())
             .analyze_file(csv.path());
         assert_hint_error(result, &["'valid_from'", "'valid_until'", "temporal_pairs"]);
@@ -224,19 +217,7 @@ fn a_declared_pair_over_columns_without_dates_is_rejected() {
     let records = r#"{"name":"Ada","city":"Turin"}
 {"name":"Linus","city":"Helsinki"}"#;
     let jsonl = text_fixture(".jsonl", records.to_string() + "\n");
-    let mut runs = vec![
-        ("Auto", Profiler::new().engine(EngineType::Auto), csv.path()),
-        (
-            "Incremental",
-            Profiler::new().engine(EngineType::Incremental),
-            csv.path(),
-        ),
-        (
-            "Columnar",
-            Profiler::new().engine(EngineType::Columnar),
-            csv.path(),
-        ),
-    ];
+    let mut runs = vec![("CSV", Profiler::new(), csv.path())];
     runs.push(("jsonl", Profiler::new(), jsonl.path()));
     for (label, profiler, path) in runs {
         let result = profiler

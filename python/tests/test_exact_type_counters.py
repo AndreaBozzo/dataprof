@@ -89,8 +89,7 @@ def _routes(tmp_path: Path) -> dict[str, Callable[[], Any]]:
         "dict": lambda: dp.profile(columns),
         "bytes": lambda: dp.profile(text.encode(), format="csv"),
     }
-    for engine in ("auto", "incremental", "columnar"):
-        routes[f"file {engine}"] = lambda engine=engine: dp.profile(str(path), engine=engine)
+    routes["file csv"] = lambda: dp.profile(str(path))
     try:
         import pandas as pd
 

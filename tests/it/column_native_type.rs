@@ -17,7 +17,7 @@ use arrow::array::{
 };
 use arrow::datatypes::{DataType, Field, Fields, Int32Type, Int64Type, Schema};
 use arrow::record_batch::RecordBatch;
-use dataprof::{EngineType, NativeType, ProfileReport, Profiler};
+use dataprof::{NativeType, ProfileReport, Profiler};
 use parquet::arrow::ArrowWriter;
 use tempfile::NamedTempFile;
 
@@ -140,24 +140,10 @@ fn text_sources_declare_no_type() {
         let mut file = NamedTempFile::with_suffix(suffix).unwrap();
         file.write_all(text.as_bytes()).unwrap();
         file.flush().unwrap();
-        let engines: &[EngineType] = if suffix == ".csv" {
-            &[
-                EngineType::Auto,
-                EngineType::Incremental,
-                EngineType::Columnar,
-            ]
-        } else {
-            &[EngineType::Auto]
-        };
-        for engine in engines {
-            let report = Profiler::new()
-                .engine(*engine)
-                .analyze_file(file.path())
-                .unwrap_or_else(|error| panic!("{suffix} {engine:?}: {error}"));
-            wrong.extend(mismatches(&format!("{suffix} {engine:?}"), &report, |_| {
-                None
-            }));
-        }
+        let report = Profiler::new()
+            .analyze_file(file.path())
+            .unwrap_or_else(|error| panic!("{suffix}: {error}"));
+        wrong.extend(mismatches(suffix, &report, |_| None));
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

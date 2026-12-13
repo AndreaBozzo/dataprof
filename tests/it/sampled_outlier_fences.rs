@@ -15,8 +15,7 @@
 use std::io::Write;
 
 use dataprof::{
-    EngineType, MetricPack, ProfileReport, Profiler, QualityDimension, QualityPolicy,
-    QualityScoreWeights,
+    MetricPack, ProfileReport, Profiler, QualityDimension, QualityPolicy, QualityScoreWeights,
 };
 use tempfile::NamedTempFile;
 
@@ -159,23 +158,17 @@ fn routes(values: &[i128]) -> Vec<(String, ProfileReport)> {
     }
     let csv = file(".csv", &csv_text);
     let mut reports = Vec::new();
-    for engine in [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ] {
+    {
         let report = Profiler::new()
-            .engine(engine)
             .analyze_file(csv.path())
-            .unwrap_or_else(|e| panic!("[{engine:?}] {e}"));
-        reports.push((format!("csv {engine:?}"), report));
+            .unwrap_or_else(|e| panic!("[columnar] {e}"));
+        reports.push(("csv columnar".to_string(), report));
     }
     let report = Profiler::new()
-        .engine(EngineType::Incremental)
         .metric_packs(vec![MetricPack::Quality])
         .analyze_file(csv.path())
         .expect("quality only");
-    reports.push(("csv Incremental quality only".to_string(), report));
+    reports.push(("csv quality only".to_string(), report));
     let mut files = vec![("jsonl", Some(file(".jsonl", &jsonl)))];
     #[cfg(feature = "parquet")]
     files.push(("parquet", parquet_file(values)));
@@ -248,19 +241,14 @@ fn unscored_outliers_never_alter_overall_score_across_routes() {
     }
     csv_text.push_str(&"null\n".repeat(10_000));
     let csv = file(".csv", &csv_text);
-    for engine in [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ] {
+    {
         let report = Profiler::new()
-            .engine(engine)
             .quality_dimensions(vec![
                 QualityDimension::Completeness,
                 QualityDimension::Accuracy,
             ])
             .analyze_file(csv.path())
-            .unwrap_or_else(|e| panic!("[{engine:?}] {e}"));
+            .unwrap_or_else(|e| panic!("[columnar] {e}"));
         let quality = report.quality.as_ref().expect("quality");
         assert!(
             quality
@@ -280,7 +268,7 @@ fn unscored_outliers_never_alter_overall_score_across_routes() {
         if serde_json::to_value(&fail_result).unwrap()["verdict"] != "fail"
             || serde_json::to_value(&pass_result).unwrap()["verdict"] != "pass"
         {
-            wrong.push(format!("[{engine:?}]: overall {:?}", quality.score()));
+            wrong.push(format!("[columnar]: overall {:?}", quality.score()));
         }
     }
     assert!(

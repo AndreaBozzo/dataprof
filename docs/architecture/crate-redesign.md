@@ -55,15 +55,13 @@ The workspace now has clear ownership lines:
    `MemoryConfig` and the async source abstractions used by async streaming
 - `dataprof-csv` now owns the standard CSV parser, delimiter detection, and
    CSV report-building flow
-- `dataprof-csv` also owns the memory-mapped CSV reader used by the
-   incremental engine
 - `dataprof-json` now owns both the low-level JSON scanner and the higher-level
    JSON/JSONL report-building flow
 - `dataprof-parquet` now owns the synchronous Parquet parser plus the shared
   `RecordBatchAnalyzer` used by Parquet-backed and Arrow-backed batch analysis
 - `dataprof-parquet` now also owns async HTTP Range Parquet profiling
-- `dataprof-engines` now owns adaptive engine selection plus the incremental
-   and async streaming profilers
+- `dataprof-engines` holds the columnar CSV engine entry point; the incremental
+   and adaptive engines and the memory-mapped reader were removed in 0.16 (#1567)
 - `dataprof-parquet` still owns the Arrow-backed profiler implementation used
    by the columnar engine path
 - `dataprof-core` now owns `MemoryTracker`
@@ -106,13 +104,13 @@ The likely workspace shape is:
 
 | Crate | Role |
 | --- | --- |
-| `dataprof-core` | Core report types, errors, data model, profiler traits, metric selection, sampling, stop conditions |
+| `dataprof-core` | Core report types, errors, data model, profiler traits, metric selection, stop conditions |
 | `dataprof-metrics` | ISO 8000/25012 quality metrics, pattern detection, validators, statistical summaries |
 | `dataprof-runtime` | Shared runtime composition helpers, report assembly, streaming stats, async source abstractions, and cross-crate profiling adapters |
-| `dataprof-csv` | Standard CSV parsing, delimiter detection, robust CSV recovery helpers, diagnostics, memory-mapped CSV reading, and CSV report assembly |
+| `dataprof-csv` | Standard CSV parsing, delimiter detection, robust CSV recovery helpers, diagnostics, and CSV report assembly |
 | `dataprof-json` | JSON and JSONL scanning plus JSON report assembly |
 | `dataprof-parquet` | Synchronous Parquet profiling plus shared Arrow `RecordBatchAnalyzer` and `ArrowProfiler` support used by Parquet-adjacent paths |
-| `dataprof-engines` | Adaptive selection plus incremental and async streaming engine implementations |
+| `dataprof-engines` | The columnar CSV engine entry point |
 | `dataprof-python` | PyO3 extension and Python report wrappers |
 | `dataprof` | Compact facade crate for common Rust users, re-exporting stable top-level APIs behind features |
 
@@ -205,10 +203,11 @@ Completed for the extracted reader crates in the current workspace:
 - Python bindings have moved to `dataprof-python`, with maturin configured to
    build the extension crate directly.
 - The first engine-helper follow-up is now complete: `ArrowProfiler` moved into
-   `dataprof-parquet`, `MemoryMappedCsvReader` moved into `dataprof-csv`, and
+   `dataprof-parquet`, and
    `MemoryConfig` plus async source types moved into `dataprof-runtime`.
-- The remaining streaming and adaptive engine implementations have moved into
-   `dataprof-engines`.
+- The streaming and adaptive engine implementations moved into
+   `dataprof-engines`, and were removed in 0.16 (#1567); the columnar engine is
+   the only synchronous CSV engine.
 - Async HTTP Parquet handling moved into `dataprof-parquet`.
 - The remaining `src/` tree has been removed. The published `dataprof` crate
    now builds from `crates/dataprof/src`, with a compact facade and no broad

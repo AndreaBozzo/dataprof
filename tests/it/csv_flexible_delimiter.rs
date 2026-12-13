@@ -9,27 +9,21 @@
 
 use std::io::Write;
 
-use dataprof::{EngineType, Profiler};
+use dataprof::Profiler;
 use tempfile::NamedTempFile;
 
-const ENGINES: [EngineType; 3] = [
-    EngineType::Auto,
-    EngineType::Incremental,
-    EngineType::Columnar,
-];
-
-/// Collects every wrong (engine, flag) before failing, so one run shows each
+/// Collects every wrong flag before failing, so one run shows each
 /// route the fix reaches.
 #[test]
-fn csv_flexible_keeps_delimiter_detection_on_every_engine() {
+fn csv_flexible_keeps_delimiter_detection() {
     let mut file = NamedTempFile::with_suffix(".csv").unwrap();
     file.write_all(b"id;value\n1;10\n2;\n").unwrap();
     file.flush().unwrap();
 
     let mut wrong = Vec::new();
-    for engine in ENGINES {
+    {
         for flexible in [None, Some(true), Some(false)] {
-            let profiler = Profiler::new().engine(engine);
+            let profiler = Profiler::new();
             let profiler = match flexible {
                 Some(flag) => profiler.csv_flexible(flag),
                 None => profiler,
@@ -37,7 +31,7 @@ fn csv_flexible_keeps_delimiter_detection_on_every_engine() {
             let report = match profiler.analyze_file(file.path()) {
                 Ok(report) => report,
                 Err(error) => {
-                    wrong.push(format!("[{engine:?}, {flexible:?}] failed: {error}"));
+                    wrong.push(format!("[{flexible:?}] failed: {error}"));
                     continue;
                 }
             };
@@ -47,7 +41,7 @@ fn csv_flexible_keeps_delimiter_detection_on_every_engine() {
                 .map(|column| (column.name.as_str(), column.null_count))
                 .collect();
             if columns != [("id", 0), ("value", 1)] {
-                wrong.push(format!("[{engine:?}, {flexible:?}] columns {columns:?}"));
+                wrong.push(format!("[{flexible:?}] columns {columns:?}"));
             }
         }
     }

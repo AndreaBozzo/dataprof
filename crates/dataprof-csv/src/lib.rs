@@ -1,4 +1,4 @@
-//! CSV parsing, delimiter detection, and incremental column profiling.
+//! CSV parsing, delimiter detection, and streaming column statistics.
 //!
 //! Most callers use the [`dataprof` facade](https://docs.rs/dataprof) to
 //! obtain a full report. It re-exports [`CsvParserConfig`],
@@ -24,7 +24,6 @@ use dataprof_runtime::{
 };
 
 mod encoding;
-mod memmap_reader;
 mod quote_state;
 #[doc(hidden)]
 pub mod row_count;
@@ -34,7 +33,6 @@ pub use encoding::{
     CsvTextReader, EncodingDiagnostic, diagnose_non_utf8, diagnose_non_utf8_at,
     raw_csv_byte_offset, validate_csv_syntax,
 };
-pub use memmap_reader::MemoryMappedCsvReader;
 pub use quote_state::{QuoteOutcome, QuoteTrackingReader, unterminated_quote_error};
 
 /// Configuration for CSV parsing and analysis.

@@ -56,7 +56,7 @@ def _routes(tmp_path: Path) -> dict[str, Route]:
     """Every input route, each profiling the two date columns with ``**hints``."""
 
     def csv_file(engine: str) -> Route:
-        return lambda **hints: dp.profile(str(_csv(tmp_path)), engine=engine, **hints)
+        return lambda **hints: dp.profile(str(_csv(tmp_path)), **hints)
 
     def json_file(**hints: Any) -> Any:
         path = tmp_path / "validity.json"
@@ -103,8 +103,6 @@ def _routes(tmp_path: Path) -> dict[str, Route]:
         return profiler.profile(str(_csv(tmp_path)))
 
     routes: dict[str, Route] = {
-        "auto": csv_file("auto"),
-        "incremental": csv_file("incremental"),
         "columnar": csv_file("columnar"),
         "json": json_file,
         "jsonl": jsonl_file,
@@ -159,9 +157,7 @@ def test_a_declared_pair_over_columns_without_dates_is_rejected(tmp_path: Path):
         *(f"{n},{c}" for n, c in zip(columns["name"], columns["city"], strict=True)),
     ]
     path.write_text("\n".join(rows) + "\n", encoding="utf-8")
-    sources: dict[str, Any] = {
-        engine: (str(path), {"engine": engine}) for engine in ("auto", "incremental", "columnar")
-    }
+    sources: dict[str, Any] = {"file": (str(path), {})}
     sources["dict"] = (columns, {})
     if importlib.util.find_spec("pyarrow") is not None:
         import pyarrow as pa

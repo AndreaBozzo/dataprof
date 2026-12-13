@@ -49,10 +49,7 @@ INSIDE_THE_CAP = b"name,age,city\nAlice,25,Rome\nBob,30\nCarl,40,Milan\n"
 
 def _routes(path: Path, data: bytes, cap: int) -> dict[str, Callable[[], dp.ProfileReport]]:
     routes: dict[str, Callable[[], dp.ProfileReport]] = {
-        engine: (
-            lambda engine=engine: dp.profile(path, engine=engine, csv_flexible=False, max_rows=cap)
-        )
-        for engine in ("auto", "incremental", "columnar")
+        "file": lambda: dp.profile(path, csv_flexible=False, max_rows=cap),
     }
     # Always strict: it refuses csv_flexible=True rather than ignore it.
     routes["bytes"] = lambda: dp.profile(data, format="csv", max_rows=cap)

@@ -6,7 +6,7 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use dataprof::{EngineType, Profiler};
+use dataprof::Profiler;
 
 use dataprof_core::{ColumnProfile, DataProfilerError, JsonErrorPolicy};
 use dataprof_csv::{CsvParserConfig, analyze_csv_from_reader, detect_delimiter};
@@ -190,21 +190,17 @@ pub fn parity(data: &[u8]) {
     let columns = |report: dataprof::ProfileReport| {
         serde_json::to_value(&report.column_profiles).expect("serialize column profiles")
     };
-    let mut outcomes = vec![(
-        "standard",
-        dataprof::analyze_csv_file(file.path(), &dataprof::CsvParserConfig::default()).map(columns),
-    )];
-    for (label, engine) in [
-        ("auto", EngineType::Auto),
-        ("incremental", EngineType::Incremental),
-        ("columnar", EngineType::Columnar),
-    ] {
-        let outcome = Profiler::new()
-            .engine(engine)
-            .analyze_file(file.path())
-            .map(columns);
-        outcomes.push((label, outcome));
-    }
+    let outcomes = [
+        (
+            "standard",
+            dataprof::analyze_csv_file(file.path(), &dataprof::CsvParserConfig::default())
+                .map(columns),
+        ),
+        (
+            "facade",
+            Profiler::new().analyze_file(file.path()).map(columns),
+        ),
+    ];
 
     let (first_label, first) = &outcomes[0];
     for (label, outcome) in &outcomes[1..] {

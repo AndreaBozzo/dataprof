@@ -145,14 +145,11 @@ def test_every_file_route_honours_every_analysis_option(
 ) -> None:
     wrong: list[str] = []
     for label, (path, _) in sources.items():
-        for engine in ("auto", "incremental", "columnar"):
-            _check(
-                wrong,
-                f"profile(path, engine={engine}) {label}",
-                lambda engine=engine, path=path: dp.profile(path, engine=engine, **OPTIONS),
-            )
-        # A row cap reaches the columnar engine through the selector, and its
-        # fallback, like any other auto CSV request.
+        _check(
+            wrong,
+            f"profile(path) {label}",
+            lambda path=path: dp.profile(path, **OPTIONS),
+        )
         _check(
             wrong,
             f"profile(path, max_rows) {label}",

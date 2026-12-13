@@ -1,4 +1,4 @@
-"""Logical record counts and stopping fractions. Rust twin: tests/it/row_estimation.rs."""
+"""Logical record counts. Rust twin: tests/it/row_estimation.rs."""
 
 from pathlib import Path
 
@@ -25,40 +25,4 @@ def test_schema_pack_counts_logical_records_exactly(tmp_path: Path):
         report = dp.profile(path, metrics=["schema"])
         if report.rows != expected or not report.source_exhausted:
             wrong.append(f"{case}: {report.rows}, expected exact {expected}")
-    assert not wrong, "\n".join(wrong)
-
-
-def test_confidence_means_fraction_of_logical_records(tmp_path: Path):
-    wrong = []
-    for case, (text, total) in fixtures().items():
-        path = tmp_path / f"{case}.csv"
-        path.write_bytes(text.encode())
-        report = dp.profile(
-            path,
-            engine="incremental",
-            chunk_size=4096,
-            stop_condition=dp.StopCondition.confidence_threshold(0.5),
-        )
-        if not total // 2 <= report.rows <= total // 2 + 1024:
-            wrong.append(f"[incremental] {case}: {report.rows}, expected half of {total}")
-    assert not wrong, "\n".join(wrong)
-
-
-def test_exact_count_marks_eof(tmp_path: Path):
-    wrong = []
-    for case, text in {
-        "small": "value\n1\n2\n3\n",
-        "chunks": "value\n" + "123456789\n" * 2000,
-    }.items():
-        path = tmp_path / f"{case}.csv"
-        path.write_bytes(text.encode())
-        stop = dp.StopCondition.confidence_threshold(1.0)
-        report = dp.profile(
-            path,
-            engine="incremental",
-            chunk_size=4096,
-            stop_condition=stop,
-        )
-        if not report.source_exhausted or report.truncation_reason is not None:
-            wrong.append(f"[incremental] {case}: {report.to_dict()['execution']}")
     assert not wrong, "\n".join(wrong)

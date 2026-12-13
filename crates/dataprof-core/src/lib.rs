@@ -29,7 +29,6 @@ pub mod pattern;
 pub mod profile;
 pub mod progress;
 pub mod quality;
-pub mod sampling;
 pub mod semantic;
 pub mod serde_helpers;
 mod shell_hint;
@@ -73,15 +72,12 @@ pub use quality::{
     SampledScoreEstimator, SlashDateConsistency, TemporalPairOrder, TimelinessStaleness,
     ValueFacts,
 };
-pub use sampling::{ChunkSize, ReservoirSampler, RowSampler, SamplingStrategy};
 pub use semantic::{SemanticHintBinding, SemanticHintKind, SemanticHints};
 pub use source::{
     CsvEncoding, CsvSourceMetadata, DataFrameLibrary, DataSource, DelimiterDetection, FileFormat,
     JsonErrorPolicy, ParquetMetadata, QueryEngine, StreamSourceSystem, detect_format,
 };
-pub use stop_condition::{
-    SchemaStabilityTracker, StopCondition, StopEvaluator, schema_stable_threshold,
-};
+pub use stop_condition::{StopCondition, StopEvaluator};
 pub use text_units::{TextLengthUnit, char_len};
 pub use validation::validate_unique_column_names;
 

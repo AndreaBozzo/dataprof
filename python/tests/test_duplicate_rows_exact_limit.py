@@ -52,9 +52,7 @@ def _routes(tmp_path: Path) -> dict[str, Callable[..., Any]]:
     columns = {"id": IDS, "label": LABELS}
 
     routes: dict[str, Callable[..., Any]] = {
-        "csv auto": lambda **k: dp.profile(csv, **k),
-        "csv incremental": lambda **k: dp.profile(csv, engine="incremental", **k),
-        "csv columnar": lambda **k: dp.profile(csv, engine="columnar", **k),
+        "csv columnar": lambda **k: dp.profile(csv, **k),
         "json": lambda **k: dp.profile(as_json, **k),
         "jsonl": lambda **k: dp.profile(jsonl, **k),
         "profile_file": lambda **k: dp.profile_file(csv, **k),
@@ -181,15 +179,14 @@ def test_a_set_limit_survives_the_memory_budget(tmp_path: Path) -> None:
         return report.quality.uniqueness, c.get("unique_count_is_approximate")
 
     wrong = []
-    for engine in ("incremental", "columnar"):
-        spilled, c_spilled = run(engine=engine)
-        if not spilled["duplicate_rows_approximate"] or c_spilled is not True:
-            wrong.append((engine, "the budget no longer spills; the test reaches nothing"))
-        kept, c_kept = run(engine=engine, duplicate_rows_exact_limit=500_000)
-        if kept["duplicate_rows_approximate"] or kept["duplicate_rows"] != 9:
-            wrong.append((engine, kept))
-        if c_kept is not False:
-            wrong.append((engine, "the kept row set spilled column c", c_kept))
+    spilled, c_spilled = run()
+    if not spilled["duplicate_rows_approximate"] or c_spilled is not True:
+        wrong.append(("columnar", "the budget no longer spills; the test reaches nothing"))
+    kept, c_kept = run(duplicate_rows_exact_limit=500_000)
+    if kept["duplicate_rows_approximate"] or kept["duplicate_rows"] != 9:
+        wrong.append(("columnar", kept))
+    if c_kept is not False:
+        wrong.append(("columnar", "the kept row set spilled column c", c_kept))
     assert not wrong, wrong
 
 

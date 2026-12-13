@@ -72,9 +72,8 @@ def csv_path(tmp_path):
 
 def test_files_rows_and_builder(case, csv_path):
     options, expected = case
-    for engine in ("auto", "incremental", "columnar"):
-        report = dp.profile(csv_path, engine=engine, null_values=options)
-        assert _metrics(report) == expected, engine
+    report = dp.profile(csv_path, null_values=options)
+    assert _metrics(report) == expected, "columnar"
     assert _metrics(dp.profile(ROWS, null_values=options)) == expected
     assert _metrics(dp.Profiler().null_values(options).profile(csv_path)) == expected
     guard = AgentGuard(SandboxPolicy(roots=csv_path.parent))
@@ -284,14 +283,13 @@ def test_rule_snapshot_and_equality():
     assert dp.profile(data, null_values=[])["event"].null_count == 0
 
 
-def test_typed_only_and_columnar_refusal(csv_path):
+def test_typed_only_and_blank_fields_on_columnar(csv_path):
     rule = dp.NullValues.typed_only()
     values = [None, float("nan"), "", " ", "NA", "None", "nan", "ok"]
     assert dp.profile({"s": values}, null_values=rule)["s"].null_count == 2
     for v in (rule, dp.NullValues.replace([])):
         assert dp.profile(csv_path, null_values=v)["event"].null_count == 0
-        with pytest.raises(ValueError, match="Columnar CSV"):
-            dp.profile_file(csv_path, engine="columnar", null_values=v)
+        assert dp.profile_file(csv_path, null_values=v)["event"].null_count == 0
 
 
 def test_named_lists_replace_the_fallback_and_keep_common_markers():

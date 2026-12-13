@@ -57,16 +57,13 @@ def _routes(tmp_path: Path) -> dict[str, Callable[[dict[str, list[str]]], dp.Pro
         def run(columns: dict[str, list[str]]) -> dp.ProfileReport:
             path = tmp_path / f"{engine}.csv"
             path.write_text(_csv(columns))
-            return dp.profile(str(path), engine=engine, reference_date=REFERENCE, **kwargs)
+            return dp.profile(str(path), reference_date=REFERENCE, **kwargs)
 
         return run
 
     return {
-        "csv auto": file("auto"),
-        "csv incremental": file("incremental"),
         "csv columnar": file("columnar"),
         # Without the statistics pack the quality block must not change (#1268).
-        "csv auto quality only": file("auto", metrics=["quality"]),
         "arrow quality only": lambda columns: dp.profile(
             pa.table(columns), reference_date=REFERENCE, metrics=["quality"]
         ),

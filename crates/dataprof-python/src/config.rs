@@ -6,13 +6,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dataprof::{
-    AnalysisOptions, ChunkSize, EngineType, FileFormat, JsonErrorPolicy, Locale, MetricPack,
-    Profiler, QualityDimension, SemanticHints, StopCondition,
+    AnalysisOptions, FileFormat, JsonErrorPolicy, Locale, MetricPack, Profiler, QualityDimension,
+    SemanticHints, StopCondition,
 };
 
 use super::null_values::PyNullValues;
 use super::progress::py_callback_to_sink;
-use super::sampling::PySamplingStrategy;
 use super::stop_condition::PyStopCondition;
 
 /// Python-friendly profiler configuration.
@@ -22,8 +21,6 @@ use super::stop_condition::PyStopCondition;
 #[derive(Clone, Default)]
 pub struct PyProfilerConfig {
     null_values: Option<PyNullValues>,
-    pub(crate) engine: EngineType,
-    pub(crate) chunk_size: Option<usize>,
     pub(crate) memory_limit_mb: Option<usize>,
     pub(crate) format_override: Option<FileFormat>,
     pub(crate) max_rows: Option<u64>,
@@ -31,7 +28,6 @@ pub struct PyProfilerConfig {
     pub(crate) csv_flexible: Option<bool>,
     pub(crate) csv_encoding: Option<dataprof::CsvEncoding>,
     pub(crate) json_error_policy: JsonErrorPolicy,
-    pub(crate) sampling: Option<PySamplingStrategy>,
     pub(crate) stop_condition: Option<PyStopCondition>,
     pub(crate) on_progress: Option<Arc<Py<PyAny>>>,
     pub(crate) progress_interval_ms: Option<u64>,
@@ -51,19 +47,36 @@ pub struct PyProfilerConfig {
     pub(crate) content_digest: Option<bool>,
 }
 
+/// An argument removed with the incremental engine. Any value given for it,
+/// `None` included, is an error, so extraction accepts every object and only
+/// records that one was passed.
+#[derive(Clone, Copy)]
+pub(crate) enum RemovedArg {
+    Absent,
+    Given,
+}
+
+impl<'a, 'py> FromPyObject<'a, 'py> for RemovedArg {
+    type Error = std::convert::Infallible;
+
+    fn extract(_obj: Borrowed<'a, 'py, PyAny>) -> Result<Self, Self::Error> {
+        Ok(Self::Given)
+    }
+}
+
 #[pymethods]
 impl PyProfilerConfig {
     #[new]
     #[pyo3(signature = (
-        engine = "auto",
-        chunk_size = None,
+        engine = RemovedArg::Absent,
+        chunk_size = RemovedArg::Absent,
         memory_limit_mb = None,
         format = None,
         max_rows = None,
         csv_delimiter = None,
         csv_flexible = None,
         jsonl_on_error = None,
-        sampling = None,
+        sampling = RemovedArg::Absent,
         stop_condition = None,
         on_progress = None,
         progress_interval_ms = None,
@@ -87,15 +100,15 @@ impl PyProfilerConfig {
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
-        engine: &str,
-        chunk_size: Option<usize>,
+        engine: RemovedArg,
+        chunk_size: RemovedArg,
         memory_limit_mb: Option<usize>,
         format: Option<&str>,
         max_rows: Option<u64>,
         csv_delimiter: Option<&str>,
         csv_flexible: Option<bool>,
         jsonl_on_error: Option<&str>,
-        sampling: Option<PySamplingStrategy>,
+        sampling: RemovedArg,
         stop_condition: Option<PyStopCondition>,
         on_progress: Option<Py<PyAny>>,
         progress_interval_ms: Option<u64>,
@@ -116,6 +129,15 @@ impl PyProfilerConfig {
         encoding: Option<&str>,
         null_values: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
+        for (name, value) in [
+            ("engine", engine),
+            ("chunk_size", chunk_size),
+            ("sampling", sampling),
+        ] {
+            if matches!(value, RemovedArg::Given) {
+                return Err(removed_option(name));
+            }
+        }
         if unique_keys_exact_limit == Some(0) {
             return Err(PyValueError::new_err(
                 "unique_keys_exact_limit must be at least 1",
@@ -130,7 +152,6 @@ impl PyProfilerConfig {
                 "unique_count_exact_limits[{name:?}] must be at least 1"
             )));
         }
-        let engine = parse_engine(engine)?;
         let format_override = format.map(parse_format).transpose()?;
         let csv_encoding = encoding
             .map(str::parse)
@@ -219,8 +240,6 @@ impl PyProfilerConfig {
 
         Ok(Self {
             null_values: null_values.map(PyNullValues::parse).transpose()?,
-            engine,
-            chunk_size,
             memory_limit_mb,
             format_override,
             max_rows,
@@ -228,7 +247,6 @@ impl PyProfilerConfig {
             csv_flexible,
             csv_encoding,
             json_error_policy,
-            sampling,
             stop_condition,
             on_progress: on_progress.map(Arc::new),
             progress_interval_ms,
@@ -252,22 +270,6 @@ impl PyProfilerConfig {
     #[getter]
     fn null_values(&self) -> Option<PyNullValues> {
         self.null_values.clone()
-    }
-
-    /// Engine type as string
-    #[getter]
-    fn engine(&self) -> &str {
-        match self.engine {
-            EngineType::Auto => "auto",
-            EngineType::Incremental => "incremental",
-            EngineType::Columnar => "columnar",
-        }
-    }
-
-    /// Chunk size (None = adaptive)
-    #[getter]
-    fn chunk_size(&self) -> Option<usize> {
-        self.chunk_size
     }
 
     /// Memory limit in MB
@@ -387,11 +389,7 @@ impl PyProfilerConfig {
 
     fn __repr__(&self) -> String {
         format!(
-            "ProfilerConfig(engine='{}', chunk_size={}, memory_limit_mb={}, format={}, max_rows={})",
-            self.engine(),
-            self.chunk_size
-                .map(|s| s.to_string())
-                .unwrap_or("None".into()),
+            "ProfilerConfig(memory_limit_mb={}, format={}, max_rows={})",
             self.memory_limit_mb
                 .map(|s| s.to_string())
                 .unwrap_or("None".into()),
@@ -426,13 +424,10 @@ impl PyProfilerConfig {
 
     /// Build a configured `Profiler` from this config.
     pub(crate) fn to_profiler(&self) -> Profiler {
-        let mut profiler = Profiler::new().engine(self.engine);
+        let mut profiler = Profiler::new();
 
         if let Some(values) = &self.null_values {
             profiler = profiler.null_values(values.inner.clone());
-        }
-        if let Some(n) = self.chunk_size {
-            profiler = profiler.chunk_size(ChunkSize::Fixed(n));
         }
         if let Some(mb) = self.memory_limit_mb {
             profiler = profiler.memory_limit_mb(mb);
@@ -445,9 +440,6 @@ impl PyProfilerConfig {
         }
         if let Some(ref sc) = self.stop_condition {
             profiler = profiler.stop_when(sc.clone().into_inner());
-        }
-        if let Some(ref s) = self.sampling {
-            profiler = profiler.sampling(s.clone().into_inner());
         }
         if let Some(d) = self.csv_delimiter {
             profiler = profiler.csv_delimiter(d);
@@ -584,16 +576,23 @@ fn parse_reference_date(value: &Bound<'_, PyAny>) -> PyResult<chrono::NaiveDate>
         })
 }
 
-fn parse_engine(s: &str) -> PyResult<EngineType> {
-    match s.to_lowercase().as_str() {
-        "auto" => Ok(EngineType::Auto),
-        "incremental" | "streaming" => Ok(EngineType::Incremental),
-        "columnar" | "arrow" => Ok(EngineType::Columnar),
-        _ => Err(PyValueError::new_err(format!(
-            "Unknown engine '{}'. Valid: auto, incremental (alias: streaming), columnar (alias: arrow)",
-            s
-        ))),
-    }
+/// The error for an option removed with the incremental CSV engine, naming the
+/// removal and what to use in its place.
+pub(crate) fn removed_option(name: &str) -> PyErr {
+    let detail = match name {
+        "engine" => "the columnar engine reads every CSV file, so there is nothing to choose",
+        "chunk_size" => {
+            "it only sized the reads of the incremental engine, which is gone; \
+             use max_rows to profile a prefix"
+        }
+        _ => {
+            "every strategy read the whole file before sampling it; \
+             use max_rows to profile a prefix"
+        }
+    };
+    PyValueError::new_err(format!(
+        "{name}= was removed in 0.16: {detail}. Drop the argument."
+    ))
 }
 
 fn parse_format(s: &str) -> PyResult<FileFormat> {

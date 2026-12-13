@@ -11,15 +11,8 @@ use std::collections::HashMap;
 use std::io::Write;
 
 use dataprof::{
-    ColumnProfile, ColumnStats, DataType, EngineType, FindingCode, Profiler, QualityMetrics,
-    TextStats,
+    ColumnProfile, ColumnStats, DataType, FindingCode, Profiler, QualityMetrics, TextStats,
 };
-
-const ENGINES: [EngineType; 3] = [
-    EngineType::Auto,
-    EngineType::Incremental,
-    EngineType::Columnar,
-];
 
 fn write_csv(contents: &str) -> tempfile::NamedTempFile {
     let mut file = tempfile::Builder::new().suffix(".csv").tempfile().unwrap();
@@ -50,26 +43,23 @@ fn a_pair_with_nulls_is_compared_row_by_row_without_inventing_violations() {
     let csv = write_csv(
         "start_date,end_date\n,2024-01-02\n2024-01-05,2024-01-06\n2024-01-10,2024-01-11\n",
     );
-    for engine in ENGINES {
-        let report = Profiler::new()
-            .engine(engine)
-            .analyze_file(csv.path())
-            .unwrap();
-        assert_eq!(pairs(&report), (2, 0), "{engine:?}");
+    {
+        let report = Profiler::new().analyze_file(csv.path()).unwrap();
+        assert_eq!(pairs(&report), (2, 0), "columnar");
         let findings = report.findings();
         assert!(
             !findings
                 .findings
                 .iter()
                 .any(|finding| finding.code == FindingCode::TemporalOrderViolations),
-            "{engine:?} reported violations nobody made"
+            "columnar reported violations nobody made"
         );
         assert!(
             !findings
                 .not_evaluated
                 .iter()
                 .any(|rule| rule.code == FindingCode::TemporalOrderViolations),
-            "{engine:?} should have assessed the pair row by row"
+            "columnar should have assessed the pair row by row"
         );
     }
 }
@@ -128,13 +118,10 @@ fn a_null_free_pair_is_still_compared_row_by_row() {
     let csv = write_csv(
         "start_date,end_date,note\n2024-01-05,2024-01-02,\n2024-01-05,2024-01-06,x\n2024-01-10,2024-01-11,\n",
     );
-    for engine in ENGINES {
-        let report = Profiler::new()
-            .engine(engine)
-            .analyze_file(csv.path())
-            .unwrap();
+    {
+        let report = Profiler::new().analyze_file(csv.path()).unwrap();
         // A null in another column does not matter; the one inversion is real.
-        assert_eq!(pairs(&report), (3, 1), "{engine:?}");
+        assert_eq!(pairs(&report), (3, 1), "columnar");
     }
 }
 
@@ -155,16 +142,10 @@ fn null_free_columns_keep_the_same_rows_past_the_sample() {
         ));
     }
     let csv = write_csv(&contents);
-    for engine in ENGINES {
-        let report = Profiler::new()
-            .engine(engine)
-            .analyze_file(csv.path())
-            .unwrap();
+    {
+        let report = Profiler::new().analyze_file(csv.path()).unwrap();
         let (checked, violations) = pairs(&report);
-        assert_eq!(checked, 20_000, "{engine:?}");
-        assert_eq!(
-            violations, 0,
-            "{engine:?} paired values from different rows"
-        );
+        assert_eq!(checked, 20_000, "columnar");
+        assert_eq!(violations, 0, "columnar paired values from different rows");
     }
 }

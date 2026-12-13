@@ -29,7 +29,6 @@ from dataprof._inputs import _unclosed_quote_at
 
 UNCLOSED = b'id,text\n1,"never closed\n2,x\n3,y\n'
 CLOSED_ACROSS_LINES = b'id,text\n1,"line one\nline two"\n2,x\n'
-ENGINES = ("auto", "incremental", "columnar")
 
 
 def _write(tmp_path: Path, data: bytes, name: str = "data.csv") -> Path:
@@ -38,32 +37,28 @@ def _write(tmp_path: Path, data: bytes, name: str = "data.csv") -> Path:
     return target
 
 
-@pytest.mark.parametrize("engine", ENGINES)
-def test_an_unclosed_quote_is_reported(tmp_path, engine):
-    report = dp.profile_file(_write(tmp_path, UNCLOSED), engine=engine)
+def test_an_unclosed_quote_is_reported(tmp_path):
+    report = dp.profile_file(_write(tmp_path, UNCLOSED))
     assert report.rows == 1
     assert report.unterminated_quote is True
     assert [f.code for f in report.findings()].count("unterminated_quote") == 1
 
 
-@pytest.mark.parametrize("engine", ENGINES)
-def test_a_closed_quote_across_lines_is_clean(tmp_path, engine):
-    report = dp.profile_file(_write(tmp_path, CLOSED_ACROSS_LINES), engine=engine)
+def test_a_closed_quote_across_lines_is_clean(tmp_path):
+    report = dp.profile_file(_write(tmp_path, CLOSED_ACROSS_LINES))
     assert report.rows == 2
     assert report.unterminated_quote is False
     assert "unterminated_quote" not in [f.code for f in report.findings()]
 
 
-@pytest.mark.parametrize("engine", ENGINES)
-def test_strict_parsing_refuses(tmp_path, engine):
+def test_strict_parsing_refuses(tmp_path):
     with pytest.raises(ValueError, match="ends inside a quoted field"):
-        dp.profile_file(_write(tmp_path, UNCLOSED), engine=engine, csv_flexible=False)
+        dp.profile_file(_write(tmp_path, UNCLOSED), csv_flexible=False)
 
 
-@pytest.mark.parametrize("engine", ENGINES)
-def test_a_scan_stopped_before_the_end_does_not_answer(tmp_path, engine):
+def test_a_scan_stopped_before_the_end_does_not_answer(tmp_path):
     path = _write(tmp_path, b'id,text\n1,a\n2,b\n3,"open\n4,x\n')
-    report = dp.profile_file(path, engine=engine, stop_condition=dp.StopCondition.max_rows(1))
+    report = dp.profile_file(path, stop_condition=dp.StopCondition.max_rows(1))
     assert not report.source_exhausted
     assert report.unterminated_quote is None
 

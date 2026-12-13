@@ -108,8 +108,6 @@ report = dp.profile(table)
 dp.profile(
     source,                          # str, Path, DataFrame, Arrow, dict, rows, or bytes
     *,
-    engine="auto",                   # "auto", "incremental", "columnar"
-    chunk_size=None,                 # int -- bytes per streaming chunk
     memory_limit_mb=None,            # int -- memory cap
     format=None,                     # str -- file format override
     max_rows=None,                   # int -- row cap; Parquet samples across the file
@@ -117,7 +115,6 @@ dp.profile(
     csv_delimiter=None,              # str -- override auto-detection (e.g. ";")
     csv_flexible=None,               # bool -- files: False refuses rows of another width (default: read and reported); bytes always refuse them
     jsonl_on_error="skip",           # "skip" | "strict" -- malformed records; a syntax error inside JSON array bytes always raises
-    sampling=None,                   # SamplingStrategy
     stop_condition=None,             # StopCondition
     on_progress=None,                # Callable[[ProgressEvent], None]
     progress_interval_ms=None,       # int -- ms between progress events
@@ -164,13 +161,10 @@ assert report.source_identity == {"version": str(version)}
 `dp.profile_file()`, `dp.Profiler().source_version(...)`, and
 `python -m dataprof.check --source-version` take it too.
 
-For file profiling, `engine` accepts the case-insensitive names `auto`,
-`incremental` (compatibility alias: `streaming`), and `columnar` (compatibility
-alias: `arrow`). This applies to `dp.profile(..., engine=...)`,
-`dp.profile_file(..., engine=...)`, and `dp.Profiler().engine(...).profile(...)`.
-CSV reports use the selected canonical name, `incremental` or `columnar`, in
-`report.engine` and `report.to_dict()["execution"]["engine"]`; aliases are never
-emitted, and `auto` reports the engine it selected.
+CSV reports carry `columnar` in `report.engine` and
+`report.to_dict()["execution"]["engine"]`. The `engine=`, `chunk_size=` and
+`sampling=` arguments were removed in 0.16 with the incremental engine; passing
+any of them raises `ValueError`. Use `max_rows` to profile a prefix.
 
 **Source types:**
 
@@ -206,18 +200,9 @@ containing a null stays `integer` rather than being widened to `float`.
 
 Dicts, row lists, pandas, polars and Arrow inputs apply `StopCondition.max_rows`
 and row-only `|`/`&` compositions. They accept `StopCondition.never()` and
-`SamplingStrategy.none()` as no-ops. Other stop conditions and sampling strategies
-raise `ValueError` because those routes cannot apply them. `max_rows` and
+no-ops. Other stop conditions raise `ValueError` because those routes cannot
+apply them. `max_rows` and
 `stop_condition` remain mutually exclusive.
-
-`StopCondition.confidence_threshold(f)` means the fraction of the estimated
-record count read. CSV files use an exact logical-record count from a
-bounded-memory scan before profiling. This preflight also supplies progress
-percentages; scans without fraction stops or progress skip it. The preflight
-reads the whole CSV before a profiling row or byte cap takes effect;
-`bytes_consumed` describes the profiling pass, excluding this preflight.
-Schema stability starts after the first chunk establishes a baseline, and each
-leaf in an `|`/`&` tree retains its own threshold.
 
 **Column order** follows the source on every input and transport: the CSV
 header, the Parquet/Arrow schema, the dict or DataFrame key order, and for
@@ -239,7 +224,7 @@ Projection selects columns, never rows: `report.rows` is unchanged, and each
 retained column reports exactly the values it reports in an unprojected profile
 of the same source — same types, statistics, patterns, and lengths. It applies
 identically on every input and transport (CSV, JSON, JSONL, Parquet, bytes,
-dicts, row dicts, DataFrames, and Arrow) and on both engines.
+dicts, row dicts, DataFrames, and Arrow).
 
 The projected report keeps **source order**, not the order you listed the names
 in, so a projection is a filter on the report rather than a reordering of it.
@@ -284,7 +269,7 @@ in the report it would describe.
 
 Synchronous byte inputs use the in-memory columnar path. They support
 `max_rows`, metric/quality selection, semantic hints, CSV delimiters, and JSONL
-error policy, but reject streaming-only controls (`chunk_size`,
+error policy, but reject streaming-only controls (
 `memory_limit_mb`, `stop_condition`, progress callbacks, and flexible CSV
 recovery) instead of silently ignoring them. For those controls, pass a file
 path. JSON and JSONL byte buffers follow RFC 8259:
@@ -318,14 +303,6 @@ A zero-column report is a normal report: it serialises, round-trips, and
 renders. `len(report)` counts columns, so it is `0` while `report.rows` is not.
 A record with no fields is well-formed, so it is clean under both error
 policies and never counted in `error_count`.
-
-**Engine options:**
-
-| Engine | When to use |
-|---|---|
-| `"auto"` | Let dataprof choose based on file size and format (recommended) |
-| `"incremental"` | True streaming with bounded memory -- large files, streams |
-| `"columnar"` | Arrow-based batch processing -- Parquet, in-memory data |
 
 ### Null markers by source and column
 
@@ -363,11 +340,10 @@ identifier column can have a different rule from a measurement column.
 
 `dp.NullValues.typed_only()` is shorthand for `dp.NullValues.replace([])`.
 It keeps every present string, including blanks. Source nulls, missing fields
-and typed NaNs always count as missing. For CSV files, `engine="columnar"` refuses rules that keep blanks on a
-selected column. Use `"auto"` (which chooses incremental in this case) or
-`"incremental"`.
+and typed NaNs always count as missing. For CSV files a blank field stays a
+value and a field missing from a short row counts as missing.
 
-The same keyword works on `profile_file` and the async profiling functions.
+The same keyword works on `profile_file`.
 Use `dp.Profiler().null_values(rules)` on the builder.
 Reusable rules snapshot their inputs.
 
@@ -660,40 +636,11 @@ A builder for the options of `profile()`, as chained methods. Call
 `.profile(source)` to run it:
 
 ```python
-report = dp.Profiler().engine("incremental").max_rows(5000).profile("data.csv")
+report = dp.Profiler().max_rows(5000).profile("data.csv")
 ```
 
 It has one method per option of `profile()` except `jsonl_on_error`, and
 `.stop_when()` for a stop condition by name.
-
-### `SamplingStrategy`
-
-Controls how data is sampled during profiling:
-
-```python
-from dataprof import SamplingStrategy
-
-SamplingStrategy.none()                              # process everything
-SamplingStrategy.random(size=10000)                  # uniform sample of 10000 rows
-SamplingStrategy.reservoir(size=10000)               # same guarantee, Algorithm R
-SamplingStrategy.systematic(interval=10)             # every Nth row
-```
-
-Row sampling works for CSV files on the `auto` and `incremental` engines (`auto`
-reads a sampled CSV on the incremental engine). Columnar CSV, JSON/JSONL,
-every Parquet reader and in-memory routes reject
-nontrivial sampling requests with `ValueError`. `SamplingStrategy.none()` is
-accepted.
-
-`random` and `reservoir` give the same guarantee — a uniform sample of exactly
-`size` rows — and both hold `size` rows in memory, because which rows belong in
-the sample is not settled until the source ends. The other strategies decide
-each row as it arrives and add no memory. Sampling bounds the cost of
-*analysis*, not of reading: use a `StopCondition` to stop early.
-
-Under a row cap, `systematic` counts the rows it keeps: `max_rows=1000` with
-`systematic(10)` reads until 1,000 rows are kept, about 10,000 read. `random`
-and `reservoir` count the rows read and draw the sample from those.
 
 ### `StopCondition`
 
@@ -705,24 +652,18 @@ from dataprof import StopCondition
 # Stop after 10k rows or 50 MB
 stop = StopCondition.max_rows(10000) | StopCondition.max_bytes(50_000_000)
 
-# Stop when schema stabilizes AND confidence exceeds 95%
-stop = StopCondition.schema_stable(500) & StopCondition.confidence_threshold(0.95)
-
-# Built-in presets
-StopCondition.schema_inference()   # stop at 10,000 rows or 1,000 stable rows
-# Pass metrics=["schema"] to compute only schema.
-StopCondition.quality_sample()     # enough rows for quality assessment
 StopCondition.never()              # process everything (default)
 
 report = dp.profile("huge.csv", stop_condition=stop)
 ```
 
-On CSV files, the default engine (columnar) evaluates `max_rows` and
-`max_bytes`, alone or combined with `|` and `&`. It checks `max_bytes` after
-each batch of rows, so it can read up to one batch past the limit, and reads a
-file that fits in one batch whole. A stop condition with `schema_stable`,
-`confidence_threshold` or a memory limit runs on the incremental engine, which
-`auto` picks for it; `engine="columnar"` rejects it.
+On CSV files, the columnar engine evaluates `max_rows` and `max_bytes`, alone
+or combined with `|` and `&`. It checks `max_bytes` after each batch of rows, so
+it can read up to one batch past the limit, and reads a file that fits in one
+batch whole. `StopCondition.schema_stable`, `confidence_threshold`,
+`memory_pressure`, `schema_inference` and `quality_sample` were removed in 0.16
+with the incremental engine, the only engine that evaluated them; calling one
+raises `ValueError`.
 
 ### `ProgressEvent`
 
@@ -736,13 +677,11 @@ def on_progress(event):
 report = dp.profile("data.csv", on_progress=on_progress)
 ```
 
-Every file route reports at least a `started` and a `finished` event. A CSV on
-the default (columnar) or incremental engine also reports `schema_detected` and
-`chunk_processed` events while it reads, one per decoded batch on the columnar
-engine; JSON and Parquet read without reporting, so they send the two
+Every file route reports at least a `started` and a `finished` event. A CSV
+also reports `schema_detected` and `chunk_processed` events while it reads, one
+per decoded batch; JSON and Parquet read without reporting, so they send the two
 bracketing events only. The columnar engine estimates `estimated_total_rows` and
-`percentage` from the bytes read, where the incremental engine counts the
-file's records first.
+`percentage` from the bytes read.
 
 Event fields: `kind`, `rows_processed`, `bytes_consumed`, `elapsed_ms`, `processing_speed`, `percentage`, `column_names`, `total_rows`, `total_bytes`, `truncated`, `message`, `estimated_total_rows`, `estimated_total_bytes`.
 
@@ -2068,7 +2007,7 @@ to match `TYPE` (`column_types` in a policy file).
 other policy keywords. Empty policies, unknown keywords, and duplicate JSON keys (including
 inside dimension or column mappings) are policy errors (exit 3).
 
-`--engine`, `--format`, `--max-rows`, `--duplicate-rows-exact-limit ROWS`
+`--format`, `--max-rows`, `--duplicate-rows-exact-limit ROWS`
 (0.14+), `--unique-keys-exact-limit LIMIT`, and repeatable `--metric PACK` pass
 through to `profile_file()`. As with the library, capped or sampled evidence may leave a
 full-source requirement inconclusive. `--scope observed` explicitly limits the

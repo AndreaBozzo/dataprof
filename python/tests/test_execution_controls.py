@@ -2,17 +2,15 @@
 
 Two promises, checked across the synchronous entry points:
 
-1. ``chunk_size`` and ``memory_limit_mb`` reach the engine that does the work.
-   Both were previously accepted and dropped on the default and incremental
-   paths, so a resource control could be silently ineffective.
+1. ``memory_limit_mb`` reaches the engine that does the work. It was
+   previously accepted and dropped, so a resource control could be silently
+   ineffective.
 2. ``rows``, ``bytes_consumed``, ``source_exhausted`` and ``truncation_reason``
    agree with each other. These four fields are how an agent or quality gate
    tells a complete profile from a bounded one, so they must never contradict.
 
-Units: ``chunk_size`` is a **byte target**, everywhere. Row caps are hard caps.
-Byte caps are evaluated at chunk boundaries, so ``bytes_consumed`` may exceed
-the cap by one chunk, and a parser may extend that chunk to keep one logical
-record intact.
+Row caps are hard caps. Byte caps are checked after each decoded batch, so
+``bytes_consumed`` may exceed the cap by one batch.
 
 Run after building the extension:
     maturin develop
@@ -62,141 +60,60 @@ def _assert_consistent(report, source_size: int, label: str) -> None:
 # --- Controls are not decorative --------------------------------------------
 
 
-# A schema-stability stop is evaluated per chunk, so where it lands shows the
-# chunk size that reached the engine. A byte cap no longer does: reads are sized
-# to the remaining budget, whatever the chunk size.
-_CHUNK_GRANULAR_STOP = dp.StopCondition.schema_stable(50)
-
-
-def test_chunk_size_changes_where_a_chunk_granular_stop_lands(tmp_path):
-    path = _write_csv(tmp_path, 5_000)
-    small = dp.profile(
-        path, engine="incremental", chunk_size=4096, stop_condition=_CHUNK_GRANULAR_STOP
-    )
-    large = dp.profile(
-        path,
-        engine="incremental",
-        chunk_size=65536,
-        stop_condition=_CHUNK_GRANULAR_STOP,
-    )
-    assert small.rows < large.rows, "a smaller chunk must stop sooner"
-
-
-def test_chunk_size_reaches_the_default_engine(tmp_path):
-    path = _write_csv(tmp_path, 5_000)
-    small = dp.profile(path, chunk_size=4096, stop_condition=_CHUNK_GRANULAR_STOP)
-    large = dp.profile(path, chunk_size=65536, stop_condition=_CHUNK_GRANULAR_STOP)
-    assert small.rows < large.rows, "engine='auto' must forward chunk_size"
-
-
-@pytest.mark.parametrize("chunk_size", [1024, 65536, None])
-def test_chunk_size_never_changes_a_complete_profile(tmp_path, chunk_size):
-    path = _write_csv(tmp_path, 2_000)
-    size = Path(path).stat().st_size
-
-    report = dp.profile(path, engine="incremental", chunk_size=chunk_size)
-
-    assert report.rows == 2_000
-    assert report.columns == 5
-    _assert_consistent(report, size, f"chunk_size={chunk_size}")
-
-
-def test_chunk_smaller_than_csv_header_keeps_the_schema_and_rows(tmp_path):
-    path = tmp_path / "small_chunks.csv"
-    path.write_bytes(b"alpha,beta\n1,2\n3,4\n")
-
-    report = dp.profile(str(path), engine="incremental", chunk_size=5)
-
-    assert report.rows == 2
-    assert list(report) == ["alpha", "beta"]
-    assert report.ragged_row_count == 0
-    _assert_consistent(report, path.stat().st_size, "header exceeds chunk target")
-
-
-@pytest.mark.parametrize("engine", ["auto", "incremental"])
-def test_multiline_record_crossing_chunk_boundary_stays_one_row(tmp_path, engine):
+def test_multiline_record_crossing_chunk_boundary_stays_one_row(tmp_path):
     path = tmp_path / "multiline.csv"
     long_value = "x" * 65_490
     path.write_text(f'id,bio\n1,"{long_value}\ncontinued"\n2,plain\n', encoding="utf-8")
 
-    report = dp.profile(str(path), engine=engine)
+    report = dp.profile(str(path))
 
     assert report.rows == 2
     assert list(report) == ["id", "bio"]
     assert report.ragged_row_count == 0
-    _assert_consistent(report, path.stat().st_size, f"{engine} multiline record")
+    _assert_consistent(report, path.stat().st_size, "multiline record")
 
 
-@pytest.mark.parametrize("engine", ["auto", "incremental"])
-def test_memory_limit_reaches_the_engine(tmp_path, engine):
+def test_memory_limit_reaches_the_engine(tmp_path):
     path = _write_csv(tmp_path, 20_000)
     size = Path(path).stat().st_size
 
-    tight = dp.profile(path, engine=engine, memory_limit_mb=1)
-    loose = dp.profile(path, engine=engine, memory_limit_mb=64)
+    tight = dp.profile(path, memory_limit_mb=1)
+    loose = dp.profile(path, memory_limit_mb=64)
 
     # The limit bounds retained state; it never drops rows.
     assert tight.rows == loose.rows == 20_000
-    _assert_consistent(tight, size, f"{engine} tight")
-    _assert_consistent(loose, size, f"{engine} loose")
+    _assert_consistent(tight, size, "tight")
+    _assert_consistent(loose, size, "loose")
 
 
 # --- Provenance agrees with what happened -----------------------------------
 
 
-@pytest.mark.parametrize(
-    "condition",
-    [
-        dp.StopCondition.confidence_threshold(0.9),
-        dp.StopCondition.schema_stable(50),
-        dp.StopCondition.quality_sample(),
-    ],
-)
-def test_condition_met_on_the_last_chunk_is_not_a_truncation(tmp_path, condition):
+def test_a_cap_met_on_the_last_row_is_not_a_truncation(tmp_path):
     path = _write_csv(tmp_path, 5_000)
     size = Path(path).stat().st_size
 
-    # One chunk larger than the file: the condition becomes true on the same
-    # chunk that finishes the source, so nothing was left unread.
-    report = dp.profile(path, engine="incremental", chunk_size=size * 2, stop_condition=condition)
+    # The cap equals the row count: it is reached on the row that finishes the
+    # source, so nothing was left unread.
+    report = dp.profile(path, max_rows=5_000)
 
     assert report.rows == 5_000
     assert report.source_exhausted, f"complete scan reported {report.truncation_reason}"
     assert report.truncation_reason is None
-    _assert_consistent(report, size, "last-chunk condition")
+    _assert_consistent(report, size, "last-row cap")
 
 
 def test_genuine_early_stop_still_reports_truncation(tmp_path):
-    path = _write_csv(tmp_path, 5_000)
+    path = _write_csv(tmp_path, 50_000)
     size = Path(path).stat().st_size
 
-    report = dp.profile(
-        path,
-        engine="incremental",
-        chunk_size=4096,
-        stop_condition=dp.StopCondition.confidence_threshold(0.9),
-    )
+    report = dp.profile(path, stop_condition=dp.StopCondition.max_bytes(2048))
 
-    assert report.rows < 5_000
+    assert report.rows < 50_000
     assert not report.source_exhausted
     assert report.truncation_reason is not None
-    _assert_consistent(report, size, "early stop")
-
-
-def test_schema_stable_keeps_byte_provenance(tmp_path):
-    path = _write_csv(tmp_path, 5_000)
-    size = Path(path).stat().st_size
-
-    report = dp.profile(
-        path,
-        engine="incremental",
-        chunk_size=4096,
-        stop_condition=dp.StopCondition.schema_stable(50),
-    )
-
-    assert not report.source_exhausted
     assert _bytes_consumed(report) > 0, "a stopped scan must account for the bytes it read"
-    _assert_consistent(report, size, "schema stable")
+    _assert_consistent(report, size, "early stop")
 
 
 @pytest.mark.parametrize("limit", [1, 123, 4999])
@@ -204,46 +121,10 @@ def test_row_caps_are_hard_caps(tmp_path, limit):
     path = _write_csv(tmp_path, 5_000)
     size = Path(path).stat().st_size
 
-    report = dp.profile(path, engine="incremental", stop_condition=dp.StopCondition.max_rows(limit))
+    report = dp.profile(path, stop_condition=dp.StopCondition.max_rows(limit))
 
     assert report.rows == limit, "max_rows must be exact, not approximate"
     _assert_consistent(report, size, f"max_rows({limit})")
-
-
-def _first_boundary_at_or_past(data: bytes, budget: int) -> int:
-    """Where a byte cap must stop: the end of the first record reaching it.
-
-    The header counts toward the budget but is not a record, so a budget
-    smaller than the header still reads one record.
-    """
-    end = 0
-    for index, line in enumerate(data.splitlines(keepends=True)):
-        end += len(line)
-        if index > 0 and end >= budget:
-            return end
-    raise AssertionError("the source is smaller than the budget")
-
-
-def test_byte_cap_stops_at_the_first_record_boundary_past_it(tmp_path):
-    """Reads are sized to the budget left, so no chunk size overshoots it.
-
-    The adaptive chunk (``None``) is the case that mattered: sized for
-    throughput, it ran a whole chunk past the cap, 116 times the budget on a
-    233 MB file.
-    """
-    path = _write_csv(tmp_path, 5_000)
-    size = Path(path).stat().st_size
-    expected = _first_boundary_at_or_past(Path(path).read_bytes(), 2048)
-
-    for chunk in (4096, 16384, 65536, None):
-        report = dp.profile(
-            path,
-            engine="incremental",
-            chunk_size=chunk,
-            stop_condition=dp.StopCondition.max_bytes(2048),
-        )
-        assert _bytes_consumed(report) == expected, f"chunk {chunk}"
-        _assert_consistent(report, size, f"byte cap, chunk {chunk}")
 
 
 # ---------------------------------------------------------------------------
@@ -325,8 +206,7 @@ def test_an_empty_source_is_not_a_truncated_one(label, name, payload, tmp_path):
     )
 
 
-@pytest.mark.parametrize("engine", ["auto", "incremental"])
-def test_max_rows_zero_still_reports_the_bytes_it_read(engine, tmp_path):
+def test_max_rows_zero_still_reports_the_bytes_it_read(tmp_path):
     # Stopping before the first row does not mean nothing was read: a chunk came
     # off disk to discover the cap was already met. Reporting zero bytes here
     # would contradict `source_exhausted=False` — a scan that stopped early
@@ -336,10 +216,10 @@ def test_max_rows_zero_still_reports_the_bytes_it_read(engine, tmp_path):
     path = Path(_write_csv(tmp_path, rows))
     size = path.stat().st_size
 
-    report = dp.profile(path, engine=engine, max_rows=0)
+    report = dp.profile(path, max_rows=0)
 
     assert report.rows == 0
-    _assert_consistent(report, size, f"{engine} max_rows=0")
+    _assert_consistent(report, size, "max_rows=0")
 
 
 @pytest.mark.parametrize("cap", [1, 2, 5, 9])

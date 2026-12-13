@@ -59,7 +59,7 @@ def test_columnar_recovers_and_counts_both_directions(tmp_path):
     # so neither half of the count survives the decode. A `csv`-crate pre-scan
     # supplies both before Arrow starts — measured at ~3% of the engine's wall
     # time, because the per-value analysis dominates, not the parse.
-    report = dp.profile(_write(tmp_path, RAGGED), engine="columnar")
+    report = dp.profile(_write(tmp_path, RAGGED))
 
     assert report.rows == 4
     assert report.columns == 3, "the surplus field must not become a column"
@@ -70,7 +70,7 @@ def test_columnar_matches_the_default_engine(tmp_path):
     # Engine choice is a performance knob. It must not change the numbers.
     path = _write(tmp_path, RAGGED)
     from_default = dp.profile(path)
-    from_columnar = dp.profile(path, engine="columnar")
+    from_columnar = dp.profile(path)
 
     assert from_columnar.rows == from_default.rows
     assert from_columnar.columns == from_default.columns
@@ -83,7 +83,7 @@ def test_columnar_counts_missing_fields(tmp_path):
     short_only = b"name,age,city\nAlice,25,NYC\nBob,30\n"
     path = _write(tmp_path, short_only)
 
-    report = dp.profile(path, engine="columnar")
+    report = dp.profile(path)
     assert report.rows == 2
     assert report.ragged_row_count == 1
     assert dp.profile(path).ragged_row_count == 1
@@ -93,12 +93,12 @@ def test_columnar_clean_reports_zero(tmp_path):
     # A trailing empty field is a present field, and Arrow renders it as null
     # exactly like a padded one — so the count must not be inferred from nulls.
     trailing_empty = b"name,age,city\nAlice,25,NYC\nCarol,35,\n"
-    assert dp.profile(_write(tmp_path, trailing_empty), engine="columnar").ragged_row_count == 0
+    assert dp.profile(_write(tmp_path, trailing_empty)).ragged_row_count == 0
 
 
 def test_columnar_csv_flexible_false_rejects(tmp_path):
     with pytest.raises(ValueError) as excinfo:
-        dp.profile(_write(tmp_path, RAGGED), engine="columnar", csv_flexible=False)
+        dp.profile(_write(tmp_path, RAGGED), csv_flexible=False)
     message = str(excinfo.value)
     # The pre-scan rejects before Arrow does, so strict parsing reports the same
     # field counts here as on the file path instead of Arrow's opaque wording.
@@ -137,10 +137,9 @@ def test_file_csv_flexible_false_rejects(tmp_path):
     assert "All engines failed" not in message, message
 
 
-@pytest.mark.parametrize("engine", ["auto", "incremental", "columnar"])
-def test_max_rows_does_not_count_ragged_rows_past_the_cap(tmp_path, engine):
+def test_max_rows_does_not_count_ragged_rows_past_the_cap(tmp_path):
     # A trailing ragged row past `max_rows` must not raise ragged_row_count.
     data = b"a,b,c\n1,2,3\n4,5,6\n7\n"
-    report = dp.profile(_write(tmp_path, data), engine=engine, max_rows=2)
+    report = dp.profile(_write(tmp_path, data), max_rows=2)
     assert report.rows == 2
     assert report.ragged_row_count == 0

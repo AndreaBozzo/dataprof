@@ -21,3 +21,20 @@ def without_native_type(columns: Any) -> Any:
 
 def _strip(column: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in column.items() if key != "native_type"}
+
+
+def as_sampled(report: Any, ratio: float = 0.2) -> Any:
+    """A report that records a sampled read, as a Parquet capped read does.
+
+    CSV can no longer produce a sampled report, since sampling went with the
+    incremental engine in 0.16. The gates and comparisons read only the recorded
+    fact, so tests of them set it on a whole-file report.
+    """
+    import json
+
+    import dataprof
+
+    document = json.loads(report.to_json())
+    document["execution"]["sampling_applied"] = True
+    document["execution"]["sampling_ratio"] = ratio
+    return dataprof.ProfileReport.from_json(json.dumps(document))

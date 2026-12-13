@@ -9,10 +9,9 @@
 use std::io::Write;
 
 use dataprof::{
-    AnalysisOptions, CheckCode, CheckStatus, CsvParserConfig, DataType, EngineType, EvidenceGap,
+    AnalysisOptions, CheckCode, CheckStatus, CsvParserConfig, DataType, EvidenceGap,
     ExecutionMetadata, Expectation, GateResult, MetricValue, NativeType, NotEvaluated, PolicyScope,
-    ProfileReport, Profiler, QualityPolicy, SamplingStrategy, StopCondition, Verdict,
-    analyze_csv_file,
+    ProfileReport, Profiler, QualityPolicy, StopCondition, Verdict, analyze_csv_file,
 };
 use dataprof_metrics::analyze_declared_column;
 use dataprof_runtime::ReportAssembler;
@@ -65,27 +64,8 @@ fn pass_fail_all_null_and_not_profiled_across_routes() {
             None,
         ),
         (
-            "csv auto".into(),
-            Profiler::new()
-                .engine(EngineType::Auto)
-                .analyze_file(csv.path())
-                .unwrap(),
-            None,
-        ),
-        (
-            "csv incremental".into(),
-            Profiler::new()
-                .engine(EngineType::Incremental)
-                .analyze_file(csv.path())
-                .unwrap(),
-            None,
-        ),
-        (
-            "csv columnar".into(),
-            Profiler::new()
-                .engine(EngineType::Columnar)
-                .analyze_file(csv.path())
-                .unwrap(),
+            "csv".into(),
+            Profiler::new().analyze_file(csv.path()).unwrap(),
             None,
         ),
         (
@@ -333,17 +313,8 @@ fn identifier_satisfies_string_and_declared_identifier_requires_identifier() {
     );
     let mut routes: Vec<(String, ProfileReport)> = vec![
         (
-            "csv incremental".into(),
+            "csv".into(),
             Profiler::new()
-                .engine(EngineType::Incremental)
-                .identifier_columns(vec!["code".into()])
-                .analyze_file(csv.path())
-                .unwrap(),
-        ),
-        (
-            "csv columnar".into(),
-            Profiler::new()
-                .engine(EngineType::Columnar)
                 .identifier_columns(vec!["code".into()])
                 .analyze_file(csv.path())
                 .unwrap(),
@@ -455,10 +426,11 @@ fn partial_scan_leaves_text_inferred_unevaluated_under_full_source_and_decides_u
         .stop_when(StopCondition::MaxRows(20))
         .analyze_file(csv.path())
         .unwrap();
-    let sampled = Profiler::new()
-        .sampling(SamplingStrategy::Systematic { interval: 5 })
-        .analyze_file(csv.path())
-        .unwrap();
+    // CSV no longer samples rows. The gate reads only the recorded fact, so a whole
+    // read that records sampling stands in for a sampled report.
+    let mut sampled = Profiler::new().analyze_file(csv.path()).unwrap();
+    sampled.execution.sampling_applied = true;
+    sampled.execution.sampling_ratio = Some(0.2);
 
     // JSONL with a malformed line (RecordsSkipped).
     let jsonl = temp_file(

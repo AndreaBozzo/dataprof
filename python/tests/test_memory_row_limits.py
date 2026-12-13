@@ -30,8 +30,6 @@ def test_row_limit_trees_apply_to_every_input_route(tmp_path: Path):
 
 def test_every_in_memory_route_rejects_unsupported_controls(tmp_path: Path):
     cases = [
-        ("schema", {"stop_condition": dp.StopCondition.schema_stable(1)}, "only row-limit"),
-        ("sample", {"sampling": dp.SamplingStrategy.random(1)}, "sampling is not applied"),
         (
             "conflict",
             {"max_rows": 1, "stop_condition": dp.StopCondition.max_rows(1)},
@@ -51,7 +49,4 @@ def test_every_in_memory_route_rejects_unsupported_controls(tmp_path: Path):
                     wrong.append(f"[{label}] {case}: {type(error).__name__}: {error}")
             else:
                 wrong.append(f"[{label}] {case}: unsupported control accepted")
-    for label, run in _routes(tmp_path, sampling=dp.SamplingStrategy.none()).items():
-        if label in memory_routes and run("noop", ["1", "2"]).rows != 2:
-            wrong.append(f"[{label}] noop sampling changed the population")
     assert not wrong, "\n".join(wrong)

@@ -522,39 +522,7 @@ Python `to_dict()` / `to_json()`, with provenance compared separately. Raw
 floats may differ in their final digits; values near `f64`'s limits belong to
 an approximate domain. A sample and a full scan need not have identical metrics.
 
-For very large files, you don't always need to read every row. dataprof provides two mechanisms to limit work.
-
-### Sampling
-
-Profile a representative subset instead of every row:
-
-```python
-# Python: a uniform random sample of 100,000 rows
-from dataprof import SamplingStrategy
-report = dp.profile("huge.csv", sampling=SamplingStrategy.reservoir(100000))
-print(report.rows, report.sampling_applied, report.sampling_ratio)
-```
-
-The synchronous Rust snippets in this section go inside
-`fn main() -> Result<(), dataprof::DataProfilerError>`, before its final `Ok(())`.
-
-```rust
-// Rust
-use dataprof::{Profiler, SamplingStrategy};
-let report = Profiler::new()
-    .sampling(SamplingStrategy::Reservoir { size: 100_000 })
-    .analyze_file("huge.csv")?;
-```
-
-Sampling bounds the cost of **analysis**, not of reading. A uniform sample can
-only be drawn once the source has been seen to the end, so the file is still
-read in full and `reservoir(n)` holds `n` rows in memory. To read less, use a
-[stop condition](#stop-conditions) — the two compose.
-
-Row sampling works for CSV files on the `auto` and `incremental` engines (`auto`
-reads a sampled CSV on the incremental engine). Columnar CSV, JSON/JSONL,
-every Parquet reader and in-memory routes reject
-nontrivial sampling requests. `SamplingStrategy.none()` is accepted.
+For very large files, you don't always need to read every row. Cap the read with `max_rows` or a stop condition. Row sampling (`sampling=`, `SamplingStrategy`) was removed in 0.16: every strategy read the whole file before sampling it. Passing `sampling=` raises `ValueError`.
 
 ### Stop Conditions
 

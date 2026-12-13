@@ -12,8 +12,8 @@
 use std::io::Write;
 
 use dataprof::{
-    ColumnProfile, ColumnStats, CsvParserConfig, DataType, EngineType, NullTokenSet, ProfileReport,
-    Profiler, analyze_column, analyze_csv_file,
+    ColumnProfile, ColumnStats, CsvParserConfig, DataType, NullTokenSet, ProfileReport, Profiler,
+    analyze_column, analyze_csv_file,
 };
 use serde_json::json;
 use tempfile::NamedTempFile;
@@ -103,16 +103,11 @@ fn reports() -> Vec<(String, ProfileReport)> {
         "standard".to_string(),
         analyze_csv_file(csv.path(), &CsvParserConfig::default()).expect("standard CSV"),
     )];
-    for engine in [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ] {
+    {
         let report = Profiler::new()
-            .engine(engine)
             .analyze_file(csv.path())
-            .unwrap_or_else(|e| panic!("[{engine:?}] {e}"));
-        reports.push((format!("{engine:?}"), report));
+            .unwrap_or_else(|e| panic!("[columnar] {e}"));
+        reports.push(("columnar".to_string(), report));
     }
     let mut files = vec![("json", json_fixture()), ("jsonl", jsonl_fixture())];
     #[cfg(feature = "parquet")]
@@ -205,16 +200,11 @@ fn pattern_shares_leave_the_markers_out_on_every_path() {
             .column_profiles
             .remove(0),
     ));
-    for engine in [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ] {
+    {
         let report = Profiler::new()
-            .engine(engine)
             .analyze_file(csv.path())
-            .unwrap_or_else(|e| panic!("[{engine:?}] {e}"));
-        profiles.push((format!("{engine:?}"), report.column_profiles[0].clone()));
+            .unwrap_or_else(|e| panic!("[columnar] {e}"));
+        profiles.push(("columnar".to_string(), report.column_profiles[0].clone()));
     }
 
     for (label, profile) in profiles {

@@ -42,7 +42,7 @@
 "area: streaming":
   - changed-files:
       - any-glob-to-any-file:
-          - "crates/dataprof-engines/src/streaming/**"
+          - "crates/dataprof-engines/**"
 
 "area: testing":
   - changed-files:

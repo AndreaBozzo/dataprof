@@ -3,20 +3,19 @@
 //!
 //! Two separate promises are covered here:
 //!
-//! 1. **Controls are not decorative.** `chunk_size` and `memory_limit_mb` reach
-//!    the engine that does the work, on every path that documents them.
+//! 1. **Controls are not decorative.** `memory_limit_mb` reaches the engine
+//!    that does the work, on every path that documents it.
 //! 2. **Provenance is self-consistent.** `rows_processed`, `bytes_consumed`,
 //!    `source_exhausted` and `truncation_reason` cannot contradict each other —
 //!    an agent or quality gate uses exactly these fields to tell a complete
 //!    profile from a bounded one.
 //!
 //! Row caps are hard caps: `rows_processed` never exceeds the limit. Byte caps
-//! are evaluated at chunk boundaries, so `bytes_consumed` may exceed the cap by
-//! at most one chunk — a bound the caller controls through `chunk_size`.
+//! are checked after each decoded batch; `columnar_default.rs` covers them.
 
 use std::io::Write;
 
-use dataprof::{ChunkSize, EngineType, ProfileReport, Profiler, StopCondition};
+use dataprof::{ProfileReport, Profiler, StopCondition};
 
 /// A CSV of `rows` data rows with a stable 5-column schema.
 fn write_csv(rows: usize) -> tempfile::NamedTempFile {
@@ -83,138 +82,25 @@ fn assert_provenance_consistent(report: &ProfileReport, source_size: u64, label:
 // Controls take effect
 // ---------------------------------------------------------------------------
 
-/// A schema-stability stop is evaluated per chunk, so where it lands shows the
-/// chunk size that reached the engine. A byte cap no longer does: reads are
-/// sized to the budget that remains, whatever the chunk size.
-fn chunk_granular_stop() -> StopCondition {
-    StopCondition::SchemaStable {
-        consecutive_stable_rows: 50,
-    }
-}
-
-/// Where a byte cap must stop: the end of the first record reaching it. The
-/// header counts toward the budget but is not a record, so a budget smaller
-/// than the header still reads one record.
-fn first_boundary_at_or_past(data: &[u8], budget: u64) -> u64 {
-    let mut end = 0u64;
-    for (index, line) in data.split_inclusive(|&byte| byte == b'\n').enumerate() {
-        end += line.len() as u64;
-        if index > 0 && end >= budget {
-            return end;
-        }
-    }
-    panic!("the source is smaller than the budget");
-}
-
 #[test]
-fn chunk_size_changes_where_a_chunk_granular_stop_lands() {
-    // The stop lands at the first chunk boundary past it, so the configured
-    // chunk size is directly observable. When it was ignored, every value
-    // produced identical results.
-    let csv = write_csv(5_000);
-    let cap = chunk_granular_stop();
-
-    let small = Profiler::new()
-        .engine(EngineType::Incremental)
-        .chunk_size(ChunkSize::Fixed(4_096))
-        .stop_when(cap.clone())
-        .analyze_file(csv.path())
-        .unwrap();
-
-    let large = Profiler::new()
-        .engine(EngineType::Incremental)
-        .chunk_size(ChunkSize::Fixed(65_536))
-        .stop_when(cap)
-        .analyze_file(csv.path())
-        .unwrap();
-
-    assert!(
-        small.execution.rows_processed < large.execution.rows_processed,
-        "a smaller chunk must stop sooner: {} vs {}",
-        small.execution.rows_processed,
-        large.execution.rows_processed
-    );
-    assert_provenance_consistent(&small, file_size(&csv), "small chunk");
-    assert_provenance_consistent(&large, file_size(&csv), "large chunk");
-}
-
-#[test]
-fn chunk_size_reaches_the_auto_engine_too() {
-    let csv = write_csv(5_000);
-    let cap = chunk_granular_stop();
-
-    let small = Profiler::new()
-        .chunk_size(ChunkSize::Fixed(4_096))
-        .stop_when(cap.clone())
-        .analyze_file(csv.path())
-        .unwrap();
-    let large = Profiler::new()
-        .chunk_size(ChunkSize::Fixed(65_536))
-        .stop_when(cap)
-        .analyze_file(csv.path())
-        .unwrap();
-
-    assert!(
-        small.execution.rows_processed < large.execution.rows_processed,
-        "auto must forward chunk_size to the engine it selects"
-    );
-}
-
-#[test]
-fn chunk_size_never_changes_a_complete_profile() {
-    // Chunking is a read-granularity control, not a semantic one: a full scan
-    // must produce the same answer at every chunk size.
-    let csv = write_csv(2_000);
-    let sizes = [
-        ChunkSize::Fixed(1_024),
-        ChunkSize::Fixed(64 * 1024),
-        ChunkSize::Adaptive,
-    ];
-
-    let mut baseline: Option<(usize, usize, u64)> = None;
-    for size in sizes {
-        let report = Profiler::new()
-            .engine(EngineType::Incremental)
-            .chunk_size(size.clone())
-            .analyze_file(csv.path())
-            .unwrap();
-
-        assert_provenance_consistent(&report, file_size(&csv), &format!("{size:?}"));
-        assert!(report.execution.source_exhausted);
-
-        let observed = (
-            report.execution.rows_processed,
-            report.column_profiles.len(),
-            report.execution.bytes_consumed.unwrap_or(0),
-        );
-        match baseline {
-            None => baseline = Some(observed),
-            Some(expected) => assert_eq!(observed, expected, "{size:?} changed the result"),
-        }
-    }
-}
-
-#[test]
-fn memory_limit_reaches_the_incremental_and_auto_paths() {
+fn memory_limit_reaches_the_columnar_engine() {
     // The limit bounds retained per-column state, so a tighter limit must not
     // silently behave like no limit at all. It never changes the row count.
     let csv = write_csv(20_000);
 
-    for engine in [EngineType::Auto, EngineType::Incremental] {
+    {
         let tight = Profiler::new()
-            .engine(engine)
             .memory_limit_mb(1)
             .analyze_file(csv.path())
             .unwrap();
         let loose = Profiler::new()
-            .engine(engine)
             .memory_limit_mb(64)
             .analyze_file(csv.path())
             .unwrap();
 
         assert_eq!(
             tight.execution.rows_processed, loose.execution.rows_processed,
-            "{engine:?}: a memory limit bounds state, it does not drop rows"
+            "columnar: a memory limit bounds state, it does not drop rows"
         );
         assert_provenance_consistent(&tight, file_size(&csv), "tight limit");
         assert_provenance_consistent(&loose, file_size(&csv), "loose limit");
@@ -226,22 +112,20 @@ fn memory_limit_reaches_the_incremental_and_auto_paths() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn a_condition_met_on_the_last_chunk_is_not_a_truncation() {
-    // The final chunk can satisfy a condition at the same moment it finishes
+fn a_condition_met_on_the_last_batch_is_not_a_truncation() {
+    // The final batch can satisfy a condition at the same moment it finishes
     // the file. Nothing was left unread, so the report must not claim it was.
     let csv = write_csv(5_000);
-    let whole_file = ChunkSize::Fixed(file_size(&csv) as usize * 2);
 
     for condition in [
-        StopCondition::ConfidenceThreshold(0.9),
-        StopCondition::SchemaStable {
-            consecutive_stable_rows: 50,
-        },
-        StopCondition::quality_sample(),
+        StopCondition::MaxRows(5_000),
+        StopCondition::MaxBytes(file_size(&csv)),
+        StopCondition::Any(vec![
+            StopCondition::MaxRows(5_000),
+            StopCondition::MaxBytes(file_size(&csv)),
+        ]),
     ] {
         let report = Profiler::new()
-            .engine(EngineType::Incremental)
-            .chunk_size(whole_file.clone())
             .stop_when(condition.clone())
             .analyze_file(csv.path())
             .unwrap();
@@ -261,45 +145,19 @@ fn a_condition_met_on_the_last_chunk_is_not_a_truncation() {
 
 #[test]
 fn a_genuine_early_stop_still_reports_truncation() {
-    // The converse of the test above: shrinking the chunk so the condition
-    // fires well before EOF must still be reported as a bounded scan.
+    // The converse of the test above: a condition that fires well before EOF
+    // must still be reported as a bounded scan.
     let csv = write_csv(5_000);
 
     let report = Profiler::new()
-        .engine(EngineType::Incremental)
-        .chunk_size(ChunkSize::Fixed(4_096))
-        .stop_when(StopCondition::ConfidenceThreshold(0.9))
+        .stop_when(StopCondition::MaxRows(1_000))
         .analyze_file(csv.path())
         .unwrap();
 
     assert!(report.execution.rows_processed < 5_000);
     assert!(!report.execution.source_exhausted);
     assert!(report.execution.truncation_reason.is_some());
-    assert_provenance_consistent(&report, file_size(&csv), "early confidence stop");
-}
-
-#[test]
-fn schema_stability_keeps_its_byte_counters() {
-    // The schema tracker fires from outside the stop evaluator; resetting the
-    // evaluator to suppress a duplicate reason used to discard the byte count
-    // with it, leaving `bytes_consumed: 0` on a scan that read thousands.
-    let csv = write_csv(5_000);
-
-    let report = Profiler::new()
-        .engine(EngineType::Incremental)
-        .chunk_size(ChunkSize::Fixed(4_096))
-        .stop_when(StopCondition::SchemaStable {
-            consecutive_stable_rows: 50,
-        })
-        .analyze_file(csv.path())
-        .unwrap();
-
-    assert!(!report.execution.source_exhausted);
-    assert!(
-        report.execution.bytes_consumed.unwrap_or(0) > 0,
-        "a stopped scan must account for the bytes it read"
-    );
-    assert_provenance_consistent(&report, file_size(&csv), "schema stable");
+    assert_provenance_consistent(&report, file_size(&csv), "early row cap");
 }
 
 #[test]
@@ -308,7 +166,6 @@ fn row_caps_are_hard_caps() {
 
     for limit in [1u64, 123, 4_999] {
         let report = Profiler::new()
-            .engine(EngineType::Incremental)
             .stop_when(StopCondition::MaxRows(limit))
             .analyze_file(csv.path())
             .unwrap();
@@ -326,7 +183,6 @@ fn a_row_cap_equal_to_the_row_count_is_a_complete_scan() {
     let csv = write_csv(500);
 
     let report = Profiler::new()
-        .engine(EngineType::Incremental)
         .stop_when(StopCondition::MaxRows(500))
         .analyze_file(csv.path())
         .unwrap();
@@ -348,7 +204,6 @@ fn analyze_csv_file_reports_a_row_cap_like_the_engines() {
 
     for (limit, truncated) in [(123usize, true), (500, false)] {
         let engines = Profiler::new()
-            .engine(EngineType::Incremental)
             .stop_when(StopCondition::MaxRows(limit as u64))
             .analyze_file(csv.path())
             .unwrap();
@@ -376,35 +231,3 @@ fn analyze_csv_file_reports_a_row_cap_like_the_engines() {
         );
     }
 }
-
-#[test]
-fn byte_caps_stop_at_the_first_record_boundary_past_them() {
-    // Reads are sized to the budget that remains, so the stop lands at the
-    // end of the first record reaching the cap whatever the chunk size. The
-    // adaptive chunk is the case that mattered: sized for throughput, it ran a
-    // whole chunk past the cap.
-    let csv = write_csv(5_000);
-    let cap = 2_048u64;
-    let expected = first_boundary_at_or_past(&std::fs::read(csv.path()).unwrap(), cap);
-
-    for chunk in [
-        ChunkSize::Fixed(4_096),
-        ChunkSize::Fixed(16_384),
-        ChunkSize::Fixed(65_536),
-        ChunkSize::Adaptive,
-    ] {
-        let report = Profiler::new()
-            .engine(EngineType::Incremental)
-            .chunk_size(chunk.clone())
-            .stop_when(StopCondition::MaxBytes(cap))
-            .analyze_file(csv.path())
-            .unwrap();
-
-        assert_eq!(report.execution.bytes_consumed, Some(expected), "{chunk:?}");
-        assert_provenance_consistent(&report, file_size(&csv), &format!("byte cap, {chunk:?}"));
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Async paths
-// ---------------------------------------------------------------------------

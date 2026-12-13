@@ -6,9 +6,9 @@ use std::io::Write;
 
 use chrono::NaiveDate;
 use dataprof::{
-    AccuracyScoring, CheckCode, CheckStatus, CompletenessScoring, EngineType, Evidence,
-    MetricConfidence, NotEvaluated, PolicyScope, PrecisionScoring, ProfileReport, Profiler,
-    QualityDimension, QualityPolicy, ReportSide, TimelinessStaleness, Verdict,
+    AccuracyScoring, CheckCode, CheckStatus, CompletenessScoring, Evidence, MetricConfidence,
+    NotEvaluated, PolicyScope, PrecisionScoring, ProfileReport, Profiler, QualityDimension,
+    QualityPolicy, ReportSide, TimelinessStaleness, Verdict,
 };
 use serde_json::Value;
 use tempfile::NamedTempFile;
@@ -859,25 +859,8 @@ fn forty_thousand_row_parity_exercises_all_four_step4_changes() {
 
     let mut reports: Vec<(&str, ProfileReport)> = vec![
         (
-            "csv_auto",
+            "csv",
             Profiler::new()
-                .engine(EngineType::Auto)
-                .reference_date(day(REFERENCE))
-                .analyze_file(csv_file.path())
-                .unwrap(),
-        ),
-        (
-            "csv_incremental",
-            Profiler::new()
-                .engine(EngineType::Incremental)
-                .reference_date(day(REFERENCE))
-                .analyze_file(csv_file.path())
-                .unwrap(),
-        ),
-        (
-            "csv_columnar",
-            Profiler::new()
-                .engine(EngineType::Columnar)
                 .reference_date(day(REFERENCE))
                 .analyze_file(csv_file.path())
                 .unwrap(),
@@ -1023,10 +1006,7 @@ fn confidence_tracks_scored_dimensions_only() {
     // Only unscored accuracy is sampled (no range/sign rule, numeric columns > 10k):
     // confidence describes the score and stays `Exact`, while provenance lists
     // `accuracy` in `sampled_dimensions` and omits it from `exact_dimensions`.
-    let report = Profiler::new()
-        .engine(EngineType::Incremental)
-        .analyze_file(file.path())
-        .unwrap();
+    let report = Profiler::new().analyze_file(file.path()).unwrap();
     let quality = report.quality.as_ref().unwrap();
     assert!(
         matches!(quality.confidence, MetricConfidence::Exact),
@@ -1065,7 +1045,6 @@ fn confidence_tracks_scored_dimensions_only() {
     // Once a scored dimension is sampled (`duplicate_rows` past its exact limit),
     // score confidence becomes `Mixed` and keeps both sampled dimensions listed.
     let mixed_report = Profiler::new()
-        .engine(EngineType::Incremental)
         .duplicate_rows_exact_limit(100)
         .analyze_file(file.path())
         .unwrap();
@@ -1097,10 +1076,7 @@ fn full_source_gate_stays_decided_when_only_unscored_accuracy_is_sampled() {
         csv.push_str(&format!("{i},{amount}\n"));
     }
     let file = write_csv(&csv);
-    let report = Profiler::new()
-        .engine(EngineType::Incremental)
-        .analyze_file(file.path())
-        .unwrap();
+    let report = Profiler::new().analyze_file(file.path()).unwrap();
     let quality = report.quality.as_ref().unwrap();
     assert!(matches!(quality.confidence, MetricConfidence::Exact));
     assert_eq!(
@@ -1198,25 +1174,8 @@ fn forty_thousand_row_unscored_accuracy_provenance_and_confidence_match_every_ro
 
     let mut reports: Vec<(&str, ProfileReport)> = vec![
         (
-            "csv_auto",
+            "csv",
             Profiler::new()
-                .engine(EngineType::Auto)
-                .reference_date(day(REFERENCE))
-                .analyze_file(csv_file.path())
-                .unwrap(),
-        ),
-        (
-            "csv_incremental",
-            Profiler::new()
-                .engine(EngineType::Incremental)
-                .reference_date(day(REFERENCE))
-                .analyze_file(csv_file.path())
-                .unwrap(),
-        ),
-        (
-            "csv_columnar",
-            Profiler::new()
-                .engine(EngineType::Columnar)
                 .reference_date(day(REFERENCE))
                 .analyze_file(csv_file.path())
                 .unwrap(),

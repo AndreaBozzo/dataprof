@@ -16,8 +16,7 @@
 use std::io::Write;
 
 use dataprof::{
-    ColumnStats, EngineType, FindingCode, MetricPack, ProfileReport, Profiler, QualityDimension,
-    QualityPolicy,
+    ColumnStats, FindingCode, MetricPack, ProfileReport, Profiler, QualityDimension, QualityPolicy,
 };
 use serde_json::Value;
 use tempfile::NamedTempFile;
@@ -134,16 +133,11 @@ fn routes(case: &Case) -> Vec<(String, ProfileReport)> {
     }
     let csv = file(".csv", &csv_text);
     let mut reports = Vec::new();
-    for engine in [
-        EngineType::Auto,
-        EngineType::Incremental,
-        EngineType::Columnar,
-    ] {
+    {
         let report = profiler()
-            .engine(engine)
             .analyze_file(csv.path())
-            .unwrap_or_else(|e| panic!("[{engine:?}] {e}"));
-        reports.push((format!("csv {engine:?}"), report));
+            .unwrap_or_else(|e| panic!("[columnar] {e}"));
+        reports.push(("csv columnar".to_string(), report));
     }
     let records = records(case);
     let jsonl: String = records.iter().map(|record| format!("{record}\n")).collect();
@@ -161,13 +155,12 @@ fn routes(case: &Case) -> Vec<(String, ProfileReport)> {
     }
     // Without the statistics pack the report carries no date statistics, and
     // the quality block must not change with the packs (#1268).
-    for engine in [EngineType::Incremental, EngineType::Columnar] {
+    {
         let report = profiler()
-            .engine(engine)
             .metric_packs(vec![MetricPack::Quality])
             .analyze_file(csv.path())
-            .unwrap_or_else(|e| panic!("[{engine:?} quality only] {e}"));
-        reports.push((format!("csv {engine:?} quality only"), report));
+            .unwrap_or_else(|e| panic!("[columnar quality only] {e}"));
+        reports.push(("csv columnar quality only".to_string(), report));
     }
     reports
 }

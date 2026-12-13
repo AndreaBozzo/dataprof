@@ -12,8 +12,8 @@
 use std::io::Write as _;
 
 use dataprof::{
-    AnalysisOptions, CompositeKeySummary, EngineType, ProfileReport, Profiler, QualityPolicy,
-    Verdict, analyze_csv_file_with_options, analyze_csv_from_reader_with_options,
+    AnalysisOptions, CompositeKeySummary, ProfileReport, Profiler, QualityPolicy, Verdict,
+    analyze_csv_file_with_options, analyze_csv_from_reader_with_options,
     analyze_json_from_reader_with_options,
 };
 use tempfile::NamedTempFile;
@@ -241,24 +241,10 @@ fn float_spellings_agree_across_every_route() {
                 "CSV standard",
                 analyze_csv_file_with_options(csv_file.path(), &Default::default(), &options),
             ),
-            ("CSV auto", profiler().analyze_file(csv_file.path())),
-            (
-                "CSV incremental",
-                profiler()
-                    .engine(EngineType::Incremental)
-                    .analyze_file(csv_file.path()),
-            ),
+            ("CSV file", profiler().analyze_file(csv_file.path())),
             ("JSON file", profiler().analyze_file(json_file.path())),
             ("JSONL file", profiler().analyze_file(jsonl_file.path())),
         ];
-
-        #[cfg(feature = "arrow")]
-        reports.push((
-            "CSV columnar",
-            profiler()
-                .engine(EngineType::Columnar)
-                .analyze_file(csv_file.path()),
-        ));
 
         // Direct reader routes (CSV bytes, JSON bytes).
         let (_, csv_collection, ..) =

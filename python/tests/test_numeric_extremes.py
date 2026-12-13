@@ -8,7 +8,7 @@ import dataprof
 import pytest
 
 
-@pytest.mark.parametrize("route", ["dict", "csv", "columnar", "json", "arrow", "parquet"])
+@pytest.mark.parametrize("route", ["dict", "csv", "json", "arrow", "parquet"])
 @pytest.mark.parametrize(
     ("values", "field", "expected"),
     [
@@ -21,11 +21,9 @@ import pytest
 )
 def test_extreme_distribution_values(tmp_path, route, values, field, expected):
     source = {"x": values}
-    engine = "auto"
-    if route in ("csv", "columnar"):
+    if route == "csv":
         source = tmp_path / "values.csv"
         source.write_text("x\n" + "\n".join(map(str, values)), encoding="utf-8")
-        engine = "columnar" if route == "columnar" else "incremental"
     elif route == "json":
         source = tmp_path / "values.json"
         source.write_text(json.dumps([{"x": v} for v in values]), encoding="utf-8")
@@ -38,7 +36,7 @@ def test_extreme_distribution_values(tmp_path, route, values, field, expected):
             pq.write_table(source, path)
             source = path
 
-    column = dataprof.profile(source, engine=engine)["x"]
+    column = dataprof.profile(source)["x"]
     # Exact equality matters: an absolute tolerance would accept a fabricated
     # zero as the mode of a column containing only tiny nonzero numbers.
     assert getattr(column, field) == expected
