@@ -6,14 +6,12 @@ import asyncio
 import datetime as dt
 import importlib.util
 import json
-import sqlite3
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import dataprof as dp
 import pytest
-from dataprof import _dataprof
 
 PAIR = ("opened", "closed")
 OPTIONS: dict[str, Any] = {"temporal_pairs": [PAIR], "reference_date": "2026-04-05"}
@@ -119,22 +117,10 @@ def test_async_routes(tmp_path: Path) -> None:
     path.write_text(_csv(), encoding="utf-8")
 
     async def reports() -> dict[str, Any]:
-        found: dict[str, Any] = {
+        return {
             "file": await dp.asyncio.profile_file(str(path), **OPTIONS),
             "bytes": await dp.asyncio.profile_bytes(_csv().encode(), format="csv", **OPTIONS),
         }
-        if _dataprof._compiled_capabilities["sqlite"]:
-            from dataprof._dataprof import analyze_database_async
-
-            database = tmp_path / "pairs.db"
-            connection = sqlite3.connect(database)
-            connection.execute("CREATE TABLE t (opened TEXT, closed TEXT)")
-            connection.executemany("INSERT INTO t VALUES (:opened, :closed)", _rows())
-            connection.commit()
-            connection.close()
-            query = "SELECT opened AS start_date, closed AS end_date FROM t"
-            found["sqlite"] = dp.ProfileReport(await analyze_database_async(str(database), query))
-        return found
 
     found = {label: _found(report) for label, report in asyncio.run(reports()).items()}
     assert all(value == (3, 2, "timestamp") for value in found.values()), found

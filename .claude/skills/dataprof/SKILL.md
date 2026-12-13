@@ -42,10 +42,11 @@ caps = dp.capabilities()
 
 Fields include `local_csv`, `local_json`, `local_jsonl`, `local_parquet`,
 `pandas_interop`, `polars_interop`, `arrow_interop`, `async_streaming`,
-`url_profiling`, `remote_parquet`, and `database`. Check the one you need before
-profiling Parquet, a URL, or a database through the built-in connectors; a
-query result read through an ADBC driver (`profile(cursor.fetch_record_batch())`)
-needs only `arrow_interop` and `pyarrow_installed`. Otherwise skip this step.
+`url_profiling`, and `remote_parquet`. Check the one you need before
+profiling Parquet or a URL; a database query result read through an ADBC
+driver (`profile(cursor.fetch_record_batch())`) or DuckDB
+(`profile(conn.sql(...).arrow())`) needs only `arrow_interop` and
+`pyarrow_installed`. Otherwise skip this step.
 
 ### 2. Cheap schema-only pass
 
@@ -176,9 +177,9 @@ inconclusive (`not_assessed`) rather than passing when `invalid_count > 0`.
 - **`None` means "not analyzed"; empty means "analyzed, found nothing."** Never
   present a `None` score as perfect, and never replace it with zero. This holds
   across every metric, not just quality dimensions.
-- **`report.quality` itself can be `None`.** Database reports currently carry no
-  quality assessment at all, so `report.quality.overall_quality_score()` raises
-  `AttributeError` on a path where `report.quality_score` simply returns `None`.
+- **`report.quality` itself can be `None`.** When quality is omitted (for example
+  `metrics=["schema"]`) or unavailable, `report.quality.overall_quality_score()`
+  raises `AttributeError` where `report.quality_score` simply returns `None`.
   Check before dereferencing, and report "not assessed" rather than a number.
 - **`report.quality_status` says *why* it is `None`.** `not_requested`,
   `no_data`, `withheld_by_projection`, `unrecorded` — or `failed`, where the

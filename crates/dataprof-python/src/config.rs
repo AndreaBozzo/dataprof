@@ -398,7 +398,7 @@ impl PyProfilerConfig {
 }
 
 impl PyProfilerConfig {
-    // Direct interop and database calls accept both a config and a keyword.
+    // Direct interop calls accept both a config and a keyword.
     // Preserve explicit [] so that it also participates in conflict checks.
     pub(crate) fn resolve(
         config: Option<Self>,

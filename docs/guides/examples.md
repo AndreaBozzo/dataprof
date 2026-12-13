@@ -277,25 +277,6 @@ async def main():
 asyncio.run(main())
 ```
 
-### Database profiling from Python (source build)
-
-Not in the published wheels; on a wheel, profile the query result through the [ADBC route](../python/README.md#database-query-results-through-adbc) instead. Build the Python extension from a checkout with `python-async,database` and the connector feature you need before using this recipe.
-
-```python
-import asyncio
-import dataprof as dp
-
-async def main():
-    report = await dp.analyze_database_async(
-        "postgres://user:pass@localhost/mydb",
-        "SELECT * FROM users WHERE active = true",
-        batch_size=5000,
-    )
-    print(f"{report.rows} rows, quality: {report.quality_score}")
-
-asyncio.run(main())
-```
-
 ### Schema-only profile
 
 ```python
@@ -923,29 +904,6 @@ async def profile_upload(file: UploadFile):
     }
 ```
 
-### Compare database vs file quality (source build)
-
-Not in the published wheels; on a wheel, profile the query result through the [ADBC route](../python/README.md#database-query-results-through-adbc) instead. Build the Python extension from a checkout with `python-async,database` and the connector feature you need before using this recipe.
-
-```python
-import asyncio
-import dataprof as dp
-
-async def main():
-    # Profile the same logical dataset from two sources
-    file_report = dp.profile("exports/users.csv")
-    db_report = await dp.analyze_database_async(
-        "postgres://ro:pass@prod/app",
-        "SELECT * FROM users",
-    )
-
-    print(f"File: {file_report.rows} rows, quality={file_report.quality_score:.2f}")
-    print(f"DB:   {db_report.rows} rows, quality={db_report.quality_score:.2f}")
-    print(f"Row diff: {abs(file_report.rows - db_report.rows)}")
-
-asyncio.run(main())
-```
-
 ---
 
 ## Rust Recipes
@@ -1119,28 +1077,6 @@ use dataprof::Profiler;
 async fn profile_remote() -> Result<(), dataprof::DataProfilerError> {
     let report = Profiler::new()
         .profile_url("https://example.com/data.parquet")
-        .await?;
-    println!("Profiled {} rows", report.execution.rows_processed);
-    Ok(())
-}
-```
-
-### Database query profiling
-
-Enable the PostgreSQL connector:
-
-```toml
-[dependencies]
-dataprof = { version = "0.14", features = ["postgres"] }
-```
-
-```rust
-use dataprof::Profiler;
-
-async fn profile_users() -> Result<(), dataprof::DataProfilerError> {
-    let report = Profiler::new()
-        .connection_string("postgres://user:pass@localhost/mydb")
-        .analyze_query("SELECT * FROM users")
         .await?;
     println!("Profiled {} rows", report.execution.rows_processed);
     Ok(())

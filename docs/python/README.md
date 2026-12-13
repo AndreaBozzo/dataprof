@@ -8,7 +8,7 @@ For upgrade-sensitive changes to sampling, execution controls, quality scores,
 parser behavior, semantic hints, and exception types, read the
 [release notes](../release-notes.md) for 0.15.0 and their upgrade notes.
 
-The Python API is built for quick inspection and follow-up analysis: point it at a file, DataFrame, Arrow batch, ad-hoc notebook data, or database query and get back a report you can slice, export, and wire into notebooks or checks.
+The Python API is built for quick inspection and follow-up analysis: point it at a file, DataFrame, Arrow batch, or ad-hoc notebook data and get back a report you can slice, export, and wire into notebooks or checks.
 
 ## Installation
 
@@ -33,35 +33,19 @@ needs pyarrow. The `pandas` extra installs pandas; install pyarrow too for input
 conversion.
 Parquet file and bytes profiling uses the compiled reader and needs neither.
 
-To profile a database query on the wheel, read the result through an
-[ADBC](https://arrow.apache.org/adbc/) driver and pass its Arrow stream to
-`profile()`; see [Database Query Results Through ADBC](#database-query-results-through-adbc).
-
-dataprof's own database connectors are the one documented feature the wheel
-does not contain. Connectors are a compile-time feature rather than a Python
-dependency, so no extra can install them; they need a build from source, either
-with pip from the published sdist or from a checkout:
-
-```bash
-pip install dataprof --no-binary dataprof   --config-settings="build-args=--features python,python-async,async-streaming,parquet-async,database,sqlite"
-```
-
-The feature list has to be complete, not just the extra parts. See
-[Database Profiling](#database-profiling-source-build-only) for why, and for
-the checkout equivalent.
+To profile a database table or query, read the result through an
+[ADBC](https://arrow.apache.org/adbc/) driver, DuckDB, or ConnectorX and pass its Arrow stream to
+`profile()`; see [Database Query Results Through ADBC](#database-query-results-through-adbc)
+and [Profiling a database table](../guides/database-connectors.md).
 
 Inspect the current installation without importing optional packages or trying
-a network/database operation:
+a network operation:
 
 ```python
 import dataprof as dp
 
 features = dp.capabilities()
 print(features)
-
-if features.database and "sqlite" in features.database_connectors:
-    # Database helpers are available in this build.
-    ...
 
 if features.pandas_interop and features.pandas_installed:
     # Both compiled interoperability and the optional Python package are present.
@@ -251,9 +235,9 @@ formats therefore does not reshuffle the report.
 
 **Column projection** narrows a profile to the columns you name. `columns`
 takes a list of source column names and is accepted by `dp.profile()`,
-`dp.profile_file()`, `dp.Profiler().columns([...])`, `analyze_database_async()`,
-and every `dataprof.asyncio` entry point (`profile_file()`, `profile_bytes()`,
-and `profile_url()`):
+`dp.profile_file()`, `dp.Profiler().columns([...])`, and every
+`dataprof.asyncio` entry point (`profile_file()`, `profile_bytes()` and
+`profile_url()`):
 
 ```python
 report = dp.profile("orders.csv", columns=["amount_eur", "city"])
@@ -393,8 +377,8 @@ and typed NaNs always count as missing. For CSV files, `engine="columnar"` refus
 selected column. Use `"auto"` (which chooses incremental in this case) or
 `"incremental"`.
 
-The same keyword works on `profile_file`, the async profiling functions, and
-`analyze_database_async`. Use `dp.Profiler().null_values(rules)` on the builder.
+The same keyword works on `profile_file` and the async profiling functions.
+Use `dp.Profiler().null_values(rules)` on the builder.
 Reusable rules snapshot their inputs.
 
 `report.metric_semantics["null_tokens"]` records `"common_markers"` for
@@ -2499,8 +2483,8 @@ the Parquet reader cannot apply.
 
 ## Database Query Results Through ADBC
 
-This is the database route for the published wheel. An
-[ADBC](https://arrow.apache.org/adbc/) driver runs the query and returns the
+Databases reach `dataprof` as Arrow streams or tables. An
+[ADBC](https://arrow.apache.org/adbc/) driver (or DuckDB / ConnectorX) runs the query and returns the
 result as an Arrow `RecordBatchReader`, which `profile()` reads as a stream (see
 [Arrow Interop](#arrow-interop)). dataprof compiles in no database code on this
 route: the driver owns the connection, credentials and transaction.
@@ -2545,99 +2529,6 @@ Known limits of this route:
 
 The matrix behind these notes, per database type and driver version, is in
 [dataprof-adbc-matrix](https://github.com/AndreaBozzo/dataprof-adbc-matrix).
-
-## Database Profiling (Source Build Only)
-
-Async database functions for PostgreSQL, MySQL, and SQLite are **not** in the
-published wheels, and there is no extra that installs them. On a wheel install
-they exist as stubs that raise `ImportError` when called, and
-`dp.capabilities().database` is `False`. They need a source build with
-`python-async`, `database`, and the connector features you want.
-
-### From the published sdist, with pip
-
-No checkout required:
-
-```bash
-pip install dataprof --no-binary dataprof   --config-settings="build-args=--features python,python-async,async-streaming,parquet-async,database,sqlite"
-```
-
-### From a checkout
-
-```bash
-uv sync --no-install-project
-uv run --no-sync maturin develop --features "python,python-async,async-streaming,parquet-async,database,sqlite"
-```
-
-### List every feature you want, not only the extra ones
-
-`--features` **replaces** the `[tool.maturin] features` list in
-`pyproject.toml`; it does not add to it. This is the part that bites, because
-the result looks like it worked:
-
-```bash
-# Wrong: builds database support and silently drops async, URL profiling,
-# and remote Parquet — surface that a plain `pip install dataprof` includes.
---features "python,python-async,database,sqlite"
-```
-
-That command yields `capabilities().database == True` alongside
-`async_streaming == False`, `url_profiling == False`, and
-`remote_parquet == False`. Nothing errors; the package is simply smaller than
-the published wheel. The lists above are the shipped set plus the database
-features, which is why they are long.
-
-`database` on its own is also not enough: the connectors are reported only when
-`python-async` is compiled in as well.
-
-A source build needs a Rust toolchain (1.96 or later; CI compiles the extension
-crate on exactly 1.96, so that floor is tested rather than assumed).
-`postgres` and `mysql` are pure Rust; `sqlite` compiles `libsqlite3-sys`, which
-is C.
-
-Check what you actually got before relying on it:
-
-```python
-import dataprof as dp
-
-caps = dp.capabilities()
-assert caps.database and "sqlite" in caps.database_connectors
-assert caps.async_streaming  # still present, because the list above kept it
-```
-
-Then the following APIs become available:
-
-```python
-import asyncio
-import dataprof as dp
-
-async def main():
-    # Test connection
-    ok = await dp.test_connection_async("postgres://user:pass@localhost/mydb")
-
-    # Profile a query
-    report = await dp.analyze_database_async(
-        "postgres://user:pass@localhost/mydb",
-        "SELECT * FROM users",
-        batch_size=10000,
-    )
-    print(f"{report.rows} rows, quality: {report.quality_score}")
-
-    # Get table schema
-    columns = await dp.get_table_schema_async(
-        "postgres://user:pass@localhost/mydb", "users"
-    )
-
-    # Count rows
-    count = await dp.count_table_rows_async(
-        "postgres://user:pass@localhost/mydb", "users"
-    )
-
-asyncio.run(main())
-```
-
-`batch_size` must be greater than zero. Query result column names must be
-unique; duplicate aliases are rejected before values can be merged.
 
 ## Arrow Interop
 

@@ -256,55 +256,6 @@ fn all_route_reports(cols: &FixtureColumns) -> Vec<(String, ProfileReport)> {
         reports.push(("async_csv".to_string(), report));
     }
 
-    #[cfg(feature = "sqlite")]
-    {
-        use sqlx::Connection;
-
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let db_file = NamedTempFile::with_suffix(".db").unwrap();
-        let db_path = db_file.path().to_string_lossy().replace('\\', "/");
-        let conn_str = format!("sqlite://{db_path}?mode=rwc");
-        let col_defs: String = cols
-            .names
-            .iter()
-            .map(|name| format!("{name} TEXT NOT NULL"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let col_list = cols.names.join(", ");
-        let placeholders = vec!["?"; cols.names.len()].join(", ");
-        let insert_sql = format!("INSERT INTO items ({col_list}) VALUES ({placeholders})");
-        let select_sql = format!("SELECT {col_list} FROM items");
-
-        let report = rt.block_on(async {
-            let mut conn = sqlx::SqliteConnection::connect(&conn_str).await.unwrap();
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "CREATE TABLE items ({col_defs})"
-            )))
-            .execute(&mut conn)
-            .await
-            .unwrap();
-            let mut tx = conn.begin().await.unwrap();
-            for row in 0..ROWS {
-                let mut query = sqlx::query(sqlx::AssertSqlSafe(insert_sql.clone()));
-                for col in &cols.values {
-                    query = query.bind(&col[row]);
-                }
-                query.execute(&mut *tx).await.unwrap();
-            }
-            tx.commit().await.unwrap();
-            drop(conn);
-
-            let db_config = dataprof::DatabaseConfig {
-                connection_string: conn_str,
-                ..Default::default()
-            };
-            dataprof::analyze_database_with_options(db_config, &select_sql, &options)
-                .await
-                .unwrap()
-        });
-        reports.push(("sqlite".to_string(), report));
-    }
-
     reports
 }
 
@@ -490,9 +441,9 @@ fn truncated_csv_reports_exact_rules_for_read_rows_and_non_exact_hint_bindings()
 }
 
 #[test]
-fn name_based_accuracy_rules_match_across_every_route_including_database() {
+fn name_based_accuracy_rules_match_across_every_route() {
     // Name-based range rules without semantic hints across the same 40,000-row
-    // parity matrix alongside CSV, JSON, Parquet, async streams and SQLite.
+    // parity matrix alongside CSV, JSON, Parquet, and async streams.
     let full = fixture_columns();
     let cols = FixtureColumns {
         names: vec![
@@ -514,11 +465,6 @@ fn name_based_accuracy_rules_match_across_every_route_including_database() {
     };
 
     let reports = all_route_reports(&cols);
-    #[cfg(feature = "sqlite")]
-    assert!(
-        reports.iter().any(|(label, _)| label == "sqlite"),
-        "expected sqlite route in parity matrix"
-    );
 
     let expected = (160_000, 650, 650, 0, 200_000);
     let mut wrong = Vec::new();

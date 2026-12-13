@@ -222,45 +222,6 @@ fn composite_keys_agree_over_whole_rows() {
         }
     }
 
-    #[cfg(feature = "sqlite")]
-    {
-        use sqlx::sqlite::SqlitePoolOptions;
-
-        let db = file(".sqlite", b"");
-        let path = db.path().display().to_string();
-        let runtime = runtime();
-        runtime.block_on(async {
-            let pool = SqlitePoolOptions::new()
-                .max_connections(1)
-                .connect(&format!("sqlite://{path}"))
-                .await
-                .unwrap();
-            sqlx::query("CREATE TABLE keys_fixture (id TEXT, country TEXT, amount NUMERIC)")
-                .execute(&pool)
-                .await
-                .unwrap();
-            for (id, country, amount) in &rows {
-                sqlx::query("INSERT INTO keys_fixture VALUES (?, ?, ?)")
-                    .bind(id)
-                    .bind(country)
-                    .bind(amount)
-                    .execute(&pool)
-                    .await
-                    .unwrap();
-            }
-            pool.close().await;
-        });
-        let db_profiler = profiler().database(dataprof::DatabaseConfig {
-            connection_string: path,
-            load_credentials_from_env: false,
-            ..Default::default()
-        });
-        reports.push((
-            "SQLite",
-            runtime.block_on(db_profiler.analyze_query("SELECT * FROM keys_fixture")),
-        ));
-    }
-
     let mut wrong = Vec::new();
     let wanted = expected();
     let policy = QualityPolicy::new().unique_keys(groups());
@@ -444,50 +405,7 @@ fn unique_key_gate_decides_bounded_counts_from_witnesses() {
     assert!(!repeats.is_exact);
 }
 
-#[cfg(feature = "sqlite")]
-#[test]
-fn database_binary_key_columns_are_rejected() {
-    use sqlx::sqlite::SqlitePoolOptions;
-
-    let db = file(".sqlite", b"");
-    let path = db.path().display().to_string();
-    let runtime = runtime();
-    runtime.block_on(async {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect(&format!("sqlite://{path}"))
-            .await
-            .unwrap();
-        sqlx::query("CREATE TABLE blobs (id TEXT, payload BLOB)")
-            .execute(&pool)
-            .await
-            .unwrap();
-        for (id, payload) in [("a", &b"\x01"[..]), ("a", &b"\x02"[..])] {
-            sqlx::query("INSERT INTO blobs VALUES (?, ?)")
-                .bind(id)
-                .bind(payload)
-                .execute(&pool)
-                .await
-                .unwrap();
-        }
-        pool.close().await;
-    });
-    let profiler = Profiler::new()
-        .unique_keys(vec![vec!["id".into(), "payload".into()]])
-        .database(dataprof::DatabaseConfig {
-            connection_string: path,
-            load_credentials_from_env: false,
-            ..Default::default()
-        });
-    // Both payloads read as null, so ("a", 0x01) and ("a", 0x02) would count
-    // as one repeated key.
-    let error = runtime
-        .block_on(profiler.analyze_query("SELECT * FROM blobs"))
-        .unwrap_err();
-    assert!(error.to_string().contains("payload"), "{error}");
-}
-
-#[cfg(any(feature = "async-streaming", feature = "sqlite"))]
+#[cfg(feature = "async-streaming")]
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()

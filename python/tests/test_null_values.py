@@ -273,28 +273,19 @@ def test_projection_keeps_a_rule_for_a_dropped_column(route, projection, tmp_pat
         dp.profile(data, columns=projection, null_values={"zz": ["ND"]})
 
 
-@pytest.mark.parametrize("driver", ["builtin", "adbc"])
-def test_sqlite(case, driver, tmp_path):
+def test_sqlite_adbc(case, tmp_path):
     options, expected = case
+    pytest.importorskip("pyarrow")
+    adbc = pytest.importorskip("adbc_driver_sqlite.dbapi")
     path = tmp_path / "data.db"
     with sqlite3.connect(path) as db:
         db.execute("CREATE TABLE t(event TEXT, region TEXT, n INTEGER)")
         db.executemany("INSERT INTO t VALUES (:event,:region,:n)", ROWS)
     db.close()
     query = "SELECT * FROM t ORDER BY rowid"
-    if driver == "builtin":
-        if "sqlite" not in dp.capabilities().database_connectors:
-            pytest.skip("SQLite connector not compiled")
-        report = asyncio.run(dp.analyze_database_async(str(path), query, null_values=options))
-        assert _metrics(report) == expected
-        config = ProfilerConfig(null_values=options)
-        report = asyncio.run(dp.analyze_database_async(str(path), query, config=config))
-    else:
-        pytest.importorskip("pyarrow")
-        adbc = pytest.importorskip("adbc_driver_sqlite.dbapi")
-        with adbc.connect(str(path)) as conn, conn.cursor() as cursor:
-            cursor.execute(query)
-            report = dp.profile(cursor.fetch_record_batch(), null_values=options)
+    with adbc.connect(str(path)) as conn, conn.cursor() as cursor:
+        cursor.execute(query)
+        report = dp.profile(cursor.fetch_record_batch(), null_values=options)
     assert _metrics(report) == expected
 
 
@@ -412,11 +403,6 @@ def test_conflicts_before_io(tmp_path):
     for fn in (_analyze_file, _profile_arrow, _profile_dataframe):
         with pytest.raises(ValueError, match="null_values.*config"):
             fn(str(tmp_path / "missing.csv"), config=config, null_values=[])
-    if dp.capabilities().database:
-        with pytest.raises(ValueError, match="null_values.*config"):
-            asyncio.run(
-                dp.analyze_database_async("missing", "SELECT 1", config=config, null_values=[])
-            )
     for factory in (dp.NullValues.add, dp.NullValues.replace):
         with pytest.raises(TypeError, match="sequence"):
             factory("ND")

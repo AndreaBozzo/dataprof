@@ -169,7 +169,7 @@ See the [migration table](https://github.com/AndreaBozzo/dataprof/blob/v0.12.0/d
 `version`, `local_csv`, `local_json`, `local_jsonl`, `local_parquet`,
 `pandas_interop`, `pandas_installed`, `polars_interop`, `polars_installed`,
 `arrow_interop`, `pyarrow_installed`, `async_streaming`, `url_profiling`,
-`remote_parquet`, `database`, `database_connectors`, `commit`, `dirty`.
+`remote_parquet`, `commit`, `dirty`.
 
 The `*_interop` flags mean dataprof was compiled with the bridge; the
 `*_installed` flags mean the third-party package is importable. Both must be

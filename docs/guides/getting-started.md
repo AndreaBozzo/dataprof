@@ -433,11 +433,7 @@ consistency rather than a domain requirement.
 | Arrow table, batch, C array or C stream producer | `dp.profile(source)` | Install the producer, such as pyarrow; Rust `arrow` is enabled by default through `parquet` |
 | Dicts, lists of records, bytes, BytesIO | `dp.profile(source)` | Base wheel; bytes and BytesIO require `format=` |
 | Async files, bytes and HTTP URLs | `dataprof.asyncio.profile_file`, `profile_bytes`, `profile_url` | Base wheel; Rust `async-streaming`, plus `parquet-async` for remote Parquet |
-| Database query through an ADBC driver | `dp.profile(cursor.fetch_record_batch())` | Base wheel; install pyarrow and the driver, such as `adbc-driver-postgresql` or `adbc-driver-sqlite` |
-| PostgreSQL, MySQL, SQLite query | `dp.analyze_database_async(url, query)` | Source build with `python-async,database` and `postgres`, `mysql` or `sqlite`; no Python database extra |
-
-For a database source build, preserve the full wheel feature list as described
-in the [Python API guide](../python/README.md#database-profiling-source-build-only).
+| Database query through ADBC or DuckDB | `dp.profile(cursor.fetch_record_batch())` / `dp.profile(conn.sql(...).arrow())` | Base wheel; install pyarrow and the driver (e.g. `adbc-driver-postgresql` or `duckdb`) |
 
 ### CSV
 
@@ -628,48 +624,7 @@ async fn profile_upload() -> Result<(), dataprof::DataProfilerError> {
 
 ## Database Profiling
 
-Profile data directly from PostgreSQL, MySQL, or SQLite without exporting to files.
-
-### Python
-
-On the published wheel, use the [ADBC route](../python/README.md#database-query-results-through-adbc):
-pass an ADBC cursor's `fetch_record_batch()` to `dp.profile()`.
-
-The connector API below is not in the published wheels. Build the Python
-extension from a checkout with `python-async,database` and the connector
-feature you need before using it.
-
-```python
-report = await dp.analyze_database_async(
-    "postgres://user:pass@localhost/mydb",
-    "SELECT * FROM users",
-)
-```
-
-### Rust
-
-Enable the PostgreSQL connector:
-
-```toml
-[dependencies]
-dataprof = { version = "0.14", features = ["postgres"] }
-```
-
-```rust
-use dataprof::Profiler;
-
-async fn profile_users() -> Result<(), dataprof::DataProfilerError> {
-    let report = Profiler::new()
-        .connection_string("postgres://user:pass@localhost/mydb")
-        .analyze_query("SELECT * FROM users")
-        .await?;
-
-    println!("Profiled {} rows", report.execution.rows_processed);
-    Ok(())
-}
-```
-
-See the [Database Connectors Guide](database-connectors.md) for connection strings, SSL, retry configuration, and more.
+Profile database tables and queries by fetching them as Arrow through an ADBC driver or DuckDB and passing the reader to `dp.profile()`. See [Profiling a database table](database-connectors.md).
 
 ## Next Steps
 
@@ -678,5 +633,5 @@ See the [Database Connectors Guide](database-connectors.md) for connection strin
 - [Python API Guide](../python/README.md) -- full API reference
 - [Rust Guide](../rust/README.md) for profiling inputs, reports, and policies
 - [Profile a query result](query-results.md) with Arrow and a saved baseline
-- [Database Connectors](database-connectors.md) -- advanced database setup
+- [Profiling a database table](database-connectors.md) -- ADBC and DuckDB Arrow routes
 - [Contributing](../CONTRIBUTING.md) -- how to contribute to dataprof

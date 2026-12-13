@@ -7,8 +7,6 @@ use dataprof_core::{
     Locale, MetricPack, ProgressEvent, ProgressSink, QualityDimension, SamplingStrategy,
     SemanticHints, StopCondition,
 };
-#[cfg(feature = "database")]
-use dataprof_db::DatabaseConfig;
 use dataprof_engines::adaptive::AdaptiveProfiler;
 use dataprof_runtime::{ProfileReport, QualityPolicy, SourceIdentity};
 
@@ -57,9 +55,8 @@ pub struct ProfilerConfig {
     /// `None` = no locale preference (default).
     ///
     /// Applies everywhere patterns are detected: every file format (CSV,
-    /// JSON/JSONL, Parquet), DataFrame and Arrow sources, the async streaming
-    /// entry points, and database queries. A locale ranks the same patterns
-    /// whichever path read the data.
+    /// JSON/JSONL, Parquet), DataFrame and Arrow sources, and the async streaming
+    /// entry points. A locale ranks the same patterns whichever path read the data.
     pub locale: Option<Locale>,
     /// The date timeliness measures against. `None` (the default) reads
     /// today's UTC date when the run starts, so an unchanged source's
@@ -91,9 +88,6 @@ pub struct ProfilerConfig {
     /// Caller-supplied version of the source, recorded verbatim under
     /// `source_identity.version`.
     pub source_version: Option<String>,
-    /// Database connection configuration. Required for `analyze_query()`.
-    #[cfg(feature = "database")]
-    pub database_config: Option<DatabaseConfig>,
 }
 
 impl Default for ProfilerConfig {
@@ -125,8 +119,6 @@ impl Default for ProfilerConfig {
             temporal_pairs: Vec::new(),
             content_digest: None,
             source_version: None,
-            #[cfg(feature = "database")]
-            database_config: None,
         }
     }
 }
@@ -245,23 +237,6 @@ impl Profiler {
     /// on the first malformed record.
     pub fn json_error_policy(mut self, policy: dataprof_json::JsonErrorPolicy) -> Self {
         self.config.json_error_policy = policy;
-        self
-    }
-
-    /// Set database connection configuration for `analyze_query()`.
-    #[cfg(feature = "database")]
-    pub fn database(mut self, config: DatabaseConfig) -> Self {
-        self.config.database_config = Some(config);
-        self
-    }
-
-    /// Convenience: set a database connection string with default config.
-    #[cfg(feature = "database")]
-    pub fn connection_string(mut self, conn: &str) -> Self {
-        self.config.database_config = Some(DatabaseConfig {
-            connection_string: conn.to_string(),
-            ..Default::default()
-        });
         self
     }
 
@@ -590,32 +565,25 @@ impl Profiler {
 
     /// Analyze a DataSource and return a quality report.
     ///
-    /// Supports `DataSource::File` synchronously. For `DataSource::Query`, use
-    /// `analyze_source_async()` or `analyze_query()` (requires `database` feature).
+    /// Supports `DataSource::File` synchronously.
     pub fn analyze_source(&self, source: &DataSource) -> Result<ProfileReport, DataProfilerError> {
         match source {
             DataSource::File { path, .. } => self.analyze_file(Path::new(path)),
             _ => Err(DataProfilerError::UnsupportedDataSource {
-                message: "Only File DataSource is supported in synchronous API. \
-                          Use analyze_source_async() for Query/Stream sources."
-                    .to_string(),
+                message: "Only File DataSource is supported.".to_string(),
             }),
         }
     }
 
     /// Analyze a DataSource asynchronously.
     ///
-    /// Supports `DataSource::File` and `DataSource::Query`. For queries, a database
-    /// connection must be configured via `.database()` or `.connection_string()`
-    /// (requires `database` feature).
+    /// Supports `DataSource::File`.
     pub async fn analyze_source_async(
         &self,
         source: &DataSource,
     ) -> Result<ProfileReport, DataProfilerError> {
         match source {
             DataSource::File { path, .. } => self.analyze_file(Path::new(path)),
-            #[cfg(feature = "database")]
-            DataSource::Query { statement, .. } => self.analyze_query(statement).await,
             _ => Err(DataProfilerError::UnsupportedDataSource {
                 message: "Unsupported DataSource variant for this configuration.".to_string(),
             }),
@@ -733,17 +701,6 @@ impl Profiler {
             .with_unique_keys(self.config.unique_keys.clone())
             .with_unique_keys_exact_limit(self.config.unique_keys_exact_limit)
             .with_semantic_hints(hints)
-    }
-
-    /// The metric packs to compute, with an empty quality-dimension selection
-    /// folded in.
-    ///
-    /// Resolved on read rather than in the setters so the outcome does not
-    /// depend on whether `quality_dimensions` or `metric_packs` was called
-    /// first.
-    #[cfg(feature = "database")]
-    fn effective_metric_packs(&self) -> Option<Vec<MetricPack>> {
-        self.analysis_options().effective_metric_packs()
     }
 
     /// Reject a stop condition richer than a plain row limit.
@@ -1092,86 +1049,6 @@ fn with_csv_metadata(
 impl Default for Profiler {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Database API (feature-gated)
-// ---------------------------------------------------------------------------
-
-#[cfg(feature = "database")]
-impl Profiler {
-    /// Profile a database query or table asynchronously.
-    ///
-    /// Requires a database backend feature (`postgres`, `mysql`, or `sqlite`)
-    /// and a connection configured via [`Self::database`] or
-    /// [`Self::connection_string`].
-    ///
-    /// Quality metrics are computed by default. Use [`.quality_dimensions()`](Self::quality_dimensions)
-    /// to select a subset.
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// use dataprof::Profiler;
-    ///
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let report = Profiler::new()
-    ///     .connection_string("sqlite:///tmp/test.db")
-    ///     .analyze_query("SELECT * FROM users")
-    ///     .await?;
-    /// println!("Rows: {}", report.execution.rows_processed);
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub async fn analyze_query(&self, query: &str) -> Result<ProfileReport, DataProfilerError> {
-        self.validate_source_version()?;
-        // Semantic hints are applied and validated inside
-        // `analyze_database_with_options`, matching the file routes.
-        let report = dataprof_db::analyze_database_with_options(
-            self.database_config()?,
-            query,
-            &self.analysis_options(),
-        )
-        .await?;
-        Ok(self.apply_source_version(report))
-    }
-
-    /// Profile a database query without computing quality metrics.
-    ///
-    /// Faster than `analyze_query()` since it skips
-    /// ISO 25012 quality metric computation.
-    pub async fn analyze_query_no_quality(
-        &self,
-        query: &str,
-    ) -> Result<ProfileReport, DataProfilerError> {
-        self.validate_source_version()?;
-        // The configured selection minus the quality pack, rather than a
-        // separate code path: statistics, patterns, and the locale still apply.
-        let packs = self
-            .effective_metric_packs()
-            .unwrap_or_else(MetricPack::all)
-            .into_iter()
-            .filter(|pack| *pack != MetricPack::Quality)
-            .collect();
-        let options = self.analysis_options().with_metric_packs(Some(packs));
-
-        let report =
-            dataprof_db::analyze_database_with_options(self.database_config()?, query, &options)
-                .await?;
-        Ok(self.apply_source_version(report))
-    }
-
-    /// The configured database connection, or the error that says none was set.
-    fn database_config(&self) -> Result<DatabaseConfig, DataProfilerError> {
-        self.config
-            .database_config
-            .clone()
-            .ok_or(DataProfilerError::DatabaseConfigError {
-            message:
-                "No database connection configured. Use .database() or .connection_string() first."
-                    .to_string(),
-        })
     }
 }
 

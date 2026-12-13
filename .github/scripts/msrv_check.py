@@ -55,7 +55,6 @@ FEATURE_GRAPHS: list[tuple[str, list[str]]] = [
         ["-p", "dataprof", "--no-default-features", "--features", "async-streaming"],
     ),
     ("facade, parquet-async", ["-p", "dataprof", "--features", "parquet-async"]),
-    # Covers `database` and the postgres/mysql/sqlite connectors.
     ("facade, all features", ["-p", "dataprof", "--all-features"]),
     # docs/python/README.md tells users a source build needs Rust 1.96 or later,
     # so the extension crate is part of the promise, not just the pure-Rust

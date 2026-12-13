@@ -22,8 +22,6 @@ from pathlib import Path
 # Decode boundaries: the modules where an error mistaken for "missing data"
 # becomes a silently wrong profile. Keep this list narrow and intentional.
 AUDITED_PATHS = [
-    "crates/dataprof-db/src/connectors",
-    "crates/dataprof-db/src/lib.rs",
     "crates/dataprof-parquet/src",
     "crates/dataprof-json/src",
     "crates/dataprof-csv/src",

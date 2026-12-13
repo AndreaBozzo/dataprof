@@ -758,47 +758,6 @@ def test_table_sized_distinct_count_is_exact(engine, tmp_path):
     assert col.unique_count == n_rows, engine
 
 
-# ── SQLite arm (requires --features python-async,database,sqlite) ──
-
-
-def test_sqlite_parity(tmp_path):
-    import asyncio
-    import sqlite3
-
-    try:
-        from dataprof._dataprof import analyze_database_async
-    except ImportError:
-        pytest.skip("database features not compiled")
-
-    db_path = tmp_path / "fixture.db"
-    conn = sqlite3.connect(str(db_path))
-    conn.execute(
-        "CREATE TABLE fixture ("
-        "amt REAL, whole REAL, n INTEGER, all_null TEXT,"
-        "big INTEGER, flag BOOLEAN, null_str TEXT, empty_str TEXT)"
-    )
-    conn.executemany(
-        "INSERT INTO fixture VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        [tuple(row[name] for name in COLUMNS) for row in fixture_rows()],
-    )
-    conn.commit()
-    conn.close()
-
-    async def _run():
-        return await analyze_database_async(str(db_path), "SELECT * FROM fixture")
-
-    report = asyncio.run(_run())
-
-    # SQLite has no boolean type: sqlite3 stores True/False as INTEGER 1/0, so
-    # the database really contains integers. The reference for this arm is the
-    # same fixture as SQLite sees it, not a weakened assertion.
-    sqlite_visible = dict(COLUMNS)
-    sqlite_visible["flag"] = [int(value) for value in COLUMNS["flag"]]
-    reference = dataprof.profile(sqlite_visible)
-
-    assert_profiles_match("sqlite", dataprof.ProfileReport(report), reference, {})
-
-
 # ── Duplicate-row detection with nulls (issue #417) ──
 #
 # The columnar engine used to skip duplicate-row detection whenever any column

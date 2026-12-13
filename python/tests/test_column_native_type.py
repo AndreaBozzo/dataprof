@@ -11,10 +11,8 @@ it belongs to, or ``None`` where the source declares none.
 
 from __future__ import annotations
 
-import asyncio
 import datetime as dt
 import json
-import sqlite3
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -336,27 +334,3 @@ def test_a_malformed_declaration_is_refused() -> None:
     summary["columns"][0]["native_type"] = {"system": "arrow"}
     with pytest.raises(ValueError, match=r"columns\[0\]\.native_type"):
         dp.ProfileReport.from_dict(summary)
-
-
-def test_sqlite_declares_no_type(tmp_path: Path) -> None:
-    """sqlx reports a SQLite column's storage class, not its declaration.
-
-    PostgreSQL and MySQL record the server's type; the Rust twin covers them,
-    since the Python test environment has no client to create their tables.
-    """
-    from dataprof import _dataprof
-
-    if not hasattr(_dataprof, "analyze_database_async"):
-        pytest.skip("database features not compiled")
-    path = tmp_path / "t.db"
-    with sqlite3.connect(path) as connection:
-        connection.execute("CREATE TABLE t (id INTEGER, amount DECIMAL(12,2), note TEXT)")
-        connection.execute("INSERT INTO t VALUES (1, 12.34, 'a'), (2, 5.00, NULL)")
-
-    async def run() -> Any:
-        return await _dataprof.analyze_database_async(
-            str(path), "SELECT * FROM t", 10000, None, None
-        )
-
-    recorded = _native_types(dp.ProfileReport(asyncio.run(run())))
-    assert set(recorded.values()) == {None}, recorded

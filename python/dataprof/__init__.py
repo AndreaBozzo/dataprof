@@ -9,12 +9,6 @@ from ._api import (
     profile_file as profile_file,
 )
 from ._capabilities import Capabilities as Capabilities, capabilities as capabilities
-from ._database import (
-    analyze_database_async as analyze_database_async,
-    count_table_rows_async as count_table_rows_async,
-    get_table_schema_async as get_table_schema_async,
-    test_connection_async as test_connection_async,
-)
 from ._dataprof import (
     NullValues as NullValues,
     ProgressEvent as ProgressEvent,
@@ -43,10 +37,6 @@ __all__ = [
     "capabilities",
     "GATE_RESULT_SCHEMA_VERSION",
     "REPORT_SCHEMA_VERSION",
-    "analyze_database_async",
-    "count_table_rows_async",
-    "get_table_schema_async",
-    "test_connection_async",
     "profile",
     "profile_file",
     "Profiler",

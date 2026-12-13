@@ -266,65 +266,6 @@ fn without_a_limit_every_route_records_the_default() {
     assert!(wrong.is_empty(), "routes off the default: {wrong:#?}");
 }
 
-#[cfg(feature = "sqlite")]
-#[test]
-fn a_database_query_honours_the_limit() {
-    use dataprof::DatabaseConfig;
-    use sqlx::sqlite::SqlitePoolOptions;
-
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let db_path = dir.path().join("duplicates.db");
-    std::fs::File::create(&db_path).unwrap();
-    let db_path = db_path.display().to_string();
-    rt.block_on(async {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect(&format!("sqlite://{db_path}"))
-            .await
-            .unwrap();
-        sqlx::query("CREATE TABLE t (id INTEGER, label TEXT)")
-            .execute(&pool)
-            .await
-            .unwrap();
-        for id in (0..DISTINCT).chain(0..DUPLICATES) {
-            sqlx::query("INSERT INTO t VALUES (?, ?)")
-                .bind(id as i64)
-                .bind(format!("row-{id}"))
-                .execute(&pool)
-                .await
-                .unwrap();
-        }
-        pool.close().await;
-    });
-    let query = |limit: usize| {
-        rt.block_on(
-            Profiler::new()
-                .duplicate_rows_exact_limit(limit)
-                .database(DatabaseConfig {
-                    connection_string: db_path.clone(),
-                    load_credentials_from_env: false,
-                    ..Default::default()
-                })
-                .analyze_query("SELECT * FROM t"),
-        )
-        .unwrap()
-    };
-    let low = query(LOW_LIMIT);
-    assert!(uniqueness(&low).duplicate_rows_approximate);
-    assert_eq!(uniqueness(&low).duplicate_rows_exact_limit, Some(LOW_LIMIT));
-    let high = query(HIGH_LIMIT);
-    assert!(!uniqueness(&high).duplicate_rows_approximate);
-    assert_eq!(uniqueness(&high).duplicate_rows, DUPLICATES);
-    assert_eq!(
-        uniqueness(&high).duplicate_rows_exact_limit,
-        Some(HIGH_LIMIT)
-    );
-}
-
 /// The memory budget spills the row tracker on the engines that hold one; a
 /// limit the caller set is kept past it, so the verdict does not depend on
 /// the machine's memory. The kept set is outside the budget, so it does not

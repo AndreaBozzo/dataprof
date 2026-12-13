@@ -18,9 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-import sqlite3
 from collections.abc import Callable
-from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -142,32 +140,6 @@ def test_every_route_records_the_declared_pairs(tmp_path: Path) -> None:
 def test_the_summary_writes_the_pairs() -> None:
     report = dp.profile(COLUMNS, temporal_pairs=[("beta", "gamma"), ("alpha", "beta")])
     assert report.to_dict()["analysis_settings"]["temporal_pairs"] == [AB, BG]
-
-
-def test_a_database_query_records_no_pairs(tmp_path: Path) -> None:
-    from dataprof import _dataprof
-
-    if not hasattr(_dataprof, "analyze_database_async"):
-        pytest.skip("database features not compiled")
-    path = tmp_path / "t.db"
-    with closing(sqlite3.connect(path)) as connection, connection:
-        connection.execute("CREATE TABLE t (alpha TEXT, beta TEXT, gamma TEXT)")
-        connection.executemany(
-            "INSERT INTO t VALUES (?, ?, ?)", [tuple(row.values()) for row in ROWS]
-        )
-    report = asyncio.run(dp.analyze_database_async(str(path), "SELECT * FROM t"))
-    assert _pairs(report) == []
-
-    hinted = asyncio.run(
-        dp.analyze_database_async(
-            str(path),
-            "SELECT * FROM t",
-            config=dp._dataprof.ProfilerConfig(
-                temporal_pairs=[("beta", "gamma"), ("alpha", "beta")]
-            ),
-        )
-    )
-    assert _pairs(hinted) == [AB, BG]
 
 
 def _legacy(report: dp.ProfileReport) -> dict[str, Any]:

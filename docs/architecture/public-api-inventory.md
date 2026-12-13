@@ -30,7 +30,6 @@ implementation crates change.
 | Feature | Exports |
 | --- | --- |
 | `parquet` | `ParquetConfig`, `analyze_parquet_with_config`, `analyze_parquet_with_quality`, `is_parquet_file` |
-| `database` | `DatabaseConfig`, `DatabaseConnector`, `DatabaseCredentials`, `MySqlConnector`, `PostgresConnector`, `SqliteConnector`, `SslConfig`, `analyze_database`, `create_connector` |
 | `async-streaming` | `AsyncDataSource`, `AsyncSourceInfo`, `AsyncStreamingProfiler`, `BytesSource`, `ReqwestSource` |
 | `parquet-async` | `HttpParquetReader`, `analyze_parquet_async_http` |
 
@@ -45,7 +44,6 @@ available through their owning workspace crates when needed.
 | Parser submodules | Format implementations belong in `dataprof-csv`, `dataprof-json`, and `dataprof-parquet`; the facade exposes only common entry points. |
 | Runtime assembly helpers | Report assembly and streaming stats belong in `dataprof-runtime`. |
 | Low-level acceleration and serialization helpers | Implementation details owned by `dataprof-metrics` and `dataprof-core`. |
-| Database row-processing helpers | Internal database pipeline details owned by `dataprof-db`. |
 
 ## Error Type Compatibility
 
@@ -97,8 +95,6 @@ Public API compile coverage should exercise:
 - `--no-default-features`
 - `--no-default-features --features async-streaming`
 - `--features parquet`
-- `--features database`
-- `--features all-db`
 - `--features async-streaming`
 - `--features parquet-async`
 
@@ -123,7 +119,7 @@ implementation modules and their dependency boundaries behind this surface.
 
 | Module | Exports |
 | --- | --- |
-| `dataprof` | `Capabilities`, `capabilities`, `GATE_RESULT_SCHEMA_VERSION`, `REPORT_SCHEMA_VERSION`, `profile`, `profile_file`, `Profiler`, `ProfileReport`, `ColumnProfile`, `DataQualityMetrics`, `SamplingStrategy`, `StopCondition`, `ProgressEvent`, `asyncio`, `__version__`, `analyze_database_async`, `count_table_rows_async`, `get_table_schema_async`, `test_connection_async` |
+| `dataprof` | `Capabilities`, `capabilities`, `GATE_RESULT_SCHEMA_VERSION`, `REPORT_SCHEMA_VERSION`, `profile`, `profile_file`, `Profiler`, `ProfileReport`, `ColumnProfile`, `DataQualityMetrics`, `SamplingStrategy`, `StopCondition`, `ProgressEvent`, `asyncio`, `__version__` |
 | `dataprof.agent` | `AgentGuard`, `AgentSecurityError`, `AgentTimeoutError`, `PathNotAllowedError`, `ResourceLimitExceededError`, `SandboxPolicy` |
 | `dataprof.asyncio` | `profile_bytes`, `profile_file`, `profile_url` |
 

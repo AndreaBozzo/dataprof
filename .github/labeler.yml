@@ -34,13 +34,6 @@
           - "pyproject.toml"
           - "uv.lock"
 
-"area: database":
-  - changed-files:
-      - any-glob-to-any-file:
-          - "crates/dataprof-db/**"
-          - ".devcontainer/init-scripts/**"
-          - "docs/guides/database-connectors.md"
-
 "area: metrics":
   - changed-files:
       - any-glob-to-any-file:

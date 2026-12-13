@@ -105,21 +105,6 @@ fn parquet_facade_reexports_compile() {
     assert_eq!(ParquetConfig::adaptive_batch_size(0), 1_024);
 }
 
-#[cfg(feature = "database")]
-#[test]
-fn database_facade_reexports_compile() {
-    use dataprof::{DataProfilerError, DatabaseConfig, DatabaseConnector, create_connector};
-
-    let _config = DatabaseConfig {
-        connection_string: "sqlite::memory:".to_string(),
-        load_credentials_from_env: false,
-        ..Default::default()
-    };
-
-    let _factory: fn(DatabaseConfig) -> Result<Box<dyn DatabaseConnector>, DataProfilerError> =
-        create_connector;
-}
-
 /// Regression: `Profiler::format()` must override extension-based detection,
 /// even on the auto engine path that previously short-circuited to Parquet
 /// based on the `.parquet` file extension.
