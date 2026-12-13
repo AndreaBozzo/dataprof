@@ -1042,23 +1042,6 @@ impl<'a> TimelinessCalculator<'a> {
         ))
     }
 
-    fn slash_order(
-        &self,
-        name: &str,
-        values: &[String],
-        profiles: &[ColumnProfile],
-    ) -> Option<SlashDateOrder> {
-        if let super::SampleValidity::Aligned(masks) = self.validity {
-            let present: Vec<_> = values
-                .iter()
-                .zip(&masks[name])
-                .filter_map(|(value, &keep)| keep.then_some(value))
-                .collect();
-            return resolve_slash_order(&present);
-        }
-        slash_order(name, values, profiles)
-    }
-
     /// Assess every non-null value in the selected temporal columns.
     ///
     /// `date_values_checked` is the complete denominator. Staleness counts only
@@ -1088,10 +1071,10 @@ impl<'a> TimelinessCalculator<'a> {
             let mut checked = 0usize;
             let mut invalid_dates = 0usize;
             // Read the column's slash dates in the order its statistics record.
-            let order = self.slash_order(column_name, column_data, column_profiles);
+            let order = slash_order(column_name, column_data, column_profiles);
             let alternate = order.and_then(SlashDateOrder::alternate_reading);
-            for (i, value) in column_data.iter().enumerate() {
-                if !self.validity.present(column_name, i, value) {
+            for value in column_data {
+                if !self.validity.present(value) {
                     continue;
                 }
                 checked += 1;
@@ -1320,15 +1303,12 @@ impl<'a> TimelinessCalculator<'a> {
             compared.push((start_name.to_string(), end_name.to_string()));
             // Each column in its own order: a US start column paired with a
             // European end column is read correctly on both sides.
-            let start_order = self.slash_order(start_name, start_values, column_profiles);
-            let end_order = self.slash_order(end_name, end_values, column_profiles);
+            let start_order = slash_order(start_name, start_values, column_profiles);
+            let end_order = slash_order(end_name, end_values, column_profiles);
 
             let mut counts = PairOrderCounts::default();
-            for (i, (start_val, end_val)) in start_values.iter().zip(end_values.iter()).enumerate()
-            {
-                if !self.validity.present(start_name, i, start_val)
-                    || !self.validity.present(end_name, i, end_val)
-                {
+            for (start_val, end_val) in start_values.iter().zip(end_values.iter()) {
+                if !self.validity.present(start_val) || !self.validity.present(end_val) {
                     continue;
                 }
 
