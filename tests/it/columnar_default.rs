@@ -673,3 +673,97 @@ fn a_utf8_fault_past_the_sniff_window_is_an_encoding_error() {
         }
     }
 }
+
+/// A header and rows of 8 bytes each, so that with a batch of 4095 rows the
+/// first batch is exactly four 8 KiB reads of the file.
+fn eight_byte_rows(rows: usize) -> NamedTempFile {
+    let mut text = String::from("hhhhhhh\n");
+    for _ in 0..rows {
+        text.push_str("rrrrrrr\n");
+    }
+    csv_file(text)
+}
+
+/// A row cap inside the stop condition bounds the decode on its own, with no
+/// CSV config row cap beside it.
+#[test]
+fn a_row_cap_in_the_stop_condition_bounds_the_columnar_decode() {
+    let file = long_csv();
+    for condition in [
+        StopCondition::MaxRows(7),
+        StopCondition::Any(vec![
+            StopCondition::MaxRows(7),
+            StopCondition::MaxBytes(u64::MAX),
+        ]),
+    ] {
+        let report = ArrowProfiler::new()
+            .stop_condition(condition.clone())
+            .analyze_csv_file(file.path())
+            .unwrap();
+        assert_eq!(report.execution.rows_processed, 7, "{condition:?}");
+        assert!(!report.execution.source_exhausted, "{condition:?}");
+        assert_eq!(
+            report.execution.truncation_reason,
+            Some(TruncationReason::MaxRows(7)),
+            "{condition:?}"
+        );
+    }
+}
+
+/// `bytes_consumed` counts every byte the decode pulled from the file, the look
+/// past a byte stop included, and the look reads input rather than decoding a
+/// second batch: one more 8 KiB buffer here, not another 32 KiB batch.
+#[test]
+fn a_byte_stop_counts_the_look_past_it_and_decodes_no_second_batch() {
+    let file = eight_byte_rows(10_000);
+    let report = ArrowProfiler::new()
+        .batch_size(4095)
+        .stop_condition(StopCondition::MaxBytes(1))
+        .analyze_csv_file(file.path())
+        .unwrap();
+    assert_eq!(report.execution.rows_processed, 4095);
+    assert!(!report.execution.source_exhausted);
+    // The batch ends on a buffer boundary (four reads of 8192 bytes), and the
+    // look past it fills the next buffer.
+    assert_eq!(report.execution.bytes_consumed, Some(5 * 8192));
+}
+
+/// A byte limit inside a composite reaches the rows the same limit alone
+/// reaches: the strict field count is judged on those, not on the capped rows
+/// the decode never gets to.
+#[test]
+fn a_composite_byte_limit_agrees_with_the_byte_limit_alone_under_strict_parsing() {
+    let mut text = String::from("a,b\n");
+    for i in 0..20_000 {
+        text.push_str(&format!("{i},{}\n", i % 7));
+    }
+    text.push_str("short\n");
+    let file = csv_file(text);
+    let run = |condition: StopCondition| {
+        ArrowProfiler::new()
+            .stop_condition(condition)
+            .analyze_csv_file(file.path())
+            .unwrap()
+    };
+    let alone = run(StopCondition::MaxBytes(1));
+    let composite = run(StopCondition::Any(vec![
+        StopCondition::MaxRows(1_000_000),
+        StopCondition::MaxBytes(1),
+    ]));
+    assert_eq!(alone.execution.rows_processed, 8192);
+    for report in [&alone, &composite] {
+        assert_eq!(report.execution.rows_processed, 8192);
+        assert_eq!(
+            report.execution.truncation_reason,
+            Some(TruncationReason::MaxBytes(1))
+        );
+    }
+    assert_eq!(
+        composite.execution.bytes_consumed,
+        alone.execution.bytes_consumed
+    );
+    assert_eq!(
+        composite.execution.ragged_row_count,
+        alone.execution.ragged_row_count
+    );
+}

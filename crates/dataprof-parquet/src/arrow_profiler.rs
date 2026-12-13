@@ -179,6 +179,23 @@ fn has_byte_limit(condition: &StopCondition) -> bool {
     }
 }
 
+/// Whether input is left that holds a record: anything past line ends, which
+/// `arrow-csv` skips. Reads at most the blank run and one buffer, and decodes
+/// nothing.
+fn has_unread_record(reader: &mut impl std::io::BufRead) -> std::io::Result<bool> {
+    loop {
+        let buffer = reader.fill_buf()?;
+        if buffer.is_empty() {
+            return Ok(false);
+        }
+        if buffer.iter().any(|byte| !matches!(byte, b'\n' | b'\r')) {
+            return Ok(true);
+        }
+        let blank = buffer.len();
+        reader.consume(blank);
+    }
+}
+
 /// Rows the whole file is expected to hold, extrapolated from how many bytes
 /// the rows read so far took. The incremental engine counts the records of the
 /// whole file first, a full extra pass; this keeps a progress percentage
@@ -257,8 +274,8 @@ pub struct ArrowProfiler {
     progress_sink: ProgressSink,
     progress_interval: Duration,
     /// Evaluated after each batch against the rows and bytes read. The row cap
-    /// is also bounded in the decoder through the CSV config; this adds the
-    /// byte limit.
+    /// is also bounded in the decoder, at the smaller of this condition's and
+    /// the CSV config's; this adds the byte limit.
     stop_condition: StopCondition,
 }
 
@@ -289,10 +306,10 @@ impl ArrowProfiler {
     ///
     /// The engine evaluates row and byte limits (`MaxRows`, `MaxBytes`, and
     /// `Any` or `All` over them); the facade refuses any other condition
-    /// before it gets here. A row cap is also bounded in the decoder, through
-    /// [`CsvParserConfig::max_rows`], so it stops on the exact row; a byte
-    /// limit stops after the batch that reaches it, so it can overshoot by one
-    /// batch.
+    /// before it gets here. A row cap is also bounded in the decoder, at the
+    /// smaller of the condition's and [`CsvParserConfig::max_rows`], so it
+    /// stops on the exact row; a byte limit stops after the batch that reaches
+    /// it, so it can overshoot by one batch.
     pub fn stop_condition(mut self, condition: StopCondition) -> Self {
         self.stop_condition = condition;
         self
@@ -600,9 +617,11 @@ impl ArrowProfiler {
         }
         let source = self.quote_tracked(hashing);
         let quote_outcome = source.outcome();
-        let source = Utf8CheckedReader::new(source);
+        // The buffer is held here, not inside the Arrow reader, so that after
+        // a byte stop the input left over can be looked at without decoding it.
+        let mut buffered = std::io::BufReader::new(Utf8CheckedReader::new(source));
         let mut csv_reader = arrow_builder
-            .build(source)
+            .build_buffered(&mut buffered)
             .map_err(|error| classify_arrow_csv_error(file_path, error))?;
 
         let mut column_analyzers: std::collections::HashMap<String, ColumnAnalyzer> =
@@ -759,28 +778,26 @@ impl ArrowProfiler {
             }
         }
 
-        // The counters the report describes are those of the batches decoded,
-        // read before the look past the stop below.
-        let bytes_read = bytes_counter.load(Ordering::Relaxed);
+        // Padded rows are those of the batches decoded; the look past the stop
+        // below reads input but decodes none.
         let padded_rows = csv_reader.truncated_row_count();
         let byte_stop = match fired {
             Some(reason) => {
                 // The stop fires on the batch that reaches it, which may be the
                 // last one. Only a record still unread makes the profile
-                // partial; one more batch is decoded to find out, and dropped.
-                // A record the decoder refuses is still a record that was left
-                // unread, and the profile never judges it; any other failure
-                // is the file's and surfaces.
-                let more = match csv_reader.next() {
-                    None => false,
-                    Some(Ok(batch)) => batch.num_rows() > 0,
-                    Some(Err(error)) if is_field_count_error(&error) => true,
-                    Some(Err(error)) => return Err(classify_arrow_csv_error(file_path, error)),
-                };
+                // partial, and the input left over says so without decoding
+                // another batch. A row cap that was reached leaves nothing to
+                // read by definition; the pre-scan answers for it.
+                let capped = max_rows.is_some_and(|max| total_rows >= max);
+                let more = !capped
+                    && has_unread_record(&mut buffered)
+                        .map_err(|error| classify_arrow_csv_error(file_path, error.into()))?;
                 Some((reason, more))
             }
             None => None,
         };
+        // Every byte the decode pulled from the file, the look included.
+        let bytes_read = bytes_counter.load(Ordering::Relaxed);
 
         memory_sampler.sample_now();
         Ok(CsvDecodeOutcome {
@@ -865,7 +882,18 @@ impl ArrowProfiler {
                 "Use the incremental engine or include an empty string in the null vocabulary.",
             ));
         }
-        let max_rows = self.csv_config.as_ref().and_then(|config| config.max_rows);
+        // The row cap is the smaller of the CSV config's and the stop
+        // condition's: the decoder and the pre-scan bound on it, so a
+        // `MaxRows` in the stop condition stops the read at that row too.
+        let max_rows = [
+            self.csv_config.as_ref().and_then(|config| config.max_rows),
+            self.stop_condition
+                .max_rows()
+                .map(|max| usize::try_from(max).unwrap_or(usize::MAX)),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
 
         let mut progress = ProgressTracker::new(self.progress_sink.clone(), self.progress_interval);
         // The row total comes from the batches, so the start carries none; the
@@ -880,9 +908,16 @@ impl ArrowProfiler {
         // The pre-scan stops at the cap, so it answers exactly, it reads only as
         // far as the cap rather than to the end of the file, and one record
         // further tells the caller whether the profile was cut short.
+        //
+        // A byte limit changes which rows the profile reaches, which only the
+        // decode knows, so the pass waits for it. Running it first would hold
+        // the whole capped range to the strict field count, rows the decode
+        // never reads, and fail a profile the same limit alone returns.
         let mut scan = match max_rows {
-            Some(_) => Some(self.pre_scan(&file, max_rows)?),
-            None => None,
+            Some(_) if !has_byte_limit(&self.stop_condition) => {
+                Some(self.pre_scan(&file, max_rows)?)
+            }
+            _ => None,
         };
 
         // Decode optimistically at header width. Arrow reports the rows it pads,
@@ -948,16 +983,20 @@ impl ArrowProfiler {
             .as_ref()
             .filter(|(_, more_rows)| *more_rows)
             .map(|(reason, _)| reason.clone());
+        // A scan that stopped on bytes describes the rows it decoded, not the
+        // cap or the whole file the pre-scan counted over: count them again,
+        // up to the rows read.
+        if byte_truncation.is_some() && (scan.is_some() || max_rows.is_some()) {
+            scan = Some(self.pre_scan(&file, Some(total_rows))?);
+        } else if scan.is_none() && max_rows.is_some() {
+            // The pass a byte limit deferred: the capped rows, and the record
+            // past them that says whether the cap cut the profile short.
+            scan = Some(self.pre_scan(&file, max_rows)?);
+        }
         // The row cap, which the pre-scan answers, and a byte limit, which the
         // decode does: either leaves a record unread.
         let truncated =
             byte_truncation.is_some() || scan.as_ref().is_some_and(|scan| scan.has_more_rows);
-        // A scan that stopped on bytes describes the rows it decoded, not the
-        // cap or the whole file the pre-scan counted over: count them again,
-        // up to the rows read.
-        if byte_truncation.is_some() && scan.is_some() {
-            scan = Some(self.pre_scan(&file, Some(total_rows))?);
-        }
         // Either pass that reached the end of the file answers; they read it
         // with the same quote rules. A capped decode can stop short of the end,
         // and the pre-scan that runs under every cap reads one record past it.
