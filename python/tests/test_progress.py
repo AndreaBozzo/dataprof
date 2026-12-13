@@ -37,13 +37,33 @@ def test_the_default_engine_reports_progress(csv_path: Path):
     assert events[-1].total_rows == report.rows == 2_000
 
 
+def test_the_columnar_engine_reports_a_chunk_per_batch(tmp_path: Path):
+    path = tmp_path / "long.csv"
+    path.write_text("id,amount\n" + "".join(f"{i},{i % 97}\n" for i in range(20_000)))
+
+    report, kinds, events = _events(path, engine="columnar", progress_interval_ms=0)
+
+    assert report.engine == "columnar"
+    assert kinds[0] == "started"
+    assert kinds.count("schema_detected") == 1
+    assert kinds.count("chunk_processed") == 3
+    assert kinds[-1] == "finished"
+    assert events[-1].total_rows == report.rows == 20_000
+    assert events[-1].total_bytes == path.stat().st_size
+
+
+def test_the_default_engine_is_the_columnar_one(csv_path: Path):
+    report, _, _ = _events(csv_path)
+
+    assert report.engine == "columnar"
+
+
 @pytest.mark.parametrize(
     ("label", "kwargs"),
-    [("columnar", {"engine": "columnar"}), ("jsonl", {}), ("parquet", {})],
+    [("jsonl", {}), ("parquet", {})],
 )
 def test_routes_that_do_not_stream_are_bracketed(tmp_path: Path, csv_path: Path, label, kwargs):
     path = {
-        "columnar": csv_path,
         "jsonl": tmp_path / "orders.jsonl",
         "parquet": EXAMPLE_PARQUET,
     }[label]

@@ -541,6 +541,11 @@ def test_content_sha256_matches_hashlib_and_withholds_when_stopped_disabled_or_i
     fault_json = tmp_path / "fault.json"
     fault_json.write_bytes(b'[{"id":1}, bad, {"id":3}]')
 
+    # The columnar engine checks a byte limit after each batch of 8192 rows, so
+    # the file that shows it withholding the digest has more rows than a batch.
+    long_csv = tmp_path / "long.csv"
+    long_csv.write_text("id,score\n" + "".join(f"{i},{i % 97}\n" for i in range(20_000)))
+
     csv_sha = _sha256(csv)
     json_sha = _sha256(json_file)
     jsonl_sha = _sha256(jsonl)
@@ -562,8 +567,13 @@ def test_content_sha256_matches_hashlib_and_withholds_when_stopped_disabled_or_i
             None,
         ),
         (
+            "profile csv incremental max_bytes",
+            dp.profile(csv, engine="incremental", stop_condition=dp.StopCondition.max_bytes(16)),
+            None,
+        ),
+        (
             "profile csv max_bytes",
-            dp.profile(csv, stop_condition=dp.StopCondition.max_bytes(16)),
+            dp.profile(long_csv, stop_condition=dp.StopCondition.max_bytes(16)),
             None,
         ),
         ("profile json max_rows", dp.profile(json_file, max_rows=1), None),

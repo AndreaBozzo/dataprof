@@ -65,8 +65,12 @@ impl InternalEngineType {
 
 /// Adaptive profiler that selects the best engine for a given file.
 ///
-/// Simple heuristic: Incremental is the default (streaming, memory-bounded).
-/// Arrow is selected when the file has many numeric columns and enough memory.
+/// The columnar (Arrow) engine is the default: it is faster than the
+/// incremental one and holds its memory flat, and it reports the same profile.
+/// The incremental engine runs when no columnar engine was handed over, when
+/// the CSV settings or null vocabulary are ones only it applies (whitespace
+/// trimming, blank fields kept as values), and as the fallback when the
+/// columnar engine fails on a parser-specific error.
 ///
 /// It holds the engines it chooses between, configured, and no settings of its
 /// own: whoever builds the engines decides what they run with, so a setting
@@ -223,7 +227,7 @@ impl AdaptiveProfiler {
         let engine = if self.incremental.options().null_values().keeps_blanks() {
             InternalEngineType::Incremental
         } else {
-            self.select_engine(file_path)
+            self.select_engine()
         };
         log::info!("Engine selected: {:?}", engine);
         self.analyze_csv_with_runner(engine, |engine| self.try_engine(engine, file_path))
@@ -299,78 +303,25 @@ impl AdaptiveProfiler {
         }
     }
 
-    /// Simple heuristic: prefer Arrow for wide, numeric-heavy CSVs with enough memory.
+    /// The engine a CSV file runs on first: the columnar one, unless the
+    /// request carries a setting only the incremental engine applies, or no
+    /// columnar engine was handed over.
     ///
-    /// Uses `csv::Reader` (not `str::split`) so RFC 4180 quoting is honored —
-    /// a header like `"Company, Inc.",sales,units` correctly counts as 3
-    /// columns and doesn't bias engine selection.
-    fn select_engine(&self, file_path: &Path) -> InternalEngineType {
-        use std::fs::File;
-        use std::io::BufReader;
-
-        let Ok(file) = File::open(file_path) else {
-            return InternalEngineType::Incremental;
-        };
-
-        // Use configured delimiter or default to comma
-        let delimiter = self
-            .incremental
-            .csv_parser_config()
-            .and_then(|c| c.delimiter)
-            .unwrap_or(b',');
-
-        let mut reader = csv::ReaderBuilder::new()
-            .delimiter(delimiter)
-            .has_headers(false)
-            .flexible(true)
-            .from_reader(BufReader::new(file));
-
-        let mut records = reader.records();
-
-        // Header row: read with the CSV parser so quoted commas don't inflate
-        // the column count.
-        let header = match records.next() {
-            Some(Ok(rec)) => rec,
-            _ => return InternalEngineType::Incremental,
-        };
-        let num_columns = header.len();
-
-        // Arrow needs many columns to outperform Incremental
-        if num_columns < 20 {
-            return InternalEngineType::Incremental;
-        }
-
-        // Sample first few data rows to check if numeric-heavy
-        let mut numeric_count = 0usize;
-        let mut total_fields = 0usize;
-        for rec in records.take(10) {
-            let Ok(rec) = rec else { break };
-            for field in rec.iter() {
-                total_fields += 1;
-                if field.trim().parse::<f64>().is_ok() {
-                    numeric_count += 1;
-                }
-            }
-        }
-
-        let numeric_ratio = if total_fields > 0 {
-            numeric_count as f64 / total_fields as f64
-        } else {
-            0.0
-        };
-
-        // Arrow for wide + numeric datasets
+    /// Whitespace trimming happens in the incremental reader. The columnar
+    /// decode does not trim, so the request stays on the engine that does.
+    /// Blank fields kept as values are checked by the caller: see
+    /// [`analyze_csv_file`](Self::analyze_csv_file).
+    fn select_engine(&self) -> InternalEngineType {
         #[cfg(feature = "arrow")]
-        if numeric_ratio > 0.5 && self.arrow.is_some() {
-            InternalEngineType::Arrow
-        } else {
-            InternalEngineType::Incremental
-        }
-        #[cfg(not(feature = "arrow"))]
+        if self.arrow.is_some()
+            && !self
+                .incremental
+                .csv_parser_config()
+                .is_some_and(|config| config.trim_whitespace)
         {
-            let _ = numeric_ratio;
-            InternalEngineType::Incremental
+            return InternalEngineType::Arrow;
         }
+        InternalEngineType::Incremental
     }
 
     fn try_engine(
@@ -474,10 +425,7 @@ mod tests {
         // Inject a primary failure at the runner boundary, then run the real
         // fallback engine. No dependency on parser quirks or memory pressure.
         let profiler = AdaptiveProfiler::new();
-        assert_eq!(
-            profiler.select_engine(file.path()),
-            InternalEngineType::Arrow
-        );
+        assert_eq!(profiler.select_engine(), InternalEngineType::Arrow);
         let primary_error = DataProfilerError::arrow_error("forced primary failure");
         let mut attempts = Vec::new();
         let report = profiler.analyze_csv_with_runner(InternalEngineType::Arrow, |engine| {
@@ -638,62 +586,53 @@ mod tests {
         );
     }
 
+    /// The columnar engine is the default whatever the file looks like: narrow,
+    /// wide, quoted or text-only files no longer go to the incremental engine
+    /// by shape.
+    #[cfg(feature = "arrow")]
     #[test]
-    fn test_select_engine_few_columns() {
+    fn select_engine_picks_the_columnar_engine_for_every_file_shape() {
         let profiler = AdaptiveProfiler::new();
-        let mut temp_file = NamedTempFile::new().unwrap();
-        writeln!(temp_file, "a,b,c").unwrap();
-        writeln!(temp_file, "1,2,3").unwrap();
-        temp_file.flush().unwrap();
-
-        let engine = profiler.select_engine(temp_file.path());
-        assert_eq!(engine, InternalEngineType::Incremental);
+        assert_eq!(profiler.select_engine(), InternalEngineType::Arrow);
     }
 
-    /// Regression for #307: header column count must honor RFC 4180 quoting.
-    /// A naive `str::split(',')` would have inflated the count, biasing the
-    /// engine choice on quoted-heavy CSVs.
+    /// Without a columnar engine to choose, every file goes to the incremental one.
     #[test]
-    fn test_select_engine_respects_quoted_commas() {
-        let profiler = AdaptiveProfiler::new();
-        let mut temp_file = NamedTempFile::new().unwrap();
-        // Quoted comma inside the first column header — actual column count is 3
-        writeln!(temp_file, "\"Company, Inc.\",sales,units").unwrap();
-        writeln!(temp_file, "Acme,100,200").unwrap();
-        temp_file.flush().unwrap();
-
-        // 3 columns is well under the 20-column Arrow threshold; selection
-        // must stay on the Incremental engine.
-        let engine = profiler.select_engine(temp_file.path());
-        assert_eq!(engine, InternalEngineType::Incremental);
+    fn select_engine_without_a_columnar_engine_picks_the_incremental_one() {
+        let profiler = AdaptiveProfiler::from_engines(IncrementalProfiler::new());
+        assert_eq!(profiler.select_engine(), InternalEngineType::Incremental);
     }
 
-    /// Regression for #307: per-row field counting must also honor quoting,
-    /// otherwise the numeric_ratio heuristic gets polluted by stray commas
-    /// inside quoted fields.
+    /// The columnar decode does not trim fields, so trimming stays on the
+    /// incremental engine, and the report says so.
+    #[cfg(feature = "arrow")]
     #[test]
-    fn test_select_engine_quoted_fields_dont_skew_numeric_ratio() {
-        let profiler = AdaptiveProfiler::new();
-        let mut temp_file = NamedTempFile::new().unwrap();
+    fn whitespace_trimming_runs_on_the_incremental_engine() -> Result<()> {
+        let profiler = AdaptiveProfiler::new().csv_config(CsvParserConfig {
+            trim_whitespace: true,
+            ..Default::default()
+        });
+        assert_eq!(profiler.select_engine(), InternalEngineType::Incremental);
 
-        // 25 columns: enough to clear the >= 20 column threshold and reach
-        // the numeric-ratio heuristic. Header is plain.
-        let header: Vec<String> = (0..25).map(|i| format!("c{i}")).collect();
-        writeln!(temp_file, "{}", header.join(",")).unwrap();
+        let mut file = NamedTempFile::new()?;
+        writeln!(file, "name,city")?;
+        writeln!(file, " Alice , Rome ")?;
+        file.flush()?;
+        let report = profiler.analyze_file(file.path())?;
+        assert_eq!(report.execution.engine.as_deref(), Some("incremental"));
+        Ok(())
+    }
 
-        // Data rows: every field is the quoted text `"a, b"` (one logical
-        // non-numeric field per column). A naive `split(',')` would see 50
-        // fields per row and most would parse as nothing, but a few might
-        // happen to look numeric in adversarial cases. Here we just assert
-        // the row is parsed as 25 fields and none look numeric.
-        let row: Vec<String> = (0..25).map(|_| "\"a, b\"".to_string()).collect();
-        for _ in 0..5 {
-            writeln!(temp_file, "{}", row.join(",")).unwrap();
-        }
-        temp_file.flush().unwrap();
-
-        // No numeric fields => Incremental, regardless of arrow feature.
-        let engine = profiler.select_engine(temp_file.path());
-        assert_eq!(engine, InternalEngineType::Incremental);
+    /// Default analysis on the adaptive profiler reports the columnar engine.
+    #[cfg(feature = "arrow")]
+    #[test]
+    fn the_default_run_reports_the_columnar_engine() -> Result<()> {
+        let mut file = NamedTempFile::new()?;
+        writeln!(file, "a,b,c")?;
+        writeln!(file, "1,2,3")?;
+        file.flush()?;
+        let report = AdaptiveProfiler::new().analyze_file(file.path())?;
+        assert_eq!(report.execution.engine.as_deref(), Some("columnar"));
+        Ok(())
     }
 }

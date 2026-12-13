@@ -553,7 +553,8 @@ only be drawn once the source has been seen to the end, so the file is still
 read in full and `reservoir(n)` holds `n` rows in memory. To read less, use a
 [stop condition](#stop-conditions) — the two compose.
 
-Row sampling works for CSV files on the `auto` and `incremental` engines and
+Row sampling works for CSV files on the `auto` and `incremental` engines (`auto`
+reads a sampled CSV on the incremental engine) and
 for CSV, JSON and JSONL inputs in `dataprof.asyncio`. Columnar CSV, synchronous
 JSON/JSONL, every Parquet reader and synchronous in-memory routes reject
 nontrivial sampling requests. `SamplingStrategy.none()` is accepted.

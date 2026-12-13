@@ -13,7 +13,8 @@ use dataprof_runtime::{ProfileReport, QualityPolicy, SourceIdentity};
 /// Which engine to use for profiling
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum EngineType {
-    /// Automatically select the best engine based on file characteristics (default)
+    /// Pick the columnar engine, and the incremental one where a request needs
+    /// what only it applies (default)
     #[default]
     Auto,
     /// True streaming engine with bounded memory (online algorithms)
@@ -190,19 +191,23 @@ impl Profiler {
 
     /// Set a stop condition for early termination.
     ///
-    /// Fully evaluated for CSV sources by `EngineType::Auto` (which routes to the
-    /// incremental engine) and `EngineType::Incremental`.
+    /// Row and byte limits ([`StopCondition::MaxRows`], [`StopCondition::MaxBytes`]
+    /// and `Any` or `All` over them) are evaluated for CSV sources by the
+    /// columnar engine, which `EngineType::Auto` picks, after each batch of
+    /// rows: a byte limit can overshoot by one batch. Every other condition
+    /// is fully evaluated by `EngineType::Incremental`, which `EngineType::Auto`
+    /// routes to when one is set.
     #[cfg_attr(
         feature = "async-streaming",
         doc = "It is also fully evaluated by [`Profiler::profile_stream`]."
     )]
     ///
-    /// The columnar engine and the JSON/Parquet parsers cannot evaluate a
-    /// condition per chunk, so they honour a plain row limit
-    /// ([`StopCondition::MaxRows`]) and reject richer conditions — byte caps,
-    /// schema stability, confidence thresholds — with
+    /// The JSON/Parquet parsers cannot evaluate a condition per chunk, so they
+    /// honour a plain row limit ([`StopCondition::MaxRows`]) and reject richer
+    /// conditions — byte caps, schema stability, confidence thresholds — with
     /// [`DataProfilerError::InvalidConfiguration`] rather than silently scanning
-    /// the whole source.
+    /// the whole source. The columnar CSV engine also accepts byte limits and
+    /// rejects the rest.
     pub fn stop_when(mut self, condition: StopCondition) -> Self {
         self.config.stop_condition = condition;
         self
@@ -429,10 +434,10 @@ impl Profiler {
     /// Set a progress sink for receiving structured progress events.
     ///
     /// Every run reports at least `Started` and `Finished`. Chunk events come
-    /// from the incremental engine, which a CSV source reaches with
-    /// `EngineType::Incremental` or, when a sink is set, `EngineType::Auto`.
-    /// Other routes (the columnar engine, JSON, Parquet) read without
-    /// reporting, so they are bracketed by `Started` and `Finished` alone.
+    /// from the CSV engines, the columnar one that `EngineType::Auto` picks
+    /// and the incremental one, once per batch or chunk read. Other routes
+    /// (JSON, Parquet) read without reporting, so they are bracketed by
+    /// `Started` and `Finished` alone.
     pub fn progress_sink(mut self, sink: ProgressSink) -> Self {
         self.progress_sink = sink;
         self
@@ -502,11 +507,10 @@ impl Profiler {
         }
         let is_csv = matches!(format, FileFormat::Csv);
 
-        // Only the incremental CSV engine reports progress as it reads; every
-        // other route is bracketed here, so a sink always sees a run start and
-        // finish. A sink on `Auto` routes CSV to the incremental engine.
-        let bracket = self.progress_sink.is_active()
-            && !(is_csv && !matches!(self.config.engine, EngineType::Columnar));
+        // The CSV engines, columnar and incremental, report progress as they
+        // read; every other route is bracketed here, so a sink always sees a
+        // run start and finish.
+        let bracket = self.progress_sink.is_active() && !is_csv;
         #[cfg(feature = "async-streaming")]
         let terminal_permit = if bracket {
             self.progress_sink.reserve_terminal()
@@ -705,9 +709,9 @@ impl Profiler {
 
     /// Reject a stop condition richer than a plain row limit.
     ///
-    /// Row-oriented parsers (JSON, Parquet, the Arrow CSV reader) can enforce a
-    /// row cap but cannot evaluate byte caps, schema stability, or confidence
-    /// thresholds. Silently ignoring those would leave the report claiming
+    /// Row-oriented parsers (JSON, Parquet) can enforce a row cap but cannot
+    /// evaluate byte caps, schema stability, or confidence thresholds.
+    /// Silently ignoring those would leave the report claiming
     /// `source_exhausted` with no truncation reason — indistinguishable from a
     /// complete profile, which is exactly the wrong answer for a caller that
     /// asked to stop early.
@@ -746,9 +750,26 @@ impl Profiler {
         ))
     }
 
+    /// Reject the stop conditions a CSV read on the columnar engine cannot
+    /// evaluate. It counts the rows and bytes of each batch, so row and byte
+    /// limits, alone or combined, stop it; schema stability, a confidence
+    /// threshold and memory pressure need a measure it does not keep.
+    fn ensure_columnar_csv(&self, what: &str) -> Result<(), DataProfilerError> {
+        if !self.config.stop_condition.is_row_or_byte_limit_only() {
+            return Err(DataProfilerError::invalid_config(
+                &format!(
+                    "{what} supports only row and byte limit stop conditions (max_rows, max_bytes), not the one supplied"
+                ),
+                "Use StopCondition::MaxRows or StopCondition::MaxBytes, profile a CSV source \
+                 with the auto or incremental engine, or remove the stop condition.",
+            ));
+        }
+        self.ensure_no_sampling(what)
+    }
+
     /// Reject the stop conditions and sampling a reader that materialises
     /// batches cannot apply: the JSON and Parquet parsers, and the columnar
-    /// engine on every format.
+    /// engine on every format but CSV.
     fn ensure_batch_reader(&self, what: &str) -> Result<(), DataProfilerError> {
         self.ensure_row_limit_only(what)?;
         self.ensure_no_sampling(what)
@@ -841,10 +862,15 @@ impl Profiler {
         format: FileFormat,
         options: &AnalysisOptions,
     ) -> Result<ProfileReport, DataProfilerError> {
-        // Every columnar path enforces a row cap, but none can evaluate a
-        // richer stop condition per chunk, and none samples row by row.
+        // Every columnar path enforces a row cap and none samples row by row.
+        // Only the CSV one also counts bytes, so it alone accepts a byte limit.
         if self.config.engine == EngineType::Columnar {
-            self.ensure_batch_reader("the columnar engine")?;
+            match format {
+                FileFormat::Json | FileFormat::Jsonl | FileFormat::Parquet => {
+                    self.ensure_batch_reader("the columnar engine")?;
+                }
+                _ => self.ensure_columnar_csv("the columnar engine")?,
+            }
         }
         match format {
             FileFormat::Json | FileFormat::Jsonl => {
@@ -876,13 +902,24 @@ impl Profiler {
         }
     }
 
+    /// Whether `Auto` must keep a CSV request on the incremental engine,
+    /// because it asks for something the columnar engine does not apply: a
+    /// sampling strategy row by row, a stop condition beyond row and byte
+    /// limits, or a read in chunks of a size it fixed. Sending those to the
+    /// columnar engine would return a full profile, or one cut elsewhere, in
+    /// place of what was asked.
+    fn auto_needs_incremental(&self) -> bool {
+        self.has_sampling()
+            || !self.config.stop_condition.is_row_or_byte_limit_only()
+            || !matches!(self.config.chunk_size, ChunkSize::Adaptive)
+    }
+
     /// Which CSV engine runs this request.
     ///
-    /// `Auto` selects between the engines by file shape, except that only the
-    /// incremental engine evaluates early-stop conditions, applies a sampling
-    /// strategy row by row and reports progress while it reads: a request that
-    /// asks for any of them goes there rather than silently scanning the whole
-    /// source, returning a full profile, or going quiet.
+    /// `Auto` picks the columnar engine, with the incremental one as the
+    /// fallback when it fails on a parser-specific error, unless the request
+    /// asks for something only the incremental engine applies (see
+    /// [`auto_needs_incremental`](Self::auto_needs_incremental)).
     fn csv_route(&self) -> Result<CsvRoute, DataProfilerError> {
         match self.config.engine {
             EngineType::Columnar => {
@@ -899,13 +936,7 @@ impl Profiler {
                 }
             }
             EngineType::Incremental => Ok(CsvRoute::Incremental),
-            EngineType::Auto
-                if !matches!(self.config.stop_condition, StopCondition::Never)
-                    || self.has_sampling()
-                    || self.progress_sink.is_active() =>
-            {
-                Ok(CsvRoute::Incremental)
-            }
+            EngineType::Auto if self.auto_needs_incremental() => Ok(CsvRoute::Incremental),
             EngineType::Auto => Ok(CsvRoute::Adaptive),
         }
     }
@@ -1010,11 +1041,14 @@ impl Profiler {
         options: &AnalysisOptions,
         csv_config: dataprof_csv::CsvParserConfig,
     ) -> dataprof_engines::columnar::ArrowProfiler {
-        // ArrowProfiler reads the row cap off the CSV config; the incremental
-        // engine evaluates the stop condition itself, so only set it here.
+        // ArrowProfiler bounds its decode at the row cap the CSV config
+        // carries, and evaluates the byte limits of the stop condition after
+        // each batch.
         let profiler = dataprof_engines::columnar::ArrowProfiler::new()
             .analysis_options(options.clone())
             .csv_config(csv_config.max_rows(self.stop_max_rows()))
+            .progress(self.progress_sink.clone(), self.config.progress_interval)
+            .stop_condition(self.config.stop_condition.clone())
             .content_digest(self.text_content_digest());
         match self.config.memory_limit_mb {
             Some(mb) => profiler.memory_limit_mb(mb),

@@ -31,8 +31,8 @@ const CREATED: [&str; 5] = [
     "2026-04-20",
     "2026-05-25",
 ];
-/// Enough numeric columns past `n0` for the adaptive selector to pick Arrow:
-/// at least 20 columns, most of them numeric.
+/// Enough numeric columns past `n0` to make a wide file: 20 columns, most of
+/// them numeric, which the selector once needed to pick Arrow.
 const WIDE_EXTRA: usize = 19;
 const SELECTED: [&str; 3] = ["cap", "created", "n0"];
 const REFERENCE: &str = "2026-06-30";
@@ -287,32 +287,26 @@ fn every_sync_file_route_honours_every_analysis_option() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// The wide CSV exercises the selector's Arrow pick only if it is actually
-/// picked; without this the test above could pass on the incremental engine
-/// alone.
+/// Every CSV reaches the columnar engine through the selector, narrow or wide;
+/// without this the test above could pass on the incremental engine alone.
 #[cfg(feature = "arrow")]
 #[test]
-fn the_wide_csv_reaches_the_arrow_engine_through_the_selector() {
-    let wide = fixtures()
-        .into_iter()
-        .find(|(label, _)| *label == "csv-wide")
-        .unwrap()
-        .1;
-    let narrow = fixtures()
-        .into_iter()
-        .find(|(label, _)| *label == "csv")
-        .unwrap()
-        .1;
-    let engine = |path: &std::path::Path| {
+fn every_csv_reaches_the_arrow_engine_through_the_selector() {
+    let engine = |label: &str| {
+        let file = fixtures()
+            .into_iter()
+            .find(|(name, _)| *name == label)
+            .unwrap()
+            .1;
         configured()
-            .analyze_file(path)
+            .analyze_file(file.path())
             .unwrap()
             .execution
             .engine
             .unwrap_or_default()
     };
-    assert_eq!(engine(wide.path()), "columnar");
-    assert_eq!(engine(narrow.path()), "incremental");
+    assert_eq!(engine("csv-wide"), "columnar");
+    assert_eq!(engine("csv"), "columnar");
 }
 
 #[cfg(feature = "async-streaming")]

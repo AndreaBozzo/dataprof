@@ -371,7 +371,14 @@ fn auto_engine_without_stop_condition_reads_everything() {
         .expect("auto engine should profile the csv");
 
     assert_eq!(report.execution.rows_processed, 100);
-    assert_eq!(report.execution.engine.as_deref(), Some("incremental"));
+    // `Auto` reads CSV on the columnar engine (#1567), which only a build with
+    // `arrow` has.
+    let engine = if cfg!(feature = "arrow") {
+        "columnar"
+    } else {
+        "incremental"
+    };
+    assert_eq!(report.execution.engine.as_deref(), Some(engine));
     assert!(report.execution.truncation_reason.is_none());
     assert!(report.execution.source_exhausted);
 }

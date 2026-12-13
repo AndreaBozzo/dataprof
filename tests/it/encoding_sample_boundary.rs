@@ -2,6 +2,10 @@
 //! Python twin: test_encoding_sample_boundary.py.
 use dataprof::{EngineType, Profiler};
 use std::io::Write;
+/// The `\xff` after 1 MiB less one byte of header and padding, the two-byte `é`
+/// that straddles the 1 MiB sample boundary and its newline.
+const TRUE_OFFSET: usize = 1024 * 1024 + 2;
+
 #[test]
 fn valid_utf8_at_the_sample_boundary_preserves_the_later_error() {
     let mut file = tempfile::NamedTempFile::with_suffix(".csv").unwrap();
@@ -21,8 +25,12 @@ fn valid_utf8_at_the_sample_boundary_preserves_the_later_error() {
             .engine(engine)
             .analyze_file(file.path())
             .unwrap_err();
-        let message = error.to_string().to_lowercase();
-        if message.contains("latin") || message.contains("windows-1252") {
+        // An error that carries an encoding guess must name the true fault,
+        // never the boundary sequence that is valid UTF-8. The incremental
+        // engine's own parse error carries no guess and stays allowed.
+        if let dataprof::DataProfilerError::EncodingError { detail, .. } = &error
+            && !detail.ends_with(&format!("offset {TRUE_OFFSET}"))
+        {
             wrong.push(format!("[{engine:?}] {error}"));
         }
     }

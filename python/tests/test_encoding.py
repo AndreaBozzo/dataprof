@@ -52,6 +52,29 @@ def test_utf8_split_across_fields_is_refused_by_every_engine(tmp_path, engine, d
     assert REENCODE_TOOL in str(excinfo.value)
 
 
+@pytest.mark.parametrize("engine", ["auto", "columnar"])
+def test_utf8_fault_past_the_sniff_window_raises_the_same_value_error(tmp_path, engine):
+    """The facade sniffs the first 1 MiB for the encoding diagnosis. A fault
+    beyond it is the same ValueError as one inside it, offset included (#1567)."""
+    early = tmp_path / "early.csv"
+    early.write_bytes(b"name,city\nJos\xe9,Malaga\n")
+    late = tmp_path / "late.csv"
+    late.write_bytes(b"name,city\n" + b"ada,rome\n" * 120_000 + b"Jos\xe9,Malaga\n")
+    offset = late.stat().st_size - 12 + 3
+    assert offset > 1 << 20
+
+    with pytest.raises(ValueError) as early_error:
+        dataprof.profile(str(early), engine=engine)
+    with pytest.raises(ValueError) as late_error:
+        dataprof.profile(str(late), engine=engine)
+
+    assert type(late_error.value) is type(early_error.value)
+    message = str(late_error.value)
+    assert f"offset {offset}" in message
+    assert "latin-1" in message
+    assert REENCODE_TOOL in message
+
+
 def test_windows1252_csv_is_flagged(tmp_path):
     path = tmp_path / "cp1252.csv"
     # 0x93/0x94 are windows-1252 smart quotes (invalid UTF-8).
