@@ -150,8 +150,6 @@ enum CsvDecodeFailure {
     /// short record only under `with_truncated_rows`, and never accepts a long
     /// one, so this is what tells the caller a `csv`-crate pass has to run.
     FieldCount(arrow::error::ArrowError),
-    // The row set may affect which columns spill. Replay with it enabled.
-    RowBudget,
     Other(DataProfilerError),
 }
 
@@ -591,13 +589,6 @@ impl ArrowProfiler {
                 .map(|analyzer| analyzer.cardinality.budgeted_exact_bytes())
                 .sum::<usize>()
                 + row_tracker.exact_bytes();
-            if !track_rows
-                && self.options.duplicate_rows_exact_limit().is_none()
-                && held.saturating_add(CardinalityEstimator::default_exact_bytes_bound(total_rows))
-                    > exact_sets_budget
-            {
-                return Err(CsvDecodeFailure::RowBudget);
-            }
             if held > exact_sets_budget {
                 let mut columns =
                     in_column_order(&mut column_analyzers, projected_header_names, |analyzer| {
@@ -710,7 +701,7 @@ impl ArrowProfiler {
         // the schema, the one shape Arrow refuses rather than counts. That
         // refusal is what buys the pre-scan, so a file that needs no repair
         // never pays for one.
-        let mut track_rows = options.include_quality();
+        let track_rows = options.include_quality();
         let outcome = loop {
             let max_fields = scan.as_ref().map_or(header_width, |scan| scan.max_fields);
             match self.decode_csv(
@@ -725,7 +716,6 @@ impl ArrowProfiler {
                 track_rows,
             ) {
                 Ok(outcome) => break outcome,
-                Err(CsvDecodeFailure::RowBudget) => track_rows = true,
                 Err(CsvDecodeFailure::Other(error)) => return Err(error),
                 Err(CsvDecodeFailure::FieldCount(error)) => {
                     if scan.is_some() {

@@ -165,24 +165,10 @@ impl IncrementalProfiler {
         &self,
         file_path: &Path,
     ) -> Result<(ProfileReport, StreamingColumnCollection), DataProfilerError> {
-        // Progress callbacks cannot be replayed and memory stops observe the
-        // live counters. Retain the original scan for those requests.
-        fn observes_memory(condition: &StopCondition) -> bool {
-            match condition {
-                StopCondition::MemoryPressure(_) => true,
-                StopCondition::Any(children) | StopCondition::All(children) => {
-                    children.iter().any(observes_memory)
-                }
-                _ => false,
-            }
-        }
         self.options.null_values().validate()?;
         let start = std::time::Instant::now();
-        let selective = (!self.options.include_quality() || !self.options.include_patterns())
-            && !self.progress_sink.is_active()
-            && !observes_memory(&self.stop_condition);
         let reader = MemoryMappedCsvReader::new(file_path)?;
-        self.scan_file(file_path, &reader, start, selective)
+        self.scan_file(file_path, &reader, start)
     }
 
     fn scan_file(
@@ -190,7 +176,6 @@ impl IncrementalProfiler {
         file_path: &Path,
         reader: &MemoryMappedCsvReader,
         start: std::time::Instant,
-        selective: bool,
     ) -> Result<(ProfileReport, StreamingColumnCollection), DataProfilerError> {
         let file_size_bytes = reader.file_size();
         let _file_size_mb = file_size_bytes as f64 / 1_048_576.0;
@@ -218,14 +203,12 @@ impl IncrementalProfiler {
 
         // Initialize streaming statistics collection
         let mut column_stats = StreamingColumnCollection::memory_limit(self.memory.limit_mb)
+            .with_metric_packs(&self.options)
             .with_duplicate_rows_exact_limit(self.options.duplicate_rows_exact_limit())
             .with_null_values(self.options.null_values().clone())
             .with_unique_count_exact_limits(self.options.unique_count_exact_limits())
             .with_unique_keys(&self.options)
             .with_timeliness(&self.options);
-        if selective {
-            column_stats = column_stats.with_metric_packs(&self.options);
-        }
 
         let mut progress_tracker =
             ProgressTracker::new(self.progress_sink.clone(), self.progress_interval);
@@ -503,11 +486,6 @@ impl IncrementalProfiler {
             progress_tracker.emit_chunk(records.len(), actual_bytes as u64, estimated_data_rows);
 
             // Check memory pressure and reduce if needed
-            if selective && column_stats.skipped_work_may_affect_budget() {
-                drop(records);
-                drop(column_stats);
-                return self.scan_file(file_path, reader, start, false);
-            }
             if column_stats.is_memory_pressure() {
                 column_stats.reduce_memory_usage();
             }

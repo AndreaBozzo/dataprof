@@ -662,23 +662,6 @@ impl LexicalTally {
         self.patterns.merge(&other.patterns);
     }
 
-    // A conservative bound for replaying a budgeted scan. At most one
-    // overflow scale per non-integer numeric token.
-    #[doc(hidden)]
-    pub fn skipped_heap_bound(&self, patterns: bool, quality: bool) -> usize {
-        let scales = if !quality {
-            (self.forms.numeric - self.integers).saturating_mul(DecimalScaleHistogram::ENTRY_BYTES)
-        } else {
-            0
-        };
-        let patterns = if !patterns {
-            super::patterns::PatternTallies::MAX_HEAP_BYTES
-        } else {
-            0
-        };
-        scales.saturating_add(patterns)
-    }
-
     /// Heap memory held by decimal-scale and pattern counters.
     pub fn heap_bytes(&self) -> usize {
         self.quality.heap_bytes() + self.patterns.heap_bytes()

@@ -118,9 +118,11 @@ fn omitted_quality_leaves_row_trackers_empty() {
 }
 
 #[test]
-fn skipped_rows_do_not_change_column_spills() {
+fn skipped_rows_can_keep_a_column_exact() {
     // At 65,000 distinct rows the column set fits in the budget on its own.
     // The full scan spills it because the row set competes for the same space.
+    // A scan without quality holds no row set, so the column stays exact: the
+    // one difference a deselected pack may make (#1563).
     let mut file = NamedTempFile::with_suffix(".csv").unwrap();
     let mut csv = String::from("id\n");
     for id in 0..65_000 {
@@ -147,9 +149,20 @@ fn skipped_rows_do_not_change_column_spills() {
             MetricPack::Statistics,
             MetricPack::Patterns,
         ]);
+        let column = &selected.column_profiles[0];
+        assert_eq!(column.unique_count, Some(65_000), "{engine:?}");
+        assert_ne!(column.unique_count_is_approximate, Some(true), "{engine:?}");
+        let without_distinct = |report: &dataprof::ProfileReport| {
+            let mut value = serde_json::to_value(&report.column_profiles[0]).unwrap();
+            value
+                .as_object_mut()
+                .unwrap()
+                .retain(|key, _| !key.starts_with("unique_count"));
+            value
+        };
         assert_eq!(
-            serde_json::to_value(&selected.column_profiles).unwrap(),
-            serde_json::to_value(&full.column_profiles).unwrap(),
+            without_distinct(&selected),
+            without_distinct(&full),
             "{engine:?}"
         );
     }

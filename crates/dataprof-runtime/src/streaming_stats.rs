@@ -1280,27 +1280,6 @@ impl StreamingColumnCollection {
             + self.row_tracker.memory_usage_bytes()
     }
 
-    // Spill decisions must be the same as in a full scan. A restartable
-    // reader can replay with all counters if this upper bound reaches the budget.
-    #[doc(hidden)]
-    pub fn skipped_work_may_affect_budget(&self) -> bool {
-        let rows = if self.row_signature.is_none() && !self.row_tracker.limit_requested {
-            CardinalityEstimator::default_exact_bytes_bound(self.rows_seen)
-        } else {
-            0
-        };
-        let skipped = self.columns.values().fold(rows, |sum, stats| {
-            sum.saturating_add(
-                stats
-                    .lexical
-                    .skipped_heap_bound(self.include_patterns, self.include_value_quality),
-            )
-        });
-        skipped > 0
-            && self.budgeted_usage_bytes().saturating_add(skipped)
-                > self.memory_limit_bytes * 80 / 100
-    }
-
     pub fn is_memory_pressure(&self) -> bool {
         self.budgeted_usage_bytes() > (self.memory_limit_bytes * 80 / 100)
     }

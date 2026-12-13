@@ -716,11 +716,6 @@ impl PatternTallies {
         }
     }
 
-    // One count per pattern and at most one entry per distinct pair.
-    // Allow the overlap vector to double when growing.
-    pub(super) const MAX_HEAP_BYTES: usize = PATTERN_COUNT * size_of::<usize>()
-        + PATTERN_COUNT * (PATTERN_COUNT - 1) * size_of::<(usize, usize)>();
-
     pub(crate) fn heap_bytes(&self) -> usize {
         self.counts.capacity() * size_of::<usize>()
             + self.overlaps.capacity() * size_of::<(usize, usize)>()
