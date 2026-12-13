@@ -493,6 +493,52 @@ def _value_bounds(code: str, value: _Any) -> dict[str, float]:
     }
 
 
+def _invalid_percentages(value: _Any) -> dict[str, float]:
+    """Accept a mapping of column names to 0..=100 invalid-value percentages."""
+    if value is not None and not isinstance(value, _Mapping):
+        raise _PolicyFieldError(
+            "max_invalid_percentage",
+            f"max_invalid_percentage must map column names to percentages, got {value!r}",
+        )
+    if "*" in (value or {}):
+        raise _PolicyFieldError(
+            "max_invalid_percentage",
+            "max_invalid_percentage names columns; it has no '*' form",
+        )
+    result: dict[str, float] = {}
+    for column, limit in (value or {}).items():
+        if not isinstance(column, str):
+            raise _PolicyFieldError(
+                "max_invalid_percentage",
+                f"max_invalid_percentage column names must be strings, got {column!r}",
+            )
+        result[column] = _percentage("max_invalid_percentage", column, limit)
+    return result
+
+
+def _invalid_counts(value: _Any) -> dict[str, int]:
+    """Accept a mapping of column names to whole-number invalid-value counts."""
+    if value is not None and not isinstance(value, _Mapping):
+        raise _PolicyFieldError(
+            "max_invalid_count",
+            f"max_invalid_count must map column names to counts, got {value!r}",
+        )
+    if "*" in (value or {}):
+        raise _PolicyFieldError(
+            "max_invalid_count",
+            "max_invalid_count names columns; it has no '*' form",
+        )
+    result: dict[str, int] = {}
+    for column, limit in (value or {}).items():
+        if not isinstance(column, str):
+            raise _PolicyFieldError(
+                "max_invalid_count",
+                f"max_invalid_count column names must be strings, got {column!r}",
+            )
+        result[column] = _count("max_invalid_count", limit, column)
+    return result
+
+
 def _column_types(value: _Any) -> dict[str, str]:
     """Accept a mapping of column names to DataType::name() spellings."""
     if value is not None and not isinstance(value, _Mapping):
@@ -603,6 +649,8 @@ class _Policy:
         require_metrics: _Sequence[str] | None,
         scope: str,
         max_null_count: _Mapping[str, int] | int | None = None,
+        max_invalid_percentage: _Mapping[str, float] | None = None,
+        max_invalid_count: _Mapping[str, int] | None = None,
         max_date_age: _Mapping[str, int] | None = None,
         max_date_gap: _Mapping[str, int] | None = None,
         min_value: _Mapping[str, float] | None = None,
@@ -686,6 +734,9 @@ class _Policy:
                     self.max_null_count[str(column)] = limit
         elif max_null_count is not None:
             self.max_null_count_any = _count("max_null_count", max_null_count)
+
+        self.max_invalid_percentage = _invalid_percentages(max_invalid_percentage)
+        self.max_invalid_count = _invalid_counts(max_invalid_count)
 
         self.max_duplicate_rows = (
             None if max_duplicate_rows is None else _count("max_duplicate_rows", max_duplicate_rows)
@@ -848,6 +899,8 @@ class _Policy:
             or self.max_null_percentage_any is not None
             or self.max_null_count
             or self.max_null_count_any is not None
+            or self.max_invalid_percentage
+            or self.max_invalid_count
             or self.max_duplicate_rows is not None
             or self.unique_columns
             or self.unique_keys
@@ -907,6 +960,8 @@ class _Policy:
                 max_null_percentage_any=self.max_null_percentage_any,
                 max_null_count=list(self.max_null_count.items()),
                 max_null_count_any=self.max_null_count_any,
+                max_invalid_percentage=list(self.max_invalid_percentage.items()),
+                max_invalid_count=list(self.max_invalid_count.items()),
                 max_duplicate_rows=self.max_duplicate_rows,
                 unique_columns=self.unique_columns,
                 unique_keys=self.unique_keys,
@@ -1041,28 +1096,7 @@ def _derive_starter_policy(baseline: _Any) -> dict[str, _Any]:
         and execution.get("error_count") == 0
     )
 
-    # Read DateTime.max_datetime and metric_semantics from the full report
-    # document because the flat summary omits date statistics (#1526).
-    date_has_max: set[str] = set()
-    metric_semantics: dict[str, _Any] = {}
-    try:
-        full_doc = _json.loads(baseline.to_json())
-    except (ValueError, TypeError):
-        full_doc = {}
-    if isinstance(full_doc, dict):
-        raw_semantics = full_doc.get("metric_semantics")
-        if isinstance(raw_semantics, dict):
-            metric_semantics = raw_semantics
-        for raw_col in full_doc.get("column_profiles") or ():
-            if not isinstance(raw_col, dict):
-                continue
-            stats = raw_col.get("stats")
-            if isinstance(stats, dict):
-                dt = stats.get("DateTime")
-                if isinstance(dt, dict) and dt.get("max_datetime") is not None:
-                    name = raw_col.get("name")
-                    if isinstance(name, str):
-                        date_has_max.add(name)
+    metric_semantics: dict[str, _Any] = baseline.metric_semantics or {}
 
     policy: dict[str, _Any] = {}
     if baseline.rows >= 1:
@@ -1111,8 +1145,10 @@ def _derive_starter_policy(baseline: _Any) -> dict[str, _Any]:
         if (
             full_read
             and dtype == "date"
+            and null_tokens_recorded
             and date_forms_recorded
-            and name in date_has_max
+            and isinstance(col.max_datetime, str)
+            and col.max_datetime != ""
             and _date_statistics_complete(metric_semantics, non_null, col.type_homogeneity)
         ):
             forbid_date_regression.append(name)

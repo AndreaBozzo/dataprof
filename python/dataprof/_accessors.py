@@ -182,6 +182,15 @@ class ColumnProfile(_View):
     true_count = _Field[int | None](section="stats")
     false_count = _Field[int | None](section="stats")
     true_ratio = _Field[float | None](section="stats")
+    min_datetime = _Field[str | None](section="stats")
+    max_datetime = _Field[str | None](section="stats")
+    duration_days = _Field[float | None](section="stats")
+    year_distribution = _Field[dict[str, int] | None](section="stats")
+    month_distribution = _Field[dict[str, int] | None](section="stats")
+    day_of_week_distribution = _Field[dict[str, int] | None](section="stats")
+    hour_distribution = _Field[dict[str, int] | None](section="stats")
+    slash_date_order = _Field[str | None](section="stats")
+    largest_gap = _Field[dict[str, Any] | None](section="stats")
 
     @property
     def patterns(self) -> list[Pattern] | None:
@@ -352,7 +361,7 @@ class _ReportView(_View):
     sampled_row_ranges = _Field[list[list[int]] | None]()
     recovery_events = _Field[list[dict[str, str]] | None]()
     semantic_hint_bindings = _Field[list[dict[str, Any]]]()
-    metric_semantics = _Field[dict[str, str] | None]()
+    metric_semantics = _Field[dict[str, str | dict[str, Any]] | None]()
     struct_parent_null_columns = _Field[list[str]]()
     analysis_settings = _Field[dict[str, Any] | None]()
     composite_keys = _Field[list[dict[str, Any]] | None]()

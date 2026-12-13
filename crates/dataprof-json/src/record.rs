@@ -539,15 +539,34 @@ pub(crate) fn skip_ascii_whitespace<R: BufRead>(reader: &mut R) -> Result<(), Da
 /// sort by code point, as Python's `json.dumps(..., sort_keys=True)` does for
 /// in-memory inputs.
 pub fn json_value_text(value: &Value) -> String {
+    // decode-audit: no-data — public string adapter: JSON `null` renders as
+    // `""` for callers that consume plain strings.
+    json_value_cell(value).0.unwrap_or_default()
+}
+
+/// Render a JSON value alongside its [`CellTag`](dataprof_core::ingested::CellTag),
+/// preserving `Value::Null` as `(None, CellTag::Null)` apart from an explicit
+/// empty string `(Some(""), CellTag::Text)` and containers.
+#[doc(hidden)]
+pub fn json_value_cell(value: &Value) -> (Option<String>, dataprof_core::ingested::CellTag) {
+    use dataprof_core::ingested::CellTag;
+
     match value {
-        Value::Null => String::new(),
-        Value::Bool(boolean) => boolean.to_string(),
-        Value::Number(number) => number.to_string(),
-        Value::String(string) => string.to_string(),
+        Value::Null => (None, CellTag::Null),
+        Value::Bool(boolean) => (Some(boolean.to_string()), CellTag::Boolean),
+        Value::Number(number) => {
+            let tag = if number.is_f64() {
+                CellTag::Float64
+            } else {
+                CellTag::Integer
+            };
+            (Some(number.to_string()), tag)
+        }
+        Value::String(string) => (Some(string.clone()), CellTag::Text),
         Value::Array(_) | Value::Object(_) => {
             let mut text = String::new();
             write_canonical_json(value, &mut text);
-            text
+            (Some(text), CellTag::Container)
         }
     }
 }

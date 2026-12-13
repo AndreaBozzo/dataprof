@@ -381,7 +381,7 @@ Returned by `profile()` and all analysis functions.
 | `quality_score_bounds` | `dict \| None` | Where the scores over every scanned row lie when some were computed over a retained sample: `confidence_level`, `overall_score` and `dimension_scores`, each interval `{"lower", "upper"}` for a bounded sampled dimension or `None` for an exact, unassessed, or unbounded dimension. `None` when every assessed score is exact (see [quality gates](#check----quality-gates)) |
 | `quality_columns_without_value_checks` | `list[dict] \| None` | Columns whose values no value-level check read, each `{"column": ..., "reason": "nested"}`: a struct, list or map column counts toward completeness and duplicate rows only. `[]` when every column was checked; `None` when there is no assessment or the report was written before 0.14. `repr()`, `to_markdown()`, `to_html()` and `to_llm_context()` print a note next to the score when it is not empty |
 | `analysis_settings` | `dict[str, Any] \| None` | The settings it was profiled with that change what a score measures and are recorded nowhere else: `{"pattern_locale": "IT", "columns": {"selection": "all"}, "metric_packs": ["schema", "statistics", "patterns", "quality"], "temporal_pairs": []}`, where `"none"` means no locale, a `columns=` projection reads `{"selection": "listed", "names": [...]}`, `metric_packs` lists the packs the run computed (`"schema"` always), and `temporal_pairs` the declared start/end pairs as `[{"start": ..., "end": ...}]`, sorted, each once, both absent before 0.14; `None` for a report written before 0.13, whose settings are unknown |
-| `metric_semantics` | `dict[str, str] \| None` | How the measurements were defined, e.g. `{"text_length_unit": "unicode_scalar", "null_tokens": "common_markers", "pattern_match_count": "validated", "shape_moments": "adjusted_sample", "range_rule_count": "violating_values", "key_uniqueness_units": "non_null_values", "distinct_ratio_units": "non_null_values", "outlier_units": "tested_values", "key_column_source": "declared", "accuracy_comparison": "exact_values", "json_number_reading": "literal_digits", "sampled_score_estimator": "population_weighted", "date_statistics": "every_value", "outlier_spread": "nonzero_iqr", "date_forms": "month_name_dates", "value_facts": "scan_tallies", "timeliness_staleness": "declared_only", "precision_scoring": "diagnostic_literal_scale", "accuracy_scoring": "rules_only", "completeness_scoring": "cell_share", "column_fingerprint": "xxh3_128_sum_v1", "slash_date_consistency": "majority_order"}`; `None` for a report written before 0.12, whose definitions are unknown. A 0.12 report records only `text_length_unit`: it counted only empty, `null` and `nan` as missing, counted every regex match as a pattern match, and used another skewness and kurtosis estimator |
+| `metric_semantics` | `dict[str, str \| dict] \| None` | How the measurements were defined (`null_tokens` is `"common_markers"` or, for a report measured with another vocabulary, a dict; see [the schema notes](../schema/README.md)), e.g. `{"text_length_unit": "unicode_scalar", "null_tokens": "common_markers", "pattern_match_count": "validated", "shape_moments": "adjusted_sample", "range_rule_count": "violating_values", "key_uniqueness_units": "non_null_values", "distinct_ratio_units": "non_null_values", "outlier_units": "tested_values", "key_column_source": "declared", "accuracy_comparison": "exact_values", "json_number_reading": "literal_digits", "sampled_score_estimator": "population_weighted", "date_statistics": "every_value", "outlier_spread": "nonzero_iqr", "date_forms": "month_name_dates", "value_facts": "scan_tallies", "timeliness_staleness": "declared_only", "precision_scoring": "diagnostic_literal_scale", "accuracy_scoring": "rules_only", "completeness_scoring": "cell_share", "column_fingerprint": "xxh3_128_sum_v1", "slash_date_consistency": "majority_order"}`; `None` for a report written before 0.12, whose definitions are unknown. A 0.12 report records only `text_length_unit`: it counted only empty, `null` and `nan` as missing, counted every regex match as a pattern match, and used another skewness and kurtosis estimator |
 | `generator` | `dict[str, Any] \| None` | The dataprof build that produced it: `{"version": "0.13.0", "commit": "<40-hex>", "dirty": False}`. A development build carries the version of the release it follows; `commit` and `dirty` (uncommitted changes in the compiled Rust sources) tell them apart, and are absent where the build did not record them, as from an sdist. `None` for a report written before 0.13 |
 | `source_identity` | `dict[str, Any] \| None` | Which data the report describes: `"version"` holds the `source_version=` the caller passed verbatim, `"http"` holds HTTP validators observed during a remote HTTP read (`{"pinned": bool}`, plus `"etag"` and `"last_modified"` verbatim when sent by the server), and `"content_sha256"` holds the lowercase hex SHA-256 of a local file's raw on-disk bytes (computed in-pass by default on complete CSV/JSON/JSONL reads; opt-in via `content_digest=True` on Parquet). `None` when nothing was recorded. Local-file reports (both sync and async `profile_file`) also record the file's mtime as RFC 3339 UTC (second precision), exposed as `report.modified_at` and under `data_source["modified_at"]` in `to_json()` |
 | `execution_time_ms` | `int` | Total processing time |
@@ -568,6 +568,15 @@ Per-column profiling statistics.
 | `true_count` | `int \| None` | Number of `True` values (boolean columns) |
 | `false_count` | `int \| None` | Number of `False` values (boolean columns) |
 | `true_ratio` | `float \| None` | Ratio of `True` values (0.0--1.0) |
+| `min_datetime` | `str \| None` | Earliest parsed date (`YYYY-MM-DD`, date columns) |
+| `max_datetime` | `str \| None` | Latest parsed date (`YYYY-MM-DD`, date columns) |
+| `duration_days` | `float \| None` | Days between `min_datetime` and `max_datetime` |
+| `year_distribution` | `dict[str, int] \| None` | Value counts by calendar year (string keys, e.g. `"2026"`) |
+| `month_distribution` | `dict[str, int] \| None` | Value counts by calendar month (`"1"`--`"12"`) |
+| `day_of_week_distribution` | `dict[str, int] \| None` | Value counts by weekday name (`"Monday"`--`"Sunday"`) |
+| `hour_distribution` | `dict[str, int] \| None` | Value counts by UTC hour (`"0"`--`"23"`), when values carry a time of day |
+| `slash_date_order` | `str \| None` | Resolved `NN/NN/YYYY` order: `"day_first"`, `"month_first"`, `"assumed_day_first"`, or `"mixed"` |
+| `largest_gap` | `dict \| None` | Longest stretch between consecutive distinct days: `{"days": int, "from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}` |
 | `patterns` | `list[Pattern] \| None` | List of detected value patterns |
 
 **Changed in 0.12 (#667).** Numeric columns with no finite parsed values and
@@ -1159,6 +1168,8 @@ if not result.passed:
 | `min_dimension_scores` | `dict[str, float]` | Floor per ISO 25012 dimension, 0--100. When a dimension fails, `check.message` names up to its three worst failing scored contributions |
 | `max_null_percentage` | `dict[str, float] \| float` | Ceiling for a column's null percentage, 0--100. `"*"` sets the limit for every column without its own entry; a bare number means the same as `{"*": number}`. On a report without columns a `"*"` limit leaves one check with no column, `not_evaluated` (0.15+) |
 | `max_null_count` | `dict[str, int] \| int` | Ceiling for a column's null count, decided on the exact count (0.13.1+). Same shape as `max_null_percentage`; `{"customer_id": 0}` means no nulls at any row count |
+| `max_invalid_percentage` | `dict[str, float]` | Ceiling for the percentage (0--100) of a column's non-null values that did not parse as its type, read from `invalid_count`: `{"votes": 5}`. Names its columns; there is no `"*"` form |
+| `max_invalid_count` | `dict[str, int]` | Ceiling for the exact count of a column's non-null values that did not parse as its type: `{"votes": 0}` means every value parsed, at any row count. Names its columns; there is no `"*"` form |
 | `max_duplicate_rows` | `int` | Ceiling for the exact duplicate-row count |
 | `unique_columns` | `Sequence[str \| Sequence[str]]` | Columns whose non-null values must not repeat, such as a business key; whole-row duplicates miss a reused key whenever another column differs (0.14+). An ordered group such as `["country", "year"]` checks a key over several columns, profiled with `unique_keys` (0.15+) |
 | `max_date_age` | `dict[str, int]` | Days a column's newest date may lie before the timeliness reference date the report recorded, so a feed that stopped moving fails: `{"published_at": 3}`. Names its columns; there is no `"*"` form (0.14+) |
@@ -1274,28 +1285,46 @@ stops tracking days) is `not_assessed`. The rule needs no quality assessment.
 `min_value` and `max_value` bound a numeric column's reported minimum and
 maximum. Bounds are inclusive: a column whose minimum equals `min_value`
 passes. A value witnessed outside the bound fails under either scope and on any
-evidence, because unread rows cannot retract a value already read. A value
-within the bound passes on a complete scan or under `"observed"` scope, and is
-`evidence_incomplete` under `"full_source"` when the scan left rows out
-(sampling, truncation, or skipped records). Integer and decimal columns that
-carry exact order statistics (`stats.exact`) compare their exact string against
-the bound without rounding through `f64`, so `9007199254740993` fails
-`max_value={"id": 9007199254740992}`. Float columns compare at the 4 decimals
-the report shows, so a live report and one loaded
-from JSON agree (for example, `-0.00001` shows as `0.0` and passes
-`min_value={"x": 0}`). Non-numeric columns (text, date, boolean, nested) and
-columns with no numeric statistics (all null, zero rows, statistics skipped)
-are `not_assessed`; dates are out of scope here (`max_date_age` and
-`max_date_gap` cover date columns). The bound is compared as its shortest decimal
-form, the way Python prints the float, so `0.1` matches a decimal `0.10`. A
-bound that form does not spell (`2**53 + 1`, `2**60` or `2.0**60`, a `Decimal`
-with more digits than a float keeps), a non-finite bound, or
-`min_value > max_value` on the same column raises `ValueError`; so do
-`min_value` and `max_value` keys of a policy file, whose decimals are read
-exactly. Values the profiler does not read as numbers are not in the
-minimum and maximum: a `-999,99` written with a decimal comma passes
-`min_value={"x": 0}`, so add `forbid_findings=["locale_numbers"]` when a
-feed may write one. The rule needs no quality assessment.
+evidence, because unread rows cannot retract a value already read and excluded
+invalid values cannot make a witnessed violation pass. A value within the bound
+passes on a complete scan or under `"observed"` scope only when `invalid_count`
+is `0`. If non-null values failed to parse as numbers and were excluded from
+the numeric statistics (for example, a locale-formatted `47.385.107` or
+`-999,99` in a numeric column), or the report did not record `invalid_count`,
+the check is `not_assessed` under either scope and names the excluded count.
+Otherwise it is `evidence_incomplete` under `"full_source"` when the scan left
+rows out (sampling, truncation, or skipped records). Integer and decimal
+columns that carry exact order statistics (`stats.exact`) compare their exact
+string against the bound without rounding through `f64`, so `9007199254740993`
+fails `max_value={"id": 9007199254740992}`. Float columns compare at the 4
+decimals the report shows, so a live report and one loaded from JSON agree (for
+example, `-0.00001` shows as `0.0` and passes `min_value={"x": 0}`).
+Non-numeric columns (text, date, boolean, nested) and columns with no numeric
+statistics (all null, zero rows, statistics skipped) are `not_assessed`; dates
+are out of scope here (`max_date_age` and `max_date_gap` cover date columns).
+The bound is compared as its shortest decimal form, the way Python prints the
+float, so `0.1` matches a decimal `0.10`. A bound that form does not spell
+(`2**53 + 1`, `2**60` or `2.0**60`, a `Decimal` with more digits than a float
+keeps), a non-finite bound, or `min_value > max_value` on the same column
+raises `ValueError`; so do `min_value` and `max_value` keys of a policy file,
+whose decimals are read exactly. Add `max_invalid_count={"x": 0}` to fail
+explicitly when unparsed values appear. The rule needs no quality assessment.
+
+`max_invalid_percentage` bounds the percentage (0--100) of a column's non-null
+values that did not parse as its type, read from `invalid_count`. A numeric
+column with more than 80% numbers is typed `float` and counts its text
+placeholders (such as `x`) in `invalid_count`; `max_invalid_percentage={"votes": 0}`
+fails it. Null markers such as `N/A` count as nulls, not invalid values, so
+bound them with `max_null_count`. When `invalid_count` is `None` (statistics skipped, or a string,
+identifier, boolean, or nested column) or the column has no non-null values,
+the check is `not_assessed`, never a pass; `0` over non-null values passes. The
+percentage and limit are compared at two decimals, and under `"full_source"` a
+partial scan is `evidence_incomplete`. The rule needs no quality assessment.
+Above 20,000 values a zero percentage lets one through, so for "every value
+parsed" use `max_invalid_count={"votes": 0}`, decided on the exact count. More
+rows can change a column's type and so its invalid-value count, so under
+`"full_source"` a partial scan is `evidence_incomplete` either way. `None` is
+`not_assessed` here too.
 
 `column_types` checks each named column's reported type against a declared type
 contract, needing no baseline. Valid type names are `"string"`, `"identifier"`,
@@ -1309,6 +1338,8 @@ all-null or zero-row column is `not_assessed` because it establishes no type.
 For a type set by a recorded identifier hint, the message names
 `identifier_columns`. For an inferred type it names the column's `native_type`
 when recorded (for example, `"inferred as float from arrow decimal128(12, 2)"`).
+When the check fails on a column with `invalid_count > 0`, the message also
+names the count of non-null values that did not parse.
 Under `"full_source"`, a column whose source declared a fixed non-text type
 (such as Arrow `int64`, `decimal128`, or `timestamp`, or pandas `int64`,
 `Int64`, or `datetime64`) decides on any scan, because unread rows cannot
@@ -1733,8 +1764,9 @@ complete current evidence plus a settled baseline column; under
 `scope="observed"`, partial reads decide directly. A text-typed column (such
 as `YYYY-MM`) leaves the check not evaluated, with the reason `not_assessed`
 when the current run reads it as text, or `not_in_baseline` when only the
-baseline did (a migration from text to ISO dates); canonical `0.15.0`
-baselines work without re-baselining.
+baseline did (a migration from text to ISO dates) or when an older flat summary
+baseline carries no date statistics; canonical `0.15.0` baselines and current
+flat `to_dict()` summaries work without re-baselining.
 
 For lagged feeds, pair `max_date_age` with `forbid_date_regression`: size
 `max_date_age` to the source's normal publication lag plus its refresh cadence
@@ -2006,7 +2038,7 @@ Thresholds are JSON numbers; a quoted one such as `"90"` is a policy error
 Flags replace the corresponding policy-file key in full. For example,
 `--max-null '*=10'` replaces the entire `max_null_percentage` mapping, including
 any column-specific entries. Repeat `--max-null COLUMN=PERCENT`,
-`--max-null-count COLUMN=COUNT` (0.13.1+), `--min-dimension NAME=PERCENT`,
+`--max-null-count COLUMN=COUNT` (0.13.1+), `--max-invalid-percentage COLUMN=PERCENT`, `--min-dimension NAME=PERCENT`,
 `--require-metric NAME`, `--require-column NAME`, `--unique-column NAME` (0.14+),
 or `--forbid-finding CODE` (0.14+) to supply multiple entries; the last occurrence of a repeated mapping key wins.
 `--unique-key country,year` is repeatable and requests a group from each
@@ -2303,7 +2335,7 @@ delta["columns"]["email"]               # {"null_pct_a": 1.0, "null_pct_b": 4.5,
                                         #  "statistics": {"null_count": {...}, "unique_count": {...}}}
 delta["columns"]["amount"]["statistics"] # {"null_count", "unique_count", "min", "max", "mean", "std_dev"}
 delta["schema"]                         # {"added": [...], "removed": [...], "common": [...]}
-delta["metric_semantics"]["comparable"] # True, False, or None when either side predates the record
+delta["metric_semantics"]["comparable"] # False when a definition both record differs; else True, or None when either side predates the record
 delta["reports"]["b"]                   # {"id", "timestamp", "source", "rows_processed", "evidence",
                                         #  "generator", "source_identity"}
 delta["reports"]["same_build"]          # True, False, or None when it cannot tell

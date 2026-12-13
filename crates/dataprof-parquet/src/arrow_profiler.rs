@@ -1,3 +1,4 @@
+use crate::record_batch_analyzer::classify_batch;
 use crate::record_batch_analyzer::{BatchRowTracker, in_column_order};
 use arrow::array::{Array, StringArray};
 use arrow::csv::ReaderBuilder;
@@ -7,8 +8,7 @@ use dataprof_core::{
     FileFormat, IsoQualityConfig, LexicalClass, Locale, MetricPack, PeakMemorySampler,
     QualityDimension, SemanticHints, TruncationReason, char_len, content_digest::HashingReader,
 };
-use dataprof_csv::{CsvEncoding, CsvParserConfig, CsvTextReader};
-use dataprof_metrics::analysis::inference::is_null_like_token;
+use dataprof_csv::{CsvEncoding, CsvParserConfig, CsvTextReader, validate_csv_syntax};
 use dataprof_metrics::{
     CardinalityEstimator, DateTimeAccumulator, LexicalTally, NumericAccumulator, ParsedNumber,
     TemporalPairTracker, TimelinessClockMode, TimelinessTallies, TimelinessWindow,
@@ -253,6 +253,11 @@ impl ArrowProfiler {
     /// Count duplicate rows exactly up to `limit` distinct rows (#1292).
     pub fn duplicate_rows_exact_limit(self, limit: usize) -> Self {
         self.update_options(|options| options.with_duplicate_rows_exact_limit(Some(limit)))
+    }
+
+    /// Configure the null vocabulary before scanning.
+    pub fn null_values(self, values: dataprof_core::NullValues) -> Self {
+        self.update_options(|options| options.with_null_values(values))
     }
 
     pub fn semantic_hints(self, hints: SemanticHints) -> Self {
@@ -514,13 +519,17 @@ impl ArrowProfiler {
             })?;
 
             total_rows += batch.num_rows();
-            row_tracker.observe_batch(&batch);
+            let (classified, _) =
+                classify_batch(&batch, self.options.null_values(), &[]).map_err(|error| {
+                    CsvDecodeFailure::Other(DataProfilerError::arrow_error(&error.to_string()))
+                })?;
+            row_tracker.observe_batch(&batch, &classified, &[]);
             if key_tracker.is_enabled() {
                 let schema = batch.schema();
                 let key_fields: Vec<_> = schema
                     .fields()
                     .iter()
-                    .zip(batch.columns())
+                    .zip(&classified)
                     .filter(|(field, _)| key_tracker.contains(field.name()))
                     .map(|(field, array)| {
                         let strings = array
@@ -533,7 +542,7 @@ impl ArrowProfiler {
                 for row in 0..batch.num_rows() {
                     for (name, array) in &key_fields {
                         let value = (!array.is_null(row)).then(|| array.value(row));
-                        key_tracker.text_field(name, value);
+                        key_tracker.present_text_field(name, value, false);
                     }
                     key_tracker.finish_row();
                 }
@@ -544,7 +553,7 @@ impl ArrowProfiler {
                 let pair_fields: Vec<_> = schema
                     .fields()
                     .iter()
-                    .zip(batch.columns())
+                    .zip(&classified)
                     .filter(|(field, _)| temporal_pairs.tracks_column(field.name()))
                     .map(|(field, array)| {
                         let strings = array
@@ -557,13 +566,13 @@ impl ArrowProfiler {
                 for row in 0..batch.num_rows() {
                     for (name, array) in &pair_fields {
                         let value = (!array.is_null(row)).then(|| array.value(row));
-                        temporal_pairs.record_text(name, value);
+                        temporal_pairs.record_present_text(name, value);
                     }
                     temporal_pairs.finish_row();
                 }
             }
 
-            for (col_idx, column) in batch.columns().iter().enumerate() {
+            for (col_idx, column) in classified.iter().enumerate() {
                 let schema = batch.schema();
                 let field = schema.field(col_idx);
 
@@ -614,6 +623,7 @@ impl ArrowProfiler {
     }
 
     pub fn analyze_csv_file(&self, file_path: &Path) -> Result<ProfileReport, DataProfilerError> {
+        self.options.null_values().validate()?;
         let file = File::open(file_path)?;
         self.analyze_csv_opened_file(file, file_path)
     }
@@ -630,6 +640,14 @@ impl ArrowProfiler {
         file: File,
         file_path: &Path,
     ) -> Result<ProfileReport, DataProfilerError> {
+        self.options.null_values().validate()?;
+        if let Some(config) = &self.csv_config {
+            validate_csv_syntax(
+                self.csv_encoding,
+                config.delimiter.unwrap_or(b','),
+                config.quote_char,
+            )?;
+        }
         let start = std::time::Instant::now();
         let metadata = file.metadata()?;
         let file_size_bytes = metadata.len();
@@ -665,6 +683,15 @@ impl ArrowProfiler {
             .map(|index| header_names[*index].clone())
             .collect::<Vec<_>>();
 
+        if projected_header_names
+            .iter()
+            .any(|name| !options.null_values().for_column(name).is_text_null(""))
+        {
+            return Err(DataProfilerError::invalid_config(
+                "Columnar CSV cannot distinguish explicit empty fields from padded fields with these null_values",
+                "Use the incremental engine or include an empty string in the null vocabulary.",
+            ));
+        }
         let max_rows = self.csv_config.as_ref().and_then(|config| config.max_rows);
 
         // A row cap makes the decoder's cumulative counter unusable on its own:
@@ -921,8 +948,8 @@ impl ColumnAnalyzer {
 
     /// Returns the value's class from the tally, for the fingerprint.
     fn offer_sample(&mut self, value: &str) -> Option<LexicalClass> {
-        self.dates.update(value);
-        let class = self.lexical.record(value);
+        self.dates.update_present(value);
+        let class = Some(self.lexical.record_present(value));
         self.sample_values.offer(value);
         class
     }
@@ -949,10 +976,6 @@ impl ColumnAnalyzer {
         for i in 0..array.len() {
             if !array.is_null(i) {
                 let value = array.value(i);
-                if is_null_like_token(value) {
-                    self.null_count += 1;
-                    continue;
-                }
                 self.update_text_stats(value);
                 // CSV cells always arrive as strings. Keep exact aggregates
                 // over every finite number, independent of the sample.

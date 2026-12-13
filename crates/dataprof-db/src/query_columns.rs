@@ -14,6 +14,9 @@
 use std::collections::HashMap;
 use std::ops::Index;
 
+use dataprof_core::DataProfilerError;
+use dataprof_core::ingested::{CellTag, IngestedColumn};
+
 /// A query result as columns, in the order the query selected them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct QueryColumns {
@@ -24,6 +27,9 @@ pub struct QueryColumns {
     /// Per column, by position, the type name the driver reported, or `None`
     /// when none was recorded. Always as long as `columns`.
     type_names: Vec<Option<String>>,
+    /// Per column, by position, 1-byte source presence and scalar-kind tags
+    /// aligned with `columns[i].1`. Always as long as `columns`.
+    cell_tags: Vec<Vec<CellTag>>,
 }
 
 impl QueryColumns {
@@ -42,10 +48,20 @@ impl QueryColumns {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        names
+        let columns: Vec<(String, Vec<String>)> = names
             .into_iter()
             .map(|name| (name.into(), Vec::with_capacity(row_capacity)))
-            .collect()
+            .collect();
+        let len = columns.len();
+        let containers = vec![Vec::new(); len];
+        let type_names = vec![None; len];
+        let cell_tags = (0..len).map(|_| Vec::with_capacity(row_capacity)).collect();
+        Self {
+            columns,
+            containers,
+            type_names,
+            cell_tags,
+        }
     }
 
     /// Append a value to the column at `index`.
@@ -60,12 +76,92 @@ impl QueryColumns {
     /// Append a value to the column at `index`, recording whether it was a
     /// container: a JSON object or array, or a SQL array.
     pub fn push_decoded(&mut self, index: usize, value: String, container: bool) {
+        let tag = if container {
+            CellTag::Container
+        } else {
+            CellTag::Text
+        };
+        self.push_cell(index, Some(value), tag);
+    }
+
+    /// Append a decoded cell to the column at `index`, preserving source
+    /// presence and scalar kind separately from the rendered string buffer.
+    #[doc(hidden)]
+    pub fn push_cell(&mut self, index: usize, value: Option<String>, tag: CellTag) {
         if let Some((_, data)) = self.columns.get_mut(index) {
-            if container {
+            if tag.is_container() {
                 self.containers[index].push(data.len());
             }
-            data.push(value);
+            // decode-audit: no-data — the raw string column stores `""` for
+            // missing cells so public `&[String]` views stay unchanged while
+            // `cell_tags` retains exact presence and missing reason.
+            data.push(value.unwrap_or_default());
+            self.cell_tags[index].push(tag);
         }
+    }
+
+    /// Per-cell presence and scalar-kind tags for `name`, in row order.
+    #[doc(hidden)]
+    pub fn cell_tags(&self, name: &str) -> Option<&[CellTag]> {
+        self.columns
+            .iter()
+            .position(|(column, _)| column == name)
+            .map(|index| self.cell_tags[index].as_slice())
+    }
+
+    /// Borrowed [`IngestedColumn`] view for `name`, preserving source presence.
+    #[doc(hidden)]
+    pub fn cells(&self, name: &str) -> Option<IngestedColumn<'_>> {
+        self.columns
+            .iter()
+            .position(|(column, _)| column == name)
+            .map(|index| IngestedColumn::new(&self.columns[index].1, &self.cell_tags[index]))
+    }
+
+    /// Name and [`IngestedColumn`] pairs, in query order.
+    #[doc(hidden)]
+    pub fn iter_cells(&self) -> impl Iterator<Item = (&str, IngestedColumn<'_>)> {
+        self.columns
+            .iter()
+            .zip(&self.cell_tags)
+            .map(|((name, data), tags)| (name.as_str(), IngestedColumn::new(data, tags)))
+    }
+
+    /// Append all rows from `other` into `self`, preserving source presence,
+    /// container row indices, and type names across batch concatenation.
+    #[doc(hidden)]
+    pub fn extend_from(&mut self, other: &Self) -> Result<(), DataProfilerError> {
+        if other.is_empty() {
+            return Ok(());
+        }
+        if self.is_empty() {
+            *self = other.clone();
+            return Ok(());
+        }
+        if self.columns.len() != other.columns.len()
+            || self
+                .columns
+                .iter()
+                .zip(&other.columns)
+                .any(|((left, _), (right, _))| left != right)
+        {
+            return Err(DataProfilerError::database_query(
+                "cannot concatenate query batches with differing columns",
+            ));
+        }
+        for index in 0..self.columns.len() {
+            let base_rows = self.columns[index].1.len();
+            self.columns[index]
+                .1
+                .extend(other.columns[index].1.iter().cloned());
+            self.cell_tags[index].extend_from_slice(&other.cell_tags[index]);
+            self.containers[index]
+                .extend(other.containers[index].iter().map(|&row| base_rows + row));
+            if self.type_names[index].is_none() {
+                self.type_names[index] = other.type_names[index].clone();
+            }
+        }
+        Ok(())
     }
 
     /// Record the driver's type name for each column, in query order (#906).
@@ -135,6 +231,10 @@ impl QueryColumns {
     }
 
     /// Mutable column data, in query order.
+    ///
+    /// A missing cell is held as `""` (a NaN as its text), so a cell given
+    /// other text here reads as present text from then on; see
+    /// [`IngestedColumn`].
     pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Vec<String>> {
         self.columns.iter_mut().map(|(_, data)| data)
     }
@@ -157,12 +257,14 @@ impl QueryColumns {
             .into_iter()
             .zip(std::mem::take(&mut self.containers))
             .zip(std::mem::take(&mut self.type_names))
-            .filter(|(((name, _), _), _)| names.contains(name.as_str()))
+            .zip(std::mem::take(&mut self.cell_tags))
+            .filter(|((((name, _), _), _), _)| names.contains(name.as_str()))
             .collect();
-        for ((column, containers), type_name) in kept {
+        for (((column, containers), type_name), tags) in kept {
             self.columns.push(column);
             self.containers.push(containers);
             self.type_names.push(type_name);
+            self.cell_tags.push(tags);
         }
     }
 
@@ -189,10 +291,15 @@ impl FromIterator<(String, Vec<String>)> for QueryColumns {
         let columns: Vec<_> = iter.into_iter().collect();
         let containers = vec![Vec::new(); columns.len()];
         let type_names = vec![None; columns.len()];
+        let cell_tags = columns
+            .iter()
+            .map(|(_, values)| vec![CellTag::Text; values.len()])
+            .collect();
         Self {
             columns,
             containers,
             type_names,
+            cell_tags,
         }
     }
 }

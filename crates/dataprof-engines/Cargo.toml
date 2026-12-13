@@ -18,7 +18,6 @@ default = []
 arrow = ["dep:dataprof-parquet", "dataprof-parquet/arrow"]
 parquet = ["arrow", "dataprof-parquet/parquet"]
 async-streaming = [
-    "dep:serde",
     "dep:serde_json",
     "dep:tokio",
     "dep:tokio-util",
@@ -38,7 +37,6 @@ dataprof-json = { workspace = true, optional = true }
 dataprof-parquet = { workspace = true, optional = true }
 dataprof-runtime = { workspace = true }
 log = { workspace = true }
-serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["full"], optional = true }
 tokio-util = { workspace = true, optional = true }

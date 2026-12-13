@@ -255,6 +255,19 @@ impl DatabaseConnector for PostgresConnector {
 #[cfg(feature = "postgres")]
 impl crate::DecodeStructured for sqlx::postgres::PgRow {
     fn decode_structured(&self, index: usize) -> Option<crate::StructuredValue> {
+        let (text, tag) = self.decode_structured_cell(index)?;
+        Some(crate::StructuredValue {
+            // decode-audit: no-data — public adapter: JSON `null` renders empty.
+            text: text.unwrap_or_default(),
+            container: tag.is_container(),
+        })
+    }
+
+    fn decode_structured_cell(
+        &self,
+        index: usize,
+    ) -> Option<(Option<String>, dataprof_core::ingested::CellTag)> {
+        use dataprof_core::ingested::CellTag;
         use sqlx::postgres::{PgTypeKind, PgValueFormat};
         use sqlx::{Column, Row, TypeInfo};
         use std::fmt::Write;
@@ -268,10 +281,7 @@ impl crate::DecodeStructured for sqlx::postgres::PgRow {
             // to the chain's undecodable-value error, never to a default.
             let raw = self.try_get_raw(index).ok()?;
             let text = <String as sqlx::Decode<sqlx::Postgres>>::decode(raw).ok()?;
-            return Some(crate::StructuredValue {
-                text,
-                container: false,
-            });
+            return Some((Some(text), CellTag::Text));
         }
         let is_jsonb = column_type.name() == "JSONB";
         let is_json = is_jsonb || column_type.name() == "JSON";
@@ -297,7 +307,7 @@ impl crate::DecodeStructured for sqlx::postgres::PgRow {
                 || (value.as_number().is_some_and(serde_json::Number::is_f64)
                     && dataprof_json::record::is_lossy_float_scalar(raw()));
             if !rounded {
-                return Some(super::common::json_structured_value(&value));
+                return Some(super::common::json_structured_cell(&value));
             }
         }
 
@@ -310,7 +320,7 @@ impl crate::DecodeStructured for sqlx::postgres::PgRow {
             if is_jsonb && raw.format() == PgValueFormat::Binary {
                 bytes = &bytes[1..];
             }
-            return Some(super::common::raw_json_structured_value(
+            return Some(super::common::raw_json_structured_cell(
                 &String::from_utf8_lossy(bytes),
             ));
         }
@@ -321,10 +331,7 @@ impl crate::DecodeStructured for sqlx::postgres::PgRow {
             // Writing to a String cannot fail.
             let _ = write!(text, "{byte:02x}");
         }
-        Some(crate::StructuredValue {
-            text,
-            container: true,
-        })
+        Some((Some(text), CellTag::Container))
     }
 }
 

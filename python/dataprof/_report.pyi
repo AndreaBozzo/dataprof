@@ -64,7 +64,7 @@ class ProfileReport:
     @property
     def quality_columns_without_value_checks(self) -> list[dict[str, str]] | None: ...
     @property
-    def metric_semantics(self) -> dict[str, str] | None: ...
+    def metric_semantics(self) -> dict[str, str | dict[str, Any]] | None: ...
     @property
     def analysis_settings(self) -> dict[str, Any] | None: ...
     @property
@@ -173,6 +173,8 @@ class ProfileReport:
         min_dimension_scores: Mapping[str, float] | None = ...,
         max_null_percentage: Mapping[str, float] | float | None = ...,
         max_null_count: Mapping[str, int] | int | None = ...,
+        max_invalid_percentage: Mapping[str, float] | None = ...,
+        max_invalid_count: Mapping[str, int] | None = ...,
         max_duplicate_rows: int | None = ...,
         unique_columns: _UniqueColumns | None = ...,
         max_date_age: Mapping[str, int] | None = ...,

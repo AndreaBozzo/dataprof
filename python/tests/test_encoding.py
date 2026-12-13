@@ -117,6 +117,43 @@ def test_csv_bytes_require_explicit_legacy_encoding():
         dataprof.profile(legacy, format="csv", encoding="unsupported")
 
 
+@pytest.mark.parametrize("encoding", ["utf-8", "latin-1", "windows-1252"])
+def test_csv_encoding_survives_flat_report_round_trip(encoding):
+    data = "name,price\ncafé,10\n".encode(encoding)
+    report = dataprof.profile(data, format="csv", encoding=encoding)
+    restored = dataprof.ProfileReport.from_dict(report.to_dict())
+    assert restored.csv_metadata == report.csv_metadata
+
+
+def test_report_loaders_validate_csv_encoding():
+    report = dataprof.profile(b"name,price\ncaf\xe9,10\n", format="csv", encoding="latin-1")
+    flat = report.to_dict()
+    canonical = json.loads(report.to_json())
+    flat["csv_metadata"]["encoding"] = "LATIN1"
+    canonical["data_source"]["csv_metadata"]["encoding"] = "LATIN1"
+
+    with pytest.raises(ValueError, match="encoding"):
+        dataprof.ProfileReport.from_dict(flat)
+    with pytest.raises(ValueError, match="LATIN1"):
+        dataprof.ProfileReport.from_json(json.dumps(canonical))
+
+    flat["csv_metadata"]["encoding"] = None
+    canonical["data_source"]["csv_metadata"]["encoding"] = None
+    assert "encoding" not in dataprof.ProfileReport.from_dict(flat).csv_metadata
+    assert "encoding" not in dataprof.ProfileReport.from_json(json.dumps(canonical)).csv_metadata
+
+
+@pytest.mark.parametrize("encoding", ["latin-1", "windows-1252"])
+def test_strict_incremental_legacy_csv_uses_raw_error_offset(tmp_path, encoding):
+    text = "name,price\ncafé,10\n" if encoding == "latin-1" else "name,price\ncafé€,10\n"
+    prefix = text.encode(encoding)
+    path = tmp_path / "ragged.csv"
+    path.write_bytes(prefix + b"short\n")
+
+    with pytest.raises(ValueError, match=rf"data record 2 \(byte {len(prefix)}\)"):
+        dataprof.profile(path, engine="incremental", encoding=encoding, csv_flexible=False)
+
+
 def test_encoding_option_is_only_for_csv(tmp_path):
     source = tmp_path / "rows.json"
     source.write_text('[{"amount": 1}]', encoding="utf-8")

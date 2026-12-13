@@ -3,7 +3,9 @@ use memmap2::Mmap;
 use std::fs::File;
 use std::path::Path;
 
-use crate::{CsvEncoding, CsvParserConfig, CsvTextReader};
+use crate::{
+    CsvEncoding, CsvParserConfig, CsvTextReader, encoding::raw_offset, validate_csv_syntax,
+};
 
 /// Memory-mapped CSV reader for efficient processing of large files.
 pub struct MemoryMappedCsvReader {
@@ -59,6 +61,22 @@ impl MemoryMappedCsvReader {
         &self.mmap[start..end]
     }
 
+    /// Map a UTF-8 parser position within a chunk to an offset in the source file.
+    /// The prefix is rescanned only when a caller needs to report an error.
+    pub fn raw_byte_offset(&self, chunk_start: u64, decoded_offset: u64) -> u64 {
+        let Some(encoding) = self.encoding.filter(|encoding| encoding.is_legacy()) else {
+            return chunk_start + decoded_offset;
+        };
+        // Each source byte decodes to at least one UTF-8 byte.
+        let limit = usize::try_from(decoded_offset).unwrap_or(usize::MAX);
+        chunk_start
+            + raw_offset(
+                self.chunk_bytes(chunk_start, limit),
+                encoding,
+                decoded_offset,
+            )
+    }
+
     /// Parse CSV records from memory-mapped data in chunks.
     ///
     /// Returns `(headers, records, actual_bytes_consumed)`.
@@ -104,6 +122,7 @@ impl MemoryMappedCsvReader {
         let delimiter = csv_config
             .and_then(|config| config.delimiter)
             .unwrap_or(b',');
+        validate_csv_syntax(self.encoding, delimiter, quote)?;
         let mut end = self.csv_record_boundary(start, chunk_size.max(1), quote, delimiter);
 
         // A chunk containing only leading record terminators makes the csv
@@ -312,6 +331,7 @@ impl MemoryMappedCsvReader {
             .and_then(|config| config.delimiter)
             .unwrap_or(b',');
         let quote = csv_config.map_or(b'"', |config| config.quote_char);
+        validate_csv_syntax(self.encoding, delimiter, quote)?;
         let source = CsvTextReader::new(&self.mmap[..], self.encoding);
         let count = crate::row_count::csv_record_count(source, delimiter, quote)?;
         Ok(usize::try_from(count).unwrap_or(usize::MAX))

@@ -1,62 +1,49 @@
 //! Explicit CSV decoding and diagnosis for text that failed UTF-8 decoding.
 
+use dataprof_core::{CsvEncoding, DataProfilerError};
 use std::io::{self, Read};
 use std::path::Path;
-use std::str::FromStr;
 
-/// A caller-selected CSV encoding. UTF-8 also remains the implicit default.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum CsvEncoding {
-    #[default]
-    Utf8,
-    Latin1,
-    Windows1252,
+/// A byte-oriented CSV parser needs syntax bytes that survive decoding.
+pub fn validate_csv_syntax(
+    encoding: Option<CsvEncoding>,
+    delimiter: u8,
+    quote: u8,
+) -> Result<(), DataProfilerError> {
+    if encoding.is_some_and(CsvEncoding::is_legacy) && (!delimiter.is_ascii() || !quote.is_ascii())
+    {
+        return Err(DataProfilerError::invalid_config(
+            "CSV delimiter and quote must be ASCII for Latin-1 or Windows-1252.",
+            "Choose an ASCII delimiter and quote for the selected encoding.",
+        ));
+    }
+    Ok(())
 }
 
-impl FromStr for CsvEncoding {
-    type Err = String;
-
-    fn from_str(name: &str) -> Result<Self, Self::Err> {
-        match name.to_ascii_lowercase().as_str() {
-            "utf-8" => Ok(Self::Utf8),
-            "latin-1" => Ok(Self::Latin1),
-            "windows-1252" => Ok(Self::Windows1252),
-            _ => Err(format!(
-                "Unsupported CSV encoding {name:?}; choose utf-8, latin-1 or windows-1252."
-            )),
-        }
+fn decode_legacy_byte(encoding: CsvEncoding, byte: u8) -> char {
+    // Preserve the five unassigned Windows-1252 bytes as their C1 controls.
+    const C1: [char; 32] = [
+        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž',
+        '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}',
+        'ž', 'Ÿ',
+    ];
+    if encoding == CsvEncoding::Windows1252 && (0x80..=0x9f).contains(&byte) {
+        C1[usize::from(byte - 0x80)]
+    } else {
+        char::from(byte)
     }
 }
 
-impl CsvEncoding {
-    /// Canonical name recorded in the source metadata.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Utf8 => "utf-8",
-            Self::Latin1 => "latin-1",
-            Self::Windows1252 => "windows-1252",
+pub(crate) fn raw_offset(source: &[u8], encoding: CsvEncoding, utf8_offset: u64) -> u64 {
+    let mut remaining = utf8_offset;
+    for (offset, &byte) in source.iter().enumerate() {
+        let width = decode_legacy_byte(encoding, byte).len_utf8() as u64;
+        if remaining < width {
+            return offset as u64;
         }
+        remaining -= width;
     }
-
-    /// Is this encoding single-byte rather than UTF-8?
-    pub const fn is_legacy(self) -> bool {
-        !matches!(self, Self::Utf8)
-    }
-
-    fn decode_byte(self, byte: u8) -> char {
-        // Preserve the five unassigned Windows-1252 bytes as their C1
-        // controls, as in the web encoding standard.
-        const C1: [char; 32] = [
-            '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž',
-            '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ',
-            '\u{9d}', 'ž', 'Ÿ',
-        ];
-        if self == Self::Windows1252 && (0x80..=0x9f).contains(&byte) {
-            C1[usize::from(byte - 0x80)]
-        } else {
-            char::from(byte)
-        }
-    }
+    source.len() as u64
 }
 
 /// Normalize opted-in single-byte CSV to UTF-8 in bounded chunks.
@@ -101,7 +88,7 @@ impl<R: Read> Read for CsvTextReader<R> {
             legacy.start = 0;
             for &byte in &legacy.input[..n] {
                 let mut scratch = [0; 4];
-                let utf8 = legacy.encoding.decode_byte(byte).encode_utf8(&mut scratch);
+                let utf8 = decode_legacy_byte(legacy.encoding, byte).encode_utf8(&mut scratch);
                 legacy.output.extend_from_slice(utf8.as_bytes());
             }
         }
@@ -229,6 +216,20 @@ mod tests {
         f.write_all(bytes).unwrap();
         f.flush().unwrap();
         f
+    }
+
+    #[test]
+    fn csv_text_reader_refills_and_drains_partial_utf8_characters() {
+        // The é ends the first 8 KiB refill and the € starts the next one.
+        let mut input = vec![b'a'; 8191];
+        input.extend_from_slice(b"\xe9\x80;1\n");
+        let mut reader = CsvTextReader::new(input.as_slice(), Some(CsvEncoding::Windows1252));
+        let mut decoded = Vec::new();
+        let mut byte = [0];
+        while reader.read(&mut byte).unwrap() != 0 {
+            decoded.push(byte[0]);
+        }
+        assert_eq!(decoded, format!("{}é€;1\n", "a".repeat(8191)).as_bytes());
     }
 
     #[test]

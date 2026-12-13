@@ -4,14 +4,14 @@ use pyo3::types::{PyDict, PyList};
 
 use dataprof::{
     AccuracyComparison, AccuracyScoring, ColumnProfile, ColumnStats, CompletenessScoring,
-    ContributionCoverage, ContributionRuleValue, DataSource, DateForms, DateStatistics,
+    ContributionCoverage, ContributionRuleValue, DataSource, DateForms, DateGap, DateStatistics,
     DistinctRatioUnits, JsonNumberReading, KeyColumnSource, KeyUniquenessUnits, NullTokenSet,
     OutlierSpread, OutlierUnits, Pattern, PatternMatchCount, PrecisionScoring, ProfileReport,
     QualityAnalysisStatus, QualityAssessment, QualityContribution, QualityDimension,
     QualityMetrics, QualityPolicy, QualityScores, RangeRuleCount, SampledScoreEstimator,
-    ScoreInterval, SemanticHintKind, ShapeMomentEstimator, SlashDateConsistency, SourceIdentity,
-    StatisticRounding, StructParentNulls, TemporalPairOrder, TextLengthUnit, TimelinessStaleness,
-    TruncationReason, ValueFacts,
+    ScoreInterval, SemanticHintKind, ShapeMomentEstimator, SlashDateConsistency, SlashDateOrder,
+    SourceIdentity, StatisticRounding, StructParentNulls, TemporalPairOrder, TextLengthUnit,
+    TimelinessStaleness, TruncationReason, ValueFacts,
 };
 
 /// Python wrapper for Pattern metrics
@@ -165,6 +165,24 @@ pub struct PyColumnProfile {
     pub false_count: Option<usize>,
     #[pyo3(get)]
     pub true_ratio: Option<f64>,
+    // Date/datetime statistics (None for non-date columns)
+    #[pyo3(get)]
+    pub min_datetime: Option<String>,
+    #[pyo3(get)]
+    pub max_datetime: Option<String>,
+    #[pyo3(get)]
+    pub duration_days: Option<f64>,
+    #[pyo3(get)]
+    pub year_distribution: Option<std::collections::BTreeMap<String, usize>>,
+    #[pyo3(get)]
+    pub month_distribution: Option<std::collections::BTreeMap<String, usize>>,
+    #[pyo3(get)]
+    pub day_of_week_distribution: Option<std::collections::BTreeMap<String, usize>>,
+    #[pyo3(get)]
+    pub hour_distribution: Option<std::collections::BTreeMap<String, usize>>,
+    #[pyo3(get)]
+    pub slash_date_order: Option<String>,
+    largest_gap: Option<DateGap>,
     // Patterns. `None` = detection did not run; `Some([])` = ran, nothing matched.
     #[pyo3(get)]
     pub patterns: Option<Vec<PyPattern>>,
@@ -270,6 +288,56 @@ impl From<&ColumnProfile> for PyColumnProfile {
             _ => (None, None, None),
         };
 
+        let (
+            min_datetime,
+            max_datetime,
+            duration_days,
+            year_distribution,
+            month_distribution,
+            day_of_week_distribution,
+            hour_distribution,
+            slash_date_order,
+            largest_gap,
+        ) = match &profile.stats {
+            ColumnStats::DateTime(d) => (
+                Some(d.min_datetime.clone()),
+                Some(d.max_datetime.clone()),
+                Some(d.duration_days),
+                Some(
+                    d.year_distribution
+                        .iter()
+                        .map(|(k, v)| (k.to_string(), *v))
+                        .collect(),
+                ),
+                Some(
+                    d.month_distribution
+                        .iter()
+                        .map(|(k, v)| (k.to_string(), *v))
+                        .collect(),
+                ),
+                Some(
+                    d.day_of_week_distribution
+                        .iter()
+                        .map(|(k, v)| (k.clone(), *v))
+                        .collect(),
+                ),
+                d.hour_distribution
+                    .as_ref()
+                    .map(|h| h.iter().map(|(k, v)| (k.to_string(), *v)).collect()),
+                d.slash_date_order.map(|order| {
+                    match order {
+                        SlashDateOrder::DayFirst => "day_first",
+                        SlashDateOrder::MonthFirst => "month_first",
+                        SlashDateOrder::AssumedDayFirst => "assumed_day_first",
+                        SlashDateOrder::Mixed => "mixed",
+                    }
+                    .to_string()
+                }),
+                d.largest_gap.clone(),
+            ),
+            _ => (None, None, None, None, None, None, None, None, None),
+        };
+
         // Preserve the None/Some([]) distinction: `None` means detection never
         // ran, so redaction gates downstream cannot infer the column is safe.
         let patterns = profile
@@ -330,6 +398,15 @@ impl From<&ColumnProfile> for PyColumnProfile {
             true_count,
             false_count,
             true_ratio,
+            min_datetime,
+            max_datetime,
+            duration_days,
+            year_distribution,
+            month_distribution,
+            day_of_week_distribution,
+            hour_distribution,
+            slash_date_order,
+            largest_gap,
             patterns,
         }
     }
@@ -337,6 +414,18 @@ impl From<&ColumnProfile> for PyColumnProfile {
 
 #[pymethods]
 impl PyColumnProfile {
+    #[getter]
+    fn largest_gap<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+        let Some(gap) = &self.largest_gap else {
+            return Ok(None);
+        };
+        let dict = PyDict::new(py);
+        dict.set_item("days", gap.days)?;
+        dict.set_item("from", &gap.from)?;
+        dict.set_item("to", &gap.to)?;
+        Ok(Some(dict))
+    }
+
     fn __repr__(&self) -> String {
         let nulls = match self.null_percentage {
             Some(p) => format!("nulls={:.1}%", p),
@@ -1506,13 +1595,8 @@ impl PyProfileReport {
                 },
             )?;
         }
-        if let Some(tokens) = semantics.null_tokens {
-            dict.set_item(
-                "null_tokens",
-                match tokens {
-                    NullTokenSet::CommonMarkers => "common_markers",
-                },
-            )?;
+        if let Some(tokens) = &semantics.null_tokens {
+            dict.set_item("null_tokens", null_token_set_py(py, tokens)?)?;
         }
         if let Some(rule) = semantics.struct_parent_nulls {
             dict.set_item(
@@ -1877,8 +1961,8 @@ impl PyProfileReport {
         };
         let dict = PyDict::new(py);
         dict.set_item("delimiter", &metadata.delimiter)?;
-        if let Some(encoding) = &metadata.encoding {
-            dict.set_item("encoding", encoding)?;
+        if let Some(encoding) = metadata.encoding {
+            dict.set_item("encoding", encoding.name())?;
         }
         if let Some(detection) = &metadata.delimiter_detection {
             let detected = PyDict::new(py);
@@ -1963,6 +2047,8 @@ impl PyProfileReport {
         max_null_percentage_any = None,
         max_null_count = Vec::new(),
         max_null_count_any = None,
+        max_invalid_percentage = Vec::new(),
+        max_invalid_count = Vec::new(),
         max_duplicate_rows = None,
         unique_columns = Vec::new(),
         unique_keys = Vec::new(),
@@ -2005,6 +2091,8 @@ impl PyProfileReport {
         max_null_percentage_any: Option<f64>,
         max_null_count: Vec<(String, usize)>,
         max_null_count_any: Option<usize>,
+        max_invalid_percentage: Vec<(String, f64)>,
+        max_invalid_count: Vec<(String, usize)>,
         max_duplicate_rows: Option<usize>,
         unique_columns: Vec<String>,
         unique_keys: Vec<Vec<String>>,
@@ -2062,6 +2150,12 @@ impl PyProfileReport {
         }
         if let Some(max) = max_null_count_any {
             policy = policy.max_null_count_any(max);
+        }
+        for (column, max) in max_invalid_percentage {
+            policy = policy.max_invalid_percentage(column, max);
+        }
+        for (column, max) in max_invalid_count {
+            policy = policy.max_invalid_count(column, max);
         }
         if let Some(max) = max_duplicate_rows {
             policy = policy.max_duplicate_rows(max);
@@ -2281,6 +2375,36 @@ pub fn report_delta_json(a: DeltaInput<'_>, b: DeltaInput<'_>) -> PyResult<Strin
     serde_json::to_string(&delta).map_err(|e| {
         pyo3::exceptions::PyRuntimeError::new_err(format!("JSON serialization failed: {e}"))
     })
+}
+
+/// Decode and canonicalize a `metric_semantics.null_tokens` JSON value
+/// through the Rust [`NullTokenSet`] reader so Python's flat summary loader
+/// enforces the same validation contract as the canonical Rust reader.
+#[pyfunction]
+pub fn decode_null_tokens_json(text: &str) -> PyResult<String> {
+    let parsed: NullTokenSet = serde_json::from_str(text).map_err(|e| {
+        pyo3::exceptions::PyValueError::new_err(format!("metric_semantics.null_tokens: {e}"))
+    })?;
+    serde_json::to_string(&parsed).map_err(|e| {
+        pyo3::exceptions::PyRuntimeError::new_err(format!("JSON serialization failed: {e}"))
+    })
+}
+
+/// Convert a validated [`NullTokenSet`] into `"common_markers"` or a fresh
+/// nested Python dict matching its canonical JSON representation.
+fn null_token_set_py(py: Python<'_>, tokens: &NullTokenSet) -> PyResult<Py<PyAny>> {
+    match tokens {
+        NullTokenSet::CommonMarkers => Ok("common_markers".into_pyobject(py)?.unbind().into_any()),
+        _ => {
+            let encoded = serde_json::to_string(tokens).map_err(|e| {
+                pyo3::exceptions::PyRuntimeError::new_err(format!("null_tokens: {e}"))
+            })?;
+            Ok(py
+                .import("json")?
+                .call_method1("loads", (encoded,))?
+                .unbind())
+        }
+    }
 }
 
 /// The timeliness clock as the object the Rust summary writes (#903).

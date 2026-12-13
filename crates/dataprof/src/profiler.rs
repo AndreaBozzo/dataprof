@@ -7,7 +7,7 @@ use dataprof_core::{
     Locale, MetricPack, ProgressEvent, ProgressSink, QualityDimension, RowCountEstimate,
     SamplingStrategy, SchemaResult, SemanticHints, StopCondition, StructureReport,
 };
-use dataprof_csv::{CsvEncoding, CsvTextReader};
+use dataprof_csv::{CsvEncoding, CsvTextReader, validate_csv_syntax};
 #[cfg(feature = "database")]
 use dataprof_db::DatabaseConfig;
 use dataprof_engines::adaptive::AdaptiveProfiler;
@@ -30,6 +30,7 @@ pub enum EngineType {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct ProfilerConfig {
+    pub null_values: dataprof_core::NullValues,
     pub engine: EngineType,
     pub chunk_size: ChunkSize,
     pub sampling: SamplingStrategy,
@@ -109,6 +110,7 @@ impl Default for ProfilerConfig {
             format_override: None,
             stop_condition: StopCondition::Never,
             progress_interval: Duration::from_millis(500),
+            null_values: Default::default(),
             csv_delimiter: None,
             csv_flexible: None,
             csv_encoding: None,
@@ -497,6 +499,22 @@ impl Profiler {
         self
     }
 
+    /// Set a source-wide or per-column null vocabulary.
+    pub fn null_values(mut self, values: dataprof_core::NullValues) -> Self {
+        self.config.null_values = values;
+        self
+    }
+
+    fn validate_partial(&self) -> Result<(), DataProfilerError> {
+        if self.config.null_values != Default::default() {
+            return Err(DataProfilerError::invalid_config(
+                "null_values requires a full profile",
+                "Use analyze_file or profile_stream.",
+            ));
+        }
+        Ok(())
+    }
+
     /// Analyze a file and return a quality report
     pub fn analyze_file<P: AsRef<Path>>(
         &self,
@@ -566,7 +584,7 @@ impl Profiler {
                 .data_source
                 .csv_metadata()
                 .cloned()
-                .map(|metadata| metadata.with_encoding(Some(encoding.name())));
+                .map(|metadata| metadata.with_encoding(Some(encoding)));
             with_csv_metadata(report, metadata)
         } else {
             report
@@ -643,6 +661,7 @@ impl Profiler {
     /// answered from its metadata except for text columns, whose type only
     /// their values decide (#693).
     pub fn infer_schema<P: AsRef<Path>>(&self, path: P) -> Result<SchemaResult, DataProfilerError> {
+        self.validate_partial()?;
         let path = path.as_ref();
         // `.format()` is a selection even when it repeats the extension.
         // `infer_schema_with_format` for an inferred read would name that
@@ -681,6 +700,7 @@ impl Profiler {
         path: P,
         max_rows: Option<usize>,
     ) -> Result<StructureReport, DataProfilerError> {
+        self.validate_partial()?;
         let path = path.as_ref();
         // `.format()` is a selection even when it repeats the extension.
         // `analyze_structure_with_format` for an inferred read would name that
@@ -739,10 +759,15 @@ impl Profiler {
                 "Select CSV format or omit the encoding option.",
             ));
         }
-        Ok(())
+        validate_csv_syntax(
+            self.config.csv_encoding,
+            self.config.csv_delimiter.unwrap_or(b','),
+            b'"',
+        )
     }
 
     fn validate_source_version(&self) -> Result<(), DataProfilerError> {
+        self.config.null_values.validate()?;
         if let Some(ref version) = self.config.source_version
             && version.trim().is_empty()
         {
@@ -805,6 +830,7 @@ impl Profiler {
         .with_temporal_columns(self.config.temporal_columns.clone())
         .with_temporal_pairs(self.config.temporal_pairs.clone());
         AnalysisOptions::default()
+            .with_null_values(self.config.null_values.clone())
             .with_columns(self.config.columns.clone())
             .with_metric_packs(self.config.metric_packs.clone())
             .with_quality_dimensions(self.config.quality_dimensions.clone())
@@ -1501,6 +1527,7 @@ impl Profiler {
         &self,
         source: impl dataprof_engines::streaming::AsyncDataSource,
     ) -> Result<SchemaResult, DataProfilerError> {
+        self.validate_partial()?;
         partial::infer_schema_stream(source).await
     }
 

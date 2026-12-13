@@ -667,19 +667,22 @@ def test_an_all_null_side_establishes_no_type():
 
 
 def test_a_0_11_summary_baseline_reports_schema_changes():
-    # Its one column, `city`, is a string with values; 0.11 recorded the
-    # type and the counts the diagnostics read.
+    # 0.11 did not record `null_tokens`, so column presence (`column_added`)
+    # still reports while vocabulary-dependent drift (`column_all_null` and
+    # `column_type_changed`) is withheld (#846). Raw side types stay readable
+    # on `compare()`.
     legacy = dp.ProfileReport.from_dict(
         json.loads((FIXTURES / "legacy_0_11_non_ascii.summary.json").read_text("utf-8"))
     )
     emptied = dp.profile({"city": [None, None], "extra": [1, 2]})
     assert _diagnostics(emptied.check(baseline=legacy, max_null_percentage_increase=100)) == [
-        ("column_all_null", "city"),
         ("column_added", "extra"),
     ]
     retyped = dp.profile({"city": [1, 2]})
     result = retyped.check(baseline=legacy, max_null_percentage_increase=100)
-    assert _listed(result)[0]["data_type"] == {"a": "string", "b": "integer"}
+    assert _diagnostics(result) == []
+    delta_city = legacy.compare(retyped)["columns"]["city"]
+    assert (delta_city["data_type_a"], delta_city["data_type_b"]) == ("string", "integer")
 
 
 def test_a_type_change_the_identifier_hint_explains_names_the_hint():

@@ -239,12 +239,21 @@ fn is_positive(column_name: &str, positive_columns: &[String]) -> bool {
 
 /// Calculator for accuracy dimension metrics
 pub(crate) struct AccuracyCalculator<'a> {
+    validity: &'a super::SampleValidity,
     thresholds: &'a IsoQualityConfig,
 }
 
 impl<'a> AccuracyCalculator<'a> {
+    pub(super) fn with_validity(mut self, validity: &'a super::SampleValidity) -> Self {
+        self.validity = validity;
+        self
+    }
+
     pub fn new(thresholds: &'a IsoQualityConfig) -> Self {
-        Self { thresholds }
+        Self {
+            thresholds,
+            validity: &super::SampleValidity::Raw,
+        }
     }
 
     fn summarize(
@@ -479,8 +488,9 @@ impl<'a> AccuracyCalculator<'a> {
         };
         let values: Vec<ParsedNumber> = column_data
             .iter()
-            .filter(|v| !is_null_like_token(v.trim()))
-            .filter_map(|v| parse(v))
+            .enumerate()
+            .filter(|(i, v)| self.validity.present(&profile.name, *i, v))
+            .filter_map(|(_, v)| parse(v))
             .collect();
         (values.len() >= self.thresholds.outlier_min_samples).then_some(values)
     }

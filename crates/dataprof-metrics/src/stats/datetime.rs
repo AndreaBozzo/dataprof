@@ -493,13 +493,36 @@ impl DateTimeAccumulator {
         self.update_returning_date(value);
     }
 
-    /// Like [`Self::update`], returning the parsed `(day_first, month_first)`
+    /// Offer one ingested cell, ignoring source-missing cells before checking
+    /// the default text null vocabulary.
+    #[doc(hidden)]
+    pub fn update_cell(&mut self, cell: dataprof_core::ingested::IngestedCell<'_>) {
+        self.update_cell_returning_date(cell);
+    }
+
+    /// Like [`Self::update_cell`], returning parsed `(day_first, month_first)`
     /// dates for row-level pair comparison without reparsing.
-    pub fn update_returning_date(&mut self, value: &str) -> Option<DualDate> {
+    #[doc(hidden)]
+    pub fn update_cell_returning_date(
+        &mut self,
+        cell: dataprof_core::ingested::IngestedCell<'_>,
+    ) -> Option<DualDate> {
+        let value = cell.as_present()?;
+        self.update_returning_date(value)
+    }
+
+    /// Offer one already-present value (after null classification).
+    #[doc(hidden)]
+    pub fn update_present(&mut self, value: &str) {
+        self.update_present_returning_date(value);
+    }
+
+    /// Like [`Self::update_returning_date`] for a value that has already
+    /// survived null classification (so a retained `"NA"` or `""` under a
+    /// replaced vocabulary is counted rather than re-dropped).
+    #[doc(hidden)]
+    pub fn update_present_returning_date(&mut self, value: &str) -> Option<DualDate> {
         let trimmed = value.trim();
-        if is_null_like_token(trimmed) {
-            return None;
-        }
         self.checked += 1;
         if !may_parse_as_date(trimmed) {
             return None;
@@ -526,6 +549,15 @@ impl DateTimeAccumulator {
                 }
             }
         }
+    }
+
+    /// Like [`Self::update`], returning the parsed `(day_first, month_first)`
+    /// dates for row-level pair comparison without reparsing.
+    pub fn update_returning_date(&mut self, value: &str) -> Option<DualDate> {
+        if is_null_like_token(value.trim()) {
+            return None;
+        }
+        self.update_present_returning_date(value)
     }
 
     pub fn merge(&mut self, other: &Self) {
@@ -957,7 +989,18 @@ pub fn parse_date_value(s: &str, order: Option<SlashDateOrder>) -> Option<NaiveD
 /// the same reading as [`DateTimeAccumulator`] (#788 step 4).
 pub fn parse_dual_date(s: &str) -> Option<DualDate> {
     let trimmed = s.trim();
-    if is_null_like_token(trimmed) || !may_parse_as_date(trimmed) {
+    if is_null_like_token(trimmed) {
+        return None;
+    }
+    parse_dual_date_present(trimmed)
+}
+
+/// [`parse_dual_date`] for a value that has already survived null
+/// classification.
+#[doc(hidden)]
+pub fn parse_dual_date_present(s: &str) -> Option<DualDate> {
+    let trimmed = s.trim();
+    if !may_parse_as_date(trimmed) {
         return None;
     }
     match slash_reading(trimmed) {

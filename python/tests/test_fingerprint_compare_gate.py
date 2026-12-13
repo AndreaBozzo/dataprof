@@ -53,12 +53,11 @@ def test_fingerprint_unavailability_names_the_side_and_cause(values, options, de
     complete = dp.profile({"v": [1, 2]})
     unavailable = dp.profile({"v": values}, **options)
     assert unavailable["v"].fingerprint is None
-    # The flat summary keeps no date statistics, so it cannot name a mixed order.
-    flat_description = "did not record why" if "slash" in description else description
+    # The flat summary carries the slash-date order (#1526), so it names the same cause.
     for side, a, b, expected in [
         ("current", complete, unavailable, description),
         ("baseline", dp.ProfileReport.from_json(unavailable.to_json()), complete, description),
-        ("baseline", dp.ProfileReport.from_dict(unavailable.to_dict()), complete, flat_description),
+        ("baseline", dp.ProfileReport.from_dict(unavailable.to_dict()), complete, description),
     ]:
         assert a.compare(b)["columns"]["v"]["fingerprint_changed"] is None
         for scope in ("observed", "full_source"):

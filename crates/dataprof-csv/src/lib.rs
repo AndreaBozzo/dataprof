@@ -13,6 +13,7 @@ use csv::ReaderBuilder;
 use std::io::Read;
 use std::path::Path;
 
+use dataprof_core::ingested::IngestedCell;
 use dataprof_core::{
     AnalysisOptions, ColumnProfile, CsvSourceMetadata, DataProfilerError, DataSource,
     DelimiterDetection, ExecutionMetadata, FileFormat, TruncationReason,
@@ -28,7 +29,8 @@ mod quote_state;
 #[doc(hidden)]
 pub mod row_count;
 
-pub use encoding::{CsvEncoding, CsvTextReader, EncodingDiagnostic, diagnose_non_utf8};
+pub use dataprof_core::CsvEncoding;
+pub use encoding::{CsvTextReader, EncodingDiagnostic, diagnose_non_utf8, validate_csv_syntax};
 pub use memmap_reader::MemoryMappedCsvReader;
 pub use quote_state::{QuoteOutcome, QuoteTrackingReader, unterminated_quote_error};
 
@@ -535,6 +537,7 @@ pub fn analyze_csv_from_reader_with_options<R: Read>(
     ),
     DataProfilerError,
 > {
+    options.null_values().validate()?;
     let scan = scan_csv(reader, config, options)?;
     let profiles = profile_builder::profiles_from_streaming_with_hints(
         &scan.column_stats,
@@ -629,6 +632,7 @@ fn scan_csv<R: Read>(
     let selected = options.column_indices(&header_names)?;
     let mut column_stats = StreamingColumnCollection::new()
         .with_duplicate_rows_exact_limit(options.duplicate_rows_exact_limit())
+        .with_null_values(options.null_values().clone())
         .with_unique_count_exact_limits(options.unique_count_exact_limits())
         .with_unique_keys(options)
         .with_timeliness(options);
@@ -649,19 +653,21 @@ fn scan_csv<R: Read>(
         }
 
         let record = result?;
-        let mut values: Vec<String> = record.iter().map(|value| value.to_string()).collect();
-
         let header_len = header_names.len();
-        if values.len() != header_len {
+        if record.len() != header_len {
             ragged_rows += 1;
         }
-        if values.len() < header_len {
-            values.resize(header_len, String::new());
-        } else if values.len() > header_len {
-            values.truncate(header_len);
-        }
 
-        column_stats.process_record(&header_names, values);
+        // Feed parsed fields directly as present text without padding short
+        // rows to `""`; `process_ingested_record` marks trailing columns past
+        // `record.len()` as structurally absent.
+        column_stats.process_ingested_record(
+            &header_names,
+            record
+                .iter()
+                .take(header_len)
+                .map(IngestedCell::present_text),
+        );
         rows_read += 1;
     }
 
@@ -713,6 +719,7 @@ pub fn analyze_csv_file_with_options(
     config: &CsvParserConfig,
     options: &AnalysisOptions,
 ) -> Result<ProfileReport, DataProfilerError> {
+    options.null_values().validate()?;
     dataprof_core::binary_input::reject_binary_input(file_path)?;
     let start = std::time::Instant::now();
 

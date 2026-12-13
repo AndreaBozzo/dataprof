@@ -19,6 +19,8 @@ pub mod content_digest;
 pub mod errors;
 pub mod execution;
 #[doc(hidden)]
+pub mod ingested;
+#[doc(hidden)]
 pub mod io;
 pub mod locale;
 pub mod memory_sampler;
@@ -52,7 +54,10 @@ pub use execution::{ExecutionMetadata, RecoveryEvent, RecoveryKind, TruncationRe
 pub use io::Utf8BomReader;
 pub use locale::Locale;
 pub use memory_sampler::PeakMemorySampler;
-pub use null_tokens::{NULL_MARKERS, NullTokenSet, is_null_like_token};
+pub use null_tokens::{
+    ColumnNullMatcher, NULL_MARKERS, NullTokenDefinition, NullTokenRule, NullTokenSet,
+    NullTokensComparison, NullValues, NumericNullRule, TrimRule, TypedNullRule, is_null_like_token,
+};
 pub use partial::{
     ColumnSchema, CountMethod, RowCountEstimate, SchemaResult, StructureColumnSummary,
     StructureReport,
@@ -74,7 +79,7 @@ pub use quality::{
 pub use sampling::{ChunkSize, ReservoirSampler, RowSampler, SamplingStrategy};
 pub use semantic::{SemanticHintBinding, SemanticHintKind, SemanticHints};
 pub use source::{
-    CsvSourceMetadata, DataFrameLibrary, DataSource, DelimiterDetection, FileFormat,
+    CsvEncoding, CsvSourceMetadata, DataFrameLibrary, DataSource, DelimiterDetection, FileFormat,
     JsonErrorPolicy, ParquetMetadata, QueryEngine, StreamSourceSystem,
 };
 pub use stop_condition::{

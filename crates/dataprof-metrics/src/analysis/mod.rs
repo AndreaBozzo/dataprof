@@ -4,6 +4,8 @@ pub mod metrics;
 pub mod patterns;
 pub(crate) mod validators;
 
+#[doc(hidden)]
+pub use column::analyze_declared_ingested_column;
 pub use column::{
     analyze_column, analyze_column_fast, analyze_column_with_analysis_options,
     analyze_declared_column,

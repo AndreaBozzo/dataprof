@@ -85,7 +85,7 @@ def column_to_dict(col: ColumnProfile | _NativeColumn) -> dict[str, _Any]:
           "name": ..., "data_type": ..., "total_count": ..., "null_count": ...,
           "null_percentage": ..., "unique_count": ...,
           "unique_count_is_approximate": ..., "uniqueness_ratio": ...,
-          "stats": {"min": ..., "max": ..., ...},      # numeric / text / boolean
+          "stats": {"min": ..., "max": ..., ...},      # numeric / text / date / boolean
           "patterns": [{"name": ..., "regex": ..., ...}, ...]
         }
 
@@ -183,6 +183,31 @@ def column_to_dict(col: ColumnProfile | _NativeColumn) -> dict[str, _Any]:
         bool_stats["true_count"] = col.true_count
         bool_stats["false_count"] = col.false_count
         bool_stats["true_ratio"] = _r4(col.true_ratio)
+    date_stats = {
+        k: v
+        for k, v in {
+            "min_datetime": col.min_datetime,
+            "max_datetime": col.max_datetime,
+            "duration_days": _r2(col.duration_days),
+            "year_distribution": (
+                None if col.year_distribution is None else dict(col.year_distribution)
+            ),
+            "month_distribution": (
+                None if col.month_distribution is None else dict(col.month_distribution)
+            ),
+            "day_of_week_distribution": (
+                None if col.day_of_week_distribution is None else dict(col.day_of_week_distribution)
+            ),
+            "hour_distribution": (
+                None if col.hour_distribution is None else dict(col.hour_distribution)
+            ),
+            "slash_date_order": col.slash_date_order,
+            "largest_gap": None if col.largest_gap is None else dict(col.largest_gap),
+        }.items()
+        if v is not None
+    }
+    if date_stats:
+        col_data.setdefault("stats", {}).update(date_stats)
 
     if col.patterns is not None:
         col_data["patterns"] = [

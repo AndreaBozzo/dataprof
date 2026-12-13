@@ -23,7 +23,6 @@ parquet = [
     "dataprof-core/arrow",
 ]
 async-streaming = [
-    "dep:bytes",
     "dep:tokio",
     "dep:tokio-util",
     "dataprof-core/async-streaming",
@@ -32,7 +31,6 @@ async-streaming = [
 
 [dependencies]
 arrow = { workspace = true, optional = true }
-bytes = { workspace = true, optional = true }
 csv = { workspace = true }
 dataprof-core = { workspace = true }
 dataprof-csv = { workspace = true }
@@ -46,4 +44,5 @@ tokio = { workspace = true, features = ["full"], optional = true }
 tokio-util = { workspace = true, optional = true }
 
 [dev-dependencies]
+bytes = { workspace = true }
 tempfile = { workspace = true }

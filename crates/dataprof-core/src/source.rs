@@ -151,6 +151,59 @@ pub struct ParquetMetadata {
     pub uncompressed_size_bytes: Option<u64>,
 }
 
+/// A caller-selected CSV encoding. UTF-8 also remains the implicit default.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+)]
+pub enum CsvEncoding {
+    #[default]
+    #[serde(rename = "utf-8")]
+    Utf8,
+    #[serde(rename = "latin-1")]
+    Latin1,
+    #[serde(rename = "windows-1252")]
+    Windows1252,
+}
+
+impl std::str::FromStr for CsvEncoding {
+    type Err = String;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        match name.to_ascii_lowercase().as_str() {
+            "utf-8" => Ok(Self::Utf8),
+            "latin-1" => Ok(Self::Latin1),
+            "windows-1252" => Ok(Self::Windows1252),
+            _ => Err(format!(
+                "Unsupported CSV encoding {name:?}; choose utf-8, latin-1 or windows-1252."
+            )),
+        }
+    }
+}
+
+impl CsvEncoding {
+    /// Canonical name recorded in the source metadata.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Utf8 => "utf-8",
+            Self::Latin1 => "latin-1",
+            Self::Windows1252 => "windows-1252",
+        }
+    }
+
+    /// Is this encoding single-byte rather than UTF-8?
+    pub const fn is_legacy(self) -> bool {
+        !matches!(self, Self::Utf8)
+    }
+}
+
 /// How a CSV source was split into fields.
 #[derive(
     Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
@@ -165,7 +218,7 @@ pub struct CsvSourceMetadata {
     pub delimiter_detection: Option<DelimiterDetection>,
     /// Canonical encoding explicitly selected by the caller. Absent for the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub encoding: Option<String>,
+    pub encoding: Option<CsvEncoding>,
 }
 
 impl CsvSourceMetadata {
@@ -198,9 +251,9 @@ impl CsvSourceMetadata {
         }
     }
 
-    /// Record the canonical name of an explicitly selected encoding.
-    pub fn with_encoding(mut self, encoding: Option<&str>) -> Self {
-        self.encoding = encoding.map(str::to_owned);
+    /// Record an explicitly selected encoding.
+    pub fn with_encoding(mut self, encoding: Option<CsvEncoding>) -> Self {
+        self.encoding = encoding;
         self
     }
 }

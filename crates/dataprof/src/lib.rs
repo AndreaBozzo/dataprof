@@ -53,14 +53,15 @@ pub use dataprof_core::{
     DateGap, DateStatistics, DateTimeStats, DelimiterDetection, DistinctRatioUnits,
     ExactNumericStats, ExecutionMetadata, FileFormat, FrequencyItem, IsoQualityConfig,
     JsonNumberReading, KeyColumnSource, KeyUniquenessUnits, LexicalClass, Locale, MetricPack,
-    NULL_MARKERS, NativeType, NullTokenSet, NumericStats, OutlierSpread, OutlierUnits,
+    NULL_MARKERS, NativeType, NullTokenDefinition, NullTokenRule, NullTokenSet,
+    NullTokensComparison, NullValues, NumericNullRule, NumericStats, OutlierSpread, OutlierUnits,
     ParquetMetadata, Pattern, PatternCategory, PatternMatchCount, PrecisionScoring, ProgressEvent,
     ProgressSink, QualityDimension, QualityScoreWeights, Quartiles, QueryEngine, RangeRuleCount,
     RecoveryEvent, RecoveryKind, RowCountEstimate, SampledScoreEstimator, SamplingStrategy,
     SchemaResult, SemanticHintBinding, SemanticHintKind, SemanticHints, ShapeMomentEstimator,
     SlashDateConsistency, SlashDateOrder, StatisticRounding, StopCondition, StopEvaluator,
     StructureColumnSummary, StructureReport, TemporalPairOrder, TextLengthUnit, TextStats,
-    TimelinessStaleness, TruncationReason, TypeHomogeneity, ValueFacts,
+    TimelinessStaleness, TrimRule, TruncationReason, TypeHomogeneity, TypedNullRule, ValueFacts,
     validate_unique_column_names,
 };
 pub use dataprof_csv::{
@@ -84,7 +85,9 @@ pub use dataprof_metrics::{
     lexical_class, list_patterns,
 };
 #[cfg(feature = "parquet-async")]
-pub use dataprof_parquet::{HttpParquetReader, analyze_parquet_async_http};
+pub use dataprof_parquet::{
+    HttpParquetReader, analyze_parquet_async_http, analyze_parquet_async_http_with_options,
+};
 #[cfg(feature = "parquet")]
 pub use dataprof_parquet::{
     ParquetConfig, analyze_parquet_bytes, analyze_parquet_bytes_with_options,

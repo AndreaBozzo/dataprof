@@ -79,8 +79,9 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use dataprof_core::serde_helpers::{rounded_2, rounded_statistic};
 use dataprof_core::{
     ColumnProfile, ColumnStats, DataFrameLibrary, DataSource, DataType, DateForms, FileFormat,
-    MetricPack, NativeType, QualityDimension, QualityScoreWeights, Quartiles, SemanticHintBinding,
-    SemanticHintKind, SlashDateOrder, TypeHomogeneity, ValueFacts,
+    MetricPack, NativeType, NullTokenSet, NullTokensComparison, QualityDimension,
+    QualityScoreWeights, Quartiles, SemanticHintBinding, SemanticHintKind, SlashDateOrder,
+    TypeHomogeneity, ValueFacts,
 };
 use dataprof_metrics::{
     AccuracyMetrics, CompletenessMetrics, ConsistencyMetrics, ExactDecimal, PrecisionMetrics,
@@ -97,8 +98,8 @@ use crate::profile_report::{
 };
 use crate::quality_gate::{
     Evidence, EvidenceGap, NewestDate, Provenance, count_change, date_statistics_evidence,
-    newest_date, normalize_zero, overall_left_open, sampled_component_evidence, scan_coverage,
-    scan_evidence, settled_rounded_4,
+    date_statistics_evidence_from, newest_date, normalize_zero, overall_left_open,
+    sampled_component_evidence, scan_coverage, scan_evidence, settled_rounded_4,
 };
 
 /// The same fact about each side of a comparison.
@@ -365,9 +366,10 @@ impl StatisticChange {
         exact_a: Option<String>,
         exact_b: Option<String>,
         evidence: Sides<Evidence>,
+        comparable: bool,
     ) -> Self {
-        let (delta, rel_pct) = match (a, b) {
-            (Some(a_val), Some(b_val)) => {
+        let (delta, rel_pct) = match (a, b, comparable) {
+            (Some(a_val), Some(b_val), true) => {
                 let raw_diff = match (exact_a.as_deref(), exact_b.as_deref()) {
                     (Some(ea), Some(eb)) => exact_diff(ea, eb),
                     _ => {
@@ -397,9 +399,14 @@ impl StatisticChange {
         }
     }
 
-    fn from_moment(a: Option<f64>, b: Option<f64>, evidence: Sides<Evidence>) -> Self {
-        let (delta, rel_pct) = match (a, b) {
-            (Some(a_val), Some(b_val)) => {
+    fn from_moment(
+        a: Option<f64>,
+        b: Option<f64>,
+        evidence: Sides<Evidence>,
+        comparable: bool,
+    ) -> Self {
+        let (delta, rel_pct) = match (a, b, comparable) {
+            (Some(a_val), Some(b_val), true) => {
                 let d = b_val - a_val;
                 let raw_diff = d.is_finite().then_some(d);
                 (
@@ -489,9 +496,10 @@ pub struct SemanticsComparison {
     /// What `b` recorded.
     pub b: Option<MetricSemantics>,
     /// `Some(true)` when both record every definition this build knows and
-    /// they match; `Some(false)` when they record different ones; `None`
-    /// when either side leaves a definition unrecorded, which includes every
-    /// report written before 0.12.
+    /// they match; `Some(false)` when any definition recorded on both sides
+    /// differs (even when another definition is unrecorded); `None` when no
+    /// recorded pair differs and either side leaves a definition unrecorded,
+    /// which includes every report written before 0.12.
     pub comparable: Option<bool>,
 }
 
@@ -708,39 +716,6 @@ impl ReportDelta {
                 })
             })
             .collect();
-        // A value the old import read under a null parent row is a null now:
-        // it leaves the duplicate rows, the key, and every ratio over
-        // non-null values, not only completeness. So no score compares.
-        let score_change = |a, b, evidence| {
-            let mut score = ScoreChange::new(a, b, evidence);
-            if !incomparable_struct_null_columns.is_empty() {
-                score.abs = None;
-                score.rel_pct = None;
-            }
-            score
-        };
-        let dimensions: Vec<_> = a
-            .dimensions
-            .iter()
-            .zip(&b.dimensions)
-            .map(|(left, right)| {
-                debug_assert_eq!(left.dimension, right.dimension);
-                DimensionChange {
-                    dimension: left.dimension,
-                    score: score_change(
-                        left.score,
-                        right.score,
-                        pair(left.evidence, right.evidence),
-                    ),
-                }
-            })
-            .collect();
-        let quality_score = score_change(
-            a.quality_score,
-            b.quality_score,
-            pair(a.overall_evidence, b.overall_evidence),
-        );
-
         let a_names: HashSet<&str> = a
             .columns
             .iter()
@@ -767,6 +742,46 @@ impl ReportDelta {
             .filter(|column| !a_names.contains(column.name.as_str()))
             .map(|column| column.name.clone())
             .collect();
+        // Report-level scores mix every profiled column, so they compare only
+        // when every compared column has the same recorded null vocabulary and
+        // no shared column was affected by the struct parent-null change.
+        let report_null_tokens_comparable = NullTokenSet::compare_for_columns(
+            a.null_tokens(),
+            b.null_tokens(),
+            a.columns
+                .iter()
+                .map(|column| column.name.as_str())
+                .chain(added.iter().map(String::as_str)),
+        ) == NullTokensComparison::Equal;
+        let score_change = |a, b, evidence| {
+            let mut score = ScoreChange::new(a, b, evidence);
+            if !incomparable_struct_null_columns.is_empty() || !report_null_tokens_comparable {
+                score.abs = None;
+                score.rel_pct = None;
+            }
+            score
+        };
+        let dimensions: Vec<_> = a
+            .dimensions
+            .iter()
+            .zip(&b.dimensions)
+            .map(|(left, right)| {
+                debug_assert_eq!(left.dimension, right.dimension);
+                DimensionChange {
+                    dimension: left.dimension,
+                    score: score_change(
+                        left.score,
+                        right.score,
+                        pair(left.evidence, right.evidence),
+                    ),
+                }
+            })
+            .collect();
+        let quality_score = score_change(
+            a.quality_score,
+            b.quality_score,
+            pair(a.overall_evidence, b.overall_evidence),
+        );
         let fingerprint_definition_a = fingerprint_definition(a.metric_semantics.as_ref());
         let fingerprint_definition_b = fingerprint_definition(b.metric_semantics.as_ref());
         // The canonical encoding reads a value by its lexical class, so a
@@ -787,7 +802,13 @@ impl ReportDelta {
                 let side_b = b_by_name.get(name.as_str()).copied();
                 let null_pct_a = side_a.and_then(|column| column.null_pct);
                 let null_pct_b = side_b.and_then(|column| column.null_pct);
-                let nulls_comparable = !incomparable_struct_null_columns.contains(name);
+                let column_null_tokens_ok = NullTokenSet::compare_for_column(
+                    a.null_tokens(),
+                    b.null_tokens(),
+                    name.as_str(),
+                ) == NullTokensComparison::Equal;
+                let nulls_comparable =
+                    !incomparable_struct_null_columns.contains(name) && column_null_tokens_ok;
                 ColumnChange {
                     name: name.clone(),
                     null_pct_a,
@@ -824,9 +845,7 @@ impl ReportDelta {
             .partition(|name| !b_names.contains(name.as_str()));
 
         let comparable = match (&a.metric_semantics, &b.metric_semantics) {
-            (Some(left), Some(right)) if left.is_fully_recorded() && right.is_fully_recorded() => {
-                Some(left == right)
-            }
+            (Some(left), Some(right)) => left.compare(right),
             _ => None,
         };
 
@@ -897,6 +916,39 @@ impl ReportDelta {
     /// its nulls under a different definition on the two sides.
     pub(crate) fn struct_parent_nulls_affect_score(&self) -> bool {
         !self.incomparable_struct_null_columns.is_empty()
+    }
+
+    /// Whether both sides recorded the same effective null vocabulary for
+    /// `column`.
+    pub(crate) fn column_null_tokens_comparable(&self, column: &str) -> bool {
+        NullTokenSet::compare_for_column(
+            self.metric_semantics
+                .a
+                .as_ref()
+                .and_then(|s| s.null_tokens.as_ref()),
+            self.metric_semantics
+                .b
+                .as_ref()
+                .and_then(|s| s.null_tokens.as_ref()),
+            column,
+        ) == NullTokensComparison::Equal
+    }
+
+    /// Whether both sides recorded the same effective null vocabulary for
+    /// every compared column (required for report-level scores that mix
+    /// columns).
+    pub(crate) fn report_null_tokens_comparable(&self) -> bool {
+        NullTokenSet::compare_for_columns(
+            self.metric_semantics
+                .a
+                .as_ref()
+                .and_then(|s| s.null_tokens.as_ref()),
+            self.metric_semantics
+                .b
+                .as_ref()
+                .and_then(|s| s.null_tokens.as_ref()),
+            self.columns.iter().map(|column| column.name.as_str()),
+        ) == NullTokensComparison::Equal
     }
 }
 
@@ -1013,7 +1065,7 @@ pub(crate) struct NumericColumnStats {
 }
 
 /// Date column extremes and coverage a comparison reads from a canonical
-/// report. Flat summaries do not carry `DateTime` statistics, so they leave
+/// report or flat summary. Older flat summaries without date statistics leave
 /// this `None`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DateColumnStats {
@@ -1061,7 +1113,8 @@ pub(crate) struct ColumnSide {
     /// recorded.
     pub(crate) numeric_stats: Option<NumericColumnStats>,
     /// Date statistics (`max_datetime`, slash-date order, and date-statistics
-    /// evidence), `None` when non-date or not recorded (such as a flat summary).
+    /// evidence), `None` when non-date or not recorded (such as an older flat
+    /// summary).
     pub(crate) date_stats: Option<DateColumnStats>,
     /// The column's exact recorded quartiles differ. False when they
     /// coincide, are estimates, or were not recorded.
@@ -1459,6 +1512,7 @@ fn column_statistics(
                 num_a.and_then(|s| s.exact_min.clone()),
                 num_b.and_then(|s| s.exact_min.clone()),
                 stat_evidence(ColumnStatistic::Min),
+                nulls_comparable,
             ),
         );
     }
@@ -1474,6 +1528,7 @@ fn column_statistics(
                 num_a.and_then(|s| s.exact_max.clone()),
                 num_b.and_then(|s| s.exact_max.clone()),
                 stat_evidence(ColumnStatistic::Max),
+                nulls_comparable,
             ),
         );
     }
@@ -1483,7 +1538,12 @@ fn column_statistics(
     if mean_a.is_some() || mean_b.is_some() {
         stats.insert(
             ColumnStatistic::Mean,
-            StatisticChange::from_moment(mean_a, mean_b, stat_evidence(ColumnStatistic::Mean)),
+            StatisticChange::from_moment(
+                mean_a,
+                mean_b,
+                stat_evidence(ColumnStatistic::Mean),
+                nulls_comparable,
+            ),
         );
     }
 
@@ -1492,7 +1552,12 @@ fn column_statistics(
     if std_a.is_some() || std_b.is_some() {
         stats.insert(
             ColumnStatistic::StdDev,
-            StatisticChange::from_moment(std_a, std_b, stat_evidence(ColumnStatistic::StdDev)),
+            StatisticChange::from_moment(
+                std_a,
+                std_b,
+                stat_evidence(ColumnStatistic::StdDev),
+                nulls_comparable,
+            ),
         );
     }
 
@@ -1730,6 +1795,13 @@ impl ReportSide {
         self.metric_semantics
             .as_ref()
             .and_then(|semantics| semantics.date_forms)
+    }
+
+    /// The `null_tokens` definition the side recorded.
+    pub(crate) fn null_tokens(&self) -> Option<&NullTokenSet> {
+        self.metric_semantics
+            .as_ref()
+            .and_then(|semantics| semantics.null_tokens.as_ref())
     }
 
     fn records_struct_parent_nulls(&self) -> bool {
@@ -2017,6 +2089,46 @@ impl ReportSide {
                 sample_evidence: sample_evidence(Provenance::Dimension(dimension)),
             })
             .collect();
+        let columns = summary
+            .columns
+            .into_iter()
+            .map(|column| {
+                let counts = column.total_count.zip(column.null_count);
+                let populated = counts.is_none_or(|(total, nulls)| nulls < total);
+                let forms = column.type_homogeneity.as_ref().and_then(summary_forms);
+                let date_stats = column
+                    .stats
+                    .as_ref()
+                    .map(|stats| {
+                        summary_date_stats(stats, summary.metric_semantics.as_ref(), counts, forms)
+                    })
+                    .transpose()?
+                    .flatten();
+                let mixed_slash_order = date_stats
+                    .as_ref()
+                    .is_some_and(|stats| stats.slash_date_order == Some(SlashDateOrder::Mixed));
+                Ok(ColumnSide {
+                    name: column.name,
+                    null_pct: at_precision(column.null_percentage),
+                    // A name this build does not know comes from a later release and
+                    // reads as unrecorded, since this build has no type to name it with.
+                    data_type: column.data_type.as_deref().and_then(DataType::from_name),
+                    counts,
+                    native_type: column.native_type,
+                    fingerprint: column.fingerprint,
+                    mixed_slash_order,
+                    unique_count: column.unique_count,
+                    unique_count_is_approximate: column.unique_count_is_approximate,
+                    numeric_stats: populated
+                        .then(|| column.stats.as_ref().and_then(summary_numeric_stats))
+                        .flatten(),
+                    date_stats,
+                    quartiles_differ: column.stats.as_ref().is_some_and(summary_quartiles_differ),
+                    max_text_length: column.stats.as_ref().and_then(summary_max_text_length),
+                    forms,
+                })
+            })
+            .collect::<serde_json::Result<Vec<_>>>()?;
         Ok(Self {
             reference: ReportReference {
                 id: None,
@@ -2032,32 +2144,7 @@ impl ReportSide {
             overall_sample_evidence: sample_evidence(Provenance::Overall),
             dimensions,
             score_bounds: quality.and_then(|quality| quality.score_bounds.clone()),
-            columns: first_of_each_name(summary.columns.into_iter().map(|column| {
-                let counts = column.total_count.zip(column.null_count);
-                let populated = counts.is_none_or(|(total, nulls)| nulls < total);
-                ColumnSide {
-                    name: column.name,
-                    null_pct: at_precision(column.null_percentage),
-                    // A name this build does not know comes from a later release and
-                    // reads as unrecorded, since this build has no type to name it with.
-                    data_type: column.data_type.as_deref().and_then(DataType::from_name),
-                    counts,
-                    native_type: column.native_type,
-                    fingerprint: column.fingerprint,
-                    // The flat summary keeps no date statistics, so it does
-                    // not record the slash-date order.
-                    mixed_slash_order: false,
-                    unique_count: column.unique_count,
-                    unique_count_is_approximate: column.unique_count_is_approximate,
-                    numeric_stats: populated
-                        .then(|| column.stats.as_ref().and_then(summary_numeric_stats))
-                        .flatten(),
-                    date_stats: None,
-                    quartiles_differ: column.stats.as_ref().is_some_and(summary_quartiles_differ),
-                    max_text_length: column.stats.as_ref().and_then(summary_max_text_length),
-                    forms: column.type_homogeneity.as_ref().and_then(summary_forms),
-                }
-            })),
+            columns: first_of_each_name(columns.into_iter()),
             unterminated_quote: execution.unterminated_quote == Some(true),
             // A 0.12 summary, the first to record `metric_semantics`, omitted
             // only default weights; earlier ones could drop custom weights too.
@@ -2427,6 +2514,79 @@ fn summary_max_text_length(stats: &serde_json::Value) -> Option<usize> {
         .and_then(|length| usize::try_from(length).ok())
 }
 
+fn parse_summary_date_field<T: serde::de::DeserializeOwned>(
+    object: &serde_json::Map<String, serde_json::Value>,
+    field: &str,
+) -> serde_json::Result<Option<T>> {
+    let Some(value) = object.get(field) else {
+        return Ok(None);
+    };
+    serde_json::from_value(value.clone())
+        .map(Some)
+        .map_err(|error| serde::de::Error::custom(format!("stats.{field}: {error}")))
+}
+
+/// Date statistics from a flat summary column's `stats` (#1526).
+///
+/// Absent keys mean an older summary or non-date column (`Ok(None)`). Present
+/// keys with an explicit JSON `null` or wrong type fail deserialization.
+fn summary_date_stats(
+    stats: &serde_json::Value,
+    semantics: Option<&MetricSemantics>,
+    counts: Option<(usize, usize)>,
+    forms: Option<TypeHomogeneity>,
+) -> serde_json::Result<Option<DateColumnStats>> {
+    let Some(object) = stats.as_object() else {
+        return Ok(None);
+    };
+    let min_datetime: Option<String> = parse_summary_date_field(object, "min_datetime")?;
+    let max_datetime: Option<String> = parse_summary_date_field(object, "max_datetime")?;
+    let duration_days: Option<f64> = parse_summary_date_field(object, "duration_days")?;
+    let year_distribution: Option<BTreeMap<i32, usize>> =
+        parse_summary_date_field(object, "year_distribution")?;
+    let month_distribution: Option<BTreeMap<u32, usize>> =
+        parse_summary_date_field(object, "month_distribution")?;
+    let day_of_week_distribution: Option<BTreeMap<String, usize>> =
+        parse_summary_date_field(object, "day_of_week_distribution")?;
+    let hour_distribution: Option<BTreeMap<u32, usize>> =
+        parse_summary_date_field(object, "hour_distribution")?;
+    let slash_date_order: Option<SlashDateOrder> =
+        parse_summary_date_field(object, "slash_date_order")?;
+    let largest_gap: Option<dataprof_core::DateGap> =
+        parse_summary_date_field(object, "largest_gap")?;
+
+    let has_any = min_datetime.is_some()
+        || max_datetime.is_some()
+        || duration_days.is_some()
+        || year_distribution.is_some()
+        || month_distribution.is_some()
+        || day_of_week_distribution.is_some()
+        || hour_distribution.is_some()
+        || slash_date_order.is_some()
+        || largest_gap.is_some();
+    if !has_any {
+        return Ok(None);
+    }
+
+    let (max_datetime, malformed) = match max_datetime.as_deref() {
+        Some(text) if !text.is_empty() => {
+            match chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d") {
+                Ok(date) => (Some(date), false),
+                Err(_) => (None, true),
+            }
+        }
+        _ => (None, false),
+    };
+    Ok(Some(DateColumnStats {
+        max_datetime,
+        malformed,
+        slash_date_order,
+        statistics_evidence: date_statistics_evidence_from(semantics, counts, forms),
+        // The flat summary does not carry `date_lag_days`.
+        carried_lag_days: None,
+    }))
+}
+
 #[derive(serde::Deserialize)]
 struct SummaryQuality {
     overall_score: Option<f64>,
@@ -2650,6 +2810,7 @@ mod tests {
             Some("not-a-decimal".into()),
             Some("20".into()),
             complete(),
+            true,
         );
         assert_eq!(change.delta, None);
         assert_eq!(change.rel_pct, None);
@@ -2657,17 +2818,18 @@ mod tests {
 
     #[test]
     fn statistic_change_computes_negative_and_zero_rel_pct() {
-        let neg_up = StatisticChange::from_extreme(Some(-10.0), Some(-5.0), None, None, complete());
+        let neg_up =
+            StatisticChange::from_extreme(Some(-10.0), Some(-5.0), None, None, complete(), true);
         assert_eq!(neg_up.delta, Some(StatisticValue::Float(5.0)));
         assert_eq!(neg_up.rel_pct, Some(50.0));
 
         let neg_down =
-            StatisticChange::from_extreme(Some(-10.0), Some(-20.0), None, None, complete());
+            StatisticChange::from_extreme(Some(-10.0), Some(-20.0), None, None, complete(), true);
         assert_eq!(neg_down.delta, Some(StatisticValue::Float(-10.0)));
         assert_eq!(neg_down.rel_pct, Some(-100.0));
 
         let from_zero =
-            StatisticChange::from_extreme(Some(0.0), Some(15.0), None, None, complete());
+            StatisticChange::from_extreme(Some(0.0), Some(15.0), None, None, complete(), true);
         assert_eq!(from_zero.delta, Some(StatisticValue::Float(15.0)));
         assert_eq!(from_zero.rel_pct, None);
     }
@@ -2828,11 +2990,27 @@ mod tests {
             }
         );
 
-        // Flat summary leaves date_stats as None.
+        // Current flat summary preserves valid, malformed, and empty date_stats alike.
         let summary_json = report.summary_json().unwrap();
         let summary_side = ReportSide::from_summary_json(&summary_json).unwrap();
+        let summary_cols: BTreeMap<_, _> = summary_side
+            .columns()
+            .iter()
+            .map(|c| (c.name.as_str(), c))
+            .collect();
+        assert_eq!(summary_cols["d"].date_stats, cols["d"].date_stats);
+        assert_eq!(summary_cols["bad"].date_stats, cols["bad"].date_stats);
+        assert_eq!(summary_cols["empty"].date_stats, cols["empty"].date_stats);
+
+        // An older flat summary without `stats` leaves date_stats as None.
+        let mut legacy_summary: serde_json::Value = serde_json::from_str(&summary_json).unwrap();
+        for column in legacy_summary["columns"].as_array_mut().unwrap() {
+            column.as_object_mut().unwrap().remove("stats");
+        }
+        let legacy_summary_side =
+            ReportSide::from_summary_json(&legacy_summary.to_string()).unwrap();
         assert!(
-            summary_side
+            legacy_summary_side
                 .columns()
                 .iter()
                 .all(|c| c.date_stats.is_none())

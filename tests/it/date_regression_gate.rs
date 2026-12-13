@@ -384,12 +384,30 @@ fn release_0_15_0_baseline_decides_while_pre_0_15_text_and_flat_summary_are_inco
         );
     }
 
-    // Flat summary baseline carries no DateTime stats -> NotInBaseline.
-    let summary_side =
-        ReportSide::from_summary_json(&baseline_0_15_0.summary_json().unwrap()).unwrap();
+    // Current flat summary baseline carries DateTime stats and decides (#1526);
+    // an older flat summary without `stats` returns NotInBaseline.
+    let summary_json = baseline_0_15_0.summary_json().unwrap();
+    let summary_side = ReportSide::from_summary_json(&summary_json).unwrap();
     let result = evaluate(
         &current,
         &summary_side,
+        "logged_at",
+        PolicyScope::FullSource,
+    );
+    assert_eq!(result.verdict, Verdict::Pass);
+    assert_eq!(
+        check_of(&result).baseline.unwrap().change,
+        Some(MetricValue::Days(7))
+    );
+
+    let mut legacy_summary: Value = serde_json::from_str(&summary_json).unwrap();
+    for column in legacy_summary["columns"].as_array_mut().unwrap() {
+        column.as_object_mut().unwrap().remove("stats");
+    }
+    let legacy_summary_side = ReportSide::from_summary_json(&legacy_summary.to_string()).unwrap();
+    let result = evaluate(
+        &current,
+        &legacy_summary_side,
         "logged_at",
         PolicyScope::FullSource,
     );

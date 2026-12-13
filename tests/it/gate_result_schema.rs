@@ -52,6 +52,8 @@ fn baseline_policy() -> QualityPolicy {
         .forbid_added_columns()
         .unique_columns(["id"])
         .unique_keys([["id", "amount"]])
+        .max_invalid_percentage("amount", 0.0)
+        .max_invalid_count("amount", 0)
         .column_type("amount", DataType::Integer)
 }
 
@@ -138,6 +140,8 @@ fn the_schema_keeps_every_published_name() {
                 "min_dimension_score",
                 "max_null_percentage",
                 "max_null_count",
+                "max_invalid_percentage",
+                "max_invalid_count",
                 "max_duplicate_rows",
                 "unique_column",
                 "unique_key",

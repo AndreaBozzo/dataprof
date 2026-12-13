@@ -6,6 +6,7 @@ properties and methods live in _accessors, exactly as for native reports.
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from datetime import date as _date
@@ -14,6 +15,7 @@ from typing import Any
 from ._accessors import ColumnProfile, _Field, _MappingAccessor, _ReportView
 from ._arguments import _USIZE_MAX
 from ._columns import _LEXICAL_CLASS_ORDER, _homogeneity_counts
+from ._dataprof import decode_null_tokens_json as _decode_null_tokens_json
 from ._report_schema import _QUALITY_DIMENSIONS
 
 # The states a `quality_status` document may declare, and whether each one
@@ -168,6 +170,60 @@ def _is_homogeneity_counts(value: Any) -> bool:
     return all(name in value and _is_count(value[name]) for name in _LEXICAL_CLASS_ORDER)
 
 
+_I32_MIN = -(2**31)
+_I32_MAX = 2**31 - 1
+_U32_MAX = 2**32 - 1
+_I64_MIN = -(2**63)
+_I64_MAX = 2**63 - 1
+# Integer keys in JSON number form, as the canonical reader parses them: no
+# leading zeros, so "1" and "01" cannot both name month 1.
+_SIGNED_INT_KEY = re.compile(r"0|-?[1-9][0-9]*")
+_UNSIGNED_INT_KEY = re.compile(r"0|[1-9][0-9]*")
+_SLASH_DATE_ORDERS = ("day_first", "month_first", "assumed_day_first", "mixed")
+
+
+def _is_int_distribution(value: Any, pattern: re.Pattern[str], low: int, high: int) -> bool:
+    if not isinstance(value, dict):
+        return False
+    for key, count in value.items():
+        if not isinstance(key, str) or not pattern.fullmatch(key):
+            return False
+        parsed = int(key)
+        if not (low <= parsed <= high):
+            return False
+        if not _is_count(count) or count > _USIZE_MAX:
+            return False
+    return True
+
+
+def _is_year_distribution(value: Any) -> bool:
+    return _is_int_distribution(value, _SIGNED_INT_KEY, _I32_MIN, _I32_MAX)
+
+
+def _is_u32_distribution(value: Any) -> bool:
+    return _is_int_distribution(value, _UNSIGNED_INT_KEY, 0, _U32_MAX)
+
+
+def _is_string_distribution(value: Any) -> bool:
+    return isinstance(value, dict) and all(
+        isinstance(key, str) and _is_count(count) and count <= _USIZE_MAX
+        for key, count in value.items()
+    )
+
+
+def _is_date_gap(value: Any) -> bool:
+    if not isinstance(value, dict):
+        return False
+    days = value.get("days")
+    return (
+        isinstance(days, int)
+        and not isinstance(days, bool)
+        and _I64_MIN <= days <= _I64_MAX
+        and isinstance(value.get("from"), str)
+        and isinstance(value.get("to"), str)
+    )
+
+
 def _is_native_type(value: Any) -> bool:
     return (
         isinstance(value, dict)
@@ -190,6 +246,14 @@ def _column_accessor(document: dict[str, Any], path: str) -> _MappingAccessor:
         ),
         None,
     )
+    values["invalid_count"] = _read_field(
+        document,
+        "invalid_count",
+        f"{path}.invalid_count",
+        "a non-negative integer or null",
+        lambda value: value is None or (_is_count(value) and value <= _USIZE_MAX),
+        None,
+    )
     # `null` is the schema's "not analyzed", the same answer as a missing key.
     stats = _read_field(
         document,
@@ -204,6 +268,68 @@ def _column_accessor(document: dict[str, Any], path: str) -> _MappingAccessor:
     for name, field in vars(ColumnProfile).items():
         if isinstance(field, _Field) and field._document_section == "stats":
             values[name] = stats.get(name) if stats is not None else None
+    if stats is not None:
+        for key in ("min_datetime", "max_datetime"):
+            values[key] = _read_field(
+                stats,
+                key,
+                f"{path}.stats.{key}",
+                "a string",
+                lambda value: isinstance(value, str),
+                None,
+            )
+        duration = _read_field(
+            stats,
+            "duration_days",
+            f"{path}.stats.duration_days",
+            "a finite number",
+            _is_finite_number,
+            None,
+        )
+        values["duration_days"] = float(duration) if duration is not None else None
+        for key, expected, predicate in (
+            (
+                "year_distribution",
+                "a mapping of year strings to counts",
+                _is_year_distribution,
+            ),
+            (
+                "month_distribution",
+                "a mapping of month strings to counts",
+                _is_u32_distribution,
+            ),
+            (
+                "day_of_week_distribution",
+                "a mapping of weekday names to counts",
+                _is_string_distribution,
+            ),
+            (
+                "hour_distribution",
+                "a mapping of hour strings to counts",
+                _is_u32_distribution,
+            ),
+        ):
+            dist = _read_field(stats, key, f"{path}.stats.{key}", expected, predicate, None)
+            values[key] = dict(dist) if dist is not None else None
+        values["slash_date_order"] = _read_field(
+            stats,
+            "slash_date_order",
+            f"{path}.stats.slash_date_order",
+            f"one of {', '.join(_SLASH_DATE_ORDERS)}",
+            lambda value: isinstance(value, str) and value in _SLASH_DATE_ORDERS,
+            None,
+        )
+        gap = _read_field(
+            stats,
+            "largest_gap",
+            f"{path}.stats.largest_gap",
+            "a mapping with integer 'days' and string 'from' and 'to'",
+            _is_date_gap,
+            None,
+        )
+        values["largest_gap"] = (
+            {"days": gap["days"], "from": gap["from"], "to": gap["to"]} if gap is not None else None
+        )
     homogeneity = _read_field(
         document,
         "type_homogeneity",
@@ -485,10 +611,13 @@ def _read_score_weights(document: dict[str, Any]) -> dict[str, float]:
     return read
 
 
-# Each named metric definition and the values a document may record for it.
-_METRIC_SEMANTICS = {
+# Each named metric definition and the values a document may record for it, in
+# the order the Rust writer emits them. `null_tokens` (None here) accepts either
+# `"common_markers"` or a version-1 object and is validated through the Rust
+# decoder below.
+_METRIC_SEMANTICS: dict[str, tuple[str, ...] | None] = {
     "text_length_unit": ("unicode_scalar",),
-    "null_tokens": ("common_markers",),
+    "null_tokens": None,
     "struct_parent_nulls": ("propagated",),
     "pattern_match_count": ("validated",),
     "shape_moments": ("adjusted_sample",),
@@ -751,6 +880,14 @@ def _read_csv_metadata(document: dict[str, Any]) -> dict[str, Any] | None:
             f"got {metadata!r}."
         )
     read: dict[str, Any] = {"delimiter": metadata["delimiter"]}
+    encoding = metadata.get("encoding")
+    if encoding is not None:
+        if not isinstance(encoding, str) or encoding not in ("utf-8", "latin-1", "windows-1252"):
+            raise ValueError(
+                "from_dict(): 'csv_metadata.encoding' must be 'utf-8', 'latin-1', "
+                f"or 'windows-1252', got {encoding!r}."
+            )
+        read["encoding"] = encoding
     detection = metadata.get("delimiter_detection")
     if detection is None:
         return read
@@ -779,7 +916,31 @@ def _read_csv_metadata(document: dict[str, Any]) -> dict[str, Any] | None:
     return read
 
 
-def _read_metric_semantics(document: dict[str, Any]) -> dict[str, str] | None:
+def _is_strict_json_value(value: Any) -> bool:
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return not isinstance(value, float) or math.isfinite(value)
+    if isinstance(value, list):
+        return all(_is_strict_json_value(item) for item in value)
+    if isinstance(value, dict):
+        return all(isinstance(k, str) and _is_strict_json_value(v) for k, v in value.items())
+    return False
+
+
+def _read_null_tokens(value: Any) -> str | dict[str, Any]:
+    if not _is_strict_json_value(value):
+        raise ValueError(
+            "from_dict(): 'metric_semantics.null_tokens' must be a JSON string or object, "
+            f"got {value!r}."
+        )
+    encoded = json.dumps(value, allow_nan=False)
+    try:
+        canonical = _decode_null_tokens_json(encoded)
+    except ValueError as exc:
+        raise ValueError(f"from_dict(): {exc}") from exc
+    return json.loads(canonical)
+
+
+def _read_metric_semantics(document: dict[str, Any]) -> dict[str, str | dict[str, Any]] | None:
     """Read `metric_semantics` as the Rust reader reads `MetricSemantics`.
 
     A missing key is a document written before dataprof recorded it, so its
@@ -791,11 +952,14 @@ def _read_metric_semantics(document: dict[str, Any]) -> dict[str, str] | None:
     semantics = document["metric_semantics"]
     if not isinstance(semantics, dict):
         raise ValueError(f"from_dict(): 'metric_semantics' must be a mapping, got {semantics!r}.")
-    read = {}
+    read: dict[str, str | dict[str, Any]] = {}
     for name, allowed in _METRIC_SEMANTICS.items():
         if name not in semantics:
             continue
         value = semantics[name]
+        if allowed is None:
+            read[name] = _read_null_tokens(value)
+            continue
         if value not in allowed:
             raise ValueError(
                 f"from_dict(): 'metric_semantics.{name}' must be one of "

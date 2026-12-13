@@ -10,13 +10,16 @@
 #![doc = include_str!("../README.md")]
 
 pub(crate) use dataprof_core::DataProfilerError;
+#[doc(hidden)]
+pub use dataprof_core::ingested::CellTag;
+use dataprof_core::ingested::{IngestedCell, IngestedColumn, MissingReason};
 use dataprof_core::{
     AnalysisOptions, DataSource, ExecutionMetadata, IsoQualityConfig, MetricPack, NativeType,
     QualityDimension, QueryEngine,
 };
 use dataprof_metrics::{
     DateTimeAccumulator, LexicalTally, TemporalPairTracker, TimelinessTallies, TimelinessWindow,
-    analyze_declared_column,
+    analysis::column::analyze_selected_column,
 };
 use dataprof_runtime::{
     ProfileReport, ReportAssembler, RowCompletenessTracker, RowSignature, RowUniquenessTracker,
@@ -217,6 +220,7 @@ pub async fn analyze_database_with_options(
     query: &str,
     options: &AnalysisOptions,
 ) -> Result<ProfileReport, DataProfilerError> {
+    options.null_values().validate()?;
     // Value-driven hints require quality; check before connecting so nothing
     // is scanned when the caller disabled the quality pack.
     options
@@ -250,6 +254,7 @@ pub async fn analyze_database_with_options(
     let query_engine = detect_query_engine(&config.connection_string);
 
     if columns.is_empty() {
+        options.validate_null_values(&[])?;
         options.validate_unique_count_exact_limits(&[])?;
         options.validate_unique_keys(&[])?;
         let exec = ExecutionMetadata::new(0, 0, start.elapsed().as_millis())
@@ -263,7 +268,7 @@ pub async fn analyze_database_with_options(
             },
             exec,
         )
-        .with_quality_data(columns.into_map())
+        .with_quality_data(Default::default())
         .with_analysis_options(options)
         .build();
         validate_semantic_hints(options, &report)?;
@@ -299,16 +304,32 @@ pub async fn analyze_database_with_options(
     // A JSON or array column whose values are all containers is reported as
     // nested, counts only, as Parquet, Arrow and the JSON readers report the
     // same data (#766).
+    let validity: Vec<Vec<bool>> = columns
+        .iter_cells()
+        .map(|(name, data)| {
+            let matcher = options.null_values().for_column(name);
+            data.iter()
+                .map(|cell| matcher.as_present(cell).is_some())
+                .collect()
+        })
+        .collect();
     let column_profiles = mark_container_columns(
         columns
-            .iter()
+            .iter_cells()
             .zip(columns.type_names())
-            .map(|((name, data), type_name)| {
+            .zip(&validity)
+            .map(|(((name, data), type_name), valid)| {
                 // A declared decimal is read as one, as an Arrow decimal is (#1268).
                 let native_type = type_system
                     .zip(type_name)
                     .map(|(system, type_name)| NativeType::new(system, type_name));
-                let mut profile = analyze_declared_column(name, data, options, native_type);
+                let mut profile = analyze_selected_column(
+                    name,
+                    data.raw_values(),
+                    |row| valid[row],
+                    options,
+                    native_type,
+                );
                 // Binary cells arrive as null placeholders (#645). A
                 // declared PostgreSQL array also has no scalar encoding,
                 // even if every row is SQL NULL.
@@ -327,9 +348,7 @@ pub async fn analyze_database_with_options(
     // The query result is row-aligned and holds every value, so complete
     // records can be counted directly rather than bounded from null totals.
     let mut completeness = RowCompletenessTracker::default();
-    let aligned: Vec<&[String]> = columns.values().map(|data| data.as_slice()).collect();
-    completeness.observe_aligned_columns(&aligned, actual_rows_processed);
-    let row_completeness = completeness.summary();
+    let aligned: Vec<IngestedColumn<'_>> = columns.iter_cells().map(|(_, data)| data).collect();
 
     // Duplicate rows over whole rows, through the signature the file engines
     // and in-memory inputs use. The sample scan the assembler would fall back
@@ -355,35 +374,38 @@ pub async fn analyze_database_with_options(
         .map(|type_name| is_declared_decimal_column(type_system, type_name))
         .collect();
     if !aligned.is_empty() {
-        let container_rows: Vec<&[usize]> = columns.container_rows().collect();
         let names: Vec<_> = columns.names().collect();
         for row_index in 0..actual_rows_processed {
             let mut signature = RowSignature::default();
-            for (index, (cells, containers)) in aligned.iter().zip(&container_rows).enumerate() {
+            let mut row_has_null = false;
+            for (index, (cells, valid)) in aligned.iter().zip(&validity).enumerate() {
                 let name = names[index];
-                let value = &cells[row_index];
-                // Ascending by construction: rows are pushed in order.
-                if containers.binary_search(&row_index).is_ok() {
-                    signature.push_container_field(value);
-                    key_tracker.unsupported_field(name);
-                    if temporal_pairs.is_enabled() {
-                        temporal_pairs.record_text(name, None);
-                    }
+                let cell = cells.get(row_index).unwrap_or_else(IngestedCell::absent);
+                let present = valid[row_index];
+                row_has_null |= !present;
+                if matches!(cell, IngestedCell::Missing(MissingReason::Nan)) {
+                    signature.push_field(&cells.raw_values()[row_index]);
                 } else {
-                    signature.push_field(value);
-                    if key_tracker.is_enabled() {
-                        record_database_key_cell(
-                            &mut key_tracker,
-                            name,
-                            value,
-                            declared_decimals[index],
-                        );
-                    }
-                    if temporal_pairs.is_enabled() {
-                        temporal_pairs.record_text(name, Some(value));
-                    }
+                    signature.push_cell(cell, present);
+                }
+                let scalar = cell
+                    .as_present()
+                    .filter(|_| present && !cell.is_container());
+                if cell.is_container() {
+                    key_tracker.unsupported_field(name);
+                } else if key_tracker.is_enabled() {
+                    record_database_key_cell(
+                        &mut key_tracker,
+                        name,
+                        scalar,
+                        declared_decimals[index],
+                    );
+                }
+                if temporal_pairs.is_enabled() {
+                    temporal_pairs.record_present_text(name, scalar);
                 }
             }
+            completeness.observe(row_has_null);
             uniqueness.observe(signature.finish());
             key_tracker.finish_row();
             temporal_pairs.finish_row();
@@ -396,20 +418,20 @@ pub async fn analyze_database_with_options(
     let execution = ExecutionMetadata::new(actual_rows_processed, num_columns, scan_time_ms)
         .with_engine(query_engine.to_string());
 
-    let lexical_tallies = columns
-        .iter()
-        .map(|(name, data)| (name.to_string(), LexicalTally::from_values(data)))
-        .collect();
-    let date_accumulators = columns
-        .iter()
-        .map(|(name, data)| {
-            let mut acc = DateTimeAccumulator::with_timeliness_window(timeliness_window);
-            for value in data {
-                acc.update(value);
+    let mut lexical_tallies = std::collections::HashMap::new();
+    let mut date_accumulators = std::collections::HashMap::new();
+    for ((name, data), valid) in columns.iter_cells().zip(&validity) {
+        let mut dates = DateTimeAccumulator::with_timeliness_window(timeliness_window);
+        let mut lexical = LexicalTally::new();
+        for (value, &present) in data.raw_values().iter().zip(valid) {
+            if present {
+                lexical.record_present(value);
+                dates.update_present(value);
             }
-            (name.to_string(), acc)
-        })
-        .collect();
+        }
+        lexical_tallies.insert(name.to_owned(), lexical);
+        date_accumulators.insert(name.to_owned(), dates);
+    }
     let timeliness_tallies = TimelinessTallies {
         columns: date_accumulators,
         pairs: temporal_pairs.finish(),
@@ -427,12 +449,14 @@ pub async fn analyze_database_with_options(
         execution,
     )
     .columns(column_profiles)
-    // Quality metrics look every column up by name and never iterate for
-    // presentation, so dropping the order here costs nothing.
-    .with_quality_data(columns.into_map())
+    // Keep SQL nulls and matched markers in position for temporal pairs.
+    .with_aligned_quality_data(
+        columns.into_iter().collect(),
+        projected_names.into_iter().zip(validity).collect(),
+    )
     .with_lexical_tallies(lexical_tallies)
     .with_timeliness_tallies(timeliness_tallies)
-    .with_row_completeness(row_completeness)
+    .with_row_completeness(completeness.summary())
     .with_row_duplicates(uniqueness.summary())
     .with_composite_keys(key_tracker.summaries()?)
     .with_analysis_options(options)
@@ -453,14 +477,10 @@ fn is_declared_decimal_column(type_system: Option<&str>, type_name: Option<&str>
 fn record_database_key_cell(
     key_tracker: &mut dataprof_runtime::CompositeKeyTracker,
     name: &str,
-    value: &str,
+    value: Option<&str>,
     declared_decimal: bool,
 ) {
-    if declared_decimal {
-        key_tracker.decimal_text_field(name, Some(value));
-    } else {
-        key_tracker.text_field(name, Some(value));
-    }
+    key_tracker.present_text_field(name, value, declared_decimal);
 }
 
 /// Reject semantic hints that could not bind to the profiled query result.
@@ -564,8 +584,8 @@ mod tests {
             let declared = is_declared_decimal_column(system, type_name);
             let mut tracker = dataprof_runtime::CompositeKeyTracker::new(&options);
             for (v, k) in [("0.1", "x"), ("0.10000000000000001", "x")] {
-                record_database_key_cell(&mut tracker, "v", v, declared);
-                record_database_key_cell(&mut tracker, "k", k, false);
+                record_database_key_cell(&mut tracker, "v", Some(v), declared);
+                record_database_key_cell(&mut tracker, "k", Some(k), false);
                 tracker.finish_row();
             }
             let summary = &tracker.summaries().unwrap()[0];

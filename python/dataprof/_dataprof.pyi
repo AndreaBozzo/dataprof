@@ -242,6 +242,15 @@ class ColumnProfile:
     true_count: int | None
     false_count: int | None
     true_ratio: float | None
+    min_datetime: str | None
+    max_datetime: str | None
+    duration_days: float | None
+    year_distribution: dict[str, int] | None
+    month_distribution: dict[str, int] | None
+    day_of_week_distribution: dict[str, int] | None
+    hour_distribution: dict[str, int] | None
+    slash_date_order: str | None
+    largest_gap: dict[str, Any] | None
     #: Detected patterns, or ``None`` when no pattern evidence is available for
     #: this column -- detection did not run (no "patterns" metric pack), or the
     #: payload it was rebuilt from omitted the key. ``[]`` means detection ran
@@ -454,7 +463,7 @@ class ProfileReport:
     @property
     def semantic_hint_bindings(self) -> list[dict[str, Any]]: ...
     @property
-    def metric_semantics(self) -> dict[str, str] | None: ...
+    def metric_semantics(self) -> dict[str, str | dict[str, Any]] | None: ...
     @property
     def struct_parent_null_columns(self) -> list[str]: ...
     @property
@@ -480,6 +489,8 @@ class ProfileReport:
         max_null_percentage_any: float | None = ...,
         max_null_count: list[tuple[str, int]] = ...,
         max_null_count_any: int | None = ...,
+        max_invalid_percentage: list[tuple[str, float]] = ...,
+        max_invalid_count: list[tuple[str, int]] = ...,
         max_duplicate_rows: int | None = ...,
         unique_columns: list[str] = ...,
         unique_keys: list[list[str]] = ...,
@@ -528,6 +539,7 @@ def report_delta_json(a: ProfileReport | str, b: ProfileReport | str) -> str: ..
 def findings_from_input_json(
     input: str, null_heavy_percentage: float, mixed_types_percentage: float
 ) -> str: ...
+def decode_null_tokens_json(text: str) -> str: ...
 def summary_unlisted_components(quality: str) -> list[str]: ...
 def finding_codes() -> list[str]: ...
 def profile_dataframe(
