@@ -731,12 +731,7 @@ fn observe_batch_rows(
                         IngestedCell::present(&value_buffer, *kind)
                     };
                     let present = classified[column_index].is_valid(row_index);
-                    // Preserve the formatter's original NaN spelling, too.
-                    if cell.is_missing() {
-                        row_signature.push_field(&value_buffer);
-                    } else {
-                        row_signature.push_cell(cell, present);
-                    }
+                    row_signature.push_cell(cell, present);
                     row_has_missing |= cell.is_missing();
                     row_has_null |= !present;
                 }
@@ -1789,13 +1784,19 @@ impl ColumnAnalyzer {
         Ok(())
     }
 
+    fn record_integer_text(&mut self, text: String) {
+        // An identifier hint can select text statistics after the scan.
+        self.update_text_stats(&text);
+        self.offer_sample(&text);
+        self.cardinality.insert_owned(text);
+    }
+
     fn process_int64_array(&mut self, array: &Int64Array) -> Result<()> {
         for index in 0..array.len() {
             if !array.is_null(index) {
                 let value = array.value(index);
                 self.numeric.update_integer(value);
-                self.cardinality.insert_owned(value.to_string());
-                self.offer_sample(&value.to_string());
+                self.record_integer_text(value.to_string());
             }
         }
         Ok(())
@@ -1807,8 +1808,7 @@ impl ColumnAnalyzer {
                 let value = array.value(index);
                 let value_f64 = value as f64;
                 self.update_numeric_stats(value_f64);
-                self.cardinality.insert_owned(value.to_string());
-                self.offer_sample(&value.to_string());
+                self.record_integer_text(value.to_string());
             }
         }
         Ok(())
@@ -1820,8 +1820,7 @@ impl ColumnAnalyzer {
                 let value = array.value(index);
                 let value_f64 = value as f64;
                 self.update_numeric_stats(value_f64);
-                self.cardinality.insert_owned(value.to_string());
-                self.offer_sample(&value.to_string());
+                self.record_integer_text(value.to_string());
             }
         }
         Ok(())
@@ -1833,8 +1832,7 @@ impl ColumnAnalyzer {
                 let value = array.value(index);
                 let value_f64 = value as f64;
                 self.update_numeric_stats(value_f64);
-                self.cardinality.insert_owned(value.to_string());
-                self.offer_sample(&value.to_string());
+                self.record_integer_text(value.to_string());
             }
         }
         Ok(())
@@ -1845,8 +1843,7 @@ impl ColumnAnalyzer {
             if !array.is_null(index) {
                 let value = array.value(index);
                 self.numeric.update_unsigned(value);
-                self.cardinality.insert_owned(value.to_string());
-                self.offer_sample(&value.to_string());
+                self.record_integer_text(value.to_string());
             }
         }
         Ok(())
@@ -1858,8 +1855,7 @@ impl ColumnAnalyzer {
                 let value = array.value(index);
                 let value_f64 = value as f64;
                 self.update_numeric_stats(value_f64);
-                self.cardinality.insert_owned(value.to_string());
-                self.offer_sample(&value.to_string());
+                self.record_integer_text(value.to_string());
             }
         }
         Ok(())
@@ -1871,8 +1867,7 @@ impl ColumnAnalyzer {
                 let value = array.value(index);
                 let value_f64 = value as f64;
                 self.update_numeric_stats(value_f64);
-                self.cardinality.insert_owned(value.to_string());
-                self.offer_sample(&value.to_string());
+                self.record_integer_text(value.to_string());
             }
         }
         Ok(())
@@ -1884,8 +1879,7 @@ impl ColumnAnalyzer {
                 let value = array.value(index);
                 let value_f64 = value as f64;
                 self.update_numeric_stats(value_f64);
-                self.cardinality.insert_owned(value.to_string());
-                self.offer_sample(&value.to_string());
+                self.record_integer_text(value.to_string());
             }
         }
         Ok(())

@@ -639,8 +639,7 @@ def profile(
                 buffer, csv_delimiter, max_rows, encoding
             )
         elif fmt == "jsonl":
-            text = buffer.getvalue().decode("utf-8-sig")
-            rows, skipped = _scan_jsonl_records(text, jsonl_on_error)
+            rows, skipped = _scan_jsonl_records(buffer, jsonl_on_error, max_rows)
             decoded_columns, row_count = _columns_from_records(rows, max_rows)
         elif fmt == "json":
             text = buffer.getvalue().decode("utf-8-sig")

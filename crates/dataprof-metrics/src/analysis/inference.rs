@@ -463,6 +463,7 @@ pub struct LexicalTally {
     patterns: super::patterns::PatternTallies,
     /// Each value's [`LexicalClass`]: the `type_homogeneity` a profile reports.
     forms: TypeHomogeneity,
+    true_count: usize,
     /// Numeric values that are integers in the signed or unsigned 64-bit range.
     integers: usize,
     /// Numeric values written with a leading zero, such as `007` (#814).
@@ -624,7 +625,9 @@ impl LexicalTally {
             }
             // Strict booleans (`true`/`false`) are ASCII letters with no
             // separators, encoding artifacts, or date shape.
-            LexicalClass::Boolean => {}
+            LexicalClass::Boolean => {
+                self.true_count += usize::from(parse_strict_boolean_token(trimmed) == Some(true));
+            }
             LexicalClass::Text => {
                 if may_be_locale_number(trimmed) && LOCALE_NUMBER_REGEX.is_match(trimmed) {
                     self.locale_numbers += 1;
@@ -652,6 +655,7 @@ impl LexicalTally {
         self.forms.numeric += numeric;
         self.forms.date += date;
         self.forms.boolean += boolean;
+        self.true_count += other.true_count;
         self.forms.text += text;
         self.integers += other.integers;
         self.zero_padded += other.zero_padded;
@@ -660,6 +664,11 @@ impl LexicalTally {
         self.locale_numbers += other.locale_numbers;
         self.quality.merge(&other.quality);
         self.patterns.merge(&other.patterns);
+    }
+
+    /// Counts of true and false tokens over every value recorded.
+    pub fn boolean_counts(&self) -> (usize, usize) {
+        (self.true_count, self.forms.boolean - self.true_count)
     }
 
     /// Heap memory held by decimal-scale and pattern counters.
