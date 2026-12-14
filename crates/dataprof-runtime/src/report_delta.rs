@@ -97,9 +97,9 @@ use crate::profile_report::{
     ProfileReport, ReportGenerator, SourceIdentity, TemporalPair,
 };
 use crate::quality_gate::{
-    Evidence, EvidenceGap, NewestDate, Provenance, count_change, date_statistics_evidence,
-    date_statistics_evidence_from, newest_date, normalize_zero, overall_left_open,
-    sampled_component_evidence, scan_coverage, scan_evidence, settled_rounded_4,
+    Evidence, EvidenceGap, NewestDate, NormalizedDecimal, Provenance, count_change,
+    date_statistics_evidence, date_statistics_evidence_from, newest_date, normalize_zero,
+    overall_left_open, sampled_component_evidence, scan_coverage, scan_evidence, settled_rounded_4,
 };
 
 /// The same fact about each side of a comparison.
@@ -304,7 +304,7 @@ pub struct StatisticChange {
 }
 
 fn rel_pct_of(a: f64, diff: f64) -> Option<f64> {
-    if a == 0.0 {
+    if a == 0.0 || !a.is_finite() {
         return None;
     }
     let pct = diff / a.abs() * 100.0;
@@ -312,12 +312,18 @@ fn rel_pct_of(a: f64, diff: f64) -> Option<f64> {
 }
 
 fn exact_diff(a: &str, b: &str) -> Option<f64> {
-    let left = ExactDecimal::parse(a)?;
-    let right = ExactDecimal::parse(b)?;
-    let diff = right
-        .minus(left)
-        .unwrap_or_else(|| right.to_f64() - left.to_f64());
-    diff.is_finite().then_some(diff)
+    if let (Some(left), Some(right)) = (ExactDecimal::parse(a), ExactDecimal::parse(b))
+        && let Some(diff) = right.minus(left)
+    {
+        return diff.is_finite().then_some(diff);
+    }
+    let left = NormalizedDecimal::parse(a)?;
+    let right = NormalizedDecimal::parse(b)?;
+    right.minus_f64(&left)
+}
+
+fn exact_baseline(a: &str) -> Option<f64> {
+    NormalizedDecimal::parse(a)?.to_f64()
 }
 
 /// Whether a column statistic covers every value the scan read, apart from
@@ -370,16 +376,18 @@ impl StatisticChange {
     ) -> Self {
         let (delta, rel_pct) = match (a, b, comparable) {
             (Some(a_val), Some(b_val), true) => {
-                let raw_diff = match (exact_a.as_deref(), exact_b.as_deref()) {
-                    (Some(ea), Some(eb)) => exact_diff(ea, eb),
+                let (raw_diff, baseline) = match (exact_a.as_deref(), exact_b.as_deref()) {
+                    (Some(ea), Some(eb)) => (exact_diff(ea, eb), exact_baseline(ea)),
                     _ => {
                         let d = b_val - a_val;
-                        d.is_finite().then_some(d)
+                        (d.is_finite().then_some(d), Some(a_val))
                     }
                 };
                 (
                     raw_diff.map(|d| StatisticValue::Float(normalize_zero(settled_rounded_4(d)))),
-                    raw_diff.and_then(|d| rel_pct_of(a_val, d)),
+                    raw_diff
+                        .zip(baseline)
+                        .and_then(|(d, base)| rel_pct_of(base, d)),
                 )
             }
             _ => (None, None),
@@ -2832,6 +2840,80 @@ mod tests {
             StatisticChange::from_extreme(Some(0.0), Some(15.0), None, None, complete(), true);
         assert_eq!(from_zero.delta, Some(StatisticValue::Float(15.0)));
         assert_eq!(from_zero.rel_pct, None);
+    }
+
+    #[test]
+    fn exact_diff_handles_i128_alignment_overflow_and_wide_decimals() {
+        let a = "17014118346046923173168730371588411";
+        let b = "17014118346046923173168730371588410.5727";
+        assert_eq!(exact_diff(a, b), Some(-0.4273));
+        assert_eq!(exact_diff(b, a), Some(0.4273));
+        assert_eq!(exact_diff(a, a), Some(0.0));
+
+        // Opposite signs whose difference exceeds i128::MAX.
+        let pos = "170141183460469231731687303715884105727";
+        let neg = "-170141183460469231731687303715884105727";
+        let wide_diff = exact_diff(neg, pos).unwrap();
+        assert!((wide_diff - 3.402_823_669_209_385e38).abs() < 1e24);
+
+        // Decimals wider than 38 digits still subtract without losing small deltas.
+        let w1 = "100000000000000000000000000000000000000000000.0001";
+        let w2 = "100000000000000000000000000000000000000000000.0002";
+        assert_eq!(exact_diff(w1, w2), Some(0.0001));
+        assert_eq!(exact_diff(w2, w1), Some(-0.0001));
+
+        // Huge exponent separation remains bounded and finite.
+        assert_eq!(exact_diff("1e-1000", "1000"), Some(1000.0));
+        assert_eq!(exact_diff("1e400", "2e400"), None);
+    }
+
+    #[test]
+    fn exact_extreme_uses_exact_baseline_for_rel_pct_and_wide_delta() {
+        let dec128 = StatisticChange::from_extreme(
+            Some(0.0001),
+            Some(0.0001),
+            Some("0.00006".into()),
+            Some("0.00012".into()),
+            complete(),
+            true,
+        );
+        assert_eq!(dec128.delta, Some(StatisticValue::Float(0.0001)));
+        assert_eq!(dec128.rel_pct, Some(100.0));
+
+        // Rounded baseline is 0.0, but exact baseline is non-zero.
+        let below_4_decimals = StatisticChange::from_extreme(
+            Some(0.0),
+            Some(0.0),
+            Some("0.00001".into()),
+            Some("0.00002".into()),
+            complete(),
+            true,
+        );
+        assert_eq!(below_4_decimals.delta, Some(StatisticValue::Float(0.0)));
+        assert_eq!(below_4_decimals.rel_pct, Some(100.0));
+
+        // Exact zero baseline leaves rel_pct absent.
+        let exact_zero = StatisticChange::from_extreme(
+            Some(0.0),
+            Some(0.0),
+            Some("0.00000".into()),
+            Some("0.00002".into()),
+            complete(),
+            true,
+        );
+        assert_eq!(exact_zero.rel_pct, None);
+
+        // Decimal256 extrema past i128 alignment keep exact delta.
+        let dec256 = StatisticChange::from_extreme(
+            Some(1.7014118346046924e34),
+            Some(1.7014118346046924e34),
+            Some("17014118346046923173168730371588411".into()),
+            Some("17014118346046923173168730371588410.5727".into()),
+            complete(),
+            true,
+        );
+        assert_eq!(dec256.delta, Some(StatisticValue::Float(-0.4273)));
+        assert_eq!(dec256.rel_pct, Some(0.0));
     }
 
     fn frame(library: DataFrameLibrary, columns_declared: Option<bool>) -> DataSource {
