@@ -142,8 +142,17 @@ impl ImportedStream {
         if status != 0 {
             return Err(stream_error(source.py(), &mut stream, "schema", status));
         }
-        // A schema the reader cannot decode is malformed input, as on the
-        // table route: ValueError with the Arrow error as its cause.
+        // A stream of something other than record batches (a top-level
+        // schema that is not a struct, such as a pandas Series) is the wrong
+        // kind of object: TypeError. A struct schema whose columns fail to
+        // decode is malformed input, as on the table route: ValueError with
+        // the Arrow error as its cause.
+        if schema.format() != "+s" {
+            return Err(PyTypeError::new_err(format!(
+                "Arrow stream must expose a record-batch schema, got format {:?}",
+                schema.format()
+            )));
+        }
         let schema = Schema::try_from(&schema).map_err(|error| {
             arrow_error_to_py(error, "Arrow stream must expose a record-batch schema: ")
         })?;
