@@ -11,6 +11,14 @@ use dataprof_csv::CsvTextReader;
 use dataprof_csv::{CsvEncoding, validate_csv_syntax};
 use dataprof_runtime::{ProfileReport, QualityPolicy, SourceIdentity};
 
+/// The formats this build reads, for the unsupported-format error: Parquet
+/// only when the `parquet` feature is compiled in.
+const SUPPORTED_FORMATS: &str = if cfg!(feature = "parquet") {
+    "CSV, JSON, JSONL, Parquet"
+} else {
+    "CSV, JSON, JSONL"
+};
+
 /// Plain-data configuration for a profiler
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -476,9 +484,10 @@ impl Profiler {
         // A binary file bound for a text reader fails here with what it is,
         // before every engine fails on it with parsing advice (#893).
         if !matches!(format, FileFormat::Parquet) {
-            dataprof_core::binary_input::reject_binary_input_with_format(
+            dataprof_core::binary_input::reject_binary_input_for_facade(
                 path,
                 self.config.format_override.as_ref(),
+                cfg!(feature = "parquet"),
             )?;
         }
         // An extension no reader claims is refused rather than read as CSV:
@@ -486,7 +495,10 @@ impl Profiler {
         if self.config.format_override.is_none()
             && let FileFormat::Unknown(extension) = &format
         {
-            return Err(DataProfilerError::unsupported_format(extension));
+            return Err(DataProfilerError::unsupported_format(
+                extension,
+                SUPPORTED_FORMATS,
+            ));
         }
         let is_csv = matches!(format, FileFormat::Csv);
 
@@ -779,9 +791,10 @@ impl Profiler {
                 }
                 #[cfg(not(feature = "parquet"))]
                 {
-                    Err(DataProfilerError::UnsupportedFormat {
-                        format: "parquet (enable the `parquet` feature)".to_string(),
-                    })
+                    Err(DataProfilerError::unsupported_format(
+                        "parquet (enable the `parquet` feature)",
+                        SUPPORTED_FORMATS,
+                    ))
                 }
             }
             _ => self.run_csv(file_path, options),

@@ -24,25 +24,25 @@ fn missing_file_reports_the_real_path_not_unknown() {
 
 #[test]
 fn unsupported_format_does_not_overclaim() {
-    let err = DataProfilerError::unsupported_format("xlsx");
+    // The facade fills the list from its compiled features.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sheet.xlsx");
+    std::fs::write(&path, "a,b\n1,2\n").unwrap();
+    let err = dataprof::Profiler::new().analyze_file(&path).unwrap_err();
 
     assert_eq!(err.category(), "unsupported_format");
-    // The surfaced format list must match what this build can actually read.
+    // The surfaced format list must never claim Parquet unconditionally.
     let msg = err.to_string();
     assert!(
-        msg.contains("CSV"),
+        msg.contains("CSV, JSON, JSONL"),
         "message should list real formats: {msg}"
     );
-    #[cfg(feature = "parquet")]
-    assert!(
+    assert_eq!(
         msg.contains("Parquet"),
-        "a parquet build should advertise Parquet: {msg}"
+        cfg!(feature = "parquet"),
+        "Parquet is listed exactly when this build reads it: {msg}"
     );
-    #[cfg(not(feature = "parquet"))]
-    assert!(
-        !msg.contains("Parquet"),
-        "must not advertise Parquet without the feature: {msg}"
-    );
+    assert!(!msg.contains("feature"), "no build hint in the list: {msg}");
 }
 
 #[test]
@@ -122,7 +122,7 @@ fn ragged_csv_is_not_mislabeled_as_encoding() {
 
 #[test]
 fn error_suggestion_is_reachable_without_parsing_the_message() {
-    let err = DataProfilerError::unsupported_format("xlsx");
+    let err = DataProfilerError::unsupported_format("xlsx", "CSV");
     assert!(
         err.suggestion().is_some(),
         "actionable errors expose a structured suggestion"

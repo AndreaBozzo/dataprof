@@ -15,7 +15,7 @@ fn a_text_file_under_an_unknown_extension_is_refused() {
         let err = Profiler::new().analyze_file(&path).unwrap_err();
         let extension = name.rsplit('.').next().unwrap().to_ascii_lowercase();
         assert!(
-            matches!(&err, DataProfilerError::UnsupportedFormat { format } if *format == extension),
+            matches!(&err, DataProfilerError::UnsupportedFormat { format, .. } if *format == extension),
             "{name}: {err:?}"
         );
         let message = err.to_string();

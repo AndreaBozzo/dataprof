@@ -32,7 +32,7 @@ dataprof-parquet = { version = "0.15.1", path = "crates/dataprof-parquet" }
 dataprof-runtime = { version = "0.15.1", path = "crates/dataprof-runtime" }
 
 # External dependencies
-arrow = { version = "60.1.0", features = ["ffi", "chrono-tz"] }
+arrow = { version = "60.1.0", default-features = false, features = ["csv", "ffi", "chrono-tz"] }
 arrow-array = "60.1.0"
 arrow-schema = "60.1.0"
 bytes = "1.10"
@@ -121,7 +121,7 @@ tempfile = { workspace = true }
 anyhow = "1.0"
 env_logger = { workspace = true }
 jsonschema = { workspace = true }
-arrow = { workspace = true }
+arrow = { workspace = true, features = ["ipc", "json"] }
 parquet = { workspace = true }
 proptest = { workspace = true }
 criterion = { workspace = true }
@@ -179,7 +179,6 @@ arrow = [
 ]
 parquet = [
     "arrow",
-    "dataprof-core/parquet",
     "dataprof-parquet/parquet",
 ]
 
