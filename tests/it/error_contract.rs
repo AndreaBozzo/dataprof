@@ -27,21 +27,15 @@ fn unsupported_format_does_not_overclaim() {
     let err = DataProfilerError::unsupported_format("xlsx");
 
     assert_eq!(err.category(), "unsupported_format");
-    // The surfaced format list must match what this build can actually read.
+    // The surfaced format list must never claim Parquet unconditionally.
     let msg = err.to_string();
     assert!(
-        msg.contains("CSV"),
+        msg.contains("CSV, JSON, JSONL"),
         "message should list real formats: {msg}"
     );
-    #[cfg(feature = "parquet")]
     assert!(
-        msg.contains("Parquet"),
-        "a parquet build should advertise Parquet: {msg}"
-    );
-    #[cfg(not(feature = "parquet"))]
-    assert!(
-        !msg.contains("Parquet"),
-        "must not advertise Parquet without the feature: {msg}"
+        msg.contains("Parquet when built with the `parquet` feature"),
+        "must qualify Parquet support by feature: {msg}"
     );
 }
 

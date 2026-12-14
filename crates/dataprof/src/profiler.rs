@@ -476,9 +476,10 @@ impl Profiler {
         // A binary file bound for a text reader fails here with what it is,
         // before every engine fails on it with parsing advice (#893).
         if !matches!(format, FileFormat::Parquet) {
-            dataprof_core::binary_input::reject_binary_input_with_format(
+            dataprof_core::binary_input::reject_binary_input_for_facade(
                 path,
                 self.config.format_override.as_ref(),
+                cfg!(feature = "parquet"),
             )?;
         }
         // An extension no reader claims is refused rather than read as CSV:

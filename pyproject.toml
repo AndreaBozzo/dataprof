@@ -63,10 +63,9 @@ dev = [
 ]
 
 [tool.maturin]
-# The single declaration of the shipped feature set: the release workflow
-# passes no --features, so this list drives both the wheel and the sdist.
+# The release workflow passes no --features so the wheel and sdist build the
+# same default crate graph (dataprof-python has no optional Cargo features).
 # python/tests/test_wheel_feature_single_source.py fails if that changes.
-features = ["python"]
 manifest-path = "crates/dataprof-python/Cargo.toml"
 module-name = "dataprof._dataprof"
 python-source = "python"

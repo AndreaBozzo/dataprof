@@ -16,20 +16,10 @@ fn reencode_advice(path: &str, guess: &str) -> String {
     )
 }
 
-/// The file formats this build can actually read, reflecting compiled features.
-///
-/// The list must never over-claim: Parquet is only advertised when the `parquet`
-/// feature is enabled, so an "unsupported format" error cannot point the user at
-/// a format the installed build cannot open.
+/// The file formats any dataprof build can read, qualifying optional formats
+/// with the feature that enables them so the message is accurate in every build.
 fn supported_formats_hint() -> &'static str {
-    #[cfg(feature = "parquet")]
-    {
-        "CSV, JSON, JSONL, Parquet"
-    }
-    #[cfg(not(feature = "parquet"))]
-    {
-        "CSV, JSON, JSONL"
-    }
+    "CSV, JSON, JSONL (and Parquet when built with the `parquet` feature)"
 }
 
 fn io_error_hint(source: Option<&(dyn std::error::Error + Send + Sync + 'static)>) -> &'static str {
@@ -265,6 +255,14 @@ impl DataProfilerError {
             detected: signature.description().to_string(),
             suggestion: signature.suggestion_for(&path, explicit_format),
             path,
+        }
+    }
+
+    pub(crate) fn parquet_binary_disabled(path: &std::path::Path) -> Self {
+        DataProfilerError::BinaryInput {
+            path: path.display().to_string(),
+            detected: BinarySignature::Parquet.description().to_string(),
+            suggestion: "This build does not read Parquet; rebuild with the `parquet` feature to profile it.".to_string(),
         }
     }
 
@@ -627,11 +625,7 @@ mod tests {
         let err = DataProfilerError::unsupported_format("xlsx");
         let msg = err.to_string();
         assert!(msg.contains("CSV, JSON, JSONL"));
-        // Parquet is only claimed when the build can actually read it.
-        #[cfg(feature = "parquet")]
-        assert!(msg.contains("Parquet"));
-        #[cfg(not(feature = "parquet"))]
-        assert!(!msg.contains("Parquet"));
+        assert!(msg.contains("Parquet when built with the `parquet` feature"));
     }
 
     #[test]

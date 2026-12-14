@@ -30,15 +30,14 @@ def _pyproject() -> dict[str, Any]:
 
 
 def _tool_maturin_features() -> list[str]:
-    """The `features` list from `[tool.maturin]`."""
+    """The `features` list from `[tool.maturin]`, empty when omitted."""
     maturin = _pyproject().get("tool", {}).get("maturin")
     assert maturin is not None, "pyproject.toml has no [tool.maturin] section"
-    assert "features" in maturin, "[tool.maturin] declares no features list"
-    return maturin["features"]
+    return maturin.get("features", [])
 
 
-def test_pyproject_declares_a_nonempty_wheel_feature_set():
-    assert _tool_maturin_features(), "the shipped feature set must be declared in pyproject.toml"
+def test_pyproject_declares_only_mapped_wheel_features():
+    assert set(_tool_maturin_features()) == set(SHIPPED_FEATURE_CAPABILITIES)
 
 
 def _optional_dependency_extras() -> dict[str, list[str]]:
@@ -110,9 +109,7 @@ WHEEL_SMOKE = REPO_ROOT / ".github/scripts/wheel_smoke.py"
 # Derived from `crates/dataprof-python/src/lib.rs`, where the flags are set from
 # `cfg!`, and `python/dataprof/_capabilities.py`, which maps them to the public
 # names. A feature that is only a prerequisite turns nothing on by itself.
-SHIPPED_FEATURE_CAPABILITIES: dict[str, tuple[str, ...]] = {
-    "python": (),
-}
+SHIPPED_FEATURE_CAPABILITIES: dict[str, tuple[str, ...]] = {}
 
 
 def test_every_shipped_feature_has_a_declared_capability_meaning():

@@ -178,10 +178,10 @@ jobs:
               # here. Every library member is listed: leaving one out silently
               # ungates its whole suite, which is how 517 tests in core,
               # metrics, csv and runtime went unrun.
-              # dataprof-python runs with the wheel's features: the Python
-              # jobs build the extension and run pytest, which never runs the
-              # crate's own Rust tests.
-              cargo test -p dataprof-python --features python
+              # dataprof-python has no optional Cargo features; the Python jobs
+              # build the extension and run pytest, which never runs the crate's
+              # own Rust tests.
+              cargo test -p dataprof-python
               cargo test -p dataprof-core --all-features
               cargo test -p dataprof-csv --all-features
               cargo test -p dataprof-json --all-features

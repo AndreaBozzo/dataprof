@@ -155,7 +155,6 @@ fn python_str(path: &str) -> String {
 }
 
 /// A path whose own extension is `.parquet`, in any ASCII case.
-#[cfg(feature = "parquet")]
 fn has_parquet_extension(path: &str) -> bool {
     Path::new(path)
         .extension()
@@ -164,7 +163,6 @@ fn has_parquet_extension(path: &str) -> bool {
 }
 
 /// The format name as the hint speaks it: `JSON`, not the enum's `json`.
-#[cfg(feature = "parquet")]
 fn format_label(format: &FileFormat) -> String {
     match format {
         FileFormat::Csv => "CSV".to_string(),
@@ -178,7 +176,6 @@ fn format_label(format: &FileFormat) -> String {
 
 /// Spellings for selecting Parquet. The core error is one string for the
 /// command line, Rust, and Python, so it names all three (#1356).
-#[cfg(feature = "parquet")]
 const PARQUET_ON_EACH_FRONT_END: &str = "`--format parquet` on the command line, \
     `.format(FileFormat::Parquet)` in Rust, `format=\"parquet\"` in Python";
 
@@ -189,7 +186,6 @@ const PARQUET_ON_EACH_FRONT_END: &str = "`--format parquet` on the command line,
 /// overridden and names how to select Parquet on each front end. It tells the
 /// caller to give the file a `.parquet` extension only when the path does not
 /// have one (#1356).
-#[cfg(feature = "parquet")]
 fn parquet_suggestion(path: &str, explicit_format: Option<&FileFormat>) -> String {
     let selected = explicit_format.filter(|format| !matches!(format, FileFormat::Parquet));
     let already_parquet = has_parquet_extension(path);
@@ -215,12 +211,6 @@ fn parquet_suggestion(path: &str, explicit_format: Option<&FileFormat>) -> Strin
                 .to_string()
         }
     }
-}
-
-#[cfg(not(feature = "parquet"))]
-fn parquet_suggestion(_path: &str, _explicit_format: Option<&FileFormat>) -> String {
-    "This build does not read Parquet; rebuild with the `parquet` feature to profile it."
-        .to_string()
 }
 
 /// The binary format the bytes of `path` carry, if any.
@@ -266,7 +256,20 @@ pub fn reject_binary_input_with_format(
     path: &Path,
     explicit_format: Option<&FileFormat>,
 ) -> Result<(), DataProfilerError> {
+    reject_binary_input_for_facade(path, explicit_format, true)
+}
+
+/// [`reject_binary_input_with_format`], taking `parquet_enabled` from the
+/// facade so a build without `parquet` does not suggest selecting it.
+pub fn reject_binary_input_for_facade(
+    path: &Path,
+    explicit_format: Option<&FileFormat>,
+    parquet_enabled: bool,
+) -> Result<(), DataProfilerError> {
     match sniff_binary_file(path) {
+        Some(BinarySignature::Parquet) if !parquet_enabled => {
+            Err(DataProfilerError::parquet_binary_disabled(path))
+        }
         Some(signature) => Err(DataProfilerError::binary_input_with_format(
             path,
             signature,
