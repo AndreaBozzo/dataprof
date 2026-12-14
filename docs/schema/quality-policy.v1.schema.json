@@ -1,0 +1,578 @@
+{
+  "$defs": {
+    "ColumnCountMap": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Count"
+      },
+      "description": "Mapping of column names to whole-number counts. The wildcard key `\"*\"` sets the default for every other column.",
+      "properties": {
+        "*": {
+          "$ref": "#/$defs/Count",
+          "description": "Default count limit applied to every column without an explicit entry."
+        }
+      },
+      "type": "object"
+    },
+    "ColumnCountMapNoWildcard": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Count"
+      },
+      "description": "Mapping of named columns to whole-number counts. The wildcard key `\"*\"` is refused.",
+      "propertyNames": {
+        "not": {
+          "const": "*"
+        }
+      },
+      "type": "object"
+    },
+    "ColumnDataTypeMapNoWildcard": {
+      "additionalProperties": {
+        "$ref": "#/$defs/DataType"
+      },
+      "description": "Mapping of named columns to required inferred column types. The wildcard key `\"*\"` is refused.",
+      "propertyNames": {
+        "not": {
+          "const": "*"
+        }
+      },
+      "type": "object"
+    },
+    "ColumnDaysMapNoWildcard": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Days"
+      },
+      "description": "Mapping of named date columns to whole-day limits (`0..=4294967295`). The wildcard key `\"*\"` is refused.",
+      "propertyNames": {
+        "not": {
+          "const": "*"
+        }
+      },
+      "type": "object"
+    },
+    "ColumnNumberMapNoWildcard": {
+      "additionalProperties": {
+        "type": "number"
+      },
+      "description": "Mapping of named numeric columns to finite value bounds. The wildcard key `\"*\"` is refused.",
+      "propertyNames": {
+        "not": {
+          "const": "*"
+        }
+      },
+      "type": "object"
+    },
+    "ColumnPercentageMap": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Percentage"
+      },
+      "description": "Mapping of column names to `0..=100` percentages. The wildcard key `\"*\"` sets the default for every other column.",
+      "properties": {
+        "*": {
+          "$ref": "#/$defs/Percentage",
+          "description": "Default percentage limit applied to every column without an explicit entry."
+        }
+      },
+      "type": "object"
+    },
+    "ColumnPercentageMapNoWildcard": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Percentage"
+      },
+      "description": "Mapping of named columns to `0..=100` percentages. The wildcard key `\"*\"` is refused.",
+      "propertyNames": {
+        "not": {
+          "const": "*"
+        }
+      },
+      "type": "object"
+    },
+    "Count": {
+      "description": "Non-negative 64-bit unsigned whole count (`0` to `2^64 - 1`).",
+      "maximum": 18446744073709551615,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "DataType": {
+      "description": "Inferred column data type (`DataType::name()`).",
+      "enum": [
+        "string",
+        "identifier",
+        "integer",
+        "float",
+        "date",
+        "boolean",
+        "nested"
+      ],
+      "type": "string"
+    },
+    "Days": {
+      "description": "Non-negative 32-bit unsigned whole number of days (`0` to `4294967295`).",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "DimensionPercentageMap": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Percentage"
+      },
+      "description": "Mapping of ISO 25012 quality dimension names to `0..=100` thresholds.",
+      "propertyNames": {
+        "$ref": "#/$defs/QualityDimension"
+      },
+      "type": "object"
+    },
+    "FindingCode": {
+      "description": "Stable identifier for a `findings()` rule (`FindingCode::ALL`).",
+      "enum": [
+        "all_null",
+        "constant_column",
+        "delimiter_ambiguous",
+        "duplicate_rows",
+        "future_dates",
+        "header_not_split",
+        "key_duplicates",
+        "locale_numbers",
+        "mixed_types",
+        "null_heavy",
+        "partial_scan",
+        "ragged_rows",
+        "records_skipped",
+        "sensitive_pattern",
+        "temporal_order_violations",
+        "unterminated_quote"
+      ],
+      "type": "string"
+    },
+    "Percentage": {
+      "description": "Percentage or score threshold on a `0..=100` scale.",
+      "maximum": 100,
+      "minimum": 0,
+      "type": "number"
+    },
+    "PolicyScope": {
+      "description": "What the requirements in a policy are statements about: `full_source` (default) requires evidence covering the entire source unless a violation is already witnessed; `observed` limits claims to the analyzed population.",
+      "enum": [
+        "full_source",
+        "observed"
+      ],
+      "type": "string"
+    },
+    "QualityDimension": {
+      "description": "ISO 25012 quality dimension name.",
+      "enum": [
+        "completeness",
+        "consistency",
+        "uniqueness",
+        "accuracy",
+        "timeliness",
+        "validity",
+        "precision"
+      ],
+      "type": "string"
+    },
+    "TimelinessClockRule": {
+      "description": "How baseline-relative timeliness and overall score rules compare reference dates: `fixed` (default) requires matching dates; `rolling` allows each run to measure against its own run day.",
+      "enum": [
+        "fixed",
+        "rolling"
+      ],
+      "type": "string"
+    },
+    "UniqueKeyGroup": {
+      "description": "Ordered composite key of distinct column names.",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "type": "array",
+      "uniqueItems": true
+    }
+  },
+  "$id": "https://andreabozzo.github.io/dataprof/schema/quality-policy.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "JSON policy file accepted by `python -m dataprof.check --policy`.\n\nSchema validation is necessary but not sufficient for gate acceptance. The entrypoint also enforces runtime rules that JSON Schema 2020-12 cannot express:\n\n- At least one requirement: the combined policy (file plus CLI flags) must state at least one non-empty requirement. An empty `{}` or a file containing only non-rule keys (`scope`, `timeliness_clock`, `allow_missing_baseline`, `promote`) or empty rule collections is refused on its own.\n- Baseline dependency: any change rule (`max_quality_score_drop`, `max_dimension_score_drops`, `max_null_percentage_increase`, `max_null_count_increase`, `max_distinct_drop`, `forbid_value_changes`, `forbid_date_regression`, `max_date_lag_increase`, `max_row_count_drop`, `max_row_count_growth`, `forbid_removed_columns: true`, `forbid_added_columns: true`) requires `--baseline PATH` unless `allow_missing_baseline` is `true` (which itself requires `--baseline PATH` and a single source file).\n- Value bound ordering and exactness: for any column present in both `min_value` and `max_value`, `min_value[column] <= max_value[column]` must hold, and each bound must equal the shortest decimal form of its IEEE 754 `f64` value (values such as `9007199254740993.0` or `2^60` are refused). All numeric thresholds must be finite `f64` values.\n- Integer tokens: JSON Schema 2020-12 treats zero-fraction numbers such as `1.0` as `integer`, whereas `python -m dataprof.check` requires whole-count and day fields to be written without a fractional part (`1`, not `1.0`).\n- `promote` path rules: `promote` is a `python -m dataprof.check` checkpoint option (not a `ProfileReport.check()` keyword), must end in `.json`, must not alias the source, `--policy`, `--report`, or `--write-policy` path, and is supported only for a single source file.\n- Parser constraints: duplicate JSON keys (at top level or inside nested objects) and non-UTF-8 encodings are refused before schema validation.\n- No `$schema` key: because `additionalProperties` is `false`, a `$schema` property inside the policy file itself is currently refused; configure schema association in your editor instead.",
+  "properties": {
+    "allow_missing_baseline": {
+      "default": false,
+      "description": "Allow an absent `--baseline` file on a single-source run; change rules become `not_applicable` and only absolute rules decide the verdict.",
+      "type": "boolean"
+    },
+    "column_types": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ColumnDataTypeMapNoWildcard"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Required inferred `data_type` per named column (`\"*\"` is refused)."
+    },
+    "forbid_added_columns": {
+      "default": false,
+      "description": "Fail when the report profiles a column that the baseline did not profile (requires a baseline).",
+      "type": "boolean"
+    },
+    "forbid_date_regression": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Date columns whose newest date must not move earlier than the baseline's (requires a baseline)."
+    },
+    "forbid_findings": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/FindingCode"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Finding codes that fail the gate when `findings()` reports them."
+    },
+    "forbid_removed_columns": {
+      "default": false,
+      "description": "Fail when a column profiled in the baseline is missing from the report (requires a baseline).",
+      "type": "boolean"
+    },
+    "forbid_value_changes": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Columns whose canonical value fingerprint must match the baseline (requires a baseline)."
+    },
+    "max_date_age": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ColumnDaysMapNoWildcard"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Maximum age in whole days between each named date column's newest date and the timeliness reference date (`\"*\"` is refused)."
+    },
+    "max_date_gap": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ColumnDaysMapNoWildcard"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Maximum gap in whole days between consecutive distinct dates for each named date column (`\"*\"` is refused)."
+    },
+    "max_date_lag_increase": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ColumnDaysMapNoWildcard"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Maximum increase in whole days of a date column's lag behind the reference date relative to the baseline (requires a baseline; `\"*\"` is refused)."
+    },
+    "max_dimension_score_drops": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DimensionPercentageMap"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Maximum allowed drop in points (`0..=100`) per ISO 25012 quality dimension relative to the baseline (requires a baseline)."
+    },
+    "max_distinct_drop": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Percentage"
+        },
+        {
+          "$ref": "#/$defs/ColumnPercentageMap"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Maximum allowed drop (`0..=100` percent) in distinct count relative to the baseline when the distinct share of non-null values also fell; accepts a scalar percentage (all columns) or a column map with optional `\"*\"` (requires a baseline)."
+    },
+    "max_duplicate_rows": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Count"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Maximum exact duplicate-row count (`0` to `2^64 - 1`)."
+    },
+    "max_invalid_count": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ColumnCountMapNoWildcard"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Maximum count of non-null values that failed to parse as each named column's inferred type (`\"*\"` is refused)."
+    },
+    "max_invalid_percentage": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ColumnPercentageMapNoWildcard"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Maximum percentage (`0..=100`) of non-null values that failed to parse as each named column's inferred type (`\"*\"` is refused)."
+    },
+    "max_null_count": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Count"
+        },
+        {
+          "$ref": "#/$defs/ColumnCountMap"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Maximum exact null count per column (`0` to `2^64 - 1`); accepts a scalar count (all columns) or a column map with optional `\"*\"`."
+    },
+    "max_null_count_increase": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Count"
+        },
+        {
+          "$ref": "#/$defs/ColumnCountMap"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Maximum increase in exact null count relative to the baseline; accepts a scalar count (all columns) or a column map with optional `\"*\"` (requires a baseline)."
+    },
+    "max_null_percentage": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Percentage"
+        },
+        {
+          "$ref": "#/$defs/ColumnPercentageMap"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Maximum null percentage (`0..=100`) per column; accepts a scalar percentage (all columns) or a column map with optional `\"*\"`."
+    },
+    "max_null_percentage_increase": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Percentage"
+        },
+        {
+          "$ref": "#/$defs/ColumnPercentageMap"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Maximum increase in null percentage points (`0..=100`) relative to the baseline; accepts a scalar percentage (all columns) or a column map with optional `\"*\"` (requires a baseline)."
+    },
+    "max_quality_score_drop": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Percentage"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Maximum allowed drop in overall quality score points (`0..=100`) relative to the baseline (requires a baseline)."
+    },
+    "max_row_count_drop": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Percentage"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Maximum allowed drop (`0..=100` percent) in row count relative to the baseline (requires a baseline)."
+    },
+    "max_row_count_growth": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Maximum allowed growth (`>= 0` percent) in row count relative to the baseline (requires a baseline)."
+    },
+    "max_value": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ColumnNumberMapNoWildcard"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Inclusive upper numeric bound per named column (`\"*\"` is refused; must be a finite exact `f64` decimal form and >= `min_value` for shared columns)."
+    },
+    "min_dimension_scores": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DimensionPercentageMap"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Minimum score (`0..=100`) per ISO 25012 quality dimension."
+    },
+    "min_quality_score": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Percentage"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Minimum overall quality score (`0..=100`)."
+    },
+    "min_rows": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Count"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Minimum number of rows the scan must read (`0` to `2^64 - 1`)."
+    },
+    "min_value": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ColumnNumberMapNoWildcard"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Inclusive lower numeric bound per named column (`\"*\"` is refused; must be a finite exact `f64` decimal form and <= `max_value` for shared columns)."
+    },
+    "promote": {
+      "description": "Checkpoint output `.json` path where the evaluated profile is atomically saved only when the verdict is `pass` (CLI single-source runs only).",
+      "minLength": 1,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "require_columns": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Column names that must be profiled by the report."
+    },
+    "require_metrics": {
+      "anyOf": [
+        {
+          "items": {
+            "anyOf": [
+              {
+                "const": "quality",
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/QualityDimension"
+              }
+            ]
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Metrics (`\"quality\"` or an ISO 25012 dimension name) that must be analyzed."
+    },
+    "scope": {
+      "$ref": "#/$defs/PolicyScope",
+      "default": "full_source",
+      "description": "Whether requirements claim the full source (`\"full_source\"`, default) or only the analyzed population (`\"observed\"`)."
+    },
+    "timeliness_clock": {
+      "$ref": "#/$defs/TimelinessClockRule",
+      "default": "fixed",
+      "description": "How baseline-relative timeliness and overall score rules compare reference dates (`\"fixed\"` default, or `\"rolling\"`)."
+    },
+    "unique_columns": {
+      "anyOf": [
+        {
+          "items": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/UniqueKeyGroup"
+              }
+            ]
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Single column names or non-empty lists of distinct column names (composite keys) whose non-null tuples must not repeat."
+    }
+  },
+  "title": "QualityPolicy",
+  "type": "object"
+}

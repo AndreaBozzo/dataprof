@@ -2148,3 +2148,73 @@ Vocabulary comparison is three-way (`equal`, `unequal`, `unknown`) per column:
   Readers ship before writers so deployments can upgrade readers before custom
   reports are written; live default reports continue writing
   `"common_markers"` unchanged.
+
+# Quality policy JSON Schema
+
+[`quality-policy.v1.schema.json`](quality-policy.v1.schema.json) is the JSON
+Schema 2020-12 contract for the policy file read by
+`python -m dataprof.check --policy`. It covers every key accepted in the policy
+file, its type, ranges (`0..=100` percentages, `0..=2^64 - 1` whole counts,
+`0..=4294967295` days, non-negative row growth), vocabularies (dimensions,
+scopes, findings codes, column types, timeliness clocks), per-column `"*"`
+wildcard rules, and `additionalProperties: false`. Profiling options such as
+`--reference-date` and the semantic hint flags are CLI flags only and are not
+policy keys.
+
+The published URL is:
+
+```text
+https://andreabozzo.github.io/dataprof/schema/quality-policy.v1.schema.json
+```
+
+Schema validation is necessary but not sufficient for gate acceptance. The
+entrypoint also enforces rules that JSON Schema 2020-12 cannot express:
+
+- The combined policy (file plus CLI flags) must state at least one non-empty
+  requirement (`{}` alone, or only `scope`, `timeliness_clock`,
+  `allow_missing_baseline`, `promote`, or empty mappings, exits 3).
+- Any change rule requires `--baseline PATH`, unless `allow_missing_baseline` is
+  `true` (which itself requires `--baseline PATH` and a single source file).
+- For any column present in both `min_value` and `max_value`,
+  `min_value[column] <= max_value[column]` must hold, and each bound must equal
+  the shortest decimal form of its IEEE 754 `f64` value.
+- Whole-count and day fields must be written without a fractional part (`1`,
+  whereas JSON Schema accepts `1.0` as `integer`).
+- Duplicate JSON keys (at top level or inside nested objects) and non-UTF-8
+  files are refused before validation.
+- `promote` is a CLI checkpoint option only, must end in `.json`, must not alias
+  the source or another input/output path, and applies to single-source runs
+  only.
+
+## Editor association
+
+Because `python -m dataprof.check --policy` refuses unknown keys, adding a
+`"$schema"` key inside the policy file itself fails with exit code 3. Associate
+the schema in your editor settings instead. In VS Code, add an entry to
+`.vscode/settings.json`:
+
+```json
+{
+  "json.schemas": [
+    {
+      "fileMatch": ["quality-policy.json", "*.policy.json"],
+      "url": "https://andreabozzo.github.io/dataprof/schema/quality-policy.v1.schema.json"
+    }
+  ]
+}
+```
+
+For offline validation inside a checkout of this repository, replace `"url"` with
+`"./docs/schema/quality-policy.v1.schema.json"`, or validate directly with
+`jsonschema`:
+
+```python
+import json
+import jsonschema
+
+with open("docs/schema/quality-policy.v1.schema.json", encoding="utf-8") as file:
+    schema = json.load(file)
+with open("quality-policy.json", encoding="utf-8") as file:
+    policy = json.load(file)
+jsonschema.Draft202012Validator(schema).validate(policy)
+```

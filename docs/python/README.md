@@ -1966,7 +1966,9 @@ The reference date and hints apply to every source profiled by the command.
 These profiling options are flags only. An invalid date or hint exits `3`.
 
 The policy file is a UTF-8 JSON object containing the `check()` keywords above
-and the `promote` checkpoint option. A leading byte-order mark (BOM) is accepted.
+and the `promote` checkpoint option, described by the
+[quality policy schema](../schema/README.md#quality-policy-json-schema). A
+leading byte-order mark (BOM) is accepted.
 Thresholds are JSON numbers; a quoted one such as `"90"` is a policy error
 (exit 3). Commit it alongside the pipeline so threshold changes can be reviewed:
 
@@ -1980,6 +1982,21 @@ Thresholds are JSON numbers; a quoted one such as `"90"` is a policy error
   "unique_columns": ["id", ["country", "year"]],
   "require_metrics": ["quality"],
   "scope": "full_source"
+}
+```
+
+Because unknown keys are refused (exit 3), a `"$schema"` key inside the policy
+file itself is currently rejected. Map policy files in your editor settings
+instead, for example in VS Code `.vscode/settings.json`:
+
+```json
+{
+  "json.schemas": [
+    {
+      "fileMatch": ["quality-policy.json", "*.policy.json"],
+      "url": "https://andreabozzo.github.io/dataprof/schema/quality-policy.v1.schema.json"
+    }
+  ]
 }
 ```
 
