@@ -3,8 +3,7 @@
 //! Most callers use the [`dataprof` facade](https://docs.rs/dataprof).
 //! It re-exports [`DataSource`], [`AnalysisOptions`], [`ColumnProfile`],
 //! [`ExecutionMetadata`], and [`DataProfilerError`] without a feature flag.
-//! The facade's `arrow` and `parquet`
-//! features enable the corresponding support here.
+//! The facade's `arrow` feature enables the Arrow conversions here.
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![doc = include_str!("../README.md")]

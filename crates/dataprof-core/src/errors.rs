@@ -16,12 +16,6 @@ fn reencode_advice(path: &str, guess: &str) -> String {
     )
 }
 
-/// The file formats any dataprof build can read, qualifying optional formats
-/// with the feature that enables them so the message is accurate in every build.
-fn supported_formats_hint() -> &'static str {
-    "CSV, JSON, JSONL (and Parquet when built with the `parquet` feature)"
-}
-
 fn io_error_hint(source: Option<&(dyn std::error::Error + Send + Sync + 'static)>) -> &'static str {
     if source
         .and_then(|error| error.downcast_ref::<io::Error>())
@@ -66,10 +60,14 @@ pub enum DataProfilerError {
     FileNotFound { path: String },
 
     #[error(
-        "Unsupported file format: {format}\nSupported formats: {}. A file that holds one of them under another extension can be read with format= in Python or .format() in Rust.",
-        supported_formats_hint()
+        "Unsupported file format: {format}\nSupported formats: {supported}. A file that holds one of them under another extension can be read with format= in Python or .format() in Rust."
     )]
-    UnsupportedFormat { format: String },
+    UnsupportedFormat {
+        format: String,
+        /// The formats the build that raised the error can read: the facade
+        /// knows its compiled features, this crate does not.
+        supported: String,
+    },
 
     #[error("Invalid configuration: {message}\n{suggestion}")]
     #[non_exhaustive]
@@ -266,10 +264,12 @@ impl DataProfilerError {
         }
     }
 
-    /// Create unsupported format error with format detection
-    pub fn unsupported_format(extension: &str) -> Self {
+    /// Create an unsupported format error; `supported` lists the formats the
+    /// calling build can read.
+    pub fn unsupported_format(extension: &str, supported: &str) -> Self {
         DataProfilerError::UnsupportedFormat {
             format: extension.to_string(),
+            supported: supported.to_string(),
         }
     }
 
@@ -431,9 +431,8 @@ impl DataProfilerError {
             DataProfilerError::FileNotFound { .. } => {
                 Some("Check that the file exists and you have permission to read it.".to_string())
             }
-            DataProfilerError::UnsupportedFormat { .. } => Some(format!(
-                "This build reads {}. Convert the input to one of these formats, choose the reader with format= (Python) or .format() (Rust) if it already is one under another extension, or rebuild with the feature for the format you need.",
-                supported_formats_hint()
+            DataProfilerError::UnsupportedFormat { supported, .. } => Some(format!(
+                "This build reads {supported}. Convert the input to one of these formats, choose the reader with format= (Python) or .format() (Rust) if it already is one under another extension, or rebuild with the feature for the format you need."
             )),
             DataProfilerError::EncodingError { path, guess, .. } => {
                 Some(reencode_advice(path, guess))
@@ -621,16 +620,19 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_format_advertises_only_buildable_formats() {
-        let err = DataProfilerError::unsupported_format("xlsx");
+    fn unsupported_format_lists_the_formats_it_is_given() {
+        let err = DataProfilerError::unsupported_format("xlsx", "CSV, JSON, JSONL");
         let msg = err.to_string();
-        assert!(msg.contains("CSV, JSON, JSONL"));
-        assert!(msg.contains("Parquet when built with the `parquet` feature"));
+        assert!(
+            msg.contains("Supported formats: CSV, JSON, JSONL."),
+            "{msg}"
+        );
+        assert!(!msg.contains("Parquet"), "{msg}");
     }
 
     #[test]
     fn suggestion_is_available_as_structured_context() {
-        let err = DataProfilerError::unsupported_format("xlsx");
+        let err = DataProfilerError::unsupported_format("xlsx", "CSV");
         assert!(err.suggestion().is_some());
         let err = DataProfilerError::json_parsing_error("invalid record");
         assert!(err.suggestion().is_none());
