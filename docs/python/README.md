@@ -2024,7 +2024,7 @@ to match `TYPE` (`column_types` in a policy file).
 other policy keywords. Empty policies, unknown keywords, and duplicate JSON keys (including
 inside dimension or column mappings) are policy errors (exit 3).
 
-`--format`, `--max-rows`, `--duplicate-rows-exact-limit ROWS`
+`--format`, `--encoding`, `--max-rows`, `--duplicate-rows-exact-limit ROWS`
 (0.14+), `--unique-keys-exact-limit LIMIT`, and repeatable `--metric PACK` pass
 through to `profile_file()`. As with the library, capped or sampled evidence may leave a
 full-source requirement inconclusive. `--scope observed` explicitly limits the
@@ -2034,6 +2034,11 @@ If the duplicate-row count is estimated, `--max-duplicate-rows` stays
 unevaluated under either scope. An inconclusive run exits 2. Profile again
 with `--duplicate-rows-exact-limit` set to at least the number of rows checked
 to obtain an exact count over those rows.
+
+Use `--encoding latin-1` or `--encoding windows-1252` to read legacy CSV files.
+UTF-8 remains the default. An explicit encoding applies to every source being
+checked and requires CSV input. A profile saved with `--report` records the
+canonical name at `data_source.csv_metadata.encoding`.
 
 | Exit code | Single source | Multiple sources or directory |
 |---|---|---|

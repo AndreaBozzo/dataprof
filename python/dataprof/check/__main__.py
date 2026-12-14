@@ -543,6 +543,11 @@ def _parser(argv: list[str] | None = None) -> _CheckArgumentParser:
         help="explicit input format; inferred from the path by default",
     )
     parser.add_argument(
+        "--encoding",
+        metavar="ENCODING",
+        help="CSV encoding (utf-8 by default, latin-1 or windows-1252 for legacy files)",
+    )
+    parser.add_argument(
         "--null-value",
         action="append",
         metavar="TOKEN",
@@ -1074,6 +1079,7 @@ def _profile_for_policy(
     return profile_file(
         source,
         format=args.format,
+        encoding=args.encoding,
         max_rows=args.max_rows,
         null_values=args.null_values,
         metrics=args.metrics,
@@ -1421,11 +1427,19 @@ def main(argv: list[str] | None = None) -> int:
         # Arguments are always str here, so only an undecodable byte, carried
         # as a lone surrogate, fails the conversion to Rust text.
         parser.error("--null-value must be UTF-8 text")
-    if args.reference_date is not None or args.temporal_pairs is not None:
-        # Use the API's date and pair validation before opening any source.
+    if (
+        args.reference_date is not None
+        or args.temporal_pairs is not None
+        or args.encoding is not None
+    ):
+        # Use the API's option validation before opening any source.
         # Column names and value bindings are validated during profiling.
         try:
-            _ProfilerConfig(reference_date=args.reference_date, temporal_pairs=args.temporal_pairs)
+            _ProfilerConfig(
+                reference_date=args.reference_date,
+                temporal_pairs=args.temporal_pairs,
+                encoding=args.encoding,
+            )
         except ValueError as exc:
             parser.error(str(exc))
     for source in args.sources:
