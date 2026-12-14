@@ -2388,7 +2388,8 @@ mod tests {
     fn an_unheld_value_sorts_after_the_held_values_at_its_float() {
         let held_below = ParsedNumber::parse("0.09999999999999999999").expect("a number");
         let float = ParsedNumber::Float(0.1);
-        let unheld = ParsedNumber::parse("0.1000000000000000000000000000000000000001").expect("a number");
+        let unheld =
+            ParsedNumber::parse("0.1000000000000000000000000000000000000001").expect("a number");
         assert!(
             matches!(held_below, ParsedNumber::Decimal { .. }),
             "{held_below:?}"
@@ -2410,9 +2411,21 @@ mod tests {
             (accumulator.min_value(), accumulator.max_value())
         };
         for cells in [
-            ["0.09999999999999999999", "0.1", "0.1000000000000000000000000000000000000001"],
-            ["0.1000000000000000000000000000000000000001", "0.1", "0.09999999999999999999"],
-            ["0.1", "0.1000000000000000000000000000000000000001", "0.09999999999999999999"],
+            [
+                "0.09999999999999999999",
+                "0.1",
+                "0.1000000000000000000000000000000000000001",
+            ],
+            [
+                "0.1000000000000000000000000000000000000001",
+                "0.1",
+                "0.09999999999999999999",
+            ],
+            [
+                "0.1",
+                "0.1000000000000000000000000000000000000001",
+                "0.09999999999999999999",
+            ],
         ] {
             let (found_min, found_max) = extremes(&cells);
             // The two held values keep their order; the float and the unheld
