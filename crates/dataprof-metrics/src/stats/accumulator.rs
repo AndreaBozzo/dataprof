@@ -1320,10 +1320,28 @@ impl<'a> DecimalLiteral<'a> {
             _ => (false, text),
         };
         // Digits gather in a `u64` while they fit, 19 of them; checked `i128`
-        // arithmetic is a library call per digit.
+        // arithmetic is a library call per digit. Trailing zeros are held
+        // pending so fractional zeros past 38 digits do not overflow `i128`
+        // before they are discounted from the scale.
         let (mut small, mut wide) = (0_u64, None::<Option<i128>>);
         let (mut written, mut fraction, mut point) = (0, 0_i64, false);
+        let mut pending_zeros = 0_i64;
         let (mut mantissa, mut exponent) = (rest, 0);
+        let push_digit = |digit: u8, small: &mut u64, wide: &mut Option<Option<i128>>| match wide {
+            None if *small < 1_000_000_000_000_000_000 => {
+                *small = *small * 10 + u64::from(digit);
+            }
+            None => {
+                *wide = Some(
+                    i128::from(*small)
+                        .checked_mul(10)
+                        .and_then(|d| d.checked_add(i128::from(digit))),
+                );
+            }
+            Some(value) => {
+                *value = value.and_then(|d| d.checked_mul(10)?.checked_add(i128::from(digit)));
+            }
+        };
         for (at, byte) in rest.bytes().enumerate() {
             match byte {
                 b'.' => point = true,
@@ -1337,23 +1355,20 @@ impl<'a> DecimalLiteral<'a> {
                 }
                 b'0'..=b'9' => {
                     let digit = byte - b'0';
-                    match &mut wide {
-                        None if small < 1_000_000_000_000_000_000 => {
-                            small = small * 10 + u64::from(digit);
+                    if digit == 0 {
+                        if written > 0 {
+                            written += 1;
+                            pending_zeros += 1;
                         }
-                        None => {
-                            wide = Some(
-                                i128::from(small)
-                                    .checked_mul(10)
-                                    .and_then(|d| d.checked_add(i128::from(digit))),
-                            );
+                    } else {
+                        while pending_zeros > 0 && !matches!(wide, Some(None)) {
+                            push_digit(0, &mut small, &mut wide);
+                            pending_zeros -= 1;
                         }
-                        Some(value) => {
-                            *value = value
-                                .and_then(|d| d.checked_mul(10)?.checked_add(i128::from(digit)));
+                        if matches!(wide, Some(None)) {
+                            pending_zeros = 0;
                         }
-                    }
-                    if written > 0 || digit != 0 {
+                        push_digit(digit, &mut small, &mut wide);
                         written += 1;
                     }
                     if point {
@@ -1369,7 +1384,7 @@ impl<'a> DecimalLiteral<'a> {
             exponent,
             digits: wide.unwrap_or(Some(i128::from(small))),
             written_digits: written,
-            scale: fraction.checked_sub(exponent)?,
+            scale: fraction.checked_sub(exponent)?.checked_sub(pending_zeros)?,
         })
     }
 
@@ -1380,7 +1395,7 @@ impl<'a> DecimalLiteral<'a> {
         // its `f64`, as any literal too wide to hold does.
         let mut unscaled = self.digits?;
         let scale = if self.scale < 0 {
-            unscaled = scale_up(unscaled, u32::try_from(-self.scale).ok()?)?;
+            unscaled = scale_up(unscaled, u32::try_from(self.scale.unsigned_abs()).ok()?)?;
             0
         } else {
             let mut scale = u32::try_from(self.scale).ok()?;
@@ -2372,6 +2387,9 @@ mod tests {
 
     #[test]
     fn exact_decimal_parse_rejects_malformed_and_computes_exact_diff() {
+        // A held-back trailing zero takes the scale to `i64::MIN`: no exact
+        // form, and no overflow negating it (#1590 review).
+        assert_eq!(ExactDecimal::parse("10e9223372036854775807"), None);
         for bad in [
             "", " ", ".", "+", "-", "1.2.3", "1e", "1e+", "NaN", "inf", "abc",
         ] {
@@ -2389,5 +2407,8 @@ mod tests {
         let d1 = ExactDecimal::parse("10000000000000000.0001").unwrap();
         let d2 = ExactDecimal::parse("10000000000000000.0002").unwrap();
         assert_eq!(d2.minus(d1), Some(0.0001));
+
+        let wide_int = ExactDecimal::parse("17014118346046923173168730371588411.0000").unwrap();
+        assert_eq!(wide_int.canonical(), "17014118346046923173168730371588411");
     }
 }

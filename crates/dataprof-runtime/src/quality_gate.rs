@@ -6773,7 +6773,7 @@ pub(crate) fn normalize_zero(value: f64) -> f64 {
 /// decimals of any width and scale compare exactly without rounding through
 /// `f64` or overflowing `i128`.
 #[derive(Debug, PartialEq, Eq)]
-struct NormalizedDecimal {
+pub(crate) struct NormalizedDecimal {
     negative: bool,
     /// Significant ASCII digits with no leading or trailing `'0'`.
     /// Empty iff the value is zero (`negative == false`, `msb_exp == 0`).
@@ -6783,7 +6783,7 @@ struct NormalizedDecimal {
 }
 
 impl NormalizedDecimal {
-    fn parse(text: &str) -> Option<Self> {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
         let text = text.trim();
         let (negative, rest) = match text.as_bytes().first()? {
             b'-' => (true, &text[1..]),
@@ -6885,6 +6885,141 @@ impl NormalizedDecimal {
             }
         }
     }
+
+    pub(crate) fn to_f64(&self) -> Option<f64> {
+        if self.digits.is_empty() || self.msb_exp < -325 {
+            return Some(0.0);
+        }
+        if self.msb_exp > 309 {
+            return None;
+        }
+        let digits = std::str::from_utf8(&self.digits).ok()?;
+        let lsb_exp = self.msb_exp.checked_sub(self.digits.len() as i128 - 1)?;
+        let sign = if self.negative { "-" } else { "" };
+        let value: f64 = format!("{sign}{digits}e{lsb_exp}").parse().ok()?;
+        value
+            .is_finite()
+            .then_some(if value == 0.0 { 0.0 } else { value })
+    }
+
+    fn cmp_magnitude(&self, other: &Self) -> std::cmp::Ordering {
+        match (self.digits.is_empty(), other.digits.is_empty()) {
+            (true, true) => std::cmp::Ordering::Equal,
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            (false, false) => self
+                .msb_exp
+                .cmp(&other.msb_exp)
+                .then_with(|| self.digits.cmp(&other.digits)),
+        }
+    }
+
+    /// `self - other` rounded once to `f64`, using exact digit-by-digit
+    /// alignment so differences between values past `i128` alignment survive.
+    pub(crate) fn minus_f64(&self, other: &Self) -> Option<f64> {
+        if self.digits.is_empty() && other.digits.is_empty() {
+            return Some(0.0);
+        }
+        if other.digits.is_empty() {
+            return self.to_f64();
+        }
+        if self.digits.is_empty() {
+            return other.to_f64().map(|v| if v == 0.0 { 0.0 } else { -v });
+        }
+        let (result_neg, sum, hi, lo) = if self.negative != other.negative {
+            let (hi, lo) = if self.cmp_magnitude(other).is_ge() {
+                (self, other)
+            } else {
+                (other, self)
+            };
+            (self.negative, true, hi, lo)
+        } else {
+            match self.cmp_magnitude(other) {
+                std::cmp::Ordering::Equal => return Some(0.0),
+                std::cmp::Ordering::Greater => (self.negative, false, self, other),
+                std::cmp::Ordering::Less => (!self.negative, false, other, self),
+            }
+        };
+        combine_magnitudes_f64(result_neg, sum, hi, lo)
+    }
+}
+
+fn digit_at(num: &NormalizedDecimal, num_lsb: i128, exp: i128) -> i8 {
+    if exp > num.msb_exp || exp < num_lsb {
+        return 0;
+    }
+    let offset = (num.msb_exp - exp) as usize;
+    (num.digits[offset] - b'0') as i8
+}
+
+fn combine_magnitudes_f64(
+    result_neg: bool,
+    sum: bool,
+    hi: &NormalizedDecimal,
+    lo: &NormalizedDecimal,
+) -> Option<f64> {
+    if hi.msb_exp < -400 {
+        return Some(0.0);
+    }
+    if sum && hi.msb_exp > 309 {
+        return None;
+    }
+    let hi_lsb = hi.msb_exp.checked_sub(hi.digits.len() as i128 - 1)?;
+    let lo_lsb = lo.msb_exp.saturating_sub(lo.digits.len() as i128 - 1);
+    let span_cap = hi.digits.len().max(lo.digits.len()).max(800) as i128;
+    let cutoff_exp = hi_lsb
+        .min(hi.msb_exp.saturating_sub(span_cap))
+        .saturating_sub(2);
+    let sticky = lo_lsb < cutoff_exp;
+    let bot_exp = hi_lsb.min(lo_lsb).max(cutoff_exp);
+    let align_bot = if sticky {
+        bot_exp.saturating_sub(1)
+    } else {
+        bot_exp
+    };
+    let top_exp = hi.msb_exp.checked_add(i128::from(sum))?;
+    let len = usize::try_from(top_exp.checked_sub(align_bot)? + 1).ok()?;
+    let mut buf = vec![0_u8; len];
+    let mut carry = 0_i8;
+    for idx in (0..len).rev() {
+        let exp = top_exp - idx as i128;
+        let d_hi = digit_at(hi, hi_lsb, exp);
+        let d_lo = if sticky && exp == align_bot {
+            1
+        } else {
+            digit_at(lo, lo_lsb, exp)
+        };
+        if sum {
+            let s = d_hi + d_lo + carry;
+            buf[idx] = b'0' + (s % 10) as u8;
+            carry = s / 10;
+        } else {
+            let mut d = d_hi - d_lo - carry;
+            if d < 0 {
+                d += 10;
+                carry = 1;
+            } else {
+                carry = 0;
+            }
+            buf[idx] = b'0' + d as u8;
+        }
+    }
+    debug_assert_eq!(carry, 0);
+    let Some(start) = buf.iter().position(|&b| b != b'0') else {
+        return Some(0.0);
+    };
+    let end = buf
+        .iter()
+        .rposition(|&b| b != b'0')
+        .expect("start guarantees non-zero");
+    let trimmed_trailing = len - 1 - end;
+    let lsb_exp = align_bot.checked_add(trimmed_trailing as i128)?;
+    let digits = std::str::from_utf8(&buf[start..=end]).ok()?;
+    let sign = if result_neg { "-" } else { "" };
+    let parsed: f64 = format!("{sign}{digits}e{lsb_exp}").parse().ok()?;
+    parsed
+        .is_finite()
+        .then_some(if parsed == 0.0 { 0.0 } else { parsed })
 }
 
 /// Compare a canonical exact decimal string against a finite `f64` bound
