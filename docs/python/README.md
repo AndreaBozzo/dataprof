@@ -2305,7 +2305,9 @@ delta["reports"]["same_build"]          # True, False, or None when it cannot te
   `delta` from the exact decimal difference when both sides have exact strings.
 - **No invented numbers.** A score either side did not assess, or a column one
   side lacks or that holds no values, leaves the change `None`. `rel_pct` is
-  `None` when `a` is 0.
+  `None` when `a` is 0. On `min` and `max` with `exact` on both sides it is
+  computed from the exact values, so an `a` displayed as 0 at 4 decimals but
+  not zero still has a `rel_pct`.
 - **Types.** `data_type_a` and `data_type_b` are each side's inferred
   type, `None` on a side that lacks the column or read no value for it that
   is not null: an all-null column establishes no type, so two different

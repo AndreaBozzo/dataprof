@@ -1987,7 +1987,9 @@ class ProfileReport:
         decimals settled for ``min``/``max``, 4 decimals / 12 significant
         digits for ``mean``/``std_dev``, exact integers for counts). A number
         either side lacks leaves the change ``None``, and so does ``rel_pct``
-        when ``a`` is 0.
+        when ``a`` is 0. On ``min``/``max`` with ``exact`` on both sides,
+        ``rel_pct`` uses the exact values, so an ``a`` displayed as 0 but not
+        zero still has one.
 
         Each ``evidence`` is ``{"coverage": "complete"}``, or
         ``{"coverage": "incomplete", "reason": ...}`` with the reason

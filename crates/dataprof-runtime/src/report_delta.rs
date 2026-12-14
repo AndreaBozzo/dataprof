@@ -25,7 +25,9 @@
 //! - **No invented numbers.** A number one side does not carry, an
 //!   unassessed dimension, an empty column or an empty report, leaves the
 //!   change `None`. `rel_pct` is `None` as well when `a` is zero, where a
-//!   relative change is undefined.
+//!   relative change is undefined. On `min` and `max` with exact strings on
+//!   both sides, `a` is the exact value: a baseline that rounds to 0 at 4
+//!   decimals but is not zero still gives a `rel_pct`.
 //! - **Column statistics.** Each entry of `columns` carries `statistics`: an
 //!   object keyed by `null_count`, `unique_count`, `min`, `max`, `mean`,
 //!   `std_dev` in that order, including only entries recorded on at least one
@@ -287,7 +289,9 @@ pub struct StatisticChange {
     /// is computed from the exact decimal difference before rounding.
     pub delta: Option<StatisticValue>,
     /// `b - a` as a percentage of `|a|`, rounded to 2 decimal places, or
-    /// `None` when either side lacks a value or `a` is zero.
+    /// `None` when either side lacks a value or `a` is zero. On `min` and
+    /// `max` with exact strings on both sides, both come from the exact
+    /// values, so a displayed `a` of 0 can carry a `rel_pct`.
     pub rel_pct: Option<f64>,
     /// The evidence behind each side's statistic: the scan's coverage combined
     /// with whether this statistic covers every value the scan read.

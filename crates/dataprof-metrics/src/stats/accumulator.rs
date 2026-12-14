@@ -1395,7 +1395,7 @@ impl<'a> DecimalLiteral<'a> {
         // its `f64`, as any literal too wide to hold does.
         let mut unscaled = self.digits?;
         let scale = if self.scale < 0 {
-            unscaled = scale_up(unscaled, u32::try_from(-self.scale).ok()?)?;
+            unscaled = scale_up(unscaled, u32::try_from(self.scale.unsigned_abs()).ok()?)?;
             0
         } else {
             let mut scale = u32::try_from(self.scale).ok()?;
@@ -2387,6 +2387,9 @@ mod tests {
 
     #[test]
     fn exact_decimal_parse_rejects_malformed_and_computes_exact_diff() {
+        // A held-back trailing zero takes the scale to `i64::MIN`: no exact
+        // form, and no overflow negating it (#1590 review).
+        assert_eq!(ExactDecimal::parse("10e9223372036854775807"), None);
         for bad in [
             "", " ", ".", "+", "-", "1.2.3", "1e", "1e+", "NaN", "inf", "abc",
         ] {
