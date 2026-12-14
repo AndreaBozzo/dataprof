@@ -142,10 +142,10 @@ impl ImportedStream {
         if status != 0 {
             return Err(stream_error(source.py(), &mut stream, "schema", status));
         }
+        // A schema the reader cannot decode is malformed input, as on the
+        // table route: ValueError with the Arrow error as its cause.
         let schema = Schema::try_from(&schema).map_err(|error| {
-            PyTypeError::new_err(format!(
-                "Arrow stream must expose a record-batch schema: {error}"
-            ))
+            arrow_error_to_py(error, "Arrow stream must expose a record-batch schema: ")
         })?;
         let schema = Arc::new(schema);
         let relaxed_data_type = dataprof_parquet::relax_data_type_nullability(&DataType::Struct(
