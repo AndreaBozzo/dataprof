@@ -731,11 +731,13 @@ def _refused_token_start(record: str, token: str) -> int | None:
     return None
 
 
-def _scan_jsonl_records(text: str, on_error: str) -> tuple[list[dict], int]:
+def _scan_jsonl_records(
+    buffer: _io.BytesIO, on_error: str, max_rows: int | None
+) -> tuple[list[dict], int]:
     """Scan JSONL text into row objects, honoring the malformed-record policy.
 
-    Mirrors the file/async JSONL scanners: a record is a line ended by ``\\n``
-    and nothing else, trimmed of Unicode whitespace as they trim it, blank lines
+    Mirrors the file JSONL scanner: a record is a line ended by ``\\n``
+    and nothing else, trimmed of Unicode whitespace as it trims it, blank lines
     are ignored, and only object records become rows. ``str.splitlines()``
     would also break at U+2028, U+0085 and other characters a JSON string may
     hold, cutting one record in two (#1087). A record that is either malformed
@@ -747,10 +749,16 @@ def _scan_jsonl_records(text: str, on_error: str) -> tuple[list[dict], int]:
     """
     rows: list[dict] = []
     skipped = 0
-    for lineno, line in enumerate(text.split("\n"), start=1):
+    for lineno, raw in enumerate(buffer, start=1):
+        line = raw.decode("utf-8-sig" if lineno == 1 else "utf-8").removesuffix("\n")
         record = line.strip(_RECORD_WHITESPACE)
         if not record:
             continue
+        if max_rows is not None and len(rows) >= max_rows:
+            # _columns_from_records needs one extra row to signal truncation.
+            # Like the file reader, only check that a nonblank line remains.
+            rows.append({})
+            break
         try:
             value = _strict_json_loads(record)
         except _json.JSONDecodeError as exc:

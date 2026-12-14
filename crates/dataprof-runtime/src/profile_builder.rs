@@ -14,7 +14,6 @@ use dataprof_core::{
 use dataprof_metrics::{
     DateTimeAccumulator, LexicalTally, ParsedNumber,
     analysis::column::stats_over_values,
-    analysis::inference::parse_strict_boolean_token,
     calculate_datetime_stats,
     stats::numeric::{
         calculate_coefficient_of_variation, compute_decimal_stats_with_parsed_count,
@@ -121,6 +120,15 @@ pub fn build_column_profile(input: ColumnProfileInput<'_>) -> ColumnProfile {
     if input.data_type == DataType::Nested {
         return nested_column_profile(input.name, input.total_count, input.null_count);
     }
+
+    let owned_lexical;
+    let lexical = match input.exact_lexical {
+        Some(tally) => tally,
+        None => {
+            owned_lexical = LexicalTally::from_values(input.sample_values);
+            &owned_lexical
+        }
+    };
 
     let mut invalid_count = None;
     let stats = if input.skip_statistics {
@@ -230,19 +238,9 @@ pub fn build_column_profile(input: ColumnProfileInput<'_>) -> ColumnProfile {
                 }
             }
             DataType::Boolean => {
-                let (true_count, false_count) = input.boolean_counts.unwrap_or_else(|| {
-                    let tc = input
-                        .sample_values
-                        .iter()
-                        .filter(|v| parse_strict_boolean_token(v.trim()) == Some(true))
-                        .count();
-                    let fc = input
-                        .sample_values
-                        .iter()
-                        .filter(|v| parse_strict_boolean_token(v.trim()) == Some(false))
-                        .count();
-                    (tc, fc)
-                });
+                let (true_count, false_count) = input
+                    .boolean_counts
+                    .unwrap_or_else(|| lexical.boolean_counts());
                 let total = true_count + false_count;
                 if total > 0 {
                     ColumnStats::Boolean(BooleanStats {
@@ -283,15 +281,6 @@ pub fn build_column_profile(input: ColumnProfileInput<'_>) -> ColumnProfile {
     // The counts above are untouched. "0 of 0 values were invalid" is a fact
     // about a column that was analyzed, not a statistic over nothing.
     let stats = stats_over_values(stats, input.total_count, input.null_count);
-
-    let owned_lexical;
-    let lexical = match input.exact_lexical {
-        Some(tally) => tally,
-        None => {
-            owned_lexical = LexicalTally::from_values(input.sample_values);
-            &owned_lexical
-        }
-    };
 
     let (patterns, pattern_values_checked) = if input.skip_patterns {
         (None, None)
