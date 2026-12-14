@@ -1,16 +1,14 @@
 //! Shared utilities for analyzing Apache Arrow RecordBatches.
 
-use anyhow::Result;
 use arrow::array::cast::AsArray;
 use arrow::array::*;
 use arrow::buffer::NullBuffer;
-use arrow::error::ArrowError;
 use arrow::record_batch::RecordBatch;
 use arrow::util::display::ArrayFormatter;
 use dataprof_core::ingested::{CellKind, IngestedCell};
 use dataprof_core::{
-    AnalysisOptions, ColumnProfile, DataType, IsoQualityConfig, LexicalClass, Locale, NativeType,
-    SemanticHintBinding, SemanticHints, char_len,
+    AnalysisOptions, ColumnProfile, DataProfilerError, DataType, IsoQualityConfig, LexicalClass,
+    Locale, NativeType, SemanticHintBinding, SemanticHints, char_len,
 };
 mod nulls;
 use dataprof_metrics::{
@@ -491,7 +489,7 @@ fn holds_map(data_type: &arrow::datatypes::DataType) -> bool {
 /// permutes entries only inside each map, so every array keeps its length and
 /// a parent's offsets into it stay valid; a container that holds a map is
 /// rebuilt around its sorted children.
-fn sort_map_entries(data: ArrayData) -> std::result::Result<ArrayData, arrow::error::ArrowError> {
+fn sort_map_entries(data: ArrayData) -> Result<ArrayData, DataProfilerError> {
     use arrow::buffer::OffsetBuffer;
     use arrow::datatypes::DataType as ArrowDataType;
     use arrow::row::{RowConverter, SortField};
@@ -504,7 +502,7 @@ fn sort_map_entries(data: ArrayData) -> std::result::Result<ArrayData, arrow::er
         .iter()
         .cloned()
         .map(sort_map_entries)
-        .collect::<std::result::Result<Vec<_>, _>>()?;
+        .collect::<Result<Vec<_>, _>>()?;
     let data = data.into_builder().child_data(children).build()?;
     let ArrowDataType::Map(field, ordered) = data.data_type().clone() else {
         return Ok(data);
@@ -537,6 +535,10 @@ fn sort_map_entries(data: ArrayData) -> std::result::Result<ArrayData, arrow::er
     Ok(sorted.into_data())
 }
 
+fn row_signature_error(error: impl std::error::Error + Send + Sync + 'static) -> DataProfilerError {
+    DataProfilerError::arrow_with_source(format!("row signature formatting failed: {error}"), error)
+}
+
 /// Fold every row of a batch into the tracker as a canonical signature.
 /// See [`BatchRowTracker`] for the encoding and failure contract.
 fn observe_batch_rows(
@@ -546,7 +548,7 @@ fn observe_batch_rows(
     batch: &RecordBatch,
     classified: &[ArrayRef],
     container_markers: &[Option<&[bool]>],
-) -> Result<()> {
+) -> Result<(), DataProfilerError> {
     use arrow::datatypes::DataType as ArrowDataType;
     use arrow::util::display::{ArrayFormatter, FormatOptions};
 
@@ -646,17 +648,14 @@ fn observe_batch_rows(
                     // dictionary of nested values is encoded through its values.
                     let values = match column.data_type() {
                         ArrowDataType::Dictionary(_, values) => {
-                            arrow::compute::cast(column, values)
+                            arrow::compute::cast(column, values)?
                         }
-                        _ => Ok(column.clone()),
+                        _ => column.clone(),
                     };
-                    values
-                        .and_then(|values| sort_map_entries(values.to_data()).map(make_array))
-                        .and_then(|values| {
-                            RowConverter::new(vec![SortField::new(values.data_type().clone())])?
-                                .convert_columns(&[values])
-                        })
-                        .map(FieldText::Rows)
+                    let values = make_array(sort_map_entries(values.to_data())?);
+                    let converter =
+                        RowConverter::new(vec![SortField::new(values.data_type().clone())])?;
+                    Ok(FieldText::Rows(converter.convert_columns(&[values])?))
                 }
                 _ => {
                     let floats = match (&logical, column.data_type()) {
@@ -667,18 +666,17 @@ fn observe_batch_rows(
                         }
                         _ => FloatValues::None,
                     };
-                    ArrayFormatter::try_new(column.as_ref(), &options).map(|formatter| {
-                        FieldText::Display {
+                    ArrayFormatter::try_new(column.as_ref(), &options)
+                        .map_err(row_signature_error)
+                        .map(|formatter| FieldText::Display {
                             formatter,
                             kind: cell_kind_for_arrow(&logical),
                             floats,
-                        }
-                    })
+                        })
                 }
             }
         })
-        .collect::<std::result::Result<_, _>>()
-        .map_err(|error| anyhow::anyhow!("row signature formatting failed: {error}"))?;
+        .collect::<Result<_, DataProfilerError>>()?;
 
     // Logical nulls, not the validity buffer: a dictionary key that points at
     // a null value is null too, and must stay a typed null rather than being
@@ -716,9 +714,8 @@ fn observe_batch_rows(
                     kind,
                     floats,
                 } => {
-                    write!(value_buffer, "{}", formatter.value(row_index)).map_err(|error| {
-                        anyhow::anyhow!("row signature formatting failed: {error}")
-                    })?;
+                    write!(value_buffer, "{}", formatter.value(row_index))
+                        .map_err(row_signature_error)?;
                     let is_container = container_markers
                         .get(column_index)
                         .and_then(|markers| *markers)
@@ -771,11 +768,9 @@ fn push_hex(out: &mut String, bytes: impl AsRef<[u8]>) {
 /// use an Arrow dependency compatible with `60.1.0`.
 ///
 /// With a fallible Arrow reader, initialize from its schema and apply `?`
-/// to each item before calling [`Self::process_batch`]. When returning
-/// `DataProfilerError`, `?` converts a typed Arrow error through
-/// `From<ArrowError>` (requires `dataprof-core/arrow`) and an analyzer
-/// error through `From<anyhow::Error>`. Only the typed Arrow conversion
-/// guarantees the `arrow` category.
+/// to each item before calling [`Self::process_batch`]. Reader errors
+/// convert to [`DataProfilerError`] with the Arrow error as their source.
+/// Analyzer errors already carry their category and any underlying cause.
 ///
 /// For a quality gate, combine the column profiles, quality inputs, and
 /// source metadata with [`dataprof_runtime::ReportAssembler`]. The
@@ -849,12 +844,25 @@ fn masks_counted_value(
     child: &ArrayRef,
     row_nulls: &NullBuffer,
     matcher: &dataprof_core::ColumnNullMatcher,
-) -> std::result::Result<bool, ArrowError> {
+) -> Result<bool, DataProfilerError> {
     let (values, _) = nulls::classify(child, matcher, None, None)?;
     Ok(row_nulls
         .iter()
         .enumerate()
         .any(|(i, valid)| !valid && values.is_valid(i)))
+}
+
+// The caller has already matched the declared Arrow type.
+fn downcast_array<T: Array + 'static>(array: &dyn Array) -> Result<&T, DataProfilerError> {
+    array
+        .as_any()
+        .downcast_ref::<T>()
+        .ok_or_else(|| DataProfilerError::MetricsCalculationError {
+            message: format!(
+                "Internal error: failed to downcast an array of type {}",
+                array.data_type()
+            ),
+        })
 }
 
 impl RecordBatchAnalyzer {
@@ -925,7 +933,10 @@ impl RecordBatchAnalyzer {
     /// Parquet readers may yield no record batch for a zero-row file. Seeding
     /// from metadata preserves that file's columns with zero counts instead of
     /// collapsing a schema-bearing dataset into a zero-column report.
-    pub fn initialize_schema(&mut self, schema: &arrow::datatypes::Schema) -> Result<()> {
+    pub fn initialize_schema(
+        &mut self,
+        schema: &arrow::datatypes::Schema,
+    ) -> Result<(), DataProfilerError> {
         self.options.validate_null_values(
             &schema
                 .fields()
@@ -941,7 +952,10 @@ impl RecordBatchAnalyzer {
     /// the full source schema, where an override may name a column the
     /// projection leaves out.
     #[doc(hidden)]
-    pub fn initialize_projected_schema(&mut self, schema: &arrow::datatypes::Schema) -> Result<()> {
+    pub fn initialize_projected_schema(
+        &mut self,
+        schema: &arrow::datatypes::Schema,
+    ) -> Result<(), DataProfilerError> {
         let names: Vec<String> = schema
             .fields()
             .iter()
@@ -983,7 +997,7 @@ impl RecordBatchAnalyzer {
         Ok(())
     }
 
-    pub fn process_batch(&mut self, batch: &RecordBatch) -> Result<()> {
+    pub fn process_batch(&mut self, batch: &RecordBatch) -> Result<(), DataProfilerError> {
         self.process_batch_with_container_markers(batch, &[])
     }
 
@@ -993,7 +1007,7 @@ impl RecordBatchAnalyzer {
         &mut self,
         batch: &RecordBatch,
         row_nulls: &NullBuffer,
-    ) -> std::result::Result<RecordBatch, ArrowError> {
+    ) -> Result<RecordBatch, DataProfilerError> {
         let masked = crate::apply_row_nulls(batch, row_nulls)?;
         if row_nulls.null_count() == 0 {
             return Ok(masked);
@@ -1035,7 +1049,7 @@ impl RecordBatchAnalyzer {
         &mut self,
         batch: &RecordBatch,
         container_markers: &[Option<&[bool]>],
-    ) -> Result<()> {
+    ) -> Result<(), DataProfilerError> {
         self.process_batch_with_markers(batch, container_markers, &[])
     }
 
@@ -1050,24 +1064,33 @@ impl RecordBatchAnalyzer {
         batch: &RecordBatch,
         container_markers: &[Option<&[bool]>],
         scalar_markers: &[Option<&[bool]>],
-    ) -> Result<()> {
+    ) -> Result<(), DataProfilerError> {
         for (label, layout) in [("container", container_markers), ("scalar", scalar_markers)] {
-            anyhow::ensure!(
-                layout.is_empty() || layout.len() == batch.num_columns(),
-                "{label} markers must match the batch's column count"
-            );
+            if !layout.is_empty() && layout.len() != batch.num_columns() {
+                return Err(DataProfilerError::invalid_config(
+                    &format!("{label} markers must match the batch's column count"),
+                    "Supply one marker entry per column or an empty slice.",
+                ));
+            }
             for (column_index, markers) in layout.iter().enumerate() {
-                if let Some(markers) = markers {
-                    anyhow::ensure!(
-                        markers.len() == batch.num_rows(),
-                        "{label} markers for column {column_index} must match the batch's row count"
-                    );
-                    anyhow::ensure!(
-                        sampling_can_decide_type(&logical_arrow_type(
-                            batch.column(column_index).data_type()
-                        )),
-                        "{label} markers for column {column_index} require a string column"
-                    );
+                let Some(markers) = markers else { continue };
+                if markers.len() != batch.num_rows() {
+                    return Err(DataProfilerError::invalid_config(
+                        &format!(
+                            "{label} markers for column {column_index} must match the batch's row count"
+                        ),
+                        "Supply one flag per row.",
+                    ));
+                }
+                if !sampling_can_decide_type(&logical_arrow_type(
+                    batch.column(column_index).data_type(),
+                )) {
+                    return Err(DataProfilerError::invalid_config(
+                        &format!(
+                            "{label} markers for column {column_index} require a string column"
+                        ),
+                        "Use None for a non-string column.",
+                    ));
                 }
             }
         }
@@ -1140,7 +1163,7 @@ impl RecordBatchAnalyzer {
         batch: &RecordBatch,
         classified: &[ArrayRef],
         container_markers: &[Option<&[bool]>],
-    ) -> Result<()> {
+    ) -> Result<(), DataProfilerError> {
         let schema = batch.schema();
         let mut fields = Vec::new();
         for (index, field) in schema.fields().iter().enumerate() {
@@ -1170,7 +1193,7 @@ impl RecordBatchAnalyzer {
         batch: &RecordBatch,
         classified: &[ArrayRef],
         container_markers: &[Option<&[bool]>],
-    ) -> Result<()> {
+    ) -> Result<(), DataProfilerError> {
         use arrow::datatypes::DataType as ArrowDataType;
 
         enum TemporalField<'a> {
@@ -1217,19 +1240,9 @@ impl RecordBatchAnalyzer {
             Vec::with_capacity(decoded_storage.len());
         for (index, name, array) in &decoded_storage {
             let tf = match array.data_type() {
-                ArrowDataType::Utf8 => {
-                    let s = array
-                        .as_any()
-                        .downcast_ref::<StringArray>()
-                        .ok_or_else(|| anyhow::anyhow!("Failed to downcast to StringArray"))?;
-                    TemporalField::Utf8(s)
-                }
+                ArrowDataType::Utf8 => TemporalField::Utf8(downcast_array(array.as_ref())?),
                 ArrowDataType::LargeUtf8 => {
-                    let s = array
-                        .as_any()
-                        .downcast_ref::<LargeStringArray>()
-                        .ok_or_else(|| anyhow::anyhow!("Failed to downcast to LargeStringArray"))?;
-                    TemporalField::LargeUtf8(s)
+                    TemporalField::LargeUtf8(downcast_array(array.as_ref())?)
                 }
                 _ => {
                     let fmt = ArrayFormatter::try_new(array.as_ref(), &Default::default())?;
@@ -1264,7 +1277,8 @@ impl RecordBatchAnalyzer {
                             self.temporal_pairs.record_present_text(name, None);
                         } else {
                             buffer.clear();
-                            write!(buffer, "{}", formatter.value(row))?;
+                            write!(buffer, "{}", formatter.value(row))
+                                .map_err(DataProfilerError::arrow_error_from)?;
                             self.temporal_pairs.record_present_text(name, Some(&buffer));
                         }
                     }
@@ -1278,10 +1292,7 @@ impl RecordBatchAnalyzer {
     /// Full-stream repeat counts for the requested groups.
     pub fn composite_key_summaries(
         &self,
-    ) -> std::result::Result<
-        Vec<dataprof_runtime::CompositeKeySummary>,
-        dataprof_core::DataProfilerError,
-    > {
+    ) -> Result<Vec<dataprof_runtime::CompositeKeySummary>, DataProfilerError> {
         self.key_tracker.summaries()
     }
 
@@ -1465,7 +1476,7 @@ impl ColumnAnalyzer {
         name: &str,
         data_type: &arrow::datatypes::DataType,
         options: &AnalysisOptions,
-    ) -> Result<Self> {
+    ) -> Result<Self, DataProfilerError> {
         options.validate_null_values(&[name.to_owned()])?;
         let mut analyzer = Self::with_exact_limit_and_timeliness(
             data_type,
@@ -1544,7 +1555,7 @@ impl ColumnAnalyzer {
         )
     }
 
-    pub fn process_array(&mut self, array: &dyn Array) -> Result<()> {
+    pub fn process_array(&mut self, array: &dyn Array) -> Result<(), DataProfilerError> {
         let decoded = if array.data_type() == &self.data_type {
             make_array(array.to_data())
         } else {
@@ -1554,7 +1565,11 @@ impl ColumnAnalyzer {
         self.process_decoded_array(classified.as_ref(), missing)
     }
 
-    fn process_decoded_array(&mut self, array: &dyn Array, missing: usize) -> Result<()> {
+    fn process_decoded_array(
+        &mut self,
+        array: &dyn Array,
+        missing: usize,
+    ) -> Result<(), DataProfilerError> {
         self.total_count += array.len();
         // logical_null_count, not null_count: a NullArray has no validity
         // buffer, so the physical count reports 0 nulls for an all-null array.
@@ -1579,154 +1594,70 @@ impl ColumnAnalyzer {
                 // would fabricate one string value per null slot.
             }
             arrow::datatypes::DataType::Float64 => {
-                if let Some(float_array) = array.as_any().downcast_ref::<Float64Array>() {
-                    self.process_float64_array(float_array)?;
-                } else {
-                    return Err(anyhow::anyhow!("Failed to downcast to Float64Array"));
-                }
+                self.process_float64_array(downcast_array::<Float64Array>(array)?)?;
             }
             arrow::datatypes::DataType::Float32 => {
-                if let Some(float_array) = array.as_any().downcast_ref::<Float32Array>() {
-                    self.process_float32_array(float_array)?;
-                } else {
-                    return Err(anyhow::anyhow!("Failed to downcast to Float32Array"));
-                }
+                self.process_float32_array(downcast_array::<Float32Array>(array)?)?;
             }
             arrow::datatypes::DataType::Int64 => {
-                if let Some(int_array) = array.as_any().downcast_ref::<Int64Array>() {
-                    self.process_int64_array(int_array)?;
-                } else {
-                    return Err(anyhow::anyhow!("Failed to downcast to Int64Array"));
-                }
+                self.process_int64_array(downcast_array::<Int64Array>(array)?)?;
             }
             arrow::datatypes::DataType::Int32 => {
-                if let Some(int_array) = array.as_any().downcast_ref::<Int32Array>() {
-                    self.process_int32_array(int_array)?;
-                } else {
-                    return Err(anyhow::anyhow!("Failed to downcast to Int32Array"));
-                }
+                self.process_int32_array(downcast_array::<Int32Array>(array)?)?;
             }
             arrow::datatypes::DataType::Int16 => {
-                if let Some(int_array) = array.as_any().downcast_ref::<Int16Array>() {
-                    self.process_int16_array(int_array)?;
-                } else {
-                    return Err(anyhow::anyhow!("Failed to downcast to Int16Array"));
-                }
+                self.process_int16_array(downcast_array::<Int16Array>(array)?)?;
             }
             arrow::datatypes::DataType::Int8 => {
-                if let Some(int_array) = array.as_any().downcast_ref::<Int8Array>() {
-                    self.process_int8_array(int_array)?;
-                } else {
-                    return Err(anyhow::anyhow!("Failed to downcast to Int8Array"));
-                }
+                self.process_int8_array(downcast_array::<Int8Array>(array)?)?;
             }
             arrow::datatypes::DataType::UInt64 => {
-                if let Some(int_array) = array.as_any().downcast_ref::<UInt64Array>() {
-                    self.process_uint64_array(int_array)?;
-                } else {
-                    return Err(anyhow::anyhow!("Failed to downcast to UInt64Array"));
-                }
+                self.process_uint64_array(downcast_array::<UInt64Array>(array)?)?;
             }
             arrow::datatypes::DataType::UInt32 => {
-                if let Some(int_array) = array.as_any().downcast_ref::<UInt32Array>() {
-                    self.process_uint32_array(int_array)?;
-                } else {
-                    return Err(anyhow::anyhow!("Failed to downcast to UInt32Array"));
-                }
+                self.process_uint32_array(downcast_array::<UInt32Array>(array)?)?;
             }
             arrow::datatypes::DataType::UInt16 => {
-                if let Some(int_array) = array.as_any().downcast_ref::<UInt16Array>() {
-                    self.process_uint16_array(int_array)?;
-                } else {
-                    return Err(anyhow::anyhow!("Failed to downcast to UInt16Array"));
-                }
+                self.process_uint16_array(downcast_array::<UInt16Array>(array)?)?;
             }
             arrow::datatypes::DataType::UInt8 => {
-                if let Some(int_array) = array.as_any().downcast_ref::<UInt8Array>() {
-                    self.process_uint8_array(int_array)?;
-                } else {
-                    return Err(anyhow::anyhow!("Failed to downcast to UInt8Array"));
-                }
+                self.process_uint8_array(downcast_array::<UInt8Array>(array)?)?;
             }
             arrow::datatypes::DataType::Utf8 => {
-                if let Some(string_array) = array.as_any().downcast_ref::<StringArray>() {
-                    self.process_string_array(string_array)?;
-                } else {
-                    return Err(anyhow::anyhow!("Failed to downcast to StringArray"));
-                }
+                self.process_string_array(downcast_array::<StringArray>(array)?)?;
             }
             arrow::datatypes::DataType::LargeUtf8 => {
-                if let Some(string_array) = array.as_any().downcast_ref::<LargeStringArray>() {
-                    self.process_large_string_array(string_array)?;
-                } else {
-                    return Err(anyhow::anyhow!("Failed to downcast to LargeStringArray"));
-                }
+                self.process_large_string_array(downcast_array::<LargeStringArray>(array)?)?;
             }
             arrow::datatypes::DataType::Boolean => {
-                if let Some(bool_array) = array.as_any().downcast_ref::<BooleanArray>() {
-                    self.process_boolean_array(bool_array)?;
-                } else {
-                    return Err(anyhow::anyhow!("Failed to downcast to BooleanArray"));
-                }
+                self.process_boolean_array(downcast_array::<BooleanArray>(array)?)?;
             }
             arrow::datatypes::DataType::Date32 => {
-                if let Some(date_array) = array.as_any().downcast_ref::<Date32Array>() {
-                    self.process_date32_array(date_array)?;
-                } else {
-                    return Err(anyhow::anyhow!("Failed to downcast to Date32Array"));
-                }
+                self.process_date32_array(downcast_array::<Date32Array>(array)?)?;
             }
             arrow::datatypes::DataType::Date64 => {
-                if let Some(date_array) = array.as_any().downcast_ref::<Date64Array>() {
-                    self.process_date64_array(date_array)?;
-                } else {
-                    return Err(anyhow::anyhow!("Failed to downcast to Date64Array"));
-                }
+                self.process_date64_array(downcast_array::<Date64Array>(array)?)?;
             }
             arrow::datatypes::DataType::Timestamp(_, _) => {
                 self.process_timestamp_array(array)?;
             }
             arrow::datatypes::DataType::Binary => {
-                if let Some(binary_array) = array.as_any().downcast_ref::<BinaryArray>() {
-                    self.process_binary_array(binary_array)?;
-                } else {
-                    return Err(anyhow::anyhow!("Failed to downcast to BinaryArray"));
-                }
+                self.process_binary_array(downcast_array::<BinaryArray>(array)?)?;
             }
             arrow::datatypes::DataType::LargeBinary => {
-                if let Some(binary_array) = array.as_any().downcast_ref::<LargeBinaryArray>() {
-                    self.process_binary_array(binary_array)?;
-                } else {
-                    return Err(anyhow::anyhow!("Failed to downcast to LargeBinaryArray"));
-                }
+                self.process_binary_array(downcast_array::<LargeBinaryArray>(array)?)?;
             }
             arrow::datatypes::DataType::Decimal32(_, _) => {
-                if let Some(decimal_array) = array.as_any().downcast_ref::<Decimal32Array>() {
-                    self.process_decimal_array(decimal_array)?;
-                } else {
-                    return Err(anyhow::anyhow!("Failed to downcast to Decimal32Array"));
-                }
+                self.process_decimal_array(downcast_array::<Decimal32Array>(array)?)?;
             }
             arrow::datatypes::DataType::Decimal64(_, _) => {
-                if let Some(decimal_array) = array.as_any().downcast_ref::<Decimal64Array>() {
-                    self.process_decimal_array(decimal_array)?;
-                } else {
-                    return Err(anyhow::anyhow!("Failed to downcast to Decimal64Array"));
-                }
+                self.process_decimal_array(downcast_array::<Decimal64Array>(array)?)?;
             }
             arrow::datatypes::DataType::Decimal128(_, _) => {
-                if let Some(decimal_array) = array.as_any().downcast_ref::<Decimal128Array>() {
-                    self.process_decimal_array(decimal_array)?;
-                } else {
-                    return Err(anyhow::anyhow!("Failed to downcast to Decimal128Array"));
-                }
+                self.process_decimal_array(downcast_array::<Decimal128Array>(array)?)?;
             }
             arrow::datatypes::DataType::Decimal256(_, _) => {
-                if let Some(decimal_array) = array.as_any().downcast_ref::<Decimal256Array>() {
-                    self.process_decimal_array(decimal_array)?;
-                } else {
-                    return Err(anyhow::anyhow!("Failed to downcast to Decimal256Array"));
-                }
+                self.process_decimal_array(downcast_array::<Decimal256Array>(array)?)?;
             }
             arrow::datatypes::DataType::Duration(_) => {
                 self.process_duration_array(array)?;
@@ -1743,7 +1674,7 @@ impl ColumnAnalyzer {
         Ok(())
     }
 
-    fn process_float64_array(&mut self, array: &Float64Array) -> Result<()> {
+    fn process_float64_array(&mut self, array: &Float64Array) -> Result<(), DataProfilerError> {
         for index in 0..array.len() {
             if !array.is_null(index) {
                 let value = array.value(index);
@@ -1763,7 +1694,7 @@ impl ColumnAnalyzer {
         Ok(())
     }
 
-    fn process_float32_array(&mut self, array: &Float32Array) -> Result<()> {
+    fn process_float32_array(&mut self, array: &Float32Array) -> Result<(), DataProfilerError> {
         for index in 0..array.len() {
             if !array.is_null(index) {
                 let value = array.value(index);
@@ -1791,7 +1722,7 @@ impl ColumnAnalyzer {
         self.cardinality.insert_owned(text);
     }
 
-    fn process_int64_array(&mut self, array: &Int64Array) -> Result<()> {
+    fn process_int64_array(&mut self, array: &Int64Array) -> Result<(), DataProfilerError> {
         for index in 0..array.len() {
             if !array.is_null(index) {
                 let value = array.value(index);
@@ -1802,7 +1733,7 @@ impl ColumnAnalyzer {
         Ok(())
     }
 
-    fn process_int32_array(&mut self, array: &Int32Array) -> Result<()> {
+    fn process_int32_array(&mut self, array: &Int32Array) -> Result<(), DataProfilerError> {
         for index in 0..array.len() {
             if !array.is_null(index) {
                 let value = array.value(index);
@@ -1814,7 +1745,7 @@ impl ColumnAnalyzer {
         Ok(())
     }
 
-    fn process_int16_array(&mut self, array: &Int16Array) -> Result<()> {
+    fn process_int16_array(&mut self, array: &Int16Array) -> Result<(), DataProfilerError> {
         for index in 0..array.len() {
             if !array.is_null(index) {
                 let value = array.value(index);
@@ -1826,7 +1757,7 @@ impl ColumnAnalyzer {
         Ok(())
     }
 
-    fn process_int8_array(&mut self, array: &Int8Array) -> Result<()> {
+    fn process_int8_array(&mut self, array: &Int8Array) -> Result<(), DataProfilerError> {
         for index in 0..array.len() {
             if !array.is_null(index) {
                 let value = array.value(index);
@@ -1838,7 +1769,7 @@ impl ColumnAnalyzer {
         Ok(())
     }
 
-    fn process_uint64_array(&mut self, array: &UInt64Array) -> Result<()> {
+    fn process_uint64_array(&mut self, array: &UInt64Array) -> Result<(), DataProfilerError> {
         for index in 0..array.len() {
             if !array.is_null(index) {
                 let value = array.value(index);
@@ -1849,7 +1780,7 @@ impl ColumnAnalyzer {
         Ok(())
     }
 
-    fn process_uint32_array(&mut self, array: &UInt32Array) -> Result<()> {
+    fn process_uint32_array(&mut self, array: &UInt32Array) -> Result<(), DataProfilerError> {
         for index in 0..array.len() {
             if !array.is_null(index) {
                 let value = array.value(index);
@@ -1861,7 +1792,7 @@ impl ColumnAnalyzer {
         Ok(())
     }
 
-    fn process_uint16_array(&mut self, array: &UInt16Array) -> Result<()> {
+    fn process_uint16_array(&mut self, array: &UInt16Array) -> Result<(), DataProfilerError> {
         for index in 0..array.len() {
             if !array.is_null(index) {
                 let value = array.value(index);
@@ -1873,7 +1804,7 @@ impl ColumnAnalyzer {
         Ok(())
     }
 
-    fn process_uint8_array(&mut self, array: &UInt8Array) -> Result<()> {
+    fn process_uint8_array(&mut self, array: &UInt8Array) -> Result<(), DataProfilerError> {
         for index in 0..array.len() {
             if !array.is_null(index) {
                 let value = array.value(index);
@@ -1885,7 +1816,7 @@ impl ColumnAnalyzer {
         Ok(())
     }
 
-    fn process_string_array(&mut self, array: &StringArray) -> Result<()> {
+    fn process_string_array(&mut self, array: &StringArray) -> Result<(), DataProfilerError> {
         for index in 0..array.len() {
             if !array.is_null(index) {
                 let value = array.value(index);
@@ -1906,7 +1837,10 @@ impl ColumnAnalyzer {
         Ok(())
     }
 
-    fn process_large_string_array(&mut self, array: &LargeStringArray) -> Result<()> {
+    fn process_large_string_array(
+        &mut self,
+        array: &LargeStringArray,
+    ) -> Result<(), DataProfilerError> {
         for index in 0..array.len() {
             if !array.is_null(index) {
                 let value = array.value(index);
@@ -1924,7 +1858,7 @@ impl ColumnAnalyzer {
         Ok(())
     }
 
-    fn process_boolean_array(&mut self, array: &BooleanArray) -> Result<()> {
+    fn process_boolean_array(&mut self, array: &BooleanArray) -> Result<(), DataProfilerError> {
         for index in 0..array.len() {
             if !array.is_null(index) {
                 let value = array.value(index);
@@ -1941,7 +1875,7 @@ impl ColumnAnalyzer {
         Ok(())
     }
 
-    fn process_date32_array(&mut self, array: &Date32Array) -> Result<()> {
+    fn process_date32_array(&mut self, array: &Date32Array) -> Result<(), DataProfilerError> {
         let formatter = ArrayFormatter::try_new(array, &Default::default())?;
         for index in 0..array.len() {
             if !array.is_null(index) {
@@ -1955,7 +1889,7 @@ impl ColumnAnalyzer {
         Ok(())
     }
 
-    fn process_date64_array(&mut self, array: &Date64Array) -> Result<()> {
+    fn process_date64_array(&mut self, array: &Date64Array) -> Result<(), DataProfilerError> {
         let formatter = ArrayFormatter::try_new(array, &Default::default())?;
         for index in 0..array.len() {
             if !array.is_null(index) {
@@ -1969,7 +1903,7 @@ impl ColumnAnalyzer {
         Ok(())
     }
 
-    fn process_timestamp_array(&mut self, array: &dyn Array) -> Result<()> {
+    fn process_timestamp_array(&mut self, array: &dyn Array) -> Result<(), DataProfilerError> {
         use arrow::array::PrimitiveArray;
 
         let formatter = ArrayFormatter::try_new(array, &Default::default())?;
@@ -2041,9 +1975,12 @@ impl ColumnAnalyzer {
     fn process_binary_array<O: OffsetSizeTrait>(
         &mut self,
         array: &GenericBinaryArray<O>,
-    ) -> Result<()> {
+    ) -> Result<(), DataProfilerError> {
         let formatter = ArrayFormatter::try_new(array, &Default::default()).map_err(|error| {
-            anyhow::anyhow!("no hex rendering for {} column: {error}", array.data_type())
+            DataProfilerError::arrow_with_source(
+                format!("no hex rendering for {} column: {error}", array.data_type()),
+                error,
+            )
         })?;
         // One buffer for every key: the estimator keeps a fingerprint, not the
         // text, so a large blob's rendering only has to exist while it is hashed.
@@ -2052,7 +1989,8 @@ impl ColumnAnalyzer {
             if !array.is_null(index) {
                 let len = array.value(index).len();
                 key.clear();
-                write!(key, "{}", formatter.value(index))?;
+                write!(key, "{}", formatter.value(index))
+                    .map_err(DataProfilerError::arrow_error_from)?;
                 self.cardinality.insert(&key);
                 self.offer_sample(&format!("<binary:{len} bytes>"));
             }
@@ -2074,11 +2012,13 @@ impl ColumnAnalyzer {
     /// The text is known to be a decimal's, so `parse_decimal` keeps every
     /// value of 11 digits or more exact for the spread, and the samples are
     /// read the same way (#1149).
-    fn process_decimal_value(&mut self, rendered: String) -> Result<()> {
+    fn process_decimal_value(&mut self, rendered: String) -> Result<(), DataProfilerError> {
         // Every decimal Arrow stores is finite in f64: `decimal256` holds at
         // most 76 digits, far inside the f64 range.
         let number = ParsedNumber::parse_decimal(&rendered).ok_or_else(|| {
-            anyhow::anyhow!("decimal value {rendered:?} did not parse as a number")
+            DataProfilerError::MetricsCalculationError {
+                message: format!("decimal value {rendered:?} did not parse as a number"),
+            }
         })?;
         self.numeric.update_number(number);
         self.cardinality.insert(&rendered);
@@ -2093,7 +2033,7 @@ impl ColumnAnalyzer {
     fn process_decimal_array<T: arrow::datatypes::DecimalType>(
         &mut self,
         array: &PrimitiveArray<T>,
-    ) -> Result<()> {
+    ) -> Result<(), DataProfilerError> {
         for index in 0..array.len() {
             if !array.is_null(index) {
                 self.process_decimal_value(array.value_as_string(index))?;
@@ -2102,7 +2042,7 @@ impl ColumnAnalyzer {
         Ok(())
     }
 
-    fn process_duration_array(&mut self, array: &dyn Array) -> Result<()> {
+    fn process_duration_array(&mut self, array: &dyn Array) -> Result<(), DataProfilerError> {
         use arrow::array::PrimitiveArray;
 
         if let Some(dur_array) = array
@@ -2162,7 +2102,7 @@ impl ColumnAnalyzer {
         Ok(())
     }
 
-    fn process_generic_array(&mut self, array: &dyn Array) -> Result<()> {
+    fn process_generic_array(&mut self, array: &dyn Array) -> Result<(), DataProfilerError> {
         match ArrayFormatter::try_new(array, &Default::default()) {
             Ok(formatter) => {
                 for index in 0..array.len() {
@@ -2180,9 +2120,12 @@ impl ColumnAnalyzer {
             // decode failure turned into a plausible number, which is the worst
             // bug class for a profiler.
             Err(error) => {
-                return Err(anyhow::anyhow!(
-                    "no text rendering for {} column: {error}",
-                    array.data_type()
+                return Err(DataProfilerError::arrow_with_source(
+                    format!(
+                        "no text rendering for {} column: {error}",
+                        array.data_type()
+                    ),
+                    error,
                 ));
             }
         }

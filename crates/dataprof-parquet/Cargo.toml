@@ -20,7 +20,6 @@ parquet = ["dep:parquet", "dep:bytes", "arrow"]
 
 [dependencies]
 chrono = { workspace = true }
-anyhow = { workspace = true }
 arrow = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
 csv = { workspace = true, optional = true }

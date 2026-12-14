@@ -262,7 +262,7 @@ struct ShortRowTracker<R: Read> {
 }
 
 impl<R: Read> ShortRowTracker<R> {
-    fn new(builder: &csv::ReaderBuilder, source: R) -> Result<Self, csv::Error> {
+    fn new(builder: &csv::ReaderBuilder, source: R) -> Result<Self, DataProfilerError> {
         let mut reader = builder.from_reader(source);
         let header_width = reader.headers()?.len();
         Ok(Self {
@@ -275,7 +275,7 @@ impl<R: Read> ShortRowTracker<R> {
 
     /// The short records among the rows from the last call up to `end`
     /// (exclusive), as `(row index, fields present)`.
-    fn until(&mut self, end: u64) -> Result<ShortRows, csv::Error> {
+    fn until(&mut self, end: u64) -> Result<ShortRows, DataProfilerError> {
         let mut short_rows = ShortRows::new();
         while self.next_row < end && self.reader.read_byte_record(&mut self.record)? {
             if self.record.len() < self.header_width {
@@ -322,7 +322,7 @@ fn never_null_regex() -> regex::Regex {
 }
 
 /// `array` with the given rows made null, sharing its values.
-fn with_rows_null(array: &ArrayRef, rows: &[usize]) -> Result<ArrayRef, arrow::error::ArrowError> {
+fn with_rows_null(array: &ArrayRef, rows: &[usize]) -> Result<ArrayRef, DataProfilerError> {
     let mut bits = BooleanBufferBuilder::new(array.len());
     match array.nulls() {
         Some(validity) => bits.append_buffer(validity.inner()),
@@ -350,7 +350,7 @@ fn null_padded_fields(
     first_row: u64,
     projection: &[usize],
     short_rows: &[(u64, u32)],
-) -> Result<RecordBatch, arrow::error::ArrowError> {
+) -> Result<RecordBatch, DataProfilerError> {
     let mut padded: Vec<Vec<usize>> = vec![Vec::new(); batch.num_columns()];
     for &(row, present) in short_rows {
         for (column, source) in projection.iter().enumerate() {
@@ -374,7 +374,7 @@ fn null_padded_fields(
             }
         })
         .collect::<Result<Vec<_>, _>>()?;
-    RecordBatch::try_new(batch.schema(), columns)
+    Ok(RecordBatch::try_new(batch.schema(), columns)?)
 }
 
 /// Everything one Arrow decode of the file accumulated.
@@ -932,16 +932,12 @@ impl ArrowProfiler {
             if let Some(tracker) = short_rows.as_mut() {
                 let short = tracker
                     .until(first_row + batch.num_rows() as u64)
-                    .map_err(|error| CsvDecodeFailure::Other(error.into()))?;
-                batch =
-                    null_padded_fields(batch, first_row, projection, &short).map_err(|error| {
-                        CsvDecodeFailure::Other(DataProfilerError::arrow_error_from(error))
-                    })?;
+                    .map_err(CsvDecodeFailure::Other)?;
+                batch = null_padded_fields(batch, first_row, projection, &short)
+                    .map_err(CsvDecodeFailure::Other)?;
             }
             let (classified, _) = classify_batch(&batch, self.options.null_values(), &[], &[])
-                .map_err(|error| {
-                    CsvDecodeFailure::Other(DataProfilerError::arrow_error(&error.to_string()))
-                })?;
+                .map_err(CsvDecodeFailure::Other)?;
             if track_rows {
                 row_tracker.observe_batch(&batch, &classified, &[]);
             }
@@ -1522,11 +1518,11 @@ impl ColumnAnalyzer {
         let strings = array
             .as_any()
             .downcast_ref::<StringArray>()
-            .ok_or_else(|| {
-                DataProfilerError::arrow_error(&format!(
-                    "Arrow CSV profiler expected a Utf8 array, got {}",
+            .ok_or_else(|| DataProfilerError::MetricsCalculationError {
+                message: format!(
+                    "Internal error: Arrow CSV profiler expected a Utf8 array, got {}",
                     array.data_type()
-                ))
+                ),
             })?;
         self.total_count += strings.len();
         self.null_count += strings.null_count();

@@ -717,7 +717,6 @@ fn analyze_parquet_chunks<R: ChunkReader + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use anyhow::Result;
     use arrow::array::{
         Array, ArrayRef, BooleanArray, Date32Array, Float64Array, Int32Array, StringArray,
         StructArray,
@@ -732,6 +731,8 @@ mod tests {
     use std::ops::Range;
     use std::sync::{Arc, Mutex};
     use tempfile::NamedTempFile;
+
+    type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
     /// Write `batch` to Parquet and return the encoded bytes.
     fn to_parquet_bytes(batch: &RecordBatch) -> Result<Vec<u8>> {

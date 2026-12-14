@@ -160,6 +160,8 @@ mod timeliness_declared_pairs;
 mod timeliness_reference_date;
 mod timeliness_role_words;
 mod timeliness_slash_order;
+#[cfg(feature = "parquet")]
+mod typed_errors_719;
 mod typed_null_ingestion;
 mod unique_column_exact_limit;
 mod unique_columns_gate;

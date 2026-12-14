@@ -34,7 +34,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyCapsule;
 
 use crate::config::PyProfilerConfig;
-use crate::errors::{analysis_error_to_py, analyzer_error_to_py};
+use crate::errors::{analysis_error_to_py, arrow_error_to_py};
 use crate::types::PyProfileReport;
 
 /// The C Data Interface `ArrowArrayStream`, as the capsule stores it.
@@ -181,14 +181,13 @@ impl ImportedStream {
         // even if conversion/validation fails. Validate before typed access.
         let data =
             unsafe { arrow::ffi::from_ffi_and_data_type(array, self.relaxed_data_type.clone()) }
-                .map_err(|error| {
-                    PyValueError::new_err(format!("Arrow stream batch import failed: {error}"))
-                })?;
+                .map_err(|error| arrow_error_to_py(error, "Arrow stream batch import failed: "))?;
         // Check structural bounds before slicing unchecked imported children.
         data.validate().map_err(|error| {
-            PyValueError::new_err(format!(
-                "Arrow stream batch violates the Arrow columnar spec: {error}"
-            ))
+            arrow_error_to_py(
+                error,
+                "Arrow stream batch violates the Arrow columnar spec: ",
+            )
         })?;
         let data = match remaining {
             Some(limit) => data.slice(0, limit.min(data.len())),
@@ -196,14 +195,15 @@ impl ImportedStream {
         };
         // Value validation is O(n), so only validate the requested row slice.
         data.validate_full().map_err(|error| {
-            PyValueError::new_err(format!(
-                "Arrow stream batch violates the Arrow columnar spec: {error}"
-            ))
+            arrow_error_to_py(
+                error,
+                "Arrow stream batch violates the Arrow columnar spec: ",
+            )
         })?;
         let array = StructArray::from(data);
         dataprof_parquet::struct_array_into_parts(&array)
             .map(Some)
-            .map_err(|error| PyValueError::new_err(error.to_string()))
+            .map_err(|error| arrow_error_to_py(error, ""))
     }
 }
 
@@ -303,12 +303,12 @@ pub(crate) fn profile_stream(
         .map_err(|error| analysis_error_to_py(&error))?;
     let indices = options
         .column_indices(&names)
-        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        .map_err(|error| analysis_error_to_py(&error))?;
     let schema = match &indices {
         Some(indices) => stream
             .schema
             .project(indices)
-            .map_err(|error| PyValueError::new_err(error.to_string()))?,
+            .map_err(|error| arrow_error_to_py(error, ""))?,
         None => stream.schema.as_ref().clone(),
     };
     for field in schema.fields() {
@@ -336,7 +336,7 @@ pub(crate) fn profile_stream(
         // Null rules were validated against the source schema by
         // `column_indices`; a rule may name a column the projection drops.
         .initialize_projected_schema(&relaxed_schema)
-        .map_err(analyzer_error_to_py)?;
+        .map_err(|e| arrow_error_to_py(e, "Analysis failed: "))?;
     for field in schema.fields() {
         analyzer.set_native_type(
             field.name(),
@@ -360,17 +360,17 @@ pub(crate) fn profile_stream(
         if let Some(indices) = &indices {
             batch = batch
                 .project(indices)
-                .map_err(|error| PyValueError::new_err(error.to_string()))?;
+                .map_err(|error| arrow_error_to_py(error, ""))?;
         }
         if let Some(row_nulls) = &row_nulls {
             batch = analyzer
                 .mask_struct_parent_nulls(&batch, row_nulls)
-                .map_err(|error| PyValueError::new_err(error.to_string()))?;
+                .map_err(|error| arrow_error_to_py(error, ""))?;
         }
         rows += batch.num_rows();
         analyzer
             .process_batch(&batch)
-            .map_err(analyzer_error_to_py)?;
+            .map_err(|e| arrow_error_to_py(e, "Analysis failed: "))?;
         py.check_signals()?;
     }
     let mut execution =
@@ -409,7 +409,7 @@ pub(crate) fn profile_stream(
     .with_composite_keys(
         analyzer
             .composite_key_summaries()
-            .map_err(|error| PyValueError::new_err(error.to_string()))?,
+            .map_err(|error| analysis_error_to_py(&error))?,
     )
     .with_row_completeness(analyzer.row_completeness_summary())
     .with_analysis_options(&options);

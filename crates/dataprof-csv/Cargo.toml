@@ -14,7 +14,6 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
-anyhow = { workspace = true }
 csv = { workspace = true }
 dataprof-core = { workspace = true }
 dataprof-runtime = { workspace = true }
