@@ -919,6 +919,10 @@ impl ParsedNumber {
     /// so its remainder is 0 whatever the held value is, and a held decimal
     /// past `i128`'s whole part also reads with a remainder of 0 and then
     /// always sorted after its float (#1311).
+    ///
+    /// A value held in no exact form sorts after every held one, and two such
+    /// values at one nearest `f64` are one value. Any other rule let three
+    /// values at one `f64` cycle instead of order (#1579).
     pub(crate) fn value_cmp(self, other: Self) -> std::cmp::Ordering {
         self.to_f64()
             .total_cmp(&other.to_f64())
@@ -931,8 +935,12 @@ impl ParsedNumber {
                 (None, None) => std::cmp::Ordering::Equal,
                 _ => match (self.exact_value(), other.exact_value()) {
                     (Some(mine), Some(theirs)) => mine.exact_cmp(theirs),
-                    // Nothing to compare exactly: a held value sorts after.
-                    _ => self.exact().is_some().cmp(&other.exact().is_some()),
+                    // Nothing to compare exactly: an unheld value sorts after
+                    // every held one. Held-first is what keeps the whole total
+                    // order transitive (#1579): a held decimal below a float,
+                    // that float and an unheld value beside them used to form a
+                    // cycle, so the extrema depended on the input order.
+                    _ => other.exact().is_some().cmp(&self.exact().is_some()),
                 },
             })
     }
@@ -2369,6 +2377,53 @@ mod tests {
         let simd = crate::acceleration::simd::compute_stats_simd(&[3.0, -1.25, 8.0, 0.5, 7.0]);
         assert_eq!(text(simd.min_value()).as_deref(), Some("-1.25"));
         assert_eq!(text(simd.max_value()).as_deref(), Some("8"));
+    }
+
+    /// An unheld value beside two held ones at its nearest `f64` used to form a
+    /// cycle: `held below < float`, `float == unheld`, `unheld < held below`.
+    /// Sort order then depended on the input order, and a sort could panic
+    /// (#1579). An unheld value now sorts after every held one, which makes the
+    /// order total and transitive.
+    #[test]
+    fn an_unheld_value_sorts_after_the_held_values_at_its_float() {
+        let held_below = ParsedNumber::parse("0.09999999999999999999").expect("a number");
+        let float = ParsedNumber::Float(0.1);
+        let unheld = ParsedNumber::parse("0.1000000000000000000000000000000000000001").expect("a number");
+        assert!(
+            matches!(held_below, ParsedNumber::Decimal { .. }),
+            "{held_below:?}"
+        );
+        assert!(matches!(float, ParsedNumber::Float(_)));
+        assert!(matches!(unheld, ParsedNumber::Unheld(_)), "{unheld:?}");
+        assert_eq!(float.to_f64(), unheld.to_f64(), "one nearest f64");
+        // Held below its float, the float and the unheld value are one value,
+        // and the held value comes first, in either direction.
+        assert_eq!(held_below.value_cmp(float), std::cmp::Ordering::Less);
+        assert_eq!(float.value_cmp(unheld), std::cmp::Ordering::Equal);
+        assert_eq!(held_below.value_cmp(unheld), std::cmp::Ordering::Less);
+        assert_eq!(unheld.value_cmp(held_below), std::cmp::Ordering::Greater);
+        assert_eq!(unheld.value_cmp(float), std::cmp::Ordering::Equal);
+        assert_eq!(float.value_cmp(held_below), std::cmp::Ordering::Greater);
+        // The extrema no longer depend on the order the cells arrive in.
+        let extremes = |cells: &[&str]| {
+            let accumulator = accumulate_text(cells);
+            (accumulator.min_value(), accumulator.max_value())
+        };
+        for cells in [
+            ["0.09999999999999999999", "0.1", "0.1000000000000000000000000000000000000001"],
+            ["0.1000000000000000000000000000000000000001", "0.1", "0.09999999999999999999"],
+            ["0.1", "0.1000000000000000000000000000000000000001", "0.09999999999999999999"],
+        ] {
+            let (found_min, found_max) = extremes(&cells);
+            // The two held values keep their order; the float and the unheld
+            // value are one value, so either may hold the maximum.
+            assert_eq!(found_min, Some(held_below), "{cells:?}");
+            assert_eq!(
+                found_max.map(|found| found.value_cmp(float)),
+                Some(std::cmp::Ordering::Equal),
+                "{cells:?}"
+            );
+        }
     }
 
     /// A held decimal below `i128`'s whole part reads with a remainder of 0,
