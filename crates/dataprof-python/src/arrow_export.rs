@@ -36,6 +36,7 @@ use dataprof_parquet::record_batch_analyzer::RecordBatchAnalyzer;
 use dataprof_runtime::ReportAssembler;
 
 use super::config::PyProfilerConfig;
+use super::errors::{analysis_error_to_py, arrow_error_to_py};
 
 // ============================================================================
 // Analysis Functions
@@ -104,16 +105,16 @@ pub fn profile_dataframe(
         .collect::<Vec<_>>();
     let indices = options
         .column_indices(&available_columns)
-        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        .map_err(|error| analysis_error_to_py(&error))?;
     let column_markers = ordered_markers(container_markers, available_columns.len(), &indices);
     let column_scalars = ordered_markers(scalar_markers, available_columns.len(), &indices);
     let batches = match indices {
         Some(indices) => batches
             .into_iter()
             .map(|batch| {
-                batch.project(&indices).map_err(|error| {
-                    PyRuntimeError::new_err(format!("Arrow projection failed: {error}"))
-                })
+                batch
+                    .project(&indices)
+                    .map_err(|error| arrow_error_to_py(error, "Arrow projection failed: "))
             })
             .collect::<PyResult<Vec<_>>>()?,
         None => batches,
@@ -193,7 +194,7 @@ pub fn profile_dataframe(
     .with_composite_keys(
         analyzer
             .composite_key_summaries()
-            .map_err(|error| PyValueError::new_err(error.to_string()))?,
+            .map_err(|error| analysis_error_to_py(&error))?,
     )
     .with_row_completeness(analyzer.row_completeness_summary())
     .with_analysis_options(&options);
@@ -274,14 +275,14 @@ pub fn profile_arrow(
         .collect::<Vec<_>>();
     let batches = match options
         .column_indices(&available_columns)
-        .map_err(|error| PyValueError::new_err(error.to_string()))?
+        .map_err(|error| analysis_error_to_py(&error))?
     {
         Some(indices) => batches
             .into_iter()
             .map(|batch| {
-                batch.project(&indices).map_err(|error| {
-                    PyRuntimeError::new_err(format!("Arrow projection failed: {error}"))
-                })
+                batch
+                    .project(&indices)
+                    .map_err(|error| arrow_error_to_py(error, "Arrow projection failed: "))
             })
             .collect::<PyResult<Vec<_>>>()?,
         None => batches,
@@ -340,7 +341,7 @@ pub fn profile_arrow(
     .with_composite_keys(
         analyzer
             .composite_key_summaries()
-            .map_err(|error| PyValueError::new_err(error.to_string()))?,
+            .map_err(|error| analysis_error_to_py(&error))?,
     )
     .with_row_completeness(analyzer.row_completeness_summary())
     .with_analysis_options(&options);
@@ -580,9 +581,7 @@ impl ImportedBatch {
         match &self.row_nulls {
             Some(row_nulls) => analyzer
                 .mask_struct_parent_nulls(&self.batch, row_nulls)
-                .map_err(|e| {
-                    PyValueError::new_err(format!("Arrow struct array cannot be profiled: {e}"))
-                }),
+                .map_err(|e| arrow_error_to_py(e, "Arrow struct array cannot be profiled: ")),
             None => Ok(self.batch.clone()),
         }
     }
@@ -855,7 +854,7 @@ fn import_schema_from_pycapsule(obj: &Bound<'_, PyAny>) -> PyResult<Option<Schem
     let schema = unsafe {
         let ffi_schema = FFI_ArrowSchema::from_raw(ffi_schema_ptr);
         Schema::try_from(&ffi_schema)
-            .map_err(|e| PyRuntimeError::new_err(format!("FFI schema import failed: {}", e)))?
+            .map_err(|e| arrow_error_to_py(e, "FFI schema import failed: "))?
     };
 
     Ok(Some(schema))
@@ -923,7 +922,7 @@ fn import_via_pycapsule(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Impo
         let ffi_schema = FFI_ArrowSchema::from_raw(ffi_schema_ptr);
 
         let declared_type = ArrowDataType::try_from(&ffi_schema)
-            .map_err(|e| PyRuntimeError::new_err(format!("FFI import failed: {}", e)))?;
+            .map_err(|e| arrow_error_to_py(e, "FFI import failed: "))?;
         // A record batch is a struct array. StructArray::from panics on anything
         // else, so reject it here: any object implementing __arrow_c_array__ can
         // reach this point, and a bare Int64Array must produce an error rather than
@@ -941,7 +940,7 @@ fn import_via_pycapsule(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Impo
             declared_fields.clone(),
         ));
         let array_data = arrow::ffi::from_ffi_and_data_type(ffi_array, relaxed_type)
-            .map_err(|e| PyRuntimeError::new_err(format!("FFI import failed: {}", e)))?;
+            .map_err(|e| arrow_error_to_py(e, "FFI import failed: "))?;
         (declared_fields, array_data)
     };
 
@@ -950,7 +949,7 @@ fn import_via_pycapsule(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Impo
     // limit and column selection are known (#1474).
     let struct_array = arrow::array::StructArray::from(array_data);
     let (batch, row_nulls) = dataprof_parquet::struct_array_into_parts(&struct_array)
-        .map_err(|e| PyRuntimeError::new_err(format!("RecordBatch creation failed: {e}")))?;
+        .map_err(|e| arrow_error_to_py(e, "RecordBatch creation failed: "))?;
     let declared_schema = Arc::new(Schema::new(declared_fields));
     Ok(ImportedBatch {
         batch,
@@ -1006,7 +1005,7 @@ fn analyze_imported_batch(
             // Null rules were validated against the source schema by
             // `column_indices`; a rule may name a column the projection drops.
             .initialize_projected_schema(masked.schema().as_ref())
-            .map_err(crate::errors::analyzer_error_to_py)?;
+            .map_err(|e| arrow_error_to_py(e, "Analysis failed: "))?;
         for field in batch.declared_schema().fields() {
             analyzer.set_native_type(
                 field.name(),
@@ -1019,7 +1018,7 @@ fn analyze_imported_batch(
     }
     analyzer
         .process_batch_with_markers(&masked, container_markers, scalar_markers)
-        .map_err(crate::errors::analyzer_error_to_py)
+        .map_err(|e| arrow_error_to_py(e, "Analysis failed: "))
 }
 
 /// One batch's rows of each column's markers.
@@ -1057,9 +1056,10 @@ fn ordered_markers(
 /// JSON paths raise for malformed data.
 fn validate_imported_array(array_data: &arrow::array::ArrayData) -> PyResult<()> {
     array_data.validate_full().map_err(|e| {
-        PyValueError::new_err(format!(
+        arrow_error_to_py(
+            e,
             "Arrow data received over the C Data Interface violates the Arrow \
-             columnar spec and cannot be profiled: {e}"
-        ))
+             columnar spec and cannot be profiled: ",
+        )
     })
 }

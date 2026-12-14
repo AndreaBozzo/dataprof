@@ -3,9 +3,8 @@ use arrow::array::cast::AsArray;
 use arrow::array::{Array, ArrayRef, BooleanBufferBuilder, make_array};
 use arrow::buffer::NullBuffer;
 use arrow::datatypes::*;
-use arrow::error::ArrowError;
 use arrow::record_batch::RecordBatch;
-use dataprof_core::{ColumnNullMatcher, NullValues};
+use dataprof_core::{ColumnNullMatcher, DataProfilerError, NullValues};
 
 use super::logical_arrow_type;
 
@@ -14,7 +13,7 @@ pub(crate) fn classify_batch(
     values: &NullValues,
     containers: &[Option<&[bool]>],
     scalars: &[Option<&[bool]>],
-) -> Result<(Vec<ArrayRef>, Vec<usize>), ArrowError> {
+) -> Result<(Vec<ArrayRef>, Vec<usize>), DataProfilerError> {
     batch
         .schema()
         .fields()
@@ -39,7 +38,7 @@ pub(super) fn classify(
     matcher: &ColumnNullMatcher,
     containers: Option<&[bool]>,
     scalars: Option<&[bool]>,
-) -> Result<(ArrayRef, usize), ArrowError> {
+) -> Result<(ArrayRef, usize), DataProfilerError> {
     let logical = logical_arrow_type(array.data_type());
     let array = if &logical == array.data_type() {
         array.clone()

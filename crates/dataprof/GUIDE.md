@@ -164,8 +164,8 @@ assert!(std::error::Error::source(&error).is_some());
 
 The loop returns an error before assembly if an input batch fails to decode
 or the analyzer rejects it. A typed `ArrowError` converts to the `arrow`
-category and retains its source. `process_batch` returns `anyhow::Error`,
-whose conversion uses the message to choose a category. If you deliberately
+category and retains its source. `process_batch` returns `DataProfilerError`
+directly, preserving the category of each failure. If you deliberately
 build a partial report after an error, record that the source was unexhausted
 and set an appropriate [`TruncationReason`], such as
 [`TruncationReason::StreamClosed`]. Gate outcomes then depend

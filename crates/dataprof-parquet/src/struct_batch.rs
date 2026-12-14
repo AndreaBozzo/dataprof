@@ -5,6 +5,7 @@ use arrow::buffer::NullBuffer;
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::error::ArrowError;
 use arrow::record_batch::RecordBatchOptions;
+use dataprof_core::DataProfilerError;
 
 /// Return a copy of `field` with `nullable = true` on itself and on nested
 /// child fields that may hold nulls, preserving the logical type, field
@@ -101,7 +102,9 @@ pub fn relax_data_type_nullability(data_type: &DataType) -> DataType {
 /// the parent's (valid iff both parent and child are valid), marks non-nullable
 /// fields nullable when nulls are present, and preserves the struct's
 /// row count even when it has zero fields (#723, #1474, #1483).
-pub fn struct_array_to_record_batch(struct_array: &StructArray) -> Result<RecordBatch, ArrowError> {
+pub fn struct_array_to_record_batch(
+    struct_array: &StructArray,
+) -> Result<RecordBatch, DataProfilerError> {
     let (batch, row_nulls) = struct_array_into_parts(struct_array)?;
     match row_nulls {
         Some(row_nulls) => apply_row_nulls(&batch, &row_nulls),
@@ -124,7 +127,7 @@ pub fn struct_array_to_record_batch(struct_array: &StructArray) -> Result<Record
 /// (#1483). Fields without nulls keep their declared nullability.
 pub fn struct_array_into_parts(
     struct_array: &StructArray,
-) -> Result<(RecordBatch, Option<NullBuffer>), ArrowError> {
+) -> Result<(RecordBatch, Option<NullBuffer>), DataProfilerError> {
     let options = RecordBatchOptions::new().with_row_count(Some(struct_array.len()));
     let schema = Arc::new(Schema::new(
         struct_array
@@ -183,13 +186,14 @@ fn column_may_contain_nulls(column: &ArrayRef) -> bool {
 pub fn apply_row_nulls(
     batch: &RecordBatch,
     row_nulls: &NullBuffer,
-) -> Result<RecordBatch, ArrowError> {
+) -> Result<RecordBatch, DataProfilerError> {
     if row_nulls.len() != batch.num_rows() {
         return Err(ArrowError::InvalidArgumentError(format!(
             "a row mask of {} rows cannot apply to a batch of {} rows",
             row_nulls.len(),
             batch.num_rows()
-        )));
+        ))
+        .into());
     }
     if row_nulls.null_count() == 0 {
         return Ok(batch.clone());
@@ -206,7 +210,9 @@ pub fn apply_row_nulls(
     }
 
     let schema = Arc::new(Schema::new_with_metadata(fields, schema.metadata().clone()));
-    RecordBatch::try_new_with_options(schema, columns, &options)
+    Ok(RecordBatch::try_new_with_options(
+        schema, columns, &options,
+    )?)
 }
 
 fn masked_field(field: &Field, data_type: &DataType) -> Field {
@@ -220,7 +226,10 @@ fn masked_field(field: &Field, data_type: &DataType) -> Field {
     updated
 }
 
-fn apply_parent_nulls(child: &ArrayRef, parent_nulls: &NullBuffer) -> Result<ArrayRef, ArrowError> {
+fn apply_parent_nulls(
+    child: &ArrayRef,
+    parent_nulls: &NullBuffer,
+) -> Result<ArrayRef, DataProfilerError> {
     match child.data_type() {
         // Every slot of a NullArray is already logically null, and the Arrow
         // columnar spec forbids attaching a validity bitmap to Null arrays.
@@ -241,13 +250,14 @@ fn apply_parent_nulls(child: &ArrayRef, parent_nulls: &NullBuffer) -> Result<Arr
                 Arc::new(values_field.as_ref().clone().with_nullable(true))
             };
             let target_type = DataType::RunEndEncoded(Arc::clone(run_ends_field), target_values);
-            arrow::compute::cast(masked.as_ref(), &target_type)
+            Ok(arrow::compute::cast(masked.as_ref(), &target_type)?)
         }
         // Union arrays have no top-level validity bitmap in Arrow; their
         // nullness lives inside whichever variant child each row selects.
         DataType::Union(_, _) => Err(ArrowError::InvalidArgumentError(
             "cannot apply parent struct null mask to a Union child column".to_string(),
-        )),
+        )
+        .into()),
         _ => {
             let merged = NullBuffer::union(child.nulls(), Some(parent_nulls));
             let data = child.to_data().into_builder().nulls(merged).build()?;

@@ -32,7 +32,6 @@ dataprof-parquet = { version = "0.15.1", path = "crates/dataprof-parquet" }
 dataprof-runtime = { version = "0.15.1", path = "crates/dataprof-runtime" }
 
 # External dependencies
-anyhow = "1.0"
 arrow = { version = "60.1.0", features = ["ffi", "chrono-tz"] }
 arrow-array = "60.1.0"
 arrow-schema = "60.1.0"
@@ -119,7 +118,7 @@ chrono = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-anyhow = { workspace = true }
+anyhow = "1.0"
 env_logger = { workspace = true }
 jsonschema = { workspace = true }
 arrow = { workspace = true }

@@ -815,7 +815,6 @@ dependencies = [
 name = "dataprof-core"
 version = "0.15.1"
 dependencies = [
- "anyhow",
  "arrow",
  "chrono",
  "csv",
@@ -833,7 +832,6 @@ dependencies = [
 name = "dataprof-csv"
 version = "0.15.1"
 dependencies = [
- "anyhow",
  "csv",
  "dataprof-core",
  "dataprof-runtime",
@@ -875,7 +873,6 @@ dependencies = [
 name = "dataprof-parquet"
 version = "0.15.1"
 dependencies = [
- "anyhow",
  "arrow",
  "bytes",
  "chrono",
@@ -894,7 +891,6 @@ dependencies = [
 name = "dataprof-python"
 version = "0.15.1"
 dependencies = [
- "anyhow",
  "arrow",
  "chrono",
  "dataprof",

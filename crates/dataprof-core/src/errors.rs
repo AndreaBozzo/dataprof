@@ -465,44 +465,6 @@ impl DataProfilerError {
     }
 }
 
-/// Convert from anyhow::Error to DataProfilerError with context.
-///
-/// These conversions run where the source path/operation is *not* known, so they
-/// never fabricate one: a path is only ever attached by the call sites that hold
-/// it (see [`DataProfilerError::csv_parsing`], [`DataProfilerError::io_at`], and the facade's
-/// existence check). Preserving the original message keeps the source diagnostic.
-impl From<anyhow::Error> for DataProfilerError {
-    fn from(err: anyhow::Error) -> Self {
-        let error_str = err.to_string();
-
-        // The anyhow error is retained as the source in every branch, so a
-        // caller can still reach the concrete error underneath it via
-        // `source()` even though categorisation here is message-based.
-        let source: Option<ErrorSource> = Some(err.into());
-
-        // Categorize by message only; do not invent a path we do not have.
-        if error_str.contains("CSV") {
-            DataProfilerError::CsvParsingError {
-                message: error_str,
-                suggestion: "Try using robust CSV parsing mode".to_string(),
-                source,
-            }
-        } else if error_str.contains("JSON") {
-            DataProfilerError::JsonParsingError {
-                message: error_str,
-                source,
-            }
-        } else {
-            // Generic I/O error — the original message carries the detail
-            // (including "file not found" wording) without a fabricated path.
-            DataProfilerError::IoError {
-                message: error_str,
-                source,
-            }
-        }
-    }
-}
-
 /// Convert from std::io::Error to DataProfilerError.
 ///
 /// Path-less by design: callers that know the file use [`DataProfilerError::io_at`] to produce

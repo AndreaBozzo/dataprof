@@ -18,20 +18,35 @@ use dataprof::{DataProfilerError, ProfileReport, SemanticHints};
 /// The category drives the exception type so callers can `except` on the
 /// idiomatic Python class instead of string-matching a `RuntimeError`:
 ///   * bad user input (config, semantic hints, or unsupported format) → `ValueError`
-///   * malformed data — CSV *and* JSON alike → `ValueError`
+///   * malformed CSV, JSON, Arrow or Parquet data → `ValueError`
 ///   * a missing file → `FileNotFoundError`
 ///   * permission / other I/O trouble → `PermissionError` / `IOError`
 ///   * everything else → `RuntimeError`
 ///
-/// The `DataProfilerError` `Display` already carries the actionable suggestion,
-/// so the message is passed through verbatim rather than re-wrapped.
+/// Keep the suggestion from the error's display text and the existing
+/// "Analysis failed" prefix for Arrow and Parquet diagnostics.
 ///
 /// Any retained cause chain (see `DataProfilerError`'s `ErrorSource`) is
 /// attached as the exception's `__cause__`, so `raise ... from ...` context
 /// shows the originating decoder or OS error in the traceback instead of it
 /// being visible only from Rust.
 pub(crate) fn analysis_error_to_py(err: &DataProfilerError) -> PyErr {
-    let py_err = analysis_error_to_py_uncaused(err);
+    with_cause(analysis_error_to_py_uncaused(err), err)
+}
+
+// The Arrow import paths have their own context before the original Arrow
+// diagnostic. Keep that wording while retaining the same source chain.
+pub(crate) fn arrow_error_to_py(err: impl Into<DataProfilerError>, context: &str) -> PyErr {
+    let err = err.into();
+    match &err {
+        DataProfilerError::ArrowError { message, .. } => {
+            with_cause(PyValueError::new_err(format!("{context}{message}")), &err)
+        }
+        _ => analysis_error_to_py(&err),
+    }
+}
+
+fn with_cause(py_err: PyErr, err: &DataProfilerError) -> PyErr {
     match rust_cause_chain(err) {
         Some(cause) => Python::attach(|py| {
             py_err.set_cause(py, Some(cause));
@@ -97,6 +112,9 @@ fn analysis_error_to_py_uncaused(err: &DataProfilerError) -> PyErr {
         | DataProfilerError::EncodingError { .. }
         | DataProfilerError::BinaryInput { .. }
         | DataProfilerError::UnsupportedFormat { .. } => PyValueError::new_err(message),
+        DataProfilerError::ArrowError { .. } | DataProfilerError::ParquetError { .. } => {
+            PyValueError::new_err(format!("Analysis failed: {message}"))
+        }
         DataProfilerError::FileNotFound { .. } => PyFileNotFoundError::new_err(message),
         DataProfilerError::IoError { source, .. } => {
             let is_directory = source
@@ -110,20 +128,6 @@ fn analysis_error_to_py_uncaused(err: &DataProfilerError) -> PyErr {
             }
         }
         _ => PyRuntimeError::new_err(format!("Analysis failed: {message}")),
-    }
-}
-
-/// Map an analyzer error (an `anyhow::Error` that usually wraps a
-/// [`DataProfilerError`]) onto a Python exception.
-///
-/// The columnar analyzers return `anyhow::Result`, which would otherwise
-/// flatten every failure into a `RuntimeError`. Recovering the typed error
-/// keeps input problems — notably duplicate column names — as `ValueError`, so
-/// the Arrow/Parquet input paths agree with the CSV and dict/list paths.
-pub(crate) fn analyzer_error_to_py(err: anyhow::Error) -> PyErr {
-    match err.downcast::<DataProfilerError>() {
-        Ok(typed) => analysis_error_to_py(&typed),
-        Err(other) => PyRuntimeError::new_err(format!("Analysis failed: {other}")),
     }
 }
 
