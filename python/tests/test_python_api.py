@@ -675,8 +675,8 @@ class TestOptionErrors:
         assert list(report.column_profiles) == ["name", "age"]
         pandas = pytest.importorskip("pandas")
         numpy = pytest.importorskip("numpy")
-        from_index = dataprof.profile(CSV_FILE, columns=pandas.Index(["name", "age"]))
-        from_array = dataprof.profile(CSV_FILE, columns=numpy.array(["name", "age"]))
+        from_index = dataprof.profile(CSV_FILE, columns=pandas.Index(["name", "age"]))  # ty: ignore[invalid-argument-type]
+        from_array = dataprof.profile(CSV_FILE, columns=numpy.array(["name", "age"]))  # ty: ignore[invalid-argument-type]
         assert list(from_index.column_profiles) == ["name", "age"]
         assert list(from_array.column_profiles) == ["name", "age"]
 
@@ -712,7 +712,7 @@ class TestOptionErrors:
             with pytest.raises(
                 TypeError, match=r"^max_rows must be an integer between 0 and .*, got float64\.$"
             ):
-                dataprof.profile(CSV_FILE, max_rows=numpy.float64(1.5))
+                dataprof.profile(CSV_FILE, max_rows=numpy.float64(1.5))  # ty: ignore[invalid-argument-type]
 
 
 class TestNamespace:
