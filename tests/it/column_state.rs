@@ -1490,6 +1490,144 @@ fn typed_arrow_chunk_invariance_masks_markers_and_seven_way_merge() {
     }
 }
 
+#[test]
+fn empty_withheld_state_keeps_fingerprint_withheld_on_try_merge() {
+    let mut left = ColumnState::bind(ColumnPlan::for_text("v"));
+    left.withhold_fingerprint();
+    let mut right = ColumnState::bind(ColumnPlan::for_text("v"));
+    right.observe_value("42");
+    assert!(right.finish_profile().fingerprint.is_some());
+
+    left.try_merge(&right).unwrap();
+    assert_eq!(left.finish_profile().fingerprint, None);
+}
+
+#[test]
+fn metrics_helpers_on_column_state_cover_custom_validity_connectors_fast_hints_and_large_slices() {
+    use dataprof_metrics::analysis::column::analyze_selected_column;
+    use dataprof_metrics::{
+        analyze_column_fast, analyze_column_with_analysis_options, analyze_declared_column,
+    };
+
+    // 1. Custom validity predicate is independent of the default null matcher:
+    //    keep "NA" and "" when the caller marks them valid, drop "DROP".
+    let raw: Vec<String> = ["NA", "", "DROP", "alpha", "beta"]
+        .map(String::from)
+        .to_vec();
+    let custom = analyze_selected_column(
+        "tag",
+        &raw,
+        |i| raw[i] != "DROP",
+        &AnalysisOptions::default(),
+        None,
+    );
+    assert_eq!((custom.total_count, custom.null_count), (5, 1));
+    assert_eq!(custom.unique_count, Some(4));
+    let ColumnStats::Text(text) = &custom.stats else {
+        panic!("expected text stats");
+    };
+    assert_eq!((text.min_length, text.max_length), (0, 5));
+
+    // 2. Connector modes: declared decimal keeps exact order stats and decimal
+    //    fingerprint; binary32 (PostgreSQL FLOAT4 / MySQL FLOAT) promotes f32
+    //    to f64 for its fingerprint and withholds on unparseable text.
+    let f32_values = ["1.23495", "0.1", "3.0"].map(String::from).to_vec();
+    let f64_promoted: Vec<String> = [1.23495_f32, 0.1_f32, 3.0_f32]
+        .iter()
+        .map(|v| format!("{:?}", f64::from(*v)))
+        .collect();
+    let pg_f4 = analyze_declared_column(
+        "r",
+        &f32_values,
+        &AnalysisOptions::default(),
+        Some(NativeType::new(NativeType::POSTGRESQL, "FLOAT4")),
+    );
+    let mysql_f4 = analyze_declared_column(
+        "r",
+        &f32_values,
+        &AnalysisOptions::default(),
+        Some(NativeType::new(NativeType::MYSQL, "FLOAT")),
+    );
+    let plain_f64 = analyze_column("r", &f64_promoted);
+    assert!(pg_f4.fingerprint.is_some());
+    assert_eq!(pg_f4.fingerprint, plain_f64.fingerprint);
+    assert_eq!(mysql_f4.fingerprint, plain_f64.fingerprint);
+
+    let bad_f4 = analyze_declared_column(
+        "r",
+        &["1.5".to_string(), "oops".to_string()],
+        &AnalysisOptions::default(),
+        Some(NativeType::new(NativeType::POSTGRESQL, "FLOAT4")),
+    );
+    assert_eq!(bad_f4.fingerprint, None);
+
+    // Declared decimal (17 digits) keeps exact order extremes and fingerprint.
+    let dec_values: Vec<String> = ["9999999999999.80", "9999999999999.81", "9999999999999.82"]
+        .map(String::from)
+        .to_vec();
+    let pg_dec = analyze_declared_column(
+        "amt",
+        &dec_values,
+        &AnalysisOptions::default(),
+        Some(NativeType::new(NativeType::POSTGRESQL, "NUMERIC")),
+    );
+    assert!(pg_dec.fingerprint.is_some());
+    let ColumnStats::Numeric(dec_stats) = &pg_dec.stats else {
+        panic!("expected numeric stats for declared decimal");
+    };
+    let dec_exact = dec_stats.exact.as_ref().expect("declared decimal exact");
+    assert_eq!(dec_exact.min, "9999999999999.8");
+    assert_eq!(dec_exact.max, "9999999999999.82");
+
+    // 3. Fast helper omits distinct and patterns as absent (None), never zero/empty.
+    let emails: Vec<String> = ["a@example.com", "b@example.com"]
+        .map(String::from)
+        .to_vec();
+    let fast = analyze_column_fast("email", &emails);
+    assert_eq!(fast.unique_count, None);
+    assert_eq!(fast.unique_count_is_approximate, None);
+    assert_eq!(fast.unique_count_lower_bound, None);
+    assert!(fast.patterns.is_none());
+    assert!(matches!(fast.stats, ColumnStats::Text(_)));
+
+    // 4. Hints: identifier coercion selects text stats over numeric values.
+    let hint_opts = AnalysisOptions::default()
+        .with_semantic_hints(SemanticHints::new(vec![], vec!["id".to_string()]));
+    let hinted =
+        analyze_column_with_analysis_options("id", &["100".into(), "2000".into()], &hint_opts);
+    assert_eq!(hinted.data_type, DataType::Identifier);
+    let ColumnStats::Text(id_len) = &hinted.stats else {
+        panic!("expected text lengths for identifier hint");
+    };
+    assert_eq!((id_len.min_length, id_len.max_length), (3, 4));
+
+    // 5. Materialized retention past 10,000 values: keeps every present value and
+    //    samples parsed numbers at finish, so 9,900 valid numbers + 1,100 invalid
+    //    tokens stays exact (not sampled down by the invalids as streaming does),
+    //    and outlier counts cover all parsed numbers above 10,000.
+    let mut mixed_11k: Vec<String> = (1..=9_900).map(|i| i.to_string()).collect();
+    mixed_11k.extend((0..1_100).map(|i| format!("bad_{i}")));
+    let mixed_profile = analyze_column("v", &mixed_11k);
+    assert_eq!(mixed_profile.data_type, DataType::Float);
+    assert_eq!(mixed_profile.invalid_count, Some(1_100));
+    let ColumnStats::Numeric(mixed_stats) = &mixed_profile.stats else {
+        panic!("expected numeric stats");
+    };
+    assert_eq!(mixed_stats.median, Some(4_950.5));
+    assert_ne!(mixed_stats.is_approximate, Some(true));
+
+    // 10,500 normal values + 500 extreme outliers: every outlier is counted over
+    // the full materialized slice rather than only the 10,000-value sample.
+    let mut outliers_11k: Vec<String> = (0..10_500).map(|i| (i % 10).to_string()).collect();
+    outliers_11k.extend(std::iter::repeat_n("1000000".to_string(), 500));
+    let outlier_profile = analyze_column("v", &outliers_11k);
+    let ColumnStats::Numeric(outlier_stats) = &outlier_profile.stats else {
+        panic!("expected numeric stats");
+    };
+    assert_eq!(outlier_stats.is_approximate, Some(true));
+    assert_eq!(outlier_stats.outlier_count, Some(500));
+}
+
 /// A union has no validity buffer: `is_null` is false for every slot while
 /// `logical_null_count` reports its child nulls. Three rows stay three rows.
 #[cfg(feature = "arrow")]

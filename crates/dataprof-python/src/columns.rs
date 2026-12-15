@@ -16,10 +16,8 @@ use dataprof::{
     TruncationReason,
 };
 use dataprof_core::ingested::{CellKind, IngestedCell};
-use dataprof_metrics::stats::canonical_value::ColumnFingerprint;
 use dataprof_metrics::{
-    ColumnProfileInput, DateTimeAccumulator, RowCompletenessSummary, RowDuplicateSummary,
-    build_column_profile, nested_column_profile,
+    ColumnPlan, ColumnRetention, ColumnState, RowCompletenessSummary, RowDuplicateSummary,
 };
 use dataprof_runtime::{
     LexicalTally, ReportAssembler, RowCompletenessTracker, RowSignature, RowUniquenessTracker,
@@ -332,12 +330,7 @@ fn analyze_python_columns(
     num_rows: usize,
     options: &AnalysisOptions,
 ) -> AnalyzedColumns {
-    let resolved_packs = options.effective_metric_packs();
-    let packs = resolved_packs.as_deref();
-    let skip_statistics = !MetricPack::include_statistics(packs);
-    let skip_patterns = !MetricPack::include_patterns(packs);
-    let include_quality = MetricPack::include_quality(packs);
-    let locale = options.locale();
+    let include_quality = options.include_quality();
     let semantic_hints = options.semantic_hints();
 
     let num_cols = columns.len();
@@ -406,11 +399,8 @@ fn analyze_python_columns(
         }
     }
 
-    for ((ref col_name, cells, containers, _), missing_count) in
-        columns.into_iter().zip(missing_counts)
+    for ((col_name, cells, containers, _), missing_count) in columns.into_iter().zip(missing_counts)
     {
-        column_missing_counts.insert(col_name.clone(), missing_count);
-
         // Counted against the same null rule as `present`, so a container
         // index on a null cell cannot make a column look fully nested.
         let analyzed_containers = containers
@@ -420,78 +410,44 @@ fn analyze_python_columns(
             .count();
         let present: Vec<_> = cells.into_iter().take(num_rows).flatten().collect();
         let null_count = num_rows - present.len();
-        if analyzed_containers > 0 && analyzed_containers == present.len() {
-            profiles.push(nested_column_profile(
-                col_name.clone(),
-                num_rows,
-                null_count,
+        let fully_nested = analyzed_containers > 0 && analyzed_containers == present.len();
+
+        let mut plan = ColumnPlan::from_options(&col_name, options, Some(timeliness_window))
+            .with_retention(ColumnRetention::materialized(
+                options.unique_count_exact_limit(&col_name),
             ));
+        if fully_nested {
+            plan = plan.with_declared_type(Some(dataprof::DataType::Nested));
+        }
+
+        let mut state = ColumnState::bind(plan);
+        if fully_nested {
+            state.record_preclassified_counts(num_rows, null_count, missing_count);
+            column_missing_counts.insert(col_name.clone(), state.missing_count());
+            profiles.push(state.finish_materialized_owned(&[]));
             if include_quality {
+                let (_, _, date_acc) = state.into_quality_parts();
                 samples.insert(col_name.clone(), Vec::new());
-                date_accumulators.insert(
-                    col_name.clone(),
-                    DateTimeAccumulator::with_timeliness_window(timeliness_window),
-                );
+                date_accumulators.insert(col_name, date_acc);
             }
             continue;
         }
-        let (unique_count, approximate, lower_bound) =
-            dataprof_metrics::CardinalityEstimator::count_materialized(
-                present.iter().map(String::as_str),
-                options.unique_count_exact_limit(col_name),
-            );
-        let mut lexical = LexicalTally::new();
-        let mut date_acc = DateTimeAccumulator::with_timeliness_window(timeliness_window);
-        let mut fingerprint = ColumnFingerprint::default();
-        for value in &present {
-            let class = Some(lexical.record_present(value));
-            date_acc.update_present(value);
-            if analyzed_containers == 0 {
-                fingerprint.update_classified_text(value, class);
-            }
+
+        if analyzed_containers > 0 {
+            state.withhold_fingerprint();
         }
+        state.record_preclassified_nulls(null_count, missing_count);
+        for value in &present {
+            state.observe_preclassified_present(value);
+        }
+        column_missing_counts.insert(col_name.clone(), state.missing_count());
 
-        let data_type = if semantic_hints.is_identifier_column(col_name) {
-            dataprof::DataType::Identifier
-        } else {
-            lexical.data_type()
-        };
-
-        let profile = build_column_profile(
-            ColumnProfileInput {
-                name: col_name.clone(),
-                data_type,
-                total_count: num_rows,
-                null_count,
-                unique_count: Some(unique_count),
-                unique_count_is_approximate: Some(approximate),
-                unique_count_lower_bound: lower_bound,
-                sample_values: &present,
-                text_lengths: None,
-                boolean_counts: None,
-                skip_statistics,
-                skip_patterns,
-                locale,
-                // `present` is the full column, so the sample-derived stats
-                // are already exact.
-                exact_numeric: None,
-                exact_date_matches: Some(lexical.temporal_match_count()),
-                exact_dates: Some(&date_acc),
-                exact_lexical: Some(&lexical),
-                decimal_values: false,
-            }
-            .with_fingerprint(
-                (analyzed_containers == 0)
-                    .then(|| fingerprint.finish(num_rows, null_count))
-                    .flatten(),
-            ),
-        );
-        profiles.push(profile);
-
+        profiles.push(state.finish_materialized_owned(&present));
         if include_quality {
+            let (_, lexical, date_acc) = state.into_quality_parts();
             samples.insert(col_name.clone(), present);
             tallies.insert(col_name.clone(), lexical);
-            date_accumulators.insert(col_name.clone(), date_acc);
+            date_accumulators.insert(col_name, date_acc);
         }
     }
 
