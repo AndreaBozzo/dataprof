@@ -730,27 +730,20 @@ fn consume_leading_whitespace<R: BufRead>(reader: &mut R) -> Result<Option<u8>, 
 ///
 /// Columns are registered in the order the fields appear in each record, so the
 /// resulting column order is the first record's field order with later-only
-/// fields appended where they were first seen.
-///
-/// `container_counts` tallies, per column, the values that were an object or an
-/// array. It is what [`profile_builder::mark_container_columns`] later reads
-/// to decide which columns hold nothing but containers.
+/// fields appended where they were first seen. Container values arrive tagged
+/// as [`CellTag::Container`] and are tallied directly by `ColumnState`.
 fn feed_json_object(
     obj: &JsonObject,
     prior_rows: usize,
     known_columns: &mut Vec<String>,
     known_columns_set: &mut HashSet<String>,
     column_stats: &mut StreamingColumnCollection,
-    container_counts: &mut HashMap<String, usize>,
     row_buffer: &mut Vec<(Option<String>, CellTag)>,
 ) {
     let first_new = known_columns.len();
-    for (key, value) in obj {
+    for key in obj.keys() {
         if known_columns_set.insert(key.clone()) {
             known_columns.push(key.clone());
-        }
-        if matches!(value, Value::Array(_) | Value::Object(_)) {
-            *container_counts.entry(key.clone()).or_default() += 1;
         }
     }
     // One registration for every key this object introduces.
@@ -879,7 +872,6 @@ fn analyze_json_from_reader_full<R: BufRead>(
     let mut column_stats = StreamingColumnCollection::from_options(options);
     let mut known_columns = Vec::new();
     let mut known_columns_set = HashSet::new();
-    let mut container_counts = HashMap::new();
     let mut row_buffer = Vec::new();
     let mut rows_seen = 0;
 
@@ -890,7 +882,6 @@ fn analyze_json_from_reader_full<R: BufRead>(
             &mut known_columns,
             &mut known_columns_set,
             &mut column_stats,
-            &mut container_counts,
             &mut row_buffer,
         );
         rows_seen += 1;
@@ -905,15 +896,12 @@ fn analyze_json_from_reader_full<R: BufRead>(
         column_stats.retain_columns(&selected);
     }
 
-    let profiles = profile_builder::mark_container_columns(
-        profile_builder::profiles_from_streaming_with_hints(
-            &column_stats,
-            !options.include_statistics(),
-            !options.include_patterns(),
-            options.locale(),
-            semantic_hints,
-        ),
-        &container_counts,
+    let profiles = profile_builder::profiles_from_streaming_with_hints(
+        &column_stats,
+        !options.include_statistics(),
+        !options.include_patterns(),
+        options.locale(),
+        semantic_hints,
     );
 
     Ok((
@@ -1053,7 +1041,7 @@ pub fn analyze_json_file_with_options(
         return Ok(assembler.build());
     }
 
-    let sample_columns = profile_builder::quality_check_samples(&column_stats);
+    let quality_parts = column_stats.into_quality_parts()?;
     let scan_time_ms = start.elapsed().as_millis();
     let num_columns = column_profiles.len();
 
@@ -1077,12 +1065,12 @@ pub fn analyze_json_file_with_options(
         .flatten();
     let mut assembler = ReportAssembler::new(file_source, execution)
         .columns(column_profiles)
-        .with_quality_data(sample_columns)
-        .with_lexical_tallies(column_stats.lexical_tallies())
-        .with_timeliness_tallies(column_stats.timeliness_tallies())
-        .with_row_duplicates(column_stats.row_duplicate_summary())
-        .with_composite_keys(column_stats.composite_key_summaries()?)
-        .with_row_completeness(column_stats.row_completeness_summary())
+        .with_quality_data(quality_parts.samples)
+        .with_lexical_tallies(quality_parts.lexical_tallies)
+        .with_timeliness_tallies(quality_parts.timeliness_tallies)
+        .with_row_duplicates(quality_parts.row_duplicates)
+        .with_composite_keys(quality_parts.composite_keys)
+        .with_row_completeness(quality_parts.row_completeness)
         .with_analysis_options(options);
     if let Some(digest) = content_sha256 {
         assembler = assembler.with_source_identity(SourceIdentity::with_content_sha256(digest));

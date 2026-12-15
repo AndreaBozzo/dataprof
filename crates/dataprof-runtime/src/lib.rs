@@ -22,8 +22,9 @@ pub use dataprof_metrics::stats::composite_keys::{
     CompositeKeySummary, CompositeKeyTracker, UniqueKeySettings,
 };
 pub use dataprof_metrics::{
-    DualDate, LexicalTally, PairOrderCounts, TemporalPairTracker, TimelinessClockMode,
-    TimelinessTallies, TimelinessWindow, parse_dual_date,
+    CellObservation, ColumnCounters, ColumnPlan, ColumnRetention, ColumnState,
+    ColumnStateMergeError, DualDate, FinishedColumn, LexicalTally, PairOrderCounts,
+    TemporalPairTracker, TimelinessClockMode, TimelinessTallies, TimelinessWindow, parse_dual_date,
 };
 pub use findings::{
     DEFAULT_MIXED_TYPES_PERCENTAGE, DEFAULT_NULL_HEAVY_PERCENTAGE, EvidenceValue, Finding,

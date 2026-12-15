@@ -1,4 +1,5 @@
 pub mod column;
+pub mod column_state;
 pub mod inference;
 pub mod metrics;
 pub mod patterns;
@@ -10,6 +11,10 @@ pub use column::analyze_declared_ingested_column;
 pub use column::{
     analyze_column, analyze_column_fast, analyze_column_with_analysis_options,
     analyze_declared_column,
+};
+pub use column_state::{
+    CellObservation, ColumnCounters, ColumnPlan, ColumnRetention, ColumnState,
+    ColumnStateMergeError, FinishedColumn,
 };
 pub use inference::{
     LexicalTally, classify_lexical_forms, infer_type, is_null_like_token, lexical_class,

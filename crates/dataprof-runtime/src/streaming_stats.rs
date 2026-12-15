@@ -1,282 +1,179 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
+use std::ops::Deref;
 
 use dataprof_core::ingested::{CellKind, IngestedCell};
-use dataprof_core::{IsoQualityConfig, char_len};
+use dataprof_core::{
+    AnalysisOptions, ColumnProfile, DataProfilerError, IsoQualityConfig, Locale, SemanticHints,
+};
 use dataprof_metrics::{
-    CardinalityEstimator, DateTimeAccumulator, DualDate, EXACT_CARDINALITY_THRESHOLD, LexicalTally,
-    NumericAccumulator, ParsedNumber, RowCompletenessSummary, RowDuplicateSummary,
+    CardinalityEstimator, CellObservation, ColumnCounters, ColumnPlan, ColumnRetention,
+    ColumnState, ColumnStateMergeError, DateTimeAccumulator, DualDate, EXACT_CARDINALITY_THRESHOLD,
+    ExactNumericAggregates, LexicalTally, RowCompletenessSummary, RowDuplicateSummary,
     TemporalPairTracker, TimelinessClockMode, TimelinessTallies, TimelinessWindow,
 };
 
 pub use dataprof_metrics::{COLUMN_SAMPLE_CAPACITY, StreamReservoirSampler, TextLengthStats};
 
+/// Compatibility forwarding wrapper over [`ColumnState`].
+///
+/// Exposes read-only access to [`ColumnCounters::count`] and
+/// [`ColumnCounters::null_count`] via [`Deref`] without keeping a second copy
+/// of any counter.
 #[derive(Debug, Clone)]
 pub struct StreamingStatistics {
-    matcher: dataprof_core::ColumnNullMatcher,
-    pub count: usize,
-    pub null_count: usize,
-    /// Cells that arrived missing at ingestion (source-declared null, absent
-    /// key, padded short CSV field, or float NaN), before text null-token
-    /// matching.
-    missing_count: usize,
-    fingerprint: dataprof_metrics::stats::canonical_value::ColumnFingerprint,
-    pub min: f64,
-    pub max: f64,
-    welford: NumericAccumulator,
-    /// Distinct values over every non-null value, independent of the
-    /// reservoir: exact past the reservoir's capacity, the same estimator the
-    /// columnar and in-memory paths use.
-    distinct: CardinalityEstimator,
-    sampler: StreamReservoirSampler,
-    text_length_tracker: TextLengthStats,
-    /// Date statistics over every non-null value, independent of the
-    /// reservoir (#1297).
-    dates: DateTimeAccumulator,
-    /// Lexical facts over every non-null value, independent of the
-    /// reservoir: the column's type, `type_homogeneity`, consistency,
-    /// precision, accuracy rules and hint binding counts (#788).
-    lexical: LexicalTally,
+    state: ColumnState,
+}
+
+impl Deref for StreamingStatistics {
+    type Target = ColumnCounters;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        self.state.counters()
+    }
 }
 
 impl StreamingStatistics {
     pub fn new() -> Self {
-        Self::with_exact_limit(None)
+        Self::from_state(ColumnState::bind(ColumnPlan::for_text("")))
     }
 
-    fn with_exact_limit(limit: Option<usize>) -> Self {
-        Self::with_exact_limit_and_timeliness(limit, None)
+    pub(crate) fn from_state(state: ColumnState) -> Self {
+        Self { state }
     }
 
-    fn with_exact_limit_and_timeliness(
-        limit: Option<usize>,
-        timeliness_window: Option<TimelinessWindow>,
-    ) -> Self {
-        Self {
-            count: 0,
-            null_count: 0,
-            matcher: Default::default(),
-            missing_count: 0,
-            fingerprint: Default::default(),
-            min: f64::INFINITY,
-            max: f64::NEG_INFINITY,
-            welford: NumericAccumulator::new(),
-            distinct: CardinalityEstimator::with_exact_limit(limit),
-            sampler: StreamReservoirSampler::new(COLUMN_SAMPLE_CAPACITY),
-            text_length_tracker: TextLengthStats::new(),
-            dates: match timeliness_window {
-                Some(window) => DateTimeAccumulator::with_timeliness_window(window),
-                None => DateTimeAccumulator::new(),
-            },
-            lexical: LexicalTally::new(),
-        }
+    pub fn as_state(&self) -> &ColumnState {
+        &self.state
+    }
+
+    pub fn into_state(self) -> ColumnState {
+        self.state
     }
 
     #[cfg(test)]
     fn with_sample_capacity(max_sample: usize) -> Self {
-        Self {
-            sampler: StreamReservoirSampler::new(max_sample),
-            ..Self::new()
-        }
+        Self::from_state(ColumnState::bind(ColumnPlan::for_text("").with_retention(
+            ColumnRetention::Bounded {
+                sample_capacity: max_sample,
+                distinct_exact_limit: None,
+            },
+        )))
     }
 
     pub fn update(&mut self, value: &str) {
-        self.update_returning_date(value);
+        self.state.observe_value(value);
     }
 
     /// Update statistics from an [`IngestedCell`], keeping source-missing cells
     /// distinct from present text null markers.
     #[doc(hidden)]
     pub fn update_cell(&mut self, cell: IngestedCell<'_>) {
-        self.update_cell_returning_date(cell);
+        self.state.observe_cell(cell);
     }
 
-    pub(crate) fn update_returning_date(&mut self, value: &str) -> Option<DualDate> {
-        self.update_cell_returning_date(IngestedCell::present_text(value))
+    #[inline]
+    pub(crate) fn observe_cell<'a>(&mut self, cell: IngestedCell<'a>) -> CellObservation<'a> {
+        self.state.observe_cell(cell)
     }
 
-    pub(crate) fn update_cell_returning_date(
-        &mut self,
-        cell: IngestedCell<'_>,
-    ) -> Option<DualDate> {
-        self.update_classified(cell, self.matcher.as_present(cell), true, true)
-    }
-
-    fn update_classified(
-        &mut self,
-        cell: IngestedCell<'_>,
-        present: Option<&str>,
-        patterns: bool,
-        quality: bool,
-    ) -> Option<DualDate> {
-        self.count += 1;
-        let Some(value) = present else {
-            self.missing_count += usize::from(cell.is_missing());
-            self.null_count += 1;
-            return None;
-        };
-
-        self.distinct.insert(value);
-        self.sampler.offer(value);
-        // Unicode scalar values, not UTF-8 bytes: see `dataprof_core::text_units`.
-        self.text_length_tracker.update(char_len(value));
-        let parsed_date = self.dates.update_present_returning_date(value);
-        // The tally classifies the value once; the fingerprint reuses it.
-        let class = Some(
-            self.lexical
-                .record_present_for_packs(value, patterns, quality),
-        );
-        self.fingerprint.update_classified_text(value, class);
-
-        if let Some(number) = ParsedNumber::parse(value) {
-            self.welford.update_number(number);
-            self.min = self.min.min(number.to_f64());
-            self.max = self.max.max(number.to_f64());
-        }
-        parsed_date
+    pub(crate) fn pad_missing(&mut self, rows: usize) {
+        self.state.pad_missing(rows);
     }
 
     /// Cells that arrived missing at ingestion (source-declared null, absent
     /// field, or float NaN), before text null-vocabulary matching.
     #[doc(hidden)]
     pub fn missing_count(&self) -> usize {
-        self.missing_count
+        self.state.missing_count()
     }
 
     /// Cells that arrived present at ingestion (including present empty strings
     /// and text null markers).
     #[doc(hidden)]
     pub fn present_count(&self) -> usize {
-        self.count.saturating_sub(self.missing_count)
+        self.state.present_count()
+    }
+
+    pub fn try_merge(&mut self, other: &StreamingStatistics) -> Result<(), ColumnStateMergeError> {
+        self.state.try_merge(&other.state)
     }
 
     pub fn merge(&mut self, other: &StreamingStatistics) {
-        assert_eq!(
-            self.matcher, other.matcher,
-            "cannot merge different null vocabularies"
-        );
-        self.count += other.count;
-        self.null_count += other.null_count;
-        self.missing_count += other.missing_count;
-
-        if other.min < self.min {
-            self.min = other.min;
-        }
-        if other.max > self.max {
-            self.max = other.max;
-        }
-
-        self.welford.merge(&other.welford);
-        self.distinct.merge(&other.distinct);
-        self.sampler.merge(&other.sampler);
-        self.text_length_tracker.merge(&other.text_length_tracker);
-        self.dates.merge(&other.dates);
-        self.lexical.merge(&other.lexical);
-        self.fingerprint.merge(&other.fingerprint);
+        self.state.merge(&other.state);
     }
 
     pub fn mean(&self) -> f64 {
-        self.welford.mean()
+        self.state.mean()
     }
 
     pub fn variance(&self) -> f64 {
-        self.welford.population_variance()
+        self.state.variance()
     }
 
     pub fn std_dev(&self) -> f64 {
-        self.welford.population_std_dev()
+        self.state.std_dev()
+    }
+
+    pub fn min(&self) -> f64 {
+        self.state.numeric_min().unwrap_or(f64::INFINITY)
+    }
+
+    pub fn max(&self) -> f64 {
+        self.state.numeric_max().unwrap_or(f64::NEG_INFINITY)
     }
 
     /// Distinct non-null values, exact until the estimator spills.
-    ///
-    /// This used to count the reservoir when it held every value and fall
-    /// back to a sketch otherwise, so any column longer than the reservoir,
-    /// even one with a single value, reported an approximate count, and a
-    /// different one from the engines that use the shared estimator.
     pub fn unique_count(&self) -> usize {
-        self.distinct.estimate()
+        self.state.unique_count()
     }
 
     pub fn unique_count_is_approximate(&self) -> bool {
-        self.distinct.is_approximate()
+        self.state.unique_count_is_approximate()
     }
 
     /// See [`CardinalityEstimator::distinct_lower_bound`].
     pub fn unique_count_lower_bound(&self) -> usize {
-        self.distinct.distinct_lower_bound()
+        self.state.unique_count_lower_bound()
     }
 
     pub fn sample_values(&self) -> &[String] {
-        self.sampler.samples()
+        self.state.sample_values()
     }
 
     /// Values over the full stream accepted by the temporal calculator.
     pub fn date_match_count(&self) -> usize {
-        self.lexical.temporal_match_count()
+        self.state.date_match_count()
     }
 
     /// Date statistics over every non-null value this column has streamed.
     pub fn date_statistics(&self) -> &DateTimeAccumulator {
-        &self.dates
+        self.state.date_statistics()
     }
 
     /// Lexical facts over every non-null value this column has streamed.
     pub fn lexical_tally(&self) -> &LexicalTally {
-        &self.lexical
+        self.state.lexical_tally()
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn fingerprint(&self) -> Option<String> {
-        self.fingerprint.finish(self.count, self.null_count)
+        self.state.fingerprint()
     }
 
     /// Exact aggregates over every numeric value this column has streamed,
     /// or `None` when no value parsed as a finite number.
-    ///
-    /// These come from the O(1)-memory min/max fields and the Welford
-    /// accumulator, so they cover the full stream even when the reservoir
-    /// sample no longer does.
-    pub fn exact_numeric_aggregates(
-        &self,
-    ) -> Option<crate::profile_builder::ExactNumericAggregates> {
-        let count = self.welford.count();
-        if count == 0 {
-            return None;
-        }
-        Some(crate::profile_builder::ExactNumericAggregates {
-            min: self.min,
-            max: self.max,
-            mean: self.welford.mean(),
-            std_dev: self.welford.sample_std_dev(),
-            variance: self.welford.sample_variance(),
-            count: count as usize,
-            min_value: self.welford.min_value(),
-            max_value: self.welford.max_value(),
-        })
+    pub fn exact_numeric_aggregates(&self) -> Option<ExactNumericAggregates> {
+        self.state.exact_numeric_aggregates()
     }
 
     pub fn text_length_stats(&self) -> TextLengthStats {
-        if self.text_length_tracker.count() == 0 {
-            return TextLengthStats::empty();
-        }
-        self.text_length_tracker.clone()
+        self.state.text_length_stats()
     }
 
     #[cfg(test)]
     fn memory_usage_bytes(&self) -> usize {
-        let struct_size = std::mem::size_of::<Self>();
-        let distinct_size = self.distinct.memory_usage_bytes();
-        let reservoir_size = self.sampler.memory_usage_bytes();
-        // The year maps behind the date statistics (#1297): one entry per
-        // distinct year, so small on real dates but counted all the same.
-        let dates_size = self.dates.heap_bytes();
-        let lexical_size = self.lexical.heap_bytes();
-
-        struct_size
-            + distinct_size
-            + reservoir_size
-            + dates_size
-            + lexical_size
-            + self.fingerprint.heap_bytes()
+        self.state.memory_usage_bytes()
     }
 }
 
@@ -599,6 +496,34 @@ impl RowCompletenessTracker {
     }
 }
 
+/// Quality inputs moved out of a consumed [`StreamingColumnCollection`] when
+/// profiles were already built.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct StreamingQualityParts {
+    pub samples: HashMap<String, Vec<String>>,
+    pub lexical_tallies: HashMap<String, LexicalTally>,
+    pub timeliness_tallies: TimelinessTallies,
+    pub row_duplicates: Option<RowDuplicateSummary>,
+    pub row_completeness: Option<RowCompletenessSummary>,
+    pub composite_keys: Vec<crate::CompositeKeySummary>,
+}
+
+/// Outputs moved out of a consumed [`StreamingColumnCollection`], avoiding
+/// per-column clones of retained samples, lexical tallies, and date
+/// accumulators when assembling a file report.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct FinishedStreamingCollection {
+    pub profiles: Vec<ColumnProfile>,
+    pub samples: HashMap<String, Vec<String>>,
+    pub lexical_tallies: HashMap<String, LexicalTally>,
+    pub timeliness_tallies: TimelinessTallies,
+    pub row_duplicates: Option<RowDuplicateSummary>,
+    pub row_completeness: Option<RowCompletenessSummary>,
+    pub composite_keys: Vec<crate::CompositeKeySummary>,
+}
+
 pub struct StreamingColumnCollection {
     null_values: dataprof_core::NullValues,
     columns: HashMap<String, StreamingStatistics>,
@@ -607,8 +532,11 @@ pub struct StreamingColumnCollection {
     row_signature: Option<RowSignature>,
     // Merge needs row counts even for fieldless records without quality.
     rows_seen: usize,
+    include_statistics: bool,
     include_patterns: bool,
     include_value_quality: bool,
+    locale: Option<Locale>,
+    semantic_hints: SemanticHints,
     completeness_tracker: RowCompletenessTracker,
     /// Rows with no source-missing cell (before text null-token matching).
     typed_completeness_tracker: RowCompletenessTracker,
@@ -634,8 +562,11 @@ impl StreamingColumnCollection {
             row_tracker: RowUniquenessTracker::default(),
             row_signature: Some(RowSignature::default()),
             rows_seen: 0,
+            include_statistics: true,
             include_patterns: true,
             include_value_quality: true,
+            locale: None,
+            semantic_hints: SemanticHints::default(),
             completeness_tracker: RowCompletenessTracker::default(),
             typed_completeness_tracker: RowCompletenessTracker::default(),
             unique_count_exact_limits: BTreeMap::new(),
@@ -649,9 +580,11 @@ impl StreamingColumnCollection {
 
     /// A collection configured from `options`, the one setup every streaming
     /// reader shares, so an option reaches all of them. Register columns after.
-    pub fn from_options(options: &dataprof_core::AnalysisOptions) -> Self {
+    pub fn from_options(options: &AnalysisOptions) -> Self {
         Self::new()
             .with_metric_packs(options)
+            .with_locale(options.locale())
+            .with_semantic_hints(options.semantic_hints().clone())
             .with_duplicate_rows_exact_limit(options.duplicate_rows_exact_limit())
             .with_null_values(options.null_values().clone())
             .with_unique_count_exact_limits(options.unique_count_exact_limits())
@@ -661,12 +594,23 @@ impl StreamingColumnCollection {
 
     /// Select scan work before initializing columns. Positive hint bindings
     /// read the numeric rule counts even outside a quality assessment.
-    pub fn with_metric_packs(mut self, options: &dataprof_core::AnalysisOptions) -> Self {
+    pub fn with_metric_packs(mut self, options: &AnalysisOptions) -> Self {
         let quality = options.include_quality();
+        self.include_statistics = options.include_statistics();
         self.include_patterns = options.include_patterns();
         self.include_value_quality =
             quality || !options.semantic_hints().positive_columns.is_empty();
         self.row_signature = quality.then(RowSignature::default);
+        self
+    }
+
+    pub fn with_locale(mut self, locale: Option<Locale>) -> Self {
+        self.locale = locale;
+        self
+    }
+
+    pub fn with_semantic_hints(mut self, hints: SemanticHints) -> Self {
+        self.semantic_hints = hints;
         self
     }
 
@@ -713,13 +657,24 @@ impl StreamingColumnCollection {
         self.composite_keys.summaries()
     }
 
+    fn column_plan(&self, name: &str) -> ColumnPlan {
+        ColumnPlan::for_text(name)
+            .with_matcher(self.null_values.for_column(name).clone())
+            .with_packs(
+                self.include_statistics,
+                self.include_patterns,
+                self.include_value_quality,
+            )
+            .with_locale(self.locale)
+            .with_identifier(self.semantic_hints.is_identifier_column(name))
+            .with_timeliness_window(Some(self.timeliness_window))
+            .with_retention(ColumnRetention::bounded(
+                self.unique_count_exact_limits.get(name).copied(),
+            ))
+    }
+
     fn new_column(&self, name: &str) -> StreamingStatistics {
-        let mut stats = StreamingStatistics::with_exact_limit_and_timeliness(
-            self.unique_count_exact_limits.get(name).copied(),
-            Some(self.timeliness_window),
-        );
-        stats.matcher = self.null_values.for_column(name).clone();
-        stats
+        StreamingStatistics::from_state(ColumnState::bind(self.column_plan(name)))
     }
 
     pub fn init_columns(&mut self, headers: &[String]) {
@@ -765,12 +720,10 @@ impl StreamingColumnCollection {
             return false;
         }
 
-        let stats = StreamingStatistics {
-            count: prior_rows,
-            null_count: prior_rows,
-            missing_count: prior_rows,
-            ..self.new_column(header)
-        };
+        let stats = StreamingStatistics::from_state(ColumnState::bind_with_missing(
+            self.column_plan(header),
+            prior_rows,
+        ));
         self.columns.insert(header.to_string(), stats);
         self.ordered_names.push(header.to_string());
         if prior_rows > 0 {
@@ -882,7 +835,8 @@ impl StreamingColumnCollection {
             let stats = self.new_column(header);
             self.columns.entry(header.clone()).or_insert(stats)
         };
-        let present = stats.matcher.as_present(cell);
+        let observation = stats.observe_cell(cell);
+        let present = observation.present;
         if let Some(signature) = &mut self.row_signature {
             *row_has_missing |= cell.is_missing();
             *row_has_null |= present.is_none();
@@ -896,13 +850,7 @@ impl StreamingColumnCollection {
                     .present_text_field(header, present, false);
             }
         }
-        let parsed_date = stats.update_classified(
-            cell,
-            present,
-            self.include_patterns,
-            self.include_value_quality,
-        );
-        let parsed_date = (!cell.is_container()).then_some(parsed_date).flatten();
+        let parsed_date = observation.parsed_date;
         self.row_dates.push(parsed_date);
         if track_pairs || self.temporal_pairs.is_enabled() {
             self.temporal_pairs.record_date(header, parsed_date);
@@ -983,6 +931,100 @@ impl StreamingColumnCollection {
         self.columns.get(column_name)
     }
 
+    pub fn get_column_state(&self, column_name: &str) -> Option<&ColumnState> {
+        self.columns
+            .get(column_name)
+            .map(StreamingStatistics::as_state)
+    }
+
+    /// Consume this collection and finish every column in source order, moving
+    /// retained samples, lexical tallies and date accumulators without cloning.
+    pub fn finish_with_options(
+        mut self,
+        options: &AnalysisOptions,
+    ) -> Result<FinishedStreamingCollection, DataProfilerError> {
+        let composite_keys = self.composite_keys.summaries()?;
+        let row_duplicates = self.row_tracker.summary();
+        let row_completeness = self.completeness_tracker.summary();
+        let skip_statistics = !options.include_statistics();
+        let skip_patterns = !options.include_patterns();
+        let locale = options.locale();
+        let semantic_hints = options.semantic_hints();
+
+        let mut profiles = Vec::with_capacity(self.ordered_names.len());
+        let mut samples = HashMap::with_capacity(self.ordered_names.len());
+        let mut lexical_tallies = HashMap::with_capacity(self.ordered_names.len());
+        let mut date_columns = HashMap::with_capacity(self.ordered_names.len());
+
+        for name in self.ordered_names {
+            if let Some(stats) = self.columns.remove(&name) {
+                let finished = stats.into_state().finish_with(
+                    &name,
+                    skip_statistics,
+                    skip_patterns,
+                    locale,
+                    semantic_hints.is_identifier_column(&name),
+                );
+                profiles.push(finished.profile);
+                samples.insert(name.clone(), finished.samples);
+                lexical_tallies.insert(name.clone(), finished.lexical);
+                date_columns.insert(name, finished.dates);
+            }
+        }
+
+        let timeliness_tallies = TimelinessTallies {
+            columns: date_columns,
+            pairs: self.temporal_pairs.finish(),
+            clock_mode: self.timeliness_clock_mode,
+            window: self.timeliness_window,
+        };
+
+        Ok(FinishedStreamingCollection {
+            profiles,
+            samples,
+            lexical_tallies,
+            timeliness_tallies,
+            row_duplicates,
+            row_completeness,
+            composite_keys,
+        })
+    }
+
+    /// Consume this collection to move quality inputs (samples, lexical
+    /// tallies, timeliness tallies and row summaries) into `ReportAssembler`
+    /// without cloning, when column profiles have already been built.
+    pub fn into_quality_parts(self) -> Result<StreamingQualityParts, DataProfilerError> {
+        let composite_keys = self.composite_keys.summaries()?;
+        let row_duplicates = self.row_tracker.summary();
+        let row_completeness = self.completeness_tracker.summary();
+        let mut samples = HashMap::with_capacity(self.columns.len());
+        let mut lexical_tallies = HashMap::with_capacity(self.columns.len());
+        let mut date_columns = HashMap::with_capacity(self.columns.len());
+
+        for (name, stats) in self.columns {
+            let (col_samples, lexical, dates) = stats.into_state().into_quality_parts();
+            samples.insert(name.clone(), col_samples);
+            lexical_tallies.insert(name.clone(), lexical);
+            date_columns.insert(name, dates);
+        }
+
+        let timeliness_tallies = TimelinessTallies {
+            columns: date_columns,
+            pairs: self.temporal_pairs.finish(),
+            clock_mode: self.timeliness_clock_mode,
+            window: self.timeliness_window,
+        };
+
+        Ok(StreamingQualityParts {
+            samples,
+            lexical_tallies,
+            timeliness_tallies,
+            row_duplicates,
+            row_completeness,
+            composite_keys,
+        })
+    }
+
     pub fn column_names(&self) -> Vec<String> {
         self.ordered_names.clone()
     }
@@ -1042,6 +1084,11 @@ impl StreamingColumnCollection {
             columns,
             ordered_names,
             row_tracker,
+            include_statistics,
+            include_patterns: _,
+            include_value_quality: _,
+            locale,
+            semantic_hints,
             mut completeness_tracker,
             mut typed_completeness_tracker,
             unique_count_exact_limits,
@@ -1053,9 +1100,12 @@ impl StreamingColumnCollection {
         } = other;
 
         if self_rows == 0 && self.columns.is_empty() && self.unique_count_exact_limits.is_empty() {
+            self.include_statistics = include_statistics;
             self.unique_count_exact_limits = unique_count_exact_limits;
             self.timeliness_window = timeliness_window;
             self.timeliness_clock_mode = timeliness_clock_mode;
+            self.locale = locale;
+            self.semantic_hints = semantic_hints;
         }
 
         // Signatures are positional over the record's own headers, so they
@@ -1071,9 +1121,7 @@ impl StreamingColumnCollection {
                 continue;
             }
             other_lacks_columns = true;
-            stats.count += other_rows;
-            stats.null_count += other_rows;
-            stats.missing_count += other_rows;
+            stats.pad_missing(other_rows);
         }
 
         // Columns the other side introduces keep its discovery order, appended
@@ -1093,9 +1141,7 @@ impl StreamingColumnCollection {
                 None => {
                     let mut stats = other_stats;
                     // Records this side already read had no such field.
-                    stats.count += self_rows;
-                    stats.null_count += self_rows;
-                    stats.missing_count += self_rows;
+                    stats.pad_missing(self_rows);
                     self.columns.insert(column_name, stats);
                 }
             }
@@ -1159,13 +1205,7 @@ mod row_tracker_tests {
         }
         let dates = stats.date_statistics().heap_bytes();
         assert!(dates > 0);
-        assert!(
-            stats.memory_usage_bytes()
-                >= std::mem::size_of::<StreamingStatistics>()
-                    + stats.distinct.memory_usage_bytes()
-                    + stats.sampler.memory_usage_bytes()
-                    + dates
-        );
+        assert!(stats.memory_usage_bytes() >= std::mem::size_of::<StreamingStatistics>() + dates);
     }
 
     #[test]
@@ -1590,8 +1630,8 @@ mod row_tracker_tests {
                 expected.unique_count(),
                 "distinct for {name}"
             );
-            assert_eq!(actual.min, expected.min, "min for {name}");
-            assert_eq!(actual.max, expected.max, "max for {name}");
+            assert_eq!(actual.min(), expected.min(), "min for {name}");
+            assert_eq!(actual.max(), expected.max(), "max for {name}");
             assert!(
                 (actual.mean() - expected.mean()).abs() < 1e-9,
                 "mean for {name}"
@@ -1617,7 +1657,7 @@ mod row_tracker_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dataprof_metrics::HyperLogLog;
+    use dataprof_metrics::{HyperLogLog, NumericAccumulator};
 
     #[test]
     fn row_signature_frees_an_oversized_buffer_and_reuses_a_small_one() {
@@ -1651,8 +1691,8 @@ mod tests {
         assert_eq!(stats.unique_count(), 3);
         assert!(!stats.unique_count_is_approximate());
         assert!((stats.mean() - 15.333333333333334).abs() < 1e-10);
-        assert_eq!(stats.min, 10.5);
-        assert_eq!(stats.max, 20.0);
+        assert_eq!(stats.min(), 10.5);
+        assert_eq!(stats.max(), 20.0);
     }
 
     #[test]
@@ -1671,8 +1711,8 @@ mod tests {
         assert_eq!(stats1.unique_count(), 4);
         assert!(!stats1.unique_count_is_approximate());
         assert!((stats1.mean() - 25.0).abs() < 1e-10);
-        assert_eq!(stats1.min, 10.0);
-        assert_eq!(stats1.max, 40.0);
+        assert_eq!(stats1.min(), 10.0);
+        assert_eq!(stats1.max(), 40.0);
     }
 
     #[test]
@@ -1744,7 +1784,7 @@ mod tests {
         assert_eq!(stats.unique_count(), 3);
         assert!(!stats.unique_count_is_approximate());
 
-        stats.distinct.spill();
+        stats.state.force_spill_distinct();
         assert!(stats.unique_count_is_approximate());
         assert_eq!(stats.unique_count(), 3);
     }

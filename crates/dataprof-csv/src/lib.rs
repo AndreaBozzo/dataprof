@@ -712,14 +712,7 @@ pub fn analyze_csv_file_with_options(
     let buf_reader = std::io::BufReader::new(hashing);
 
     let scan = scan_csv(buf_reader, config, options)?;
-    let column_stats = &scan.column_stats;
-    let column_profiles = profile_builder::profiles_from_streaming_with_hints(
-        column_stats,
-        !options.include_statistics(),
-        !options.include_patterns(),
-        options.locale(),
-        options.semantic_hints(),
-    );
+    let finished = scan.column_stats.finish_with_options(options)?;
 
     let file_source = DataSource::File {
         path: file_path.display().to_string(),
@@ -730,9 +723,8 @@ pub fn analyze_csv_file_with_options(
         csv_metadata: Some(scan.csv_metadata.clone()),
     };
 
-    let sample_columns = profile_builder::quality_check_samples(column_stats);
     let scan_time_ms = start.elapsed().as_millis();
-    let num_columns = column_profiles.len();
+    let num_columns = finished.profiles.len();
 
     let mut execution = ExecutionMetadata::new(scan.rows_read, num_columns, scan_time_ms)
         .with_engine("csv")
@@ -750,13 +742,13 @@ pub fn analyze_csv_file_with_options(
         .flatten();
     let mut assembler = ReportAssembler::new(file_source, execution)
         .with_analysis_options(options)
-        .columns(column_profiles)
-        .with_quality_data(sample_columns)
-        .with_lexical_tallies(column_stats.lexical_tallies())
-        .with_timeliness_tallies(column_stats.timeliness_tallies())
-        .with_row_duplicates(column_stats.row_duplicate_summary())
-        .with_composite_keys(column_stats.composite_key_summaries()?)
-        .with_row_completeness(column_stats.row_completeness_summary());
+        .columns(finished.profiles)
+        .with_quality_data(finished.samples)
+        .with_lexical_tallies(finished.lexical_tallies)
+        .with_timeliness_tallies(finished.timeliness_tallies)
+        .with_row_duplicates(finished.row_duplicates)
+        .with_composite_keys(finished.composite_keys)
+        .with_row_completeness(finished.row_completeness);
     if let Some(digest) = content_sha256 {
         assembler = assembler.with_source_identity(SourceIdentity::with_content_sha256(digest));
     }

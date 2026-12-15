@@ -51,39 +51,12 @@ pub fn profile_from_stats_with_hints(
     locale: Option<Locale>,
     semantic_hints: &SemanticHints,
 ) -> ColumnProfile {
-    let data_type = if semantic_hints.is_identifier_column(name) {
-        DataType::Identifier
-    } else {
-        infer_data_type_streaming(stats)
-    };
-    let text_stats = stats.text_length_stats();
-
-    build_column_profile(
-        ColumnProfileInput {
-            name: name.to_string(),
-            data_type,
-            total_count: stats.count,
-            null_count: stats.null_count,
-            unique_count: Some(stats.unique_count()),
-            unique_count_is_approximate: Some(stats.unique_count_is_approximate()),
-            unique_count_lower_bound: Some(stats.unique_count_lower_bound()),
-            sample_values: stats.sample_values(),
-            text_lengths: Some(TextLengths {
-                min_length: text_stats.min_length,
-                max_length: text_stats.max_length,
-                avg_length: text_stats.avg_length,
-            }),
-            boolean_counts: None,
-            skip_statistics,
-            skip_patterns,
-            locale,
-            exact_numeric: stats.exact_numeric_aggregates(),
-            exact_date_matches: Some(stats.date_match_count()),
-            exact_dates: Some(stats.date_statistics()),
-            exact_lexical: Some(stats.lexical_tally()),
-            decimal_values: false,
-        }
-        .with_fingerprint(stats.fingerprint()),
+    stats.as_state().finish_profile_with(
+        name,
+        skip_statistics,
+        skip_patterns,
+        locale,
+        semantic_hints.is_identifier_column(name),
     )
 }
 
@@ -91,7 +64,7 @@ pub fn profile_from_stats_with_hints(
 /// over every value it streamed, the same rule `infer_type` applies to a whole
 /// column (#788).
 pub fn infer_data_type_streaming(stats: &StreamingStatistics) -> DataType {
-    stats.lexical_tally().data_type()
+    stats.as_state().infer_data_type()
 }
 
 /// Build a sample `HashMap` from a [`StreamingColumnCollection`] suitable for

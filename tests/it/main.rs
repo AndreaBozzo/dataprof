@@ -14,6 +14,7 @@ mod boolean_columns;
 mod column_native_type;
 mod column_order;
 mod column_selection_record;
+mod column_state;
 mod column_type_contract;
 mod column_type_hint_messages;
 #[cfg(feature = "arrow")]
