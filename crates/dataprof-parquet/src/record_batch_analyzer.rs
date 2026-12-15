@@ -12,21 +12,19 @@ use dataprof_core::{
 };
 mod nulls;
 use dataprof_metrics::{
-    CardinalityEstimator, DateTimeAccumulator, LexicalTally, NumericAccumulator, ParsedNumber,
-    TemporalPairTracker, TimelinessClockMode, TimelinessTallies, TimelinessWindow,
-    spill_largest_exact_sets,
+    COLUMN_SAMPLE_CAPACITY, CardinalityEstimator, ColumnProfileInput, DateTimeAccumulator,
+    ExactNumericAggregates, LexicalTally, NumericAccumulator, ParsedNumber, StreamReservoirSampler,
+    TemporalPairTracker, TextLengths, TimelinessClockMode, TimelinessTallies, TimelinessWindow,
+    build_column_profile, spill_largest_exact_sets,
 };
 use dataprof_metrics::{RowCompletenessSummary, RowDuplicateSummary};
-use dataprof_runtime::{
-    ColumnProfileInput, ExactNumericAggregates, RowCompletenessTracker, RowSignature,
-    RowUniquenessTracker, StreamReservoirSampler, TextLengths, build_column_profile,
-};
+use dataprof_runtime::{RowCompletenessTracker, RowSignature, RowUniquenessTracker};
 pub(crate) use nulls::classify_batch;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 
-const NUMERIC_SAMPLE_CAP: usize = dataprof_runtime::COLUMN_SAMPLE_CAPACITY;
+const NUMERIC_SAMPLE_CAP: usize = COLUMN_SAMPLE_CAPACITY;
 
 /// Strip the physical encoding a writer chose and return the logical type the
 /// column actually holds.
@@ -2205,47 +2203,48 @@ impl ColumnAnalyzer {
         // scanned, so sensitivity is unknown, not absent. Both stay absent until
         // #645 decides what a binary column reports.
         let encoded_bytes = self.renders_values_as_encoded_bytes();
-        let mut profile = build_column_profile(ColumnProfileInput {
-            name,
-            data_type,
-            total_count: self.total_count,
-            null_count: self.null_count,
-            unique_count: Some(self.cardinality.estimate()),
-            unique_count_is_approximate: Some(self.cardinality.is_approximate()),
-            unique_count_lower_bound: Some(self.cardinality.distinct_lower_bound()),
-            sample_values: self.sample_values.samples(),
-            text_lengths: Some(TextLengths {
-                min_length: self.min_length,
-                max_length: self.max_length,
-                avg_length,
-            }),
-            boolean_counts: if matches!(self.data_type, arrow::datatypes::DataType::Boolean) {
-                Some((self.true_count, self.false_count))
-            } else {
-                None
-            },
-            skip_statistics: skip_statistics || encoded_bytes,
-            skip_patterns: skip_patterns || encoded_bytes,
-            locale,
-            exact_numeric: self.exact_numeric_aggregates(),
-            exact_date_matches: Some(if encoded_bytes {
-                0
-            } else {
-                self.lexical.temporal_match_count()
-            }),
-            exact_dates: Some(&self.dates),
-            exact_lexical: Some(&self.lexical),
-            decimal_values: matches!(
-                self.data_type,
-                arrow::datatypes::DataType::Decimal32(_, _)
-                    | arrow::datatypes::DataType::Decimal64(_, _)
-                    | arrow::datatypes::DataType::Decimal128(_, _)
-                    | arrow::datatypes::DataType::Decimal256(_, _)
-            ),
-        });
-        profile.native_type = self.native_type.clone();
-        profile.fingerprint = self.fingerprint.finish(self.total_count, self.null_count);
-        profile
+        build_column_profile(
+            ColumnProfileInput {
+                name,
+                data_type,
+                total_count: self.total_count,
+                null_count: self.null_count,
+                unique_count: Some(self.cardinality.estimate()),
+                unique_count_is_approximate: Some(self.cardinality.is_approximate()),
+                unique_count_lower_bound: Some(self.cardinality.distinct_lower_bound()),
+                sample_values: self.sample_values.samples(),
+                text_lengths: Some(TextLengths {
+                    min_length: self.min_length,
+                    max_length: self.max_length,
+                    avg_length,
+                }),
+                boolean_counts: if matches!(self.data_type, arrow::datatypes::DataType::Boolean) {
+                    Some((self.true_count, self.false_count))
+                } else {
+                    None
+                },
+                skip_statistics: skip_statistics || encoded_bytes,
+                skip_patterns: skip_patterns || encoded_bytes,
+                locale,
+                exact_numeric: self.exact_numeric_aggregates(),
+                exact_date_matches: Some(if encoded_bytes {
+                    0
+                } else {
+                    self.lexical.temporal_match_count()
+                }),
+                exact_dates: Some(&self.dates),
+                exact_lexical: Some(&self.lexical),
+                decimal_values: matches!(
+                    self.data_type,
+                    arrow::datatypes::DataType::Decimal32(_, _)
+                        | arrow::datatypes::DataType::Decimal64(_, _)
+                        | arrow::datatypes::DataType::Decimal128(_, _)
+                        | arrow::datatypes::DataType::Decimal256(_, _)
+                ),
+            }
+            .with_native_type(self.native_type.clone())
+            .with_fingerprint(self.fingerprint.finish(self.total_count, self.null_count)),
+        )
     }
 
     fn infer_data_type(&self) -> DataType {

@@ -3,14 +3,10 @@ use dataprof_core::{AnalysisOptions, NativeType};
 
 use crate::types::{ColumnProfile, ColumnStats, DataType, Locale};
 
-use crate::analysis::inference::{LexicalTally, parse_strict_boolean_token};
+use crate::analysis::inference::LexicalTally;
+use crate::analysis::profile_builder::{ColumnProfileView, SampleSlice, build_column_profile};
 use crate::stats::CardinalityEstimator;
 use crate::stats::canonical_value::ColumnFingerprint;
-use crate::stats::numeric::{
-    compute_decimal_stats_from_strs, compute_integer_stats_from_strs,
-    compute_numeric_stats_from_strs,
-};
-use crate::stats::text::calculate_text_stats_from_present_strs;
 
 /// Which parts of a column analysis to perform.
 ///
@@ -69,6 +65,7 @@ pub fn analyze_column(name: &str, data: &[String]) -> ColumnProfile {
             float32_values: false,
             identifier: false,
         },
+        None,
     )
 }
 
@@ -88,6 +85,7 @@ pub fn analyze_column_fast(name: &str, data: &[String]) -> ColumnProfile {
             float32_values: false,
             identifier: false,
         },
+        None,
     )
 }
 
@@ -161,7 +159,16 @@ pub fn analyze_selected_column(
     options: &AnalysisOptions,
     native_type: Option<NativeType>,
 ) -> ColumnProfile {
-    let mut profile = analyze_column_with_options(
+    let decimal_values = native_type
+        .as_ref()
+        .is_some_and(NativeType::declares_decimal);
+    let float32_values = native_type.as_ref().is_some_and(|native| {
+        matches!(
+            (native.system.as_str(), native.name.as_str()),
+            (NativeType::POSTGRESQL, "FLOAT4") | (NativeType::MYSQL, "FLOAT")
+        )
+    });
+    analyze_column_with_options(
         name,
         data,
         present,
@@ -171,20 +178,12 @@ pub fn analyze_selected_column(
             locale: options.locale(),
             skip_unique_count: false,
             unique_count_exact_limit: options.unique_count_exact_limit(name),
-            decimal_values: native_type
-                .as_ref()
-                .is_some_and(NativeType::declares_decimal),
-            float32_values: native_type.as_ref().is_some_and(|native| {
-                matches!(
-                    (native.system.as_str(), native.name.as_str()),
-                    (NativeType::POSTGRESQL, "FLOAT4") | (NativeType::MYSQL, "FLOAT")
-                )
-            }),
+            decimal_values,
+            float32_values,
             identifier: options.semantic_hints().is_identifier_column(name),
         },
-    );
-    profile.native_type = native_type;
-    profile
+        native_type,
+    )
 }
 
 /// Analyze a column with configurable options
@@ -200,6 +199,7 @@ fn analyze_column_with_options(
     data: &[String],
     valid: impl Fn(usize) -> bool,
     analysis: &ColumnAnalysis,
+    native_type: Option<NativeType>,
 ) -> ColumnProfile {
     let total_count = data.len();
 
@@ -235,93 +235,17 @@ fn analyze_column_with_options(
         lexical.data_type()
     };
 
-    // Calculate stats over the already-classified `present` values so null
-    // markers and numeric sentinels never enter any value-based aggregate.
-    let mut invalid_count = None;
-    let stats = if analysis.skip_statistics {
-        ColumnStats::None
-    } else {
-        match data_type {
-            DataType::Integer | DataType::Float => {
-                let (numeric, parsed) = if data_type == DataType::Integer {
-                    compute_integer_stats_from_strs(&present)
-                } else if analysis.decimal_values {
-                    compute_decimal_stats_from_strs(&present)
-                } else {
-                    compute_numeric_stats_from_strs(&present)
-                };
-                // Non-null values that fail the finite-numeric parse are excluded
-                // from the statistics; expose the count so denominators stay
-                // auditable.
-                invalid_count = Some(
-                    total_count
-                        .saturating_sub(null_count)
-                        .saturating_sub(parsed),
-                );
-                if parsed == 0 {
-                    ColumnStats::None
-                } else {
-                    ColumnStats::Numeric(numeric)
-                }
-            }
-            DataType::Date => {
-                let parsed = present
-                    .iter()
-                    .copied()
-                    .filter(|value| {
-                        super::metrics::value_matches_hint(
-                            value,
-                            dataprof_core::SemanticHintKind::Temporal,
-                        )
-                    })
-                    .count();
-                invalid_count = Some(
-                    total_count
-                        .saturating_sub(null_count)
-                        .saturating_sub(parsed),
-                );
-                let mut acc = crate::stats::DateTimeAccumulator::new();
-                for value in &present {
-                    acc.update_present(value);
-                }
-                ColumnStats::DateTime(acc.finish())
-            }
-            DataType::Boolean => {
-                let tc = present
-                    .iter()
-                    .filter(|v| parse_strict_boolean_token(v.trim()) == Some(true))
-                    .count();
-                let fc = present
-                    .iter()
-                    .filter(|v| parse_strict_boolean_token(v.trim()) == Some(false))
-                    .count();
-                let total = tc + fc;
-                if total > 0 {
-                    ColumnStats::Boolean(crate::types::BooleanStats {
-                        true_count: tc,
-                        false_count: fc,
-                        true_ratio: tc as f64 / total as f64,
-                    })
-                } else {
-                    ColumnStats::None
-                }
-            }
-            DataType::String | DataType::Identifier => {
-                calculate_text_stats_from_present_strs(&present)
-            }
-            // `infer_type` reads text, and text carries no container type.
-            DataType::Nested => unreachable!("infer_type never answers Nested"),
+    // Only build date statistics when requested; omitted when `skip_statistics`
+    // is true so metrics helpers preserve their non-pack contract, and built
+    // with `update_present` so custom null vocabularies are not re-filtered.
+    let exact_dates = if !analysis.skip_statistics && data_type == DataType::Date {
+        let mut acc = crate::stats::DateTimeAccumulator::new();
+        for value in &present {
+            acc.update_present(value);
         }
-    };
-    let stats = stats_over_values(stats, total_count, null_count);
-
-    let (patterns, pattern_values_checked) = if analysis.skip_patterns {
-        (None, None)
+        Some(acc)
     } else {
-        (
-            Some(lexical.scan_patterns(analysis.locale)),
-            Some(lexical.values_checked()),
-        )
+        None
     };
 
     let (unique_count, unique_count_is_approximate, unique_count_lower_bound) =
@@ -335,28 +259,28 @@ fn analyze_column_with_options(
             (Some(count), Some(approximate), lower_bound)
         };
 
-    ColumnProfile {
+    build_column_profile(ColumnProfileView {
         name: name.to_string(),
-        data_type,
-        null_count,
+        data_type: data_type.clone(),
         total_count,
-        fingerprint: fingerprint.finish(total_count, null_count),
+        null_count,
         unique_count,
         unique_count_is_approximate,
         unique_count_lower_bound,
-        invalid_count,
-        // Classified over `data`, which on this path is the whole column, so the
-        // counts are exact rather than sampled. Not gated by the analysis
-        // selection: which forms a column holds is schema-level evidence like
-        // the inferred type itself, not a statistic derived from a pack.
-        type_homogeneity: Some(lexical.type_homogeneity()),
-        locale_number_count: Some(lexical.locale_number_count()),
-        zero_padded_count: Some(lexical.zero_padded_count()),
-        pattern_values_checked,
-        native_type: None,
-        stats,
-        patterns,
-    }
+        sample_values: SampleSlice::Borrowed(&present),
+        text_lengths: None,
+        boolean_counts: None,
+        skip_statistics: analysis.skip_statistics,
+        skip_patterns: analysis.skip_patterns,
+        locale: analysis.locale,
+        exact_numeric: None,
+        exact_date_matches: None,
+        exact_dates: exact_dates.as_ref(),
+        exact_lexical: Some(&lexical),
+        decimal_values: analysis.decimal_values && data_type == DataType::Float,
+        fingerprint: fingerprint.finish(total_count, null_count),
+        native_type,
+    })
 }
 
 #[cfg(test)]

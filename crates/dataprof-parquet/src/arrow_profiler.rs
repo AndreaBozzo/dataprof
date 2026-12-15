@@ -15,13 +15,12 @@ use dataprof_csv::{
     CsvEncoding, CsvParserConfig, CsvTextReader, raw_csv_byte_offset, validate_csv_syntax,
 };
 use dataprof_metrics::{
-    CardinalityEstimator, DateTimeAccumulator, LexicalTally, NumericAccumulator, ParsedNumber,
-    TemporalPairTracker, TimelinessClockMode, TimelinessTallies, TimelinessWindow,
+    COLUMN_SAMPLE_CAPACITY, CardinalityEstimator, ColumnProfileInput, DateTimeAccumulator,
+    ExactNumericAggregates, LexicalTally, NumericAccumulator, ParsedNumber, StreamReservoirSampler,
+    TemporalPairTracker, TextLengths, TimelinessClockMode, TimelinessTallies, TimelinessWindow,
+    build_column_profile,
 };
-use dataprof_runtime::{
-    ColumnProfileInput, ExactNumericAggregates, ProfileReport, ReportAssembler, SourceIdentity,
-    StreamReservoirSampler, TextLengths, build_column_profile,
-};
+use dataprof_runtime::{ProfileReport, ReportAssembler, SourceIdentity};
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
@@ -30,7 +29,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 /// Sample cap for numeric columns (matches SAMPLE_THRESHOLD in stats::numeric)
-const NUMERIC_SAMPLE_CAP: usize = dataprof_runtime::COLUMN_SAMPLE_CAPACITY;
+const NUMERIC_SAMPLE_CAP: usize = COLUMN_SAMPLE_CAPACITY;
 
 /// The source as `arrow-csv` must see it: UTF-8, checked as the bytes stream
 /// through, failing with an error that names UTF-8 so the facade reports the
@@ -1598,32 +1597,33 @@ impl ColumnAnalyzer {
             0.0
         };
 
-        let mut profile = build_column_profile(ColumnProfileInput {
-            name,
-            data_type,
-            total_count: self.total_count,
-            null_count: self.null_count,
-            unique_count: Some(self.cardinality.estimate()),
-            unique_count_is_approximate: Some(self.cardinality.is_approximate()),
-            unique_count_lower_bound: Some(self.cardinality.distinct_lower_bound()),
-            sample_values: self.sample_values.samples(),
-            text_lengths: Some(TextLengths {
-                min_length: self.min_length,
-                max_length: self.max_length,
-                avg_length,
-            }),
-            boolean_counts: None,
-            skip_statistics,
-            skip_patterns,
-            locale,
-            exact_numeric: self.exact_numeric_aggregates(),
-            exact_date_matches: Some(self.lexical.temporal_match_count()),
-            exact_dates: Some(&self.dates),
-            exact_lexical: Some(&self.lexical),
-            decimal_values: false,
-        });
-        profile.fingerprint = self.fingerprint.finish(self.total_count, self.null_count);
-        profile
+        build_column_profile(
+            ColumnProfileInput {
+                name,
+                data_type,
+                total_count: self.total_count,
+                null_count: self.null_count,
+                unique_count: Some(self.cardinality.estimate()),
+                unique_count_is_approximate: Some(self.cardinality.is_approximate()),
+                unique_count_lower_bound: Some(self.cardinality.distinct_lower_bound()),
+                sample_values: self.sample_values.samples(),
+                text_lengths: Some(TextLengths {
+                    min_length: self.min_length,
+                    max_length: self.max_length,
+                    avg_length,
+                }),
+                boolean_counts: None,
+                skip_statistics,
+                skip_patterns,
+                locale,
+                exact_numeric: self.exact_numeric_aggregates(),
+                exact_date_matches: Some(self.lexical.temporal_match_count()),
+                exact_dates: Some(&self.dates),
+                exact_lexical: Some(&self.lexical),
+                decimal_values: false,
+            }
+            .with_fingerprint(self.fingerprint.finish(self.total_count, self.null_count)),
+        )
     }
 
     /// Get collected sample values for quality metrics calculation

@@ -1,0 +1,684 @@
+//! Guards for steps 1a and 1b of #886:
+//! - Single canonical `build_column_profile` exit in `dataprof-metrics`
+//! - `ColumnState` (`bind`, `observe_cell`, `try_merge`/`merge`, `finish`)
+//!   with `Bounded` and `Materialized` retention
+//! - CSV and JSON row routes backed by `ColumnState` (containers, late keys,
+//!   projection, typed nulls, slash dates)
+//! - Extended #650 partition merge coverage: 1, 2 and 7 partitions with empty
+//!   and uneven splits, permutations, left/right trees, 9_999/10_000/10_001
+//!   values, and forced distinct spill.
+
+use std::io::Cursor;
+
+use dataprof::{
+    AnalysisOptions, ColumnStats, CsvParserConfig, DataType, JsonParserConfig, MetricPack,
+    NativeType, NullValues, SemanticHints, analyze_column, analyze_column_fast,
+    analyze_column_with_analysis_options, analyze_csv_from_reader_with_options,
+    analyze_json_from_reader_with_options,
+};
+use dataprof_core::SlashDateOrder;
+use dataprof_core::ingested::IngestedCell;
+use dataprof_metrics::{
+    COLUMN_SAMPLE_CAPACITY, ColumnPlan, ColumnProfileInput, ColumnRetention, ColumnState,
+    ColumnStateMergeError, build_column_profile, mark_container_columns, nested_column_profile,
+};
+use dataprof_runtime::{StreamingColumnCollection, profiles_from_streaming_with_hints};
+
+#[test]
+fn single_exit_preserves_all_null_fast_nested_and_date_pack_omission() {
+    // All-null column: counts present, stats absent.
+    let nulls: Vec<String> = ["", "NA", "null", " "].map(String::from).to_vec();
+    let all_null = analyze_column("empty", &nulls);
+    assert_eq!((all_null.total_count, all_null.null_count), (4, 4));
+    assert!(matches!(all_null.stats, ColumnStats::None));
+
+    // Fast mode: omits patterns and unique count.
+    let emails: Vec<String> = ["a@example.com", "b@example.com"]
+        .map(String::from)
+        .to_vec();
+    let fast = analyze_column_fast("email", &emails);
+    assert!(fast.patterns.is_none());
+    assert_eq!(fast.unique_count, None);
+
+    // Date pack omission on metrics helper: skip_statistics => ColumnStats::None.
+    let dates: Vec<String> = ["2025-01-01", "2025-01-02"].map(String::from).to_vec();
+    let schema_only = AnalysisOptions::default().with_metric_packs(Some(vec![MetricPack::Schema]));
+    let date_profile = analyze_column_with_analysis_options("d", &dates, &schema_only);
+    assert_eq!(date_profile.data_type, DataType::Date);
+    assert!(matches!(date_profile.stats, ColumnStats::None));
+
+    // Nested profile via forwarding API and mark_container_columns keeps native_type.
+    let nested = nested_column_profile("payload".to_string(), 5, 2);
+    assert_eq!(nested.data_type, DataType::Nested);
+    assert_eq!((nested.total_count, nested.null_count), (5, 2));
+    assert_eq!(nested.fingerprint, None);
+    assert!(matches!(nested.stats, ColumnStats::None));
+
+    let native = NativeType::new(NativeType::ARROW, "Struct");
+    let raw = build_column_profile(
+        ColumnProfileInput {
+            name: "meta".to_string(),
+            data_type: DataType::String,
+            total_count: 3,
+            null_count: 1,
+            unique_count: Some(2),
+            unique_count_is_approximate: Some(false),
+            unique_count_lower_bound: Some(2),
+            sample_values: &["{\"a\":1}".to_string(), "{\"a\":2}".to_string()],
+            text_lengths: None,
+            boolean_counts: None,
+            skip_statistics: false,
+            skip_patterns: false,
+            locale: None,
+            exact_numeric: None,
+            exact_date_matches: None,
+            exact_dates: None,
+            exact_lexical: None,
+            decimal_values: false,
+        }
+        .with_native_type(Some(native.clone()))
+        .with_fingerprint(Some("0123456789abcdef0123456789abcdef".to_string())),
+    );
+    let rewritten = mark_container_columns(vec![raw], &[("meta".to_string(), 2)].into());
+    assert_eq!(rewritten[0].data_type, DataType::Nested);
+    assert_eq!(rewritten[0].native_type, Some(native));
+    assert_eq!(rewritten[0].fingerprint, None);
+    assert!(matches!(rewritten[0].stats, ColumnStats::None));
+}
+
+#[test]
+fn column_state_merge_validates_plan_and_keeps_empty_identity() {
+    let mut base = ColumnState::bind(ColumnPlan::for_text("score"));
+    for v in ["10.5", "20.0", ""] {
+        base.observe_value(v);
+    }
+
+    // Empty left and right identities keep samples and profile bit-for-bit equal.
+    let empty = ColumnState::bind(ColumnPlan::for_text("score"));
+    let mut right_id = base.clone();
+    right_id.try_merge(&empty).unwrap();
+    assert_eq!(right_id.sample_values(), base.sample_values());
+    assert_eq!(
+        serde_json::to_value(right_id.finish_profile()).unwrap(),
+        serde_json::to_value(base.finish_profile()).unwrap()
+    );
+
+    let mut left_id = empty.clone();
+    left_id.try_merge(&base).unwrap();
+    assert_eq!(left_id.sample_values(), base.sample_values());
+    assert_eq!(
+        serde_json::to_value(left_id.finish_profile()).unwrap(),
+        serde_json::to_value(base.finish_profile()).unwrap()
+    );
+
+    let snapshot = |state: &ColumnState| {
+        (
+            *state.counters(),
+            state.sample_values().to_vec(),
+            serde_json::to_value(state.finish_profile()).unwrap(),
+        )
+    };
+    let before = snapshot(&base);
+
+    // Incompatible matcher fails without mutating `base`.
+    let custom_nulls = ColumnState::bind(
+        ColumnPlan::for_text("score")
+            .with_matcher(NullValues::add(["MISSING"]).for_column("score").clone()),
+    );
+    assert_eq!(
+        base.try_merge(&custom_nulls),
+        Err(ColumnStateMergeError::IncompatibleNullMatcher)
+    );
+    assert_eq!(snapshot(&base), before);
+
+    // Incompatible retention mode fails without mutating `base`.
+    let materialized = ColumnState::bind(
+        ColumnPlan::for_text("score").with_retention(ColumnRetention::materialized(None)),
+    );
+    assert_eq!(
+        base.try_merge(&materialized),
+        Err(ColumnStateMergeError::IncompatiblePlan { field: "retention" })
+    );
+    assert_eq!(snapshot(&base), before);
+
+    // Overflow fails without mutating `base`.
+    let mut huge = ColumnState::bind(ColumnPlan::for_text("score"));
+    huge.pad_missing(usize::MAX);
+    assert_eq!(
+        base.try_merge(&huge),
+        Err(ColumnStateMergeError::CounterOverflow)
+    );
+    assert_eq!(snapshot(&base), before);
+}
+
+#[test]
+fn column_state_partitions_1_2_and_7_with_empty_uneven_permutations_and_trees() {
+    let rows: Vec<String> = (0..350)
+        .map(|i| match i % 10 {
+            0 => String::new(),
+            _ => format!("{}.5", i % 23),
+        })
+        .collect();
+
+    let mut single = ColumnState::bind(ColumnPlan::for_text("metric"));
+    for v in &rows {
+        single.observe_value(v);
+    }
+    let expected = single.finish_profile();
+
+    // Test 1, 2 (uneven), and 7 (uneven + empty) partitions.
+    let split_specs: [(&str, Vec<Vec<&str>>); 4] = [
+        ("1_part", vec![rows.iter().map(String::as_str).collect()]),
+        (
+            "2_uneven",
+            vec![
+                rows[..37].iter().map(String::as_str).collect(),
+                rows[37..].iter().map(String::as_str).collect(),
+            ],
+        ),
+        (
+            "2_with_empty",
+            vec![vec![], rows.iter().map(String::as_str).collect()],
+        ),
+        ("7_uneven_and_empty", {
+            let mut parts: Vec<Vec<&str>> = vec![Vec::new(); 7];
+            // Leave partition 3 empty and skew sizes across the remaining 6.
+            let targets = [0, 0, 1, 2, 4, 5, 5, 5, 6];
+            for (idx, val) in rows.iter().enumerate() {
+                parts[targets[idx % targets.len()]].push(val.as_str());
+            }
+            parts
+        }),
+    ];
+
+    let build_part = |values: &[&str]| {
+        let mut s = ColumnState::bind(ColumnPlan::for_text("metric"));
+        for v in values {
+            s.observe_value(v);
+        }
+        s
+    };
+
+    for (label, parts) in &split_specs {
+        let states: Vec<ColumnState> = parts.iter().map(|p| build_part(p)).collect();
+
+        // Left-fold in forward order.
+        let mut left_fold = ColumnState::bind(ColumnPlan::for_text("metric"));
+        for s in &states {
+            left_fold.try_merge(s).unwrap();
+        }
+
+        // Right-fold in reverse order.
+        let mut right_fold = ColumnState::bind(ColumnPlan::for_text("metric"));
+        for s in states.iter().rev() {
+            right_fold.try_merge(s).unwrap();
+        }
+
+        // Balanced pairwise tree merge.
+        let mut level = states.clone();
+        while level.len() > 1 {
+            let mut next = Vec::new();
+            let mut iter = level.into_iter();
+            while let Some(mut a) = iter.next() {
+                if let Some(b) = iter.next() {
+                    a.try_merge(&b).unwrap();
+                }
+                next.push(a);
+            }
+            level = next;
+        }
+        let tree = level.pop().unwrap();
+
+        for (fold_name, merged) in [
+            ("left_fold", &left_fold),
+            ("right_fold", &right_fold),
+            ("tree", &tree),
+        ] {
+            let profile = merged.finish_profile();
+            // Below COLUMN_SAMPLE_CAPACITY, every value survives in the sample,
+            // so the entire serialized profile (including median/quartiles,
+            // fingerprint, unique count, and type homogeneity) matches exactly.
+            assert_eq!(
+                serde_json::to_value(&profile).unwrap(),
+                serde_json::to_value(&expected).unwrap(),
+                "{label}/{fold_name} disagreed with single pass"
+            );
+        }
+    }
+}
+
+#[test]
+fn column_state_merge_across_sample_capacity_boundary_and_forced_spill() {
+    assert_eq!(COLUMN_SAMPLE_CAPACITY, 10_000);
+
+    for total in [9_999usize, 10_000, 10_001] {
+        let mut single = ColumnState::bind(ColumnPlan::for_text("v"));
+        let mut parts: Vec<ColumnState> = (0..7)
+            .map(|_| ColumnState::bind(ColumnPlan::for_text("v")))
+            .collect();
+
+        for i in 0..total {
+            let s = i.to_string();
+            single.observe_value(&s);
+            parts[i % 7].observe_value(&s);
+        }
+
+        let mut merged = ColumnState::bind(ColumnPlan::for_text("v"));
+        for p in &parts {
+            merged.try_merge(p).unwrap();
+        }
+
+        for (side, state) in [("single", &single), ("merged", &merged)] {
+            assert_eq!(
+                state.sample_values().len(),
+                total.min(COLUMN_SAMPLE_CAPACITY),
+                "{side} sample size, total={total}"
+            );
+        }
+
+        let single_p = single.finish_profile();
+        let merged_p = merged.finish_profile();
+
+        assert_eq!(merged_p.total_count, total, "total={total}");
+        assert_eq!(merged_p.null_count, 0, "total={total}");
+        assert_eq!(merged_p.unique_count, Some(total), "total={total}");
+        assert_eq!(
+            merged_p.unique_count_is_approximate,
+            Some(false),
+            "total={total}"
+        );
+        assert_eq!(merged_p.fingerprint, single_p.fingerprint, "total={total}");
+        assert_eq!(
+            merged_p.type_homogeneity, single_p.type_homogeneity,
+            "total={total}"
+        );
+
+        let (ColumnStats::Numeric(exp_n), ColumnStats::Numeric(act_n)) =
+            (&single_p.stats, &merged_p.stats)
+        else {
+            panic!("expected numeric stats for total={total}");
+        };
+        assert_eq!(act_n.min, exp_n.min, "min total={total}");
+        assert_eq!(act_n.max, exp_n.max, "max total={total}");
+        assert!((act_n.mean - exp_n.mean).abs() < 1e-9, "mean total={total}");
+        assert!(
+            (act_n.variance.unwrap() - exp_n.variance.unwrap()).abs() < 1e-6,
+            "variance total={total}"
+        );
+        let expected_approx = total > COLUMN_SAMPLE_CAPACITY;
+        assert_eq!(
+            act_n.is_approximate,
+            Some(expected_approx),
+            "is_approximate total={total}"
+        );
+        assert_eq!(
+            single_p.stats_is_approximate(),
+            Some(expected_approx),
+            "single is_approximate total={total}"
+        );
+
+        // At 9,999 and 10,000 every value fits in the reservoir, so even order
+        // statistics (median, quartiles) agree exactly across single and 7-way merge.
+        if total <= COLUMN_SAMPLE_CAPACITY {
+            assert_eq!(
+                serde_json::to_value(&merged_p).unwrap(),
+                serde_json::to_value(&single_p).unwrap(),
+                "full profile mismatch at total={total}"
+            );
+        }
+    }
+
+    // Forced spill on one partition propagates approximate distinct status cleanly.
+    let mut left = ColumnState::bind(ColumnPlan::for_text("id"));
+    let mut right = ColumnState::bind(ColumnPlan::for_text("id"));
+    for i in 0..500 {
+        left.observe_value(&format!("k{i}"));
+    }
+    for i in 500..1_000 {
+        right.observe_value(&format!("k{i}"));
+    }
+    left.force_spill_distinct();
+    assert!(left.unique_count_is_approximate());
+    left.try_merge(&right).unwrap();
+    let profile = left.finish_profile();
+    assert_eq!(profile.unique_count_is_approximate, Some(true));
+    let est = profile.unique_count.expect("estimate");
+    assert!(
+        (est as isize - 1_000).unsigned_abs() < 100,
+        "post-spill estimate {est} too far from 1000"
+    );
+}
+
+#[test]
+fn column_state_merges_slash_dates_and_containers_across_partitions() {
+    // Ambiguous slash dates in partition 1 resolved by forced month-first in partition 2.
+    let mut p1 = ColumnState::bind(ColumnPlan::for_text("d"));
+    p1.observe_value("01/02/2025");
+    p1.observe_value("03/04/2025");
+
+    let mut p2 = ColumnState::bind(ColumnPlan::for_text("d"));
+    p2.observe_value("12/31/2025");
+
+    let mut single = ColumnState::bind(ColumnPlan::for_text("d"));
+    for v in ["01/02/2025", "03/04/2025", "12/31/2025"] {
+        single.observe_value(v);
+    }
+
+    p1.try_merge(&p2).unwrap();
+    let merged = p1.finish_profile();
+    assert_eq!(
+        serde_json::to_value(&merged).unwrap(),
+        serde_json::to_value(single.finish_profile()).unwrap()
+    );
+    let ColumnStats::DateTime(dates) = &merged.stats else {
+        panic!("expected date stats, got {:?}", merged.stats);
+    };
+    assert_eq!(dates.slash_date_order, Some(SlashDateOrder::MonthFirst));
+    assert_eq!(dates.min_datetime, "2025-01-02");
+
+    // Pure container + missing stays Nested; adding a scalar demotes to String with no fingerprint.
+    let mut c1 = ColumnState::bind(ColumnPlan::for_text("meta"));
+    c1.observe_cell(IngestedCell::container("{\"a\":1}"));
+    let mut c2 = ColumnState::bind(ColumnPlan::for_text("meta"));
+    c2.observe_cell(IngestedCell::null());
+    c1.try_merge(&c2).unwrap();
+    let nested = c1.finish_profile();
+    assert_eq!(nested.data_type, DataType::Nested);
+    assert_eq!((nested.total_count, nested.null_count), (2, 1));
+    assert_eq!(nested.fingerprint, None);
+
+    let mut c3 = ColumnState::bind(ColumnPlan::for_text("meta"));
+    c3.observe_cell(IngestedCell::present_text("plain"));
+    c1.try_merge(&c3).unwrap();
+    let mixed = c1.finish_profile();
+    assert_eq!(mixed.data_type, DataType::String);
+    assert_eq!(mixed.fingerprint, None);
+}
+
+#[test]
+fn json_and_csv_row_routes_handle_containers_late_keys_projection_and_typed_nulls() {
+    let jsonl = concat!(
+        "{\"id\":1,\"code\":7,\"meta\":{\"k\":1},\"mix\":{\"k\":1},\"v\":null}\n",
+        "{\"id\":2,\"meta\":[1,2],\"mix\":\"scalar\",\"v\":\"NA\",\"late\":\"ok\"}\n",
+        "{\"id\":3,\"meta\":null,\"mix\":null,\"v\":\"\"}\n",
+    );
+
+    let options = AnalysisOptions::default()
+        .with_columns(Some(vec![
+            "meta".to_string(),
+            "mix".to_string(),
+            "v".to_string(),
+            "late".to_string(),
+            "code".to_string(),
+        ]))
+        .with_semantic_hints(SemanticHints::new(vec![], vec!["code".to_string()]));
+    let (profiles, stats, rows, malformed, _) = analyze_json_from_reader_with_options(
+        Cursor::new(jsonl),
+        &JsonParserConfig::jsonl(),
+        &options,
+    )
+    .unwrap();
+    assert_eq!((rows, malformed), (3, 0));
+
+    // The projection drops `id`, in source order.
+    let selected = ["code", "meta", "mix", "v", "late"];
+    let names: Vec<&str> = profiles.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, selected);
+    assert_eq!(stats.column_names(), selected);
+
+    let by_name = |name: &str| profiles.iter().find(|p| p.name == name).unwrap();
+    assert_eq!(by_name("meta").data_type, DataType::Nested);
+    assert_eq!(by_name("meta").fingerprint, None);
+    assert_eq!(by_name("mix").data_type, DataType::String);
+    assert_eq!(by_name("mix").fingerprint, None);
+    assert_eq!((by_name("v").total_count, by_name("v").null_count), (3, 3));
+    assert_eq!(stats.get_column_stats("v").unwrap().missing_count(), 1);
+    assert_eq!(
+        (by_name("late").total_count, by_name("late").null_count),
+        (3, 2)
+    );
+    assert_eq!(stats.get_column_stats("late").unwrap().missing_count(), 2);
+
+    // Consuming finish matches borrowed profiles_from_streaming_with_hints.
+    let borrowed = profiles_from_streaming_with_hints(
+        &stats,
+        !options.include_statistics(),
+        !options.include_patterns(),
+        options.locale(),
+        options.semantic_hints(),
+    );
+    let finished = stats.finish_with_options(&options).unwrap();
+    assert_eq!(
+        serde_json::to_value(&finished.profiles).unwrap(),
+        serde_json::to_value(&borrowed).unwrap()
+    );
+
+    assert_eq!(finished.profiles[0].data_type, DataType::Identifier);
+    assert_eq!(finished.samples["late"], ["ok"]);
+    assert_eq!(finished.samples.len(), selected.len());
+
+    // CSV reader with custom null token, short row, and projection.
+    let csv = "a,b,c\n1,ND,x\n2\n3,,y\n";
+    let csv_opts = AnalysisOptions::default()
+        .with_null_values(NullValues::add(["ND"]))
+        .with_columns(Some(vec!["b".to_string()]));
+    let (csv_profiles, csv_stats, csv_rows, headers) = analyze_csv_from_reader_with_options(
+        Cursor::new(csv),
+        &CsvParserConfig {
+            flexible: true,
+            ..CsvParserConfig::default()
+        },
+        &csv_opts,
+    )
+    .unwrap();
+    assert_eq!(csv_rows, 3);
+    assert_eq!(headers, vec!["a", "b", "c"]);
+    assert_eq!(csv_profiles.len(), 1);
+    assert_eq!(csv_profiles[0].name, "b");
+    assert_eq!(csv_profiles[0].null_count, 3);
+    let b_state = csv_stats.get_column_state("b").unwrap();
+    assert_eq!(b_state.missing_count(), 1);
+    assert_eq!(b_state.present_count(), 2);
+}
+
+#[test]
+fn streaming_collection_seven_partition_merge_preserves_full_profiles() {
+    let headers = vec!["id".to_string(), "city".to_string(), "score".to_string()];
+    let rows: Vec<[String; 3]> = (0..300)
+        .map(|i| {
+            [
+                format!("{}", i % 10),
+                ["Rome", "Milan", "Turin", ""][i % 4].to_string(),
+                format!("{}.5", i % 5),
+            ]
+        })
+        .collect();
+
+    let mut single = StreamingColumnCollection::new();
+    for row in &rows {
+        single.process_record(&headers, row.iter().cloned());
+    }
+
+    let mut parts: Vec<StreamingColumnCollection> =
+        (0..7).map(|_| StreamingColumnCollection::new()).collect();
+    for (i, row) in rows.iter().enumerate() {
+        parts[i % 7].process_record(&headers, row.iter().cloned());
+    }
+    let mut merged = StreamingColumnCollection::new();
+    for part in parts {
+        merged.merge(part);
+    }
+
+    let opts = AnalysisOptions::default();
+    let single_finished = single.finish_with_options(&opts).unwrap();
+    let merged_finished = merged.finish_with_options(&opts).unwrap();
+    assert_eq!(
+        serde_json::to_value(&merged_finished.profiles).unwrap(),
+        serde_json::to_value(&single_finished.profiles).unwrap()
+    );
+    let merged_rc = merged_finished.row_completeness.expect("completeness");
+    let single_rc = single_finished.row_completeness.expect("completeness");
+    assert_eq!(
+        (merged_rc.complete_rows, merged_rc.rows_checked),
+        (single_rc.complete_rows, single_rc.rows_checked)
+    );
+    // One city in four is blank.
+    assert_eq!(
+        (single_rc.complete_rows, single_rc.rows_checked),
+        (225, 300)
+    );
+    let merged_rd = merged_finished.row_duplicates.expect("duplicates");
+    let single_rd = single_finished.row_duplicates.expect("duplicates");
+    assert_eq!(
+        (merged_rd.duplicate_rows, merged_rd.rows_checked),
+        (single_rd.duplicate_rows, single_rd.rows_checked)
+    );
+    // The rows repeat every 20.
+    assert_eq!(
+        (single_rd.duplicate_rows, single_rd.rows_checked),
+        (280, 300)
+    );
+}
+
+/// Partitions scanned on either side of midnight resolve different reference
+/// dates, and a caller can give them different exact limits. The public merge
+/// always combined them, withholding what no longer adds up.
+#[test]
+fn streaming_collection_merges_partitions_with_different_windows_and_limits() {
+    let headers = vec!["day".to_string()];
+    let day = |d| chrono::NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
+    let scan = |options: &AnalysisOptions, values: &[&str]| {
+        let mut part = StreamingColumnCollection::from_options(options);
+        for value in values {
+            part.process_record(&headers, [value.to_string()]);
+        }
+        part
+    };
+    let first = AnalysisOptions::default().with_reference_date(Some(day(14)));
+    let second = AnalysisOptions::default().with_reference_date(Some(day(15)));
+    let limited = first
+        .clone()
+        .with_unique_count_exact_limits([("day".to_string(), 5_000_000)].into());
+
+    for values in [&["2026-01-01", "2026-01-02"][..], &[]] {
+        let mut merged = scan(&first, values);
+        merged.init_columns(&headers);
+        merged.merge(scan(&second, &["2026-01-03"]));
+        assert_eq!(
+            merged.timeliness_tallies().columns["day"].timeliness_window(),
+            None,
+            "counts against two reference dates describe neither"
+        );
+        let finished = merged.finish_with_options(&first).unwrap();
+        assert_eq!(finished.profiles[0].total_count, values.len() + 1);
+        assert_eq!(finished.profiles[0].unique_count, Some(values.len() + 1));
+    }
+
+    let mut merged = scan(&first, &["2026-01-01"]);
+    merged.merge(scan(&limited, &["2026-01-02"]));
+    let finished = merged.finish_with_options(&first).unwrap();
+    assert_eq!(finished.profiles[0].total_count, 2);
+    assert_eq!(finished.profiles[0].unique_count_is_approximate, Some(true));
+}
+
+#[test]
+fn materialized_retention_matches_analyze_column_for_borrowed_and_owned() {
+    let raw: Vec<String> = ["2025-01-15", "2025-02-20", "", "2025-03-25", "NULL"]
+        .map(String::from)
+        .to_vec();
+    let expected = analyze_column("dt", &raw);
+
+    let mut state = ColumnState::bind(
+        ColumnPlan::for_text("dt").with_retention(ColumnRetention::materialized(None)),
+    );
+    let mut borrowed = Vec::new();
+    let mut owned = Vec::new();
+    for value in &raw {
+        if let Some(present) = state.observe_value(value).present {
+            borrowed.push(present);
+            owned.push(present.to_string());
+        }
+    }
+    assert_eq!(
+        serde_json::to_value(state.finish_materialized_borrowed(&borrowed)).unwrap(),
+        serde_json::to_value(&expected).unwrap()
+    );
+    assert_eq!(
+        serde_json::to_value(state.finish_materialized_owned(&owned)).unwrap(),
+        serde_json::to_value(&expected).unwrap()
+    );
+}
+
+/// A fresh collection takes its first partition's packs, so a column it
+/// registers afterwards still merges with the partitions that follow.
+#[test]
+fn fresh_collection_adopts_the_statistics_flag_of_its_first_partition() {
+    let options = AnalysisOptions::default().with_metric_packs(Some(vec![
+        MetricPack::Schema,
+        MetricPack::Patterns,
+        MetricPack::Quality,
+    ]));
+    let part = |name: &str| {
+        let mut part = StreamingColumnCollection::from_options(&options);
+        part.process_record(&[name.to_string()], ["1".to_string()]);
+        part
+    };
+    let mut merged = StreamingColumnCollection::new();
+    merged.merge(part("a"));
+    merged.init_column_with_missing("b", 1);
+    let plan = merged.get_column_state("b").unwrap().plan();
+    assert!(!plan.include_statistics);
+    merged.merge(part("b"));
+    assert_eq!(merged.get_column_state("b").unwrap().total_count(), 2);
+}
+
+#[test]
+fn finish_cannot_report_a_pattern_scan_the_plan_left_out() {
+    let mut state = ColumnState::bind(ColumnPlan::for_text("mail").with_packs(true, false, true));
+    state.observe_value("a@example.com");
+    let profile = state.finish_profile_with("mail", false, false, None, false);
+    assert_eq!(profile.pattern_values_checked, None);
+    assert_eq!(
+        serde_json::to_value(&profile).unwrap(),
+        serde_json::to_value(state.finish_profile()).unwrap()
+    );
+}
+
+/// Decimals this close to the edge of `f64` lose their last digits when read as
+/// floats, so both retentions have to read them as decimals.
+#[test]
+fn bounded_and_materialized_retention_agree_on_decimal_values() {
+    let values: Vec<String> = (1..=5).map(|i| format!("9999999999999.0{i}")).collect();
+    let observe = |retention| {
+        let mut state = ColumnState::bind(
+            ColumnPlan::for_text("amount")
+                .with_declared_type(Some(DataType::Float))
+                .with_decimal_values(true)
+                .with_retention(retention),
+        );
+        for value in &values {
+            state.observe_value(value);
+        }
+        state
+    };
+    let numeric = |profile: dataprof::ColumnProfile| serde_json::to_value(&profile.stats).unwrap();
+
+    let bounded = numeric(observe(ColumnRetention::bounded(None)).finish_profile());
+    let materialized =
+        numeric(observe(ColumnRetention::materialized(None)).finish_materialized_owned(&values));
+    assert_eq!(bounded, materialized);
+    assert!(bounded.to_string().contains("0.0158"), "{bounded}");
+}
+
+trait ProfileStatsApproxExt {
+    fn stats_is_approximate(&self) -> Option<bool>;
+}
+
+impl ProfileStatsApproxExt for dataprof::ColumnProfile {
+    fn stats_is_approximate(&self) -> Option<bool> {
+        match &self.stats {
+            ColumnStats::Numeric(n) => n.is_approximate,
+            _ => None,
+        }
+    }
+}

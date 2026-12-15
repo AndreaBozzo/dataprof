@@ -17,11 +17,13 @@ use dataprof::{
 };
 use dataprof_core::ingested::{CellKind, IngestedCell};
 use dataprof_metrics::stats::canonical_value::ColumnFingerprint;
-use dataprof_metrics::{DateTimeAccumulator, RowCompletenessSummary, RowDuplicateSummary};
-use dataprof_runtime::{
-    ColumnProfileInput, LexicalTally, ReportAssembler, RowCompletenessTracker, RowSignature,
-    RowUniquenessTracker, TemporalPairTracker, TimelinessTallies, TimelinessWindow,
+use dataprof_metrics::{
+    ColumnProfileInput, DateTimeAccumulator, RowCompletenessSummary, RowDuplicateSummary,
     build_column_profile, nested_column_profile,
+};
+use dataprof_runtime::{
+    LexicalTally, ReportAssembler, RowCompletenessTracker, RowSignature, RowUniquenessTracker,
+    TemporalPairTracker, TimelinessTallies, TimelinessWindow,
 };
 
 use super::config::PyProfilerConfig;
@@ -455,31 +457,35 @@ fn analyze_python_columns(
             lexical.data_type()
         };
 
-        let mut profile = build_column_profile(ColumnProfileInput {
-            name: col_name.clone(),
-            data_type,
-            total_count: num_rows,
-            null_count,
-            unique_count: Some(unique_count),
-            unique_count_is_approximate: Some(approximate),
-            unique_count_lower_bound: lower_bound,
-            sample_values: &present,
-            text_lengths: None,
-            boolean_counts: None,
-            skip_statistics,
-            skip_patterns,
-            locale,
-            // `present` is the full column, so the sample-derived stats
-            // are already exact.
-            exact_numeric: None,
-            exact_date_matches: Some(lexical.temporal_match_count()),
-            exact_dates: Some(&date_acc),
-            exact_lexical: Some(&lexical),
-            decimal_values: false,
-        });
-        if analyzed_containers == 0 {
-            profile.fingerprint = fingerprint.finish(num_rows, null_count);
-        }
+        let profile = build_column_profile(
+            ColumnProfileInput {
+                name: col_name.clone(),
+                data_type,
+                total_count: num_rows,
+                null_count,
+                unique_count: Some(unique_count),
+                unique_count_is_approximate: Some(approximate),
+                unique_count_lower_bound: lower_bound,
+                sample_values: &present,
+                text_lengths: None,
+                boolean_counts: None,
+                skip_statistics,
+                skip_patterns,
+                locale,
+                // `present` is the full column, so the sample-derived stats
+                // are already exact.
+                exact_numeric: None,
+                exact_date_matches: Some(lexical.temporal_match_count()),
+                exact_dates: Some(&date_acc),
+                exact_lexical: Some(&lexical),
+                decimal_values: false,
+            }
+            .with_fingerprint(
+                (analyzed_containers == 0)
+                    .then(|| fingerprint.finish(num_rows, null_count))
+                    .flatten(),
+            ),
+        );
         profiles.push(profile);
 
         if include_quality {
