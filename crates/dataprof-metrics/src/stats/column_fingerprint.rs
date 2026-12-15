@@ -5,9 +5,10 @@ use twox_hash::XxHash3_128;
 use super::super::datetime::{parse_local_date_or_datetime, resolve_slash_order};
 use super::{
     CellFingerprint, DATE, FLOAT, NAIVE, NULL_TAG, TEXT, WIDE_DECIMAL, WideDecimal, date_bytes,
-    encode_classified_text, encode_float, encode_present_text, encode_text,
-    normalize_padded_float_encoding, timestamp,
+    encode_classified_cell, encode_classified_text, encode_float, encode_present_text, encode_text,
+    normalize_padded_float_encoding, normalize_padded_float_encoding_with_f64, timestamp,
 };
+use crate::analysis::inference::{ClassifiedCell, NumericToken};
 
 /// The canonical multiset of a column's scalar values. Nulls are added from
 /// the caller's count, including padding for columns discovered mid-stream.
@@ -50,12 +51,72 @@ impl ColumnFingerprint {
         self.update_text_value(value, None, true, true);
     }
 
+    /// [`Self::update_classified_text`] reusing the [`ClassifiedCell`] produced
+    /// by `LexicalTally` so numeric cells avoid re-parsing (#1564).
+    #[doc(hidden)]
+    pub fn update_classified_cell(&mut self, value: &str, cell: ClassifiedCell<'_>) {
+        self.update_classified_cell_inner(value, cell, false);
+    }
+
+    /// [`Self::update_present_decimal_text`] reusing the [`ClassifiedCell`]
+    /// produced by `LexicalTally` (#1564).
+    #[doc(hidden)]
+    pub fn update_classified_decimal_cell(&mut self, value: &str, cell: ClassifiedCell<'_>) {
+        self.update_classified_cell_inner(value, cell, true);
+    }
+
     /// Encode a floating-point value at the precision used by the profiler.
     pub fn update_float(&mut self, value: f64) {
         if !self.unavailable {
             self.encoded.clear();
             encode_float(value, format_args!("{value}"), &mut self.encoded);
             self.update_encoded();
+        }
+    }
+
+    fn update_classified_cell_inner(
+        &mut self,
+        value: &str,
+        cell: ClassifiedCell<'_>,
+        declared_decimal: bool,
+    ) {
+        if self.unavailable {
+            return;
+        }
+        self.encoded.clear();
+        encode_classified_cell(value, cell, &mut self.encoded);
+        if !declared_decimal
+            && let NumericToken::Float(float) = cell.numeric
+            && normalize_padded_float_encoding_with_f64(
+                cell.trimmed,
+                Some(float),
+                &mut self.encoded,
+            )
+        {
+            self.update_encoded();
+            return;
+        }
+        let tag = self.encoded[0];
+        if tag == FLOAT {
+            let trimmed = cell.trimmed;
+            if (declared_decimal && WideDecimal::read(trimmed).is_some())
+                || (trimmed.contains(['e', 'E']) && WideDecimal::read(trimmed).is_none())
+            {
+                self.withhold();
+                return;
+            }
+        }
+        self.update_encoded();
+        if matches!(tag, DATE | NAIVE | TEXT)
+            && matches!(cell.class, LexicalClass::Date | LexicalClass::Text)
+            && cell
+                .trimmed
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_digit)
+            && cell.trimmed.contains('/')
+        {
+            self.update_slash_date(cell.trimmed, tag);
         }
     }
 

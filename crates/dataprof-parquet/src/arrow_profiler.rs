@@ -7,18 +7,18 @@ use arrow::datatypes::{Field, Schema};
 use arrow::record_batch::RecordBatch;
 use dataprof_core::{
     AnalysisOptions, ColumnProfile, DataProfilerError, DataSource, DataType, ExecutionMetadata,
-    FileFormat, IsoQualityConfig, LexicalClass, Locale, MetricPack, PeakMemorySampler,
-    ProgressSink, ProgressTracker, QualityDimension, SemanticHints, StopCondition, StopEvaluator,
+    FileFormat, IsoQualityConfig, Locale, MetricPack, PeakMemorySampler, ProgressSink,
+    ProgressTracker, QualityDimension, SemanticHints, StopCondition, StopEvaluator,
     TruncationReason, char_len, content_digest::HashingReader,
 };
 use dataprof_csv::{
     CsvEncoding, CsvParserConfig, CsvTextReader, raw_csv_byte_offset, validate_csv_syntax,
 };
 use dataprof_metrics::{
-    COLUMN_SAMPLE_CAPACITY, CardinalityEstimator, ColumnProfileInput, DateTimeAccumulator,
-    ExactNumericAggregates, LexicalTally, NumericAccumulator, ParsedNumber, StreamReservoirSampler,
-    TemporalPairTracker, TextLengths, TimelinessClockMode, TimelinessTallies, TimelinessWindow,
-    build_column_profile,
+    COLUMN_SAMPLE_CAPACITY, CardinalityEstimator, ClassifiedCell, ColumnProfileInput,
+    DateTimeAccumulator, ExactNumericAggregates, LexicalTally, NumericAccumulator, ParsedNumber,
+    StreamReservoirSampler, TemporalPairTracker, TextLengths, TimelinessClockMode,
+    TimelinessTallies, TimelinessWindow, build_column_profile,
 };
 use dataprof_runtime::{ProfileReport, ReportAssembler, SourceIdentity};
 use std::fs::File;
@@ -1502,15 +1502,16 @@ impl ColumnAnalyzer {
         }
     }
 
-    /// Returns the value's class from the tally, for the fingerprint.
-    fn offer_sample(&mut self, value: &str) -> Option<LexicalClass> {
-        self.dates.update_present(value);
-        let class = Some(
+    /// Returns the classified cell and parsed numeric token from the tally,
+    /// for numeric accumulation and fingerprinting (#1564).
+    fn offer_sample<'a>(&mut self, value: &'a str) -> ClassifiedCell<'a> {
+        let classified =
             self.lexical
-                .record_present_for_packs(value, self.patterns, self.quality),
-        );
+                .record_present_for_packs_classified(value, self.patterns, self.quality);
+        self.dates
+            .update_present_classified_returning_date(value, classified.class);
         self.sample_values.offer(value);
-        class
+        classified
     }
 
     fn process_array(&mut self, array: &dyn Array) -> Result<(), DataProfilerError> {
@@ -1536,20 +1537,17 @@ impl ColumnAnalyzer {
             if !array.is_null(i) {
                 let value = array.value(i);
                 self.update_text_stats(value);
+                self.cardinality.insert(value);
+
+                let classified = self.offer_sample(value);
                 // CSV cells always arrive as strings. Keep exact aggregates
                 // over every finite number, independent of the sample.
                 // NumericAccumulator::update requires finite input, so NaN,
                 // infinities, and overflowing literals are excluded here.
-                // decode-audit: no-data — a cell that does not parse is a
-                // non-numeric value, excluded from numeric stats by design.
-                if let Some(number) = ParsedNumber::parse(value) {
+                if let Some(number) = ParsedNumber::from_classified(classified) {
                     self.numeric.update_number(number);
                 }
-
-                self.cardinality.insert(value);
-
-                let class = self.offer_sample(value);
-                self.fingerprint.update_classified_text(value, class);
+                self.fingerprint.update_classified_cell(value, classified);
             }
         }
     }

@@ -505,18 +505,20 @@ impl ColumnState {
             self.text_lengths.update(char_len(value));
         }
 
-        let parsed_date = if is_bounded || self.plan.timeliness_window.is_some() {
-            self.dates.update_present_returning_date(value)
-        } else {
-            None
-        };
-
-        // The tally classifies the value once; the fingerprint reuses it.
-        let class = self.lexical.record_present_for_packs(
+        // The tally classifies the value once; dates, fingerprint and numeric
+        // accumulators reuse the class and parsed numeric token (#1564).
+        let classified = self.lexical.record_present_for_packs_classified(
             value,
             self.plan.include_patterns,
             self.plan.include_value_quality,
         );
+
+        let parsed_date = if is_bounded || self.plan.timeliness_window.is_some() {
+            self.dates
+                .update_present_classified_returning_date(value, classified.class)
+        } else {
+            None
+        };
 
         if !is_container {
             if self.plan.float32_values {
@@ -525,9 +527,10 @@ impl ColumnState {
                     Err(_) => self.fingerprint.withhold(),
                 }
             } else if self.plan.decimal_values {
-                self.fingerprint.update_present_decimal_text(value);
+                self.fingerprint
+                    .update_classified_decimal_cell(value, classified);
             } else {
-                self.fingerprint.update_classified_text(value, Some(class));
+                self.fingerprint.update_classified_cell(value, classified);
             }
         }
 
@@ -535,9 +538,9 @@ impl ColumnState {
             // The reading the sample's statistics use: these aggregates
             // replace the sample's, so a decimal must keep its digits here too.
             let number = if self.plan.decimal_values {
-                ParsedNumber::parse_decimal(value)
+                ParsedNumber::from_classified_decimal(classified)
             } else {
-                ParsedNumber::parse(value)
+                ParsedNumber::from_classified(classified)
             };
             if let Some(number) = number {
                 self.numeric.update_number(number);

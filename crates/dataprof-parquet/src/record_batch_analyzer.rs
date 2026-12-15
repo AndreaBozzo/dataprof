@@ -7,15 +7,15 @@ use arrow::record_batch::RecordBatch;
 use arrow::util::display::ArrayFormatter;
 use dataprof_core::ingested::{CellKind, IngestedCell};
 use dataprof_core::{
-    AnalysisOptions, ColumnProfile, DataProfilerError, DataType, IsoQualityConfig, LexicalClass,
-    Locale, NativeType, SemanticHintBinding, SemanticHints, char_len,
+    AnalysisOptions, ColumnProfile, DataProfilerError, DataType, IsoQualityConfig, Locale,
+    NativeType, SemanticHintBinding, SemanticHints, char_len,
 };
 mod nulls;
 use dataprof_metrics::{
-    COLUMN_SAMPLE_CAPACITY, CardinalityEstimator, ColumnProfileInput, DateTimeAccumulator,
-    ExactNumericAggregates, LexicalTally, NumericAccumulator, ParsedNumber, StreamReservoirSampler,
-    TemporalPairTracker, TextLengths, TimelinessClockMode, TimelinessTallies, TimelinessWindow,
-    build_column_profile, spill_largest_exact_sets,
+    COLUMN_SAMPLE_CAPACITY, CardinalityEstimator, ClassifiedCell, ColumnProfileInput,
+    DateTimeAccumulator, ExactNumericAggregates, LexicalTally, NumericAccumulator, ParsedNumber,
+    StreamReservoirSampler, TemporalPairTracker, TextLengths, TimelinessClockMode,
+    TimelinessTallies, TimelinessWindow, build_column_profile, spill_largest_exact_sets,
 };
 use dataprof_metrics::{RowCompletenessSummary, RowDuplicateSummary};
 use dataprof_runtime::{RowCompletenessTracker, RowSignature, RowUniquenessTracker};
@@ -1521,15 +1521,16 @@ impl ColumnAnalyzer {
         }
     }
 
-    /// Returns the value's class from the tally, for the fingerprint of a
-    /// string column.
-    fn offer_sample(&mut self, value: &str) -> Option<LexicalClass> {
+    /// Returns the classified cell and parsed numeric token from the tally,
+    /// for numeric accumulation and fingerprinting of string columns (#1564).
+    fn offer_sample<'a>(&mut self, value: &'a str) -> ClassifiedCell<'a> {
         // Every rendering the sample is offered, so the tally classifies the
         // values the sample would hold if it held them all.
-        let class = Some(self.lexical.record_present(value));
-        self.dates.update_present(value);
+        let classified = self.lexical.record_present_classified(value);
+        self.dates
+            .update_present_classified_returning_date(value, classified.class);
         self.sample_values.offer(value);
-        class
+        classified
     }
 
     /// Whether this column's text rendering is an *encoding* of its values
@@ -1821,17 +1822,15 @@ impl ColumnAnalyzer {
             if !array.is_null(index) {
                 let value = array.value(index);
                 self.update_text_stats(value);
+                self.cardinality.insert(value);
+                let classified = self.offer_sample(value);
                 // Utf8 columns often carry numeric content (the Arrow CSV
                 // reader may deliver strings): keep the exact accumulators
                 // fed so numeric stats never fall back to the sample.
-                // decode-audit: no-data — a cell that does not parse is a
-                // non-numeric value, excluded from numeric stats by design.
-                if let Some(number) = ParsedNumber::parse(value) {
+                if let Some(number) = ParsedNumber::from_classified(classified) {
                     self.numeric.update_number(number);
                 }
-                self.cardinality.insert(value);
-                let class = self.offer_sample(value);
-                self.fingerprint.update_classified_text(value, class);
+                self.fingerprint.update_classified_cell(value, classified);
             }
         }
         Ok(())
@@ -1845,14 +1844,12 @@ impl ColumnAnalyzer {
             if !array.is_null(index) {
                 let value = array.value(index);
                 self.update_text_stats(value);
-                // decode-audit: no-data — a cell that does not parse is a
-                // non-numeric value, excluded from numeric stats by design.
-                if let Some(number) = ParsedNumber::parse(value) {
+                self.cardinality.insert(value);
+                let classified = self.offer_sample(value);
+                if let Some(number) = ParsedNumber::from_classified(classified) {
                     self.numeric.update_number(number);
                 }
-                self.cardinality.insert(value);
-                let class = self.offer_sample(value);
-                self.fingerprint.update_classified_text(value, class);
+                self.fingerprint.update_classified_cell(value, classified);
             }
         }
         Ok(())
