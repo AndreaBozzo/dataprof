@@ -20,11 +20,13 @@ pub mod types;
 #[doc(hidden)]
 pub use analysis::analyze_declared_ingested_column;
 pub use analysis::{
-    LexicalTally, MetricsCalculator, PairOrderCounts, PatternMetadata, TemporalPairTracker,
-    TimelinessTallies, analyze_column, analyze_column_fast, analyze_column_with_analysis_options,
-    analyze_declared_column, classify_lexical_forms, compute_value_hint_bindings,
-    compute_value_hint_bindings_from_tallies, detect_patterns, infer_type,
-    is_accuracy_ruled_column, is_null_like_token, lexical_class, list_patterns, value_matches_hint,
+    ColumnProfileInput, ColumnProfileView, ExactNumericAggregates, LexicalTally, MetricsCalculator,
+    PairOrderCounts, PatternMetadata, TemporalPairTracker, TextLengths, TimelinessTallies,
+    analyze_column, analyze_column_fast, analyze_column_with_analysis_options,
+    analyze_declared_column, build_column_profile, classify_lexical_forms,
+    compute_value_hint_bindings, compute_value_hint_bindings_from_tallies, detect_patterns,
+    infer_type, is_accuracy_ruled_column, is_null_like_token, lexical_class, list_patterns,
+    mark_container_columns, nested_column_profile, value_matches_hint,
 };
 pub use quality::{
     AccuracyMetrics, ColumnWithoutValueChecks, CompletenessMetrics, ConsistencyMetrics,
@@ -35,10 +37,11 @@ pub use quality::{
     ValueChecksSkipReason, columns_without_value_checks,
 };
 pub use stats::{
-    CardinalityEstimator, DateReading, DateTimeAccumulator, DualDate, EXACT_CARDINALITY_THRESHOLD,
-    ExactDecimal, HyperLogLog, NumericAccumulator, ParsedNumber, TimelinessWindow,
-    calculate_datetime_stats, calculate_numeric_stats, calculate_text_stats, parse_date_value,
-    parse_dual_date, spill_largest_exact_sets,
+    COLUMN_SAMPLE_CAPACITY, CardinalityEstimator, DateReading, DateTimeAccumulator, DualDate,
+    EXACT_CARDINALITY_THRESHOLD, ExactDecimal, HyperLogLog, NumericAccumulator, ParsedNumber,
+    StreamReservoirSampler, TextLengthStats, TimelinessWindow, calculate_datetime_stats,
+    calculate_numeric_stats, calculate_text_stats, parse_date_value, parse_dual_date,
+    spill_largest_exact_sets,
 };
 
 /// Compiles the README examples as doctests, without showing the README twice.

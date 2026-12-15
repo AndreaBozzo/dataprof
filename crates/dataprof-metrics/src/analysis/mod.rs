@@ -2,6 +2,7 @@ pub mod column;
 pub mod inference;
 pub mod metrics;
 pub mod patterns;
+pub mod profile_builder;
 pub(crate) mod validators;
 
 #[doc(hidden)]
@@ -19,3 +20,7 @@ pub use metrics::{
     is_accuracy_ruled_column, value_matches_hint,
 };
 pub use patterns::{PatternMetadata, detect_patterns, list_patterns};
+pub use profile_builder::{
+    ColumnProfileInput, ColumnProfileView, ExactNumericAggregates, TextLengths,
+    build_column_profile, mark_container_columns, nested_column_profile,
+};

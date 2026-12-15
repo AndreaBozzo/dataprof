@@ -31,8 +31,8 @@ pub use findings::{
     NotEvaluatedReason, Severity, UnevaluatedRule,
 };
 pub use profile_builder::{
-    ColumnProfileInput, ExactNumericAggregates, TextLengths, build_column_profile,
-    infer_data_type_streaming, mark_container_columns, nested_column_profile,
+    ColumnProfileInput, ColumnProfileView, ExactNumericAggregates, TextLengths,
+    build_column_profile, infer_data_type_streaming, mark_container_columns, nested_column_profile,
     profile_from_stats_with_hints, profiles_from_streaming_with_hints, quality_check_samples,
 };
 #[doc(hidden)]

@@ -1,6 +1,82 @@
+use crate::stats::NumericAccumulator;
 use crate::types::{ColumnStats, FrequencyItem, TextStats};
 use dataprof_core::char_len;
 use std::collections::HashMap;
+
+/// Streaming text-length tracker with min, max, mean and log-bucket histogram.
+#[derive(Debug, Clone)]
+pub struct TextLengthStats {
+    pub min_length: usize,
+    pub max_length: usize,
+    pub avg_length: f64,
+    welford: NumericAccumulator,
+    histogram: [u64; 32],
+}
+
+impl TextLengthStats {
+    pub fn new() -> Self {
+        Self {
+            min_length: usize::MAX,
+            max_length: 0,
+            avg_length: 0.0,
+            welford: NumericAccumulator::new(),
+            histogram: [0u64; 32],
+        }
+    }
+
+    pub fn update(&mut self, length: usize) {
+        self.min_length = self.min_length.min(length);
+        self.max_length = self.max_length.max(length);
+        self.welford.update(length as f64);
+        self.avg_length = self.welford.mean();
+
+        let bucket = if length == 0 {
+            0
+        } else {
+            (usize::BITS - length.leading_zeros()).min(31) as usize
+        };
+        self.histogram[bucket] += 1;
+    }
+
+    pub fn merge(&mut self, other: &TextLengthStats) {
+        if other.welford.count() == 0 {
+            return;
+        }
+        if self.welford.count() == 0 {
+            *self = other.clone();
+            return;
+        }
+
+        self.min_length = self.min_length.min(other.min_length);
+        self.max_length = self.max_length.max(other.max_length);
+        self.welford.merge(&other.welford);
+        self.avg_length = self.welford.mean();
+
+        for (left, right) in self.histogram.iter_mut().zip(other.histogram.iter()) {
+            *left += *right;
+        }
+    }
+
+    pub fn count(&self) -> u64 {
+        self.welford.count()
+    }
+
+    pub fn empty() -> Self {
+        Self {
+            min_length: 0,
+            max_length: 0,
+            avg_length: 0.0,
+            welford: NumericAccumulator::new(),
+            histogram: [0u64; 32],
+        }
+    }
+}
+
+impl Default for TextLengthStats {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 pub fn calculate_text_stats(data: &[String]) -> ColumnStats {
     ColumnStats::Text(compute_text_stats(data))
@@ -231,5 +307,16 @@ mod tests {
             }
             _ => panic!("Expected Text stats"),
         }
+    }
+
+    #[test]
+    fn test_text_length_stats_streaming() {
+        let mut stats = TextLengthStats::new();
+        for &length in &[3, 5, 10, 1, 7] {
+            stats.update(length);
+        }
+        assert_eq!(stats.min_length, 1);
+        assert_eq!(stats.max_length, 10);
+        assert!((stats.avg_length - 5.2).abs() < 1e-10);
     }
 }

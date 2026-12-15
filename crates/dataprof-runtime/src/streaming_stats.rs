@@ -1,5 +1,3 @@
-use rand::rngs::SmallRng;
-use rand::{Rng, SeedableRng};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
@@ -11,223 +9,7 @@ use dataprof_metrics::{
     TemporalPairTracker, TimelinessClockMode, TimelinessTallies, TimelinessWindow,
 };
 
-pub use dataprof_core::COLUMN_SAMPLE_CAPACITY;
-
-/// Incremental statistics computation for streaming data processing.
-///
-/// This module provides bounded-memory statistical computation using:
-/// - **[`NumericAccumulator`]** for numerically stable mean/variance/stddev
-///   (O(1) memory), shared with the batch paths so every engine reports the
-///   same numbers
-/// - **CardinalityEstimator** for distinct counts: exact up to
-///   `EXACT_CARDINALITY_THRESHOLD` distinct values, then a HyperLogLog
-///   estimate (~16 KB fixed registers)
-/// - **Reservoir sampling** for unbiased samples (fixed capacity; total memory
-///   depends on the capacity and the length of sampled strings)
-/// - **Streaming text-length tracking** with min/max/mean/histogram (O(1) memory)
-
-#[derive(Debug, Clone)]
-pub struct StreamReservoirSampler {
-    reservoir: Vec<String>,
-    capacity: usize,
-    count: u64,
-    rng: SmallRng,
-}
-
-impl StreamReservoirSampler {
-    const DEFAULT_SEED: u64 = 0xDA7A_900D_F00D_5EED;
-
-    pub fn new(capacity: usize) -> Self {
-        let capacity = capacity.max(1);
-        Self {
-            reservoir: Vec::with_capacity(capacity.min(1024)),
-            capacity,
-            count: 0,
-            // Profiling the same ordered source must produce the same report.
-            // Callers that need randomized admission have an explicit sampling
-            // strategy; this internal bounded-memory sample is deterministic.
-            rng: SmallRng::seed_from_u64(Self::DEFAULT_SEED),
-        }
-    }
-
-    #[cfg(test)]
-    pub fn seed(capacity: usize, seed: u64) -> Self {
-        Self {
-            reservoir: Vec::with_capacity(capacity.min(1024)),
-            capacity,
-            count: 0,
-            rng: SmallRng::seed_from_u64(seed),
-        }
-    }
-
-    #[inline]
-    pub fn offer(&mut self, value: &str) {
-        self.count += 1;
-        if self.reservoir.len() < self.capacity {
-            self.reservoir.push(value.to_owned());
-        } else {
-            let index = self.rng.random_range(0..self.count as usize);
-            if index < self.capacity {
-                self.reservoir[index] = value.to_owned();
-            }
-        }
-    }
-
-    pub fn samples(&self) -> &[String] {
-        &self.reservoir
-    }
-
-    #[cfg(test)]
-    fn memory_usage_bytes(&self) -> usize {
-        self.reservoir
-            .iter()
-            .map(|value| std::mem::size_of::<String>() + value.capacity())
-            .sum()
-    }
-
-    /// Fold another sampler in, leaving every value of the combined population
-    /// equally likely to have survived.
-    ///
-    /// The two reservoirs stand for populations of very different sizes: a
-    /// partition of a million rows and one of a hundred each hand over at most
-    /// `capacity` values. Pooling the reservoirs and subsampling uniformly
-    /// would let the small partition supply half the merged sample, so sample
-    /// values, and the patterns inferred from them, would depend on how the
-    /// input happened to be split. The number of survivors drawn from each
-    /// side follows the hypergeometric distribution over the two population
-    /// counts instead, which is the split a single pass would have produced.
-    ///
-    /// If one side has a smaller capacity, fill any shortfall from the other side.
-    pub fn merge(&mut self, other: &StreamReservoirSampler) {
-        if other.count == 0 {
-            return;
-        }
-
-        let available_self = self.reservoir.len();
-        let available_other = other.reservoir.len();
-        let target = self.capacity.min(available_self + available_other);
-
-        let mut take_self = 0usize;
-        let mut take_other = 0usize;
-        let mut population_self = self.count;
-        let mut population_other = other.count;
-
-        for _ in 0..target {
-            // Fewer draws remain than the two sides hold, so at most one of
-            // them is exhausted here. Each side also keeps at least one
-            // unconsumed population row per unconsumed sample slot, so the
-            // range below is never empty.
-            let from_self = if take_self == available_self {
-                false
-            } else if take_other == available_other {
-                true
-            } else {
-                self.rng.random_range(0..population_self + population_other) < population_self
-            };
-
-            if from_self {
-                take_self += 1;
-                population_self -= 1;
-            } else {
-                take_other += 1;
-                population_other -= 1;
-            }
-        }
-
-        // Partial Fisher-Yates over each side: the first `take_*` slots become
-        // a uniform draw without replacement from that side's sample.
-        let mut merged: Vec<String> = std::mem::take(&mut self.reservoir);
-        for index in 0..take_self {
-            let swap_with = self.rng.random_range(index..available_self);
-            merged.swap(index, swap_with);
-        }
-        merged.truncate(take_self);
-
-        let mut indices: Vec<usize> = (0..available_other).collect();
-        for index in 0..take_other {
-            let swap_with = self.rng.random_range(index..available_other);
-            indices.swap(index, swap_with);
-        }
-        merged.extend(
-            indices[..take_other]
-                .iter()
-                .map(|&index| other.reservoir[index].clone()),
-        );
-
-        self.reservoir = merged;
-        self.count += other.count;
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct TextLengthStats {
-    pub min_length: usize,
-    pub max_length: usize,
-    pub avg_length: f64,
-    welford: NumericAccumulator,
-    histogram: [u64; 32],
-}
-
-impl TextLengthStats {
-    pub fn new() -> Self {
-        Self {
-            min_length: usize::MAX,
-            max_length: 0,
-            avg_length: 0.0,
-            welford: NumericAccumulator::new(),
-            histogram: [0u64; 32],
-        }
-    }
-
-    pub fn update(&mut self, length: usize) {
-        self.min_length = self.min_length.min(length);
-        self.max_length = self.max_length.max(length);
-        self.welford.update(length as f64);
-        self.avg_length = self.welford.mean();
-
-        let bucket = if length == 0 {
-            0
-        } else {
-            (usize::BITS - length.leading_zeros()).min(31) as usize
-        };
-        self.histogram[bucket] += 1;
-    }
-
-    pub fn merge(&mut self, other: &TextLengthStats) {
-        if other.welford.count() == 0 {
-            return;
-        }
-        if self.welford.count() == 0 {
-            *self = other.clone();
-            return;
-        }
-
-        self.min_length = self.min_length.min(other.min_length);
-        self.max_length = self.max_length.max(other.max_length);
-        self.welford.merge(&other.welford);
-        self.avg_length = self.welford.mean();
-
-        for (left, right) in self.histogram.iter_mut().zip(other.histogram.iter()) {
-            *left += *right;
-        }
-    }
-
-    pub fn empty() -> Self {
-        Self {
-            min_length: 0,
-            max_length: 0,
-            avg_length: 0.0,
-            welford: NumericAccumulator::new(),
-            histogram: [0u64; 32],
-        }
-    }
-}
-
-impl Default for TextLengthStats {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+pub use dataprof_metrics::{COLUMN_SAMPLE_CAPACITY, StreamReservoirSampler, TextLengthStats};
 
 #[derive(Debug, Clone)]
 pub struct StreamingStatistics {
@@ -473,7 +255,7 @@ impl StreamingStatistics {
     }
 
     pub fn text_length_stats(&self) -> TextLengthStats {
-        if self.text_length_tracker.welford.count() == 0 {
+        if self.text_length_tracker.count() == 0 {
             return TextLengthStats::empty();
         }
         self.text_length_tracker.clone()
@@ -1934,7 +1716,7 @@ mod tests {
         let mut samples: Vec<String> = left.samples().to_vec();
         samples.sort();
         assert_eq!(samples, vec!["a", "b", "c"]);
-        assert_eq!(left.count, 3);
+        assert_eq!(left.count(), 3);
     }
 
     #[test]

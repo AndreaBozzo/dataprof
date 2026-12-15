@@ -4,6 +4,7 @@ pub mod cardinality;
 pub mod composite_keys;
 pub mod datetime;
 pub mod numeric;
+pub mod reservoir;
 pub mod text;
 
 pub use accumulator::{ExactDecimal, NumericAccumulator, ParsedNumber};
@@ -15,4 +16,5 @@ pub use datetime::{
     parse_date_value, parse_dual_date,
 };
 pub use numeric::calculate_numeric_stats;
-pub use text::{calculate_text_stats, calculate_text_stats_from_refs};
+pub use reservoir::{COLUMN_SAMPLE_CAPACITY, StreamReservoirSampler};
+pub use text::{TextLengthStats, calculate_text_stats, calculate_text_stats_from_refs};
