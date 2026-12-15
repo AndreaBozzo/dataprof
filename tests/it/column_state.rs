@@ -670,6 +670,238 @@ fn bounded_and_materialized_retention_agree_on_decimal_values() {
     assert!(bounded.to_string().contains("0.0158"), "{bounded}");
 }
 
+#[cfg(feature = "arrow")]
+#[test]
+fn columnar_csv_on_column_state_matches_row_route_on_packs_hints_ragged_and_avg_length() {
+    use dataprof_parquet::ArrowProfiler;
+    use std::io::Write;
+    use tempfile::NamedTempFile;
+
+    let csv_text = "\
+id,note,amount,started,ended,email
+usr-01,café,10.5,2024-01-01,2024-01-05,a@example.com
+usr-02,NA,20.25,2024-02-01,2024-02-10,b@example.com
+usr-03,αβγδε
+usr-04,x,30.0,2024-03-01,2024-03-02,c@example.com,overflow
+usr-05,hello world,40.75,2024-04-01,2024-04-08,d@example.com
+";
+    let mut file = NamedTempFile::new().unwrap();
+    file.write_all(csv_text.as_bytes()).unwrap();
+    file.flush().unwrap();
+
+    let fixed_date = chrono::NaiveDate::from_ymd_opt(2025, 1, 1).unwrap();
+    let mut hints = SemanticHints::new(vec!["amount".to_string()], vec!["id".to_string()]);
+    hints.temporal_pairs = vec![("started".to_string(), "ended".to_string())];
+
+    // 1. All packs on with hints + ragged rows: exact column-by-column parity
+    //    with the CSV row route (including Unicode avg_length, fingerprints,
+    //    patterns, and stats) and header order preserved.
+    let full_options = AnalysisOptions::default()
+        .with_reference_date(Some(fixed_date))
+        .with_semantic_hints(hints.clone());
+    let csv_cfg = CsvParserConfig {
+        flexible: true,
+        ..CsvParserConfig::default()
+    };
+    let columnar = ArrowProfiler::new()
+        .csv_config(csv_cfg.clone())
+        .analysis_options(full_options.clone())
+        .analyze_csv_file(file.path())
+        .unwrap();
+    let (row_profiles, _, _, _) = analyze_csv_from_reader_with_options(
+        Cursor::new(csv_text.as_bytes()),
+        &csv_cfg,
+        &full_options,
+    )
+    .unwrap();
+
+    assert_eq!(columnar.execution.ragged_row_count, Some(2));
+    let names: Vec<&str> = columnar
+        .column_profiles
+        .iter()
+        .map(|c| c.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["id", "note", "amount", "started", "ended", "email"]
+    );
+    assert_eq!(columnar.column_profiles[0].data_type, DataType::Identifier);
+    // "café" (4), "αβγδε" (5), "x" (1), "hello world" (11) -> mean 21 / 4 = 5.25
+    let ColumnStats::Text(note_stats) = &columnar.column_profiles[1].stats else {
+        panic!("expected text stats for note");
+    };
+    assert_eq!(note_stats.min_length, 1);
+    assert_eq!(note_stats.max_length, 11);
+    assert_eq!(note_stats.avg_length, 5.25);
+    assert_eq!(
+        serde_json::to_value(&columnar.column_profiles).unwrap(),
+        serde_json::to_value(&row_profiles).unwrap()
+    );
+
+    // 2. Statistics-only pack: identifier hint still binds, patterns & quality absent.
+    let stats_only = AnalysisOptions::default()
+        .with_reference_date(Some(fixed_date))
+        .with_semantic_hints(hints.clone())
+        .with_metric_packs(Some(vec![MetricPack::Schema, MetricPack::Statistics]));
+    let stats_report = ArrowProfiler::new()
+        .csv_config(csv_cfg.clone())
+        .analysis_options(stats_only)
+        .analyze_csv_file(file.path())
+        .unwrap();
+    assert!(stats_report.quality.is_none());
+    assert_eq!(
+        stats_report.column_profiles[0].data_type,
+        DataType::Identifier
+    );
+    assert!(
+        stats_report
+            .semantic_hint_bindings
+            .iter()
+            .any(|b| b.column == "id")
+    );
+    assert!(
+        stats_report
+            .column_profiles
+            .iter()
+            .all(|c| c.patterns.is_none())
+    );
+
+    // 3. Patterns-only pack (no statistics, no quality): stats absent, patterns present.
+    let patterns_only = AnalysisOptions::default()
+        .with_reference_date(Some(fixed_date))
+        .with_metric_packs(Some(vec![MetricPack::Schema, MetricPack::Patterns]));
+    let pat_report = ArrowProfiler::new()
+        .csv_config(csv_cfg.clone())
+        .analysis_options(patterns_only)
+        .analyze_csv_file(file.path())
+        .unwrap();
+    assert!(pat_report.quality.is_none());
+    assert!(
+        pat_report
+            .column_profiles
+            .iter()
+            .all(|c| matches!(c.stats, ColumnStats::None))
+    );
+    let email_col = pat_report
+        .column_profiles
+        .iter()
+        .find(|c| c.name == "email")
+        .unwrap();
+    assert!(email_col.patterns.as_ref().is_some_and(|p| !p.is_empty()));
+
+    // 4. Projected subset preserves header order.
+    let projected = AnalysisOptions::default()
+        .with_reference_date(Some(fixed_date))
+        .with_columns(Some(vec!["email".to_string(), "note".to_string()]));
+    let proj_report = ArrowProfiler::new()
+        .csv_config(csv_cfg)
+        .analysis_options(projected)
+        .analyze_csv_file(file.path())
+        .unwrap();
+    let proj_names: Vec<&str> = proj_report
+        .column_profiles
+        .iter()
+        .map(|c| c.name.as_str())
+        .collect();
+    assert_eq!(proj_names, vec!["note", "email"]);
+}
+
+#[cfg(feature = "arrow")]
+#[test]
+fn columnar_csv_keeps_same_seeded_reservoir_sample_as_column_state() {
+    use dataprof_parquet::ArrowProfiler;
+    use std::io::Write;
+    use tempfile::NamedTempFile;
+
+    let mut file = NamedTempFile::new().unwrap();
+    writeln!(file, "v").unwrap();
+    let mut state = ColumnState::bind(ColumnPlan::for_text("v"));
+    for i in 0..12_000usize {
+        if i % 17 == 0 {
+            writeln!(file, "NA").unwrap();
+            state.observe_value("NA");
+        } else {
+            let value = format!("{:.3}", (i as f64) * 0.375 + ((i % 13) as f64));
+            writeln!(file, "{value}").unwrap();
+            state.observe_value(&value);
+        }
+    }
+    file.flush().unwrap();
+
+    let report = ArrowProfiler::new()
+        .batch_size(512)
+        .analyze_csv_file(file.path())
+        .unwrap();
+    let expected = state.finish_profile();
+
+    assert_eq!(report.column_profiles.len(), 1);
+    assert_eq!(report.column_profiles[0].stats_is_approximate(), Some(true));
+    assert_eq!(
+        serde_json::to_value(&report.column_profiles[0]).unwrap(),
+        serde_json::to_value(&expected).unwrap()
+    );
+}
+
+#[cfg(feature = "arrow")]
+#[test]
+fn columnar_csv_exact_budget_exempts_explicit_limit_and_spills_largest_first() {
+    use dataprof_parquet::ArrowProfiler;
+    use std::collections::BTreeMap;
+    use std::io::Write;
+    use tempfile::NamedTempFile;
+
+    // 40,000 distinct rows across four columns (~589 KiB per 40k u64 set):
+    // - `pinned`: explicit exact limit (exempt from shared budget, stays exact)
+    // - `tie_a` and `tie_b`: equal-sized default sets (~1.18 MiB combined > 838 KiB
+    //   budget at 1 MiB * 80%): tie-break in column order spills `tie_a` first,
+    //   leaving `tie_b` within budget and exact
+    // - `low`: 4 distinct values (stays exact)
+    let mut file = NamedTempFile::new().unwrap();
+    writeln!(file, "pinned,tie_a,tie_b,low").unwrap();
+    for i in 0..40_000usize {
+        writeln!(file, "p{i},a{i},b{i},l{}", i % 4).unwrap();
+    }
+    file.flush().unwrap();
+
+    let limits = BTreeMap::from([("pinned".to_string(), 50_000usize)]);
+    let options = AnalysisOptions::default()
+        .with_unique_count_exact_limits(limits)
+        .with_metric_packs(Some(vec![MetricPack::Schema, MetricPack::Statistics]));
+    let report = ArrowProfiler::new()
+        .memory_limit_mb(1)
+        .batch_size(4096)
+        .analysis_options(options)
+        .analyze_csv_file(file.path())
+        .unwrap();
+
+    assert_eq!(report.column_profiles[0].name, "pinned");
+    assert_eq!(report.column_profiles[0].unique_count, Some(40_000));
+    assert_eq!(
+        report.column_profiles[0].unique_count_is_approximate,
+        Some(false)
+    );
+
+    assert_eq!(report.column_profiles[1].name, "tie_a");
+    assert_eq!(
+        report.column_profiles[1].unique_count_is_approximate,
+        Some(true)
+    );
+
+    assert_eq!(report.column_profiles[2].name, "tie_b");
+    assert_eq!(report.column_profiles[2].unique_count, Some(40_000));
+    assert_eq!(
+        report.column_profiles[2].unique_count_is_approximate,
+        Some(false)
+    );
+
+    assert_eq!(report.column_profiles[3].name, "low");
+    assert_eq!(report.column_profiles[3].unique_count, Some(4));
+    assert_eq!(
+        report.column_profiles[3].unique_count_is_approximate,
+        Some(false)
+    );
+}
+
 trait ProfileStatsApproxExt {
     fn stats_is_approximate(&self) -> Option<bool>;
 }

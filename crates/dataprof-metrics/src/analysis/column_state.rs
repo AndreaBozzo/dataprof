@@ -470,6 +470,34 @@ impl ColumnState {
         self.observe_cell(IngestedCell::present_text(value))
     }
 
+    /// Observe one effective non-null text cell whose null classification has
+    /// already been applied (e.g. a valid slot of a batch-classified Arrow
+    /// string array), without re-running the column's null matcher (#886).
+    #[doc(hidden)]
+    #[inline]
+    pub fn observe_preclassified_present(&mut self, value: &str) -> Option<DualDate> {
+        self.observe_classified(IngestedCell::present_text(value), Some(value))
+    }
+
+    /// Record `effective_nulls` already-classified null cells for a batch, of
+    /// which `source_missing` were already missing at source before text
+    /// null-vocabulary matching (#886).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `source_missing > effective_nulls`.
+    #[doc(hidden)]
+    #[inline]
+    pub fn record_preclassified_nulls(&mut self, effective_nulls: usize, source_missing: usize) {
+        assert!(
+            source_missing <= effective_nulls,
+            "source missing count ({source_missing}) cannot exceed effective null count ({effective_nulls})"
+        );
+        self.counters.count += effective_nulls;
+        self.counters.null_count += effective_nulls;
+        self.counters.missing_count += source_missing;
+    }
+
     #[inline]
     fn observe_classified(
         &mut self,
@@ -821,20 +849,18 @@ impl ColumnState {
         }
     }
 
-    /// Spill the streaming exact distinct set to HyperLogLog, returning bytes
-    /// freed (0 if materialized, already spilled, or caller-pinned).
-    pub fn spill_distinct(&mut self) -> usize {
+    /// The streaming distinct estimator, for
+    /// [`spill_largest_exact_sets`](crate::spill_largest_exact_sets). `None`
+    /// when materialized or when the caller pinned an exact limit.
+    #[doc(hidden)]
+    pub fn budgeted_distinct_mut(&mut self) -> Option<&mut CardinalityEstimator> {
         match &mut self.retention {
             RetentionState::Bounded {
                 distinct,
                 limit_requested,
                 ..
-            } if !*limit_requested => {
-                let freed = distinct.exact_bytes();
-                distinct.spill();
-                freed
-            }
-            _ => 0,
+            } if !*limit_requested => Some(distinct),
+            _ => None,
         }
     }
 
