@@ -905,32 +905,24 @@ impl ParsedNumber {
     /// Orders two values by their exact value, as a total order: by their
     /// nearest `f64`, then, among values still tied, exactly.
     ///
-    /// The remainder is an `f64` too, rounded from the exact one, so it never
-    /// orders two values against their exact order, but it can tie values it
-    /// cannot tell apart: cents near 1.2e35, whose remainders are about 1e19,
-    /// and every value past `i128`, whose remainder reads as 0. Two held
-    /// values settle on their exact decimals. Each key is an order on its
-    /// own, so the whole is one: comparing held values exactly first and the
-    /// rest by remainder made two held values unequal while both equalled a
-    /// float (#1185 review).
+    /// Two held values settle on their exact decimals with no remainder key:
+    /// a remainder is a rounded `f64` too, so it can reverse two held values
+    /// that share a nearest `f64` (cents near 1.2e35, values past `i128`), and
+    /// that reversal formed a cycle with the mixed rule below (#1579 review).
     ///
     /// A held value beside a float compares against the exact decimal that
-    /// float was written as: a float holds nothing beyond its nearest `f64`,
-    /// so its remainder is 0 whatever the held value is, and a held decimal
-    /// past `i128`'s whole part also reads with a remainder of 0 and then
-    /// always sorted after its float (#1311).
+    /// float was written as, so a held decimal past `i128`'s whole part no
+    /// longer sorts after its float by a remainder of 0 (#1311).
     ///
-    /// A value held in no exact form sorts after every held one, and two such
-    /// values at one nearest `f64` are one value. Any other rule let three
-    /// values at one `f64` cycle instead of order (#1579).
+    /// A value held in no exact form compares as its nearest `f64`, so it
+    /// ties with that float, and two such values at one nearest `f64` are one
+    /// value. Any other rule let three values at one `f64` cycle instead of
+    /// order (#1579).
     pub(crate) fn value_cmp(self, other: Self) -> std::cmp::Ordering {
         self.to_f64()
             .total_cmp(&other.to_f64())
             .then_with(|| match (self.exact(), other.exact()) {
-                (Some(mine), Some(theirs)) => self
-                    .remainder()
-                    .total_cmp(&other.remainder())
-                    .then_with(|| mine.exact_cmp(theirs)),
+                (Some(mine), Some(theirs)) => mine.exact_cmp(theirs),
                 // Two floats at one nearest `f64` are one value.
                 (None, None) => std::cmp::Ordering::Equal,
                 // An unheld value has no digits of its own, so it compares as
@@ -2393,8 +2385,8 @@ mod tests {
     /// An unheld value beside two held ones at its nearest `f64` used to form a
     /// cycle: `held below < float`, `float == unheld`, `unheld < held below`.
     /// Sort order then depended on the input order, and a sort could panic
-    /// (#1579). An unheld value now sorts after every held one, which makes the
-    /// order total and transitive.
+    /// (#1579). An unheld value now compares as its nearest float, so a held
+    /// value below it comes first and the order is total and transitive.
     #[test]
     fn an_unheld_value_sorts_after_the_held_values_at_its_float() {
         let held_below = ParsedNumber::parse("0.09999999999999999999").expect("a number");
@@ -2508,6 +2500,85 @@ mod tests {
                 "{cells:?}"
             );
             assert_eq!(found_max, Some(held_above), "{cells:?}");
+        }
+    }
+
+    /// Two held decimals at one nearest `f64`, one unheld value and the float
+    /// itself compare by exact decimal (#1579 review). The old held-held key
+    /// compared rounded remainders, which reversed X and Z while both tied with
+    /// the unheld value and the float, so the extrema depended on input order.
+    #[test]
+    fn held_values_at_one_float_compare_by_exact_decimal() {
+        let held_low = ParsedNumber::parse("999999999999999988e-19").expect("a number");
+        let held_one = ParsedNumber::parse("100000000000000000000000e-24").expect("a number");
+        let unheld =
+            ParsedNumber::parse("0.1000000000000000000000000000000000000001").expect("a number");
+        let float = ParsedNumber::Float(0.1);
+        assert!(
+            matches!(held_low, ParsedNumber::Decimal { .. }),
+            "{held_low:?}"
+        );
+        assert!(
+            matches!(held_one, ParsedNumber::Decimal { .. }),
+            "{held_one:?}"
+        );
+        assert!(matches!(unheld, ParsedNumber::Unheld(_)), "{unheld:?}");
+        assert_eq!(held_low.to_f64(), unheld.to_f64(), "one nearest f64");
+        assert_eq!(held_one.to_f64(), unheld.to_f64(), "one nearest f64");
+        // Every pair, asked both ways: X < Z == U == Float, and X < U.
+        let pairs = [
+            (held_low, held_one, std::cmp::Ordering::Less),
+            (held_low, unheld, std::cmp::Ordering::Less),
+            (held_low, float, std::cmp::Ordering::Less),
+            (held_one, unheld, std::cmp::Ordering::Equal),
+            (held_one, float, std::cmp::Ordering::Equal),
+            (unheld, float, std::cmp::Ordering::Equal),
+        ];
+        for (left, right, want) in pairs {
+            assert_eq!(left.value_cmp(right), want, "{left:?} vs {right:?}");
+            assert_eq!(
+                right.value_cmp(left),
+                want.reverse(),
+                "{right:?} vs {left:?}"
+            );
+        }
+        // Transitivity: every value below X is below both values X is below.
+        for lower in [unheld, float] {
+            assert_eq!(held_low.value_cmp(lower), std::cmp::Ordering::Less);
+        }
+        // Extrema over every order of the three cells, with 0.1 read as Float.
+        let cells = [
+            "999999999999999988e-19",
+            "100000000000000000000000e-24",
+            "0.1",
+            "0.1000000000000000000000000000000000000001",
+        ];
+        fn build<'a>(prefix: Vec<&'a str>, rest: Vec<&'a str>, orders: &mut Vec<Vec<&'a str>>) {
+            if rest.is_empty() {
+                orders.push(prefix);
+                return;
+            }
+            for (index, cell) in rest.iter().enumerate() {
+                let mut next_prefix = prefix.clone();
+                next_prefix.push(cell);
+                let mut next_rest = rest.clone();
+                next_rest.remove(index);
+                build(next_prefix, next_rest, orders);
+            }
+        }
+        let mut orders: Vec<Vec<&str>> = Vec::new();
+        build(Vec::new(), cells.to_vec(), &mut orders);
+        assert_eq!(orders.len(), 24);
+        for order in orders {
+            let accumulator = accumulate_text(&order);
+            let found_min = accumulator.min_value().expect("a minimum");
+            let found_max = accumulator.max_value().expect("a maximum");
+            assert_eq!(found_min, held_low, "{order:?}");
+            assert_eq!(
+                found_max.value_cmp(float),
+                std::cmp::Ordering::Equal,
+                "{order:?}"
+            );
         }
     }
 
