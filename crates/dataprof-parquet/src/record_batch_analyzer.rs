@@ -1999,9 +1999,9 @@ fn observe_duration_array(state: &mut ColumnState, array: &dyn Array, missing: u
     }
 }
 
-/// The array is counted as a whole, not value by value: a union has no validity
-/// buffer, so `is_null` is false for the child nulls `logical_null_count`
-/// reports, and adding both would count those rows twice.
+/// Nulls are the logical ones: a union has no validity buffer, so `is_null` is
+/// false for its child nulls, and a row counted as null was profiled as a value
+/// too (a uniqueness ratio of 2.0, an average length above the maximum).
 fn observe_generic_array(
     state: &mut ColumnState,
     array: &dyn Array,
@@ -2010,9 +2010,10 @@ fn observe_generic_array(
     match ArrayFormatter::try_new(array, &Default::default()) {
         Ok(formatter) => {
             state.record_preclassified_counts(array.len(), array.logical_null_count(), missing);
+            let nulls = array.logical_nulls();
             let mut text = String::new();
             for index in 0..array.len() {
-                if !array.is_null(index) {
+                if nulls.as_ref().is_none_or(|nulls| nulls.is_valid(index)) {
                     text.clear();
                     write!(text, "{}", formatter.value(index))
                         .map_err(DataProfilerError::arrow_error_from)?;

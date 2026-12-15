@@ -1629,10 +1629,11 @@ fn metrics_helpers_on_column_state_cover_custom_validity_connectors_fast_hints_a
 }
 
 /// A union has no validity buffer: `is_null` is false for every slot while
-/// `logical_null_count` reports its child nulls. Three rows stay three rows.
+/// `logical_null_count` reports its child nulls. A child null is counted as a
+/// null and never profiled as a value.
 #[cfg(feature = "arrow")]
 #[test]
-fn a_union_with_a_child_null_counts_each_row_once() {
+fn a_union_child_null_is_a_null_and_not_a_value() {
     use arrow::array::{Array, Int64Array, StringArray, UnionArray};
     use arrow::buffer::ScalarBuffer;
     use arrow::datatypes::{DataType as ArrowType, Field, UnionFields};
@@ -1662,6 +1663,15 @@ fn a_union_with_a_child_null_counts_each_row_once() {
     let profile =
         analyzer.to_column_profile("u".into(), false, false, None, &SemanticHints::default());
     assert_eq!((profile.total_count, profile.null_count), (3, 1));
+    // The present rows render as "{n=1}" and "{s=a}".
+    assert_eq!(profile.unique_count, Some(2));
+    let ColumnStats::Text(text) = &profile.stats else {
+        panic!("expected text stats, got {:?}", profile.stats);
+    };
+    assert_eq!(
+        (text.min_length, text.max_length, text.avg_length),
+        (5, 5, 5.0)
+    );
 }
 
 trait ProfileStatsApproxExt {
