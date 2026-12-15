@@ -1687,6 +1687,7 @@ impl ColumnAnalyzer {
                 // database float decoding so literal decimal scale agrees
                 // across routes.
                 let text = format!("{value:?}");
+                self.update_text_stats(&text);
                 self.offer_sample(&text);
                 self.cardinality.insert_owned(text);
             }
@@ -1707,6 +1708,7 @@ impl ColumnAnalyzer {
                 // exact aggregates read. `{:?}` keeps the decimal point on
                 // integral floats ("100.0") to match Float64 and text routes.
                 let text = format!("{value_f64:?}");
+                self.update_text_stats(&text);
                 self.fingerprint.update_float(value_f64);
                 self.offer_sample(&text);
                 self.cardinality.insert_owned(text);
@@ -1868,6 +1870,7 @@ impl ColumnAnalyzer {
                     self.false_count += 1;
                 }
                 let value_str = if value { "True" } else { "False" };
+                self.update_text_stats(value_str);
                 self.cardinality.insert(value_str);
                 self.offer_sample(value_str);
             }
@@ -1882,6 +1885,7 @@ impl ColumnAnalyzer {
                 let days = array.value(index);
                 self.update_numeric_stats(days as f64);
                 let date_str = formatter.value(index).to_string();
+                self.update_text_stats(&date_str);
                 self.cardinality.insert(&date_str);
                 self.offer_sample(&date_str);
             }
@@ -1896,6 +1900,7 @@ impl ColumnAnalyzer {
                 let millis = array.value(index);
                 self.update_numeric_stats(millis as f64);
                 let datetime_str = formatter.value(index).to_string();
+                self.update_text_stats(&datetime_str);
                 self.cardinality.insert(&datetime_str);
                 self.offer_sample(&datetime_str);
             }
@@ -1917,6 +1922,7 @@ impl ColumnAnalyzer {
                     let ts_value = ts_array.value(index);
                     self.update_numeric_stats(ts_value as f64);
                     let ts_str = formatter.value(index).to_string();
+                    self.update_text_stats(&ts_str);
                     self.cardinality.insert(&ts_str);
                     self.offer_sample(&ts_str);
                 }
@@ -1930,6 +1936,7 @@ impl ColumnAnalyzer {
                     let ts_value = ts_array.value(index);
                     self.update_numeric_stats(ts_value as f64);
                     let ts_str = formatter.value(index).to_string();
+                    self.update_text_stats(&ts_str);
                     self.cardinality.insert(&ts_str);
                     self.offer_sample(&ts_str);
                 }
@@ -1943,6 +1950,7 @@ impl ColumnAnalyzer {
                     let ts_value = ts_array.value(index);
                     self.update_numeric_stats(ts_value as f64);
                     let ts_str = formatter.value(index).to_string();
+                    self.update_text_stats(&ts_str);
                     self.cardinality.insert(&ts_str);
                     self.offer_sample(&ts_str);
                 }
@@ -1956,6 +1964,7 @@ impl ColumnAnalyzer {
                     let ts_value = ts_array.value(index);
                     self.update_numeric_stats(ts_value as f64);
                     let ts_str = formatter.value(index).to_string();
+                    self.update_text_stats(&ts_str);
                     self.cardinality.insert(&ts_str);
                     self.offer_sample(&ts_str);
                 }
@@ -2021,6 +2030,7 @@ impl ColumnAnalyzer {
             }
         })?;
         self.numeric.update_number(number);
+        self.update_text_stats(&rendered);
         self.cardinality.insert(&rendered);
         self.offer_sample(&rendered);
         Ok(())
@@ -2054,6 +2064,7 @@ impl ColumnAnalyzer {
                     let dur_value = dur_array.value(index);
                     self.numeric.update_integer(dur_value);
                     let dur_str = format!("dur:{}ns", dur_value);
+                    self.update_text_stats(&dur_str);
                     self.cardinality.insert(&dur_str);
                     self.offer_sample(&dur_str);
                 }
@@ -2067,6 +2078,7 @@ impl ColumnAnalyzer {
                     let dur_value = dur_array.value(index);
                     self.numeric.update_integer(dur_value);
                     let dur_str = format!("dur:{}us", dur_value);
+                    self.update_text_stats(&dur_str);
                     self.cardinality.insert(&dur_str);
                     self.offer_sample(&dur_str);
                 }
@@ -2080,6 +2092,7 @@ impl ColumnAnalyzer {
                     let dur_value = dur_array.value(index);
                     self.numeric.update_integer(dur_value);
                     let dur_str = format!("dur:{}ms", dur_value);
+                    self.update_text_stats(&dur_str);
                     self.cardinality.insert(&dur_str);
                     self.offer_sample(&dur_str);
                 }
@@ -2093,6 +2106,7 @@ impl ColumnAnalyzer {
                     let dur_value = dur_array.value(index);
                     self.numeric.update_integer(dur_value);
                     let dur_str = format!("dur:{}s", dur_value);
+                    self.update_text_stats(&dur_str);
                     self.cardinality.insert(&dur_str);
                     self.offer_sample(&dur_str);
                 }
@@ -2266,6 +2280,74 @@ mod tests {
     use arrow::record_batch::RecordBatch;
     use dataprof_core::ColumnStats;
     use std::sync::Arc;
+
+    /// A typed column measures the text its samples hold, so an identifier
+    /// hint reports lengths on it as on a string column (#1594). Each case is
+    /// the column and the rendered lengths of its two present values.
+    #[test]
+    fn typed_columns_measure_the_text_their_samples_hold() {
+        use arrow::array::{
+            ArrayRef, BooleanArray, Date32Array, Date64Array, Decimal128Array, DurationSecondArray,
+            TimestampSecondArray,
+        };
+
+        let decimal = Decimal128Array::from(vec![Some(150), None, Some(-1225)])
+            .with_precision_and_scale(10, 2)
+            .expect("valid decimal");
+        let cases: Vec<(&str, ArrayRef, [usize; 2])> = vec![
+            (
+                "float64",
+                Arc::new(Float64Array::from(vec![Some(1.0), None, Some(12.5)])),
+                [3, 4],
+            ),
+            (
+                "float32",
+                Arc::new(Float32Array::from(vec![Some(1.0), None, Some(12.5)])),
+                [3, 4],
+            ),
+            (
+                "boolean",
+                Arc::new(BooleanArray::from(vec![Some(true), None, Some(false)])),
+                [4, 5],
+            ),
+            ("decimal128", Arc::new(decimal), [4, 6]),
+            (
+                "date32",
+                Arc::new(Date32Array::from(vec![Some(19_727), None, Some(20_088)])),
+                [10, 10],
+            ),
+            (
+                "date64",
+                Arc::new(Date64Array::from(vec![Some(0), None, Some(86_400_000)])),
+                [19, 19],
+            ),
+            (
+                "timestamp",
+                Arc::new(TimestampSecondArray::from(vec![Some(0), None, Some(1)])),
+                [19, 19],
+            ),
+            (
+                "duration",
+                Arc::new(DurationSecondArray::from(vec![Some(5), None, Some(12_345)])),
+                [6, 10],
+            ),
+        ];
+        let wrong: Vec<String> = cases
+            .into_iter()
+            .filter_map(|(name, array, [shortest, longest])| {
+                let mut analyzer = ColumnAnalyzer::new(array.data_type());
+                analyzer.process_array(array.as_ref()).expect("processes");
+                let got = (
+                    analyzer.min_length,
+                    analyzer.max_length,
+                    analyzer.total_length,
+                );
+                let want = (shortest, longest, shortest + longest);
+                (got != want).then(|| format!("{name}: {got:?} != {want:?}"))
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
 
     /// The two interval units pyarrow cannot build, so the Python twin cannot
     /// compare them with `str(type)`; the names are Arrow C++'s. Every other

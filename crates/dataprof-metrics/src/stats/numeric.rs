@@ -1,6 +1,5 @@
-use crate::acceleration::simd::compute_stats_auto;
 use crate::stats::accumulator::ValueKey;
-use crate::stats::{ExactDecimal, ParsedNumber};
+use crate::stats::{ExactDecimal, NumericAccumulator, ParsedNumber};
 use crate::types::{ColumnStats, ExactNumericStats, NumericStats, Quartiles};
 use std::collections::HashMap;
 
@@ -83,15 +82,14 @@ fn compute_parsed_stats<S: AsRef<str>>(
         .iter()
         .any(|number| !matches!(number, ParsedNumber::Float(_)));
 
-    // Single stable pass for the base statistics. `NumericAccumulator` carries
-    // Welford's mean and M2 alongside a compensated sum, so the variance of a
-    // small spread on a large offset survives and the mean survives both
-    // cancellation and an overflowing sum.
-    let base = if wide {
-        parsed.iter().copied().collect()
-    } else {
-        compute_stats_auto(&numbers)
-    };
+    // Single stable pass for the base statistics, in source order through the
+    // same scalar update the streaming routes use, so a column reports the same
+    // variance on every route (#1594): a SIMD reduction adds in another order
+    // and lands on the other side of a rounding tie. `NumericAccumulator`
+    // carries Welford's mean and M2 alongside a compensated sum, so the
+    // variance of a small spread on a large offset survives and the mean
+    // survives both cancellation and an overflowing sum.
+    let base: NumericAccumulator = parsed.iter().copied().collect();
     let min = base.min().expect("accumulator covers a non-empty column");
     let max = base.max().expect("accumulator covers a non-empty column");
     let mean = base.mean();
@@ -152,7 +150,7 @@ fn compute_parsed_stats<S: AsRef<str>>(
     };
     let shape_data: &[f64] = if wide { &deviations } else { &sample_data };
     let shape_base = if wide || is_approximate == Some(true) {
-        compute_stats_auto(shape_data)
+        shape_data.iter().copied().collect()
     } else {
         base
     };
@@ -1186,6 +1184,28 @@ mod tests {
                 assert_eq!(n.median, None);
             }
             _ => panic!("Expected Numeric stats"),
+        }
+    }
+
+    /// The streaming routes fold values one by one; this one must add them in
+    /// the same order, or a variance at a rounding tie lands on the other
+    /// side of it (#1594). Fifteen 0.52 and fifty 0.0 are exactly 39/800.
+    #[test]
+    fn variance_is_the_scalar_fold_in_source_order() {
+        for zeros in [48usize, 49, 50, 9_986] {
+            let mut values = vec!["0.52"; 15];
+            values.extend(vec!["0.0"; zeros]);
+            let (stats, _) = compute_numeric_stats_from_strs(&values);
+            let folded: crate::stats::NumericAccumulator = values
+                .iter()
+                .map(|value| value.parse::<f64>().expect("a float"))
+                .collect();
+            assert_eq!(
+                stats.variance.map(f64::to_bits),
+                Some(folded.sample_variance().to_bits()),
+                "{} values",
+                values.len()
+            );
         }
     }
 }

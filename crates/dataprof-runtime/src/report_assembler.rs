@@ -205,8 +205,9 @@ impl ReportAssembler {
     /// carries whether or not quality is computed.
     ///
     /// [`with_analysis_options`](Self::with_analysis_options) does this
-    /// itself. A caller that skips quality and so applies nothing else from
-    /// the options calls it on its own.
+    /// itself, and also applies the semantic hints: a caller that skips
+    /// quality still calls that one, because identifier binding does not
+    /// depend on quality (#1594). This one alone leaves the hints unbound.
     pub fn record_analysis_settings(mut self, options: &AnalysisOptions) -> Self {
         self.null_tokens = options.null_values().to_null_token_set();
         self.analysis_settings = Some(AnalysisSettings::from_options(options));

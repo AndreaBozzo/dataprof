@@ -1382,7 +1382,9 @@ impl ArrowProfiler {
         .with_row_completeness(row_tracker.completeness_summary());
 
         if !MetricPack::include_quality(packs) {
-            assembler = assembler.record_analysis_settings(options).skip_quality();
+            // The structural hints bind without a quality sample, so they are
+            // applied here as on every other route (#1594).
+            assembler = assembler.with_analysis_options(options);
         } else {
             assembler = assembler
                 .with_quality_data(sample_columns)
@@ -1786,6 +1788,35 @@ mod tests {
         let error = (unique as f64 - rows as f64).abs() / rows as f64;
         assert!(error < 0.05, "{rows} distinct ids estimated as {unique}");
 
+        Ok(())
+    }
+
+    /// Identifier binding is structural, so it does not need the quality pack:
+    /// a CSV file profiled for statistics only binds the hint as the same
+    /// data in memory does (#1594).
+    #[test]
+    fn identifier_hint_binds_without_the_quality_pack() -> Result<(), DataProfilerError> {
+        let mut temp_file = NamedTempFile::new()?;
+        writeln!(temp_file, "x")?;
+        writeln!(temp_file, "12")?;
+        writeln!(temp_file, "345")?;
+        temp_file.flush()?;
+
+        for packs in [
+            vec![MetricPack::Statistics],
+            vec![MetricPack::Statistics, MetricPack::Quality],
+        ] {
+            let report = ArrowProfiler::new()
+                .metric_packs(packs.clone())
+                .semantic_hints(SemanticHints::new(vec![], vec!["x".to_string()]))
+                .analyze_csv_file(temp_file.path())?;
+            let bindings: Vec<_> = report
+                .semantic_hint_bindings
+                .iter()
+                .map(|b| (b.column.as_str(), b.checked_values, b.matched_values))
+                .collect();
+            assert_eq!(bindings, [("x", 2, 2)], "{packs:?}");
+        }
         Ok(())
     }
 
