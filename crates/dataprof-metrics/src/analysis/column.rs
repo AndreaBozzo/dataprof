@@ -1,12 +1,9 @@
 use dataprof_core::ingested::IngestedColumn;
 use dataprof_core::{AnalysisOptions, NativeType};
 
-use crate::types::{ColumnProfile, ColumnStats, DataType, Locale};
+use crate::types::{ColumnProfile, ColumnStats, Locale};
 
-use crate::analysis::inference::LexicalTally;
-use crate::analysis::profile_builder::{ColumnProfileView, SampleSlice, build_column_profile};
-use crate::stats::CardinalityEstimator;
-use crate::stats::canonical_value::ColumnFingerprint;
+use crate::analysis::column_state::{ColumnPlan, ColumnRetention, ColumnState};
 
 /// Which parts of a column analysis to perform.
 ///
@@ -201,12 +198,24 @@ fn analyze_column_with_options(
     analysis: &ColumnAnalysis,
     native_type: Option<NativeType>,
 ) -> ColumnProfile {
-    let total_count = data.len();
+    let retention = if analysis.skip_unique_count {
+        ColumnRetention::materialized_without_distinct()
+    } else {
+        ColumnRetention::materialized(analysis.unique_count_exact_limit)
+    };
+    let plan = ColumnPlan::for_text(name)
+        .with_retention(retention)
+        .with_native_type(native_type)
+        .with_decimal_values(analysis.decimal_values)
+        .with_float32_values(analysis.float32_values)
+        .with_packs(!analysis.skip_statistics, !analysis.skip_patterns, false)
+        .with_locale(analysis.locale)
+        .with_identifier(analysis.identifier)
+        .with_timeliness_window(None);
 
-    let mut fingerprint = ColumnFingerprint::default();
-    let mut lexical = LexicalTally::new();
+    let mut state = ColumnState::bind(plan);
+    let mut present: Vec<&str> = Vec::with_capacity(data.len());
     let mut null_count = 0usize;
-    let mut present: Vec<&str> = Vec::with_capacity(total_count);
     for (index, raw) in data.iter().enumerate() {
         if !valid(index) {
             null_count += 1;
@@ -214,78 +223,16 @@ fn analyze_column_with_options(
         }
         let value = raw.as_str();
         present.push(value);
-        let class = lexical.record_present(value);
-        if analysis.float32_values {
-            // Decode the connector's shortest f32 rendering, then apply the
-            // same exact promotion as Arrow's Float32 column analyzer.
-            match value.parse::<f32>() {
-                Ok(number) => fingerprint.update_float(f64::from(number)),
-                Err(_) => fingerprint.withhold(),
-            }
-        } else if analysis.decimal_values {
-            fingerprint.update_present_decimal_text(value);
-        } else {
-            fingerprint.update_classified_text(value, Some(class));
-        }
+        state.observe_preclassified_present(value);
     }
-
-    let data_type = if analysis.identifier {
-        DataType::Identifier
-    } else {
-        lexical.data_type()
-    };
-
-    // Only build date statistics when requested; omitted when `skip_statistics`
-    // is true so metrics helpers preserve their non-pack contract, and built
-    // with `update_present` so custom null vocabularies are not re-filtered.
-    let exact_dates = if !analysis.skip_statistics && data_type == DataType::Date {
-        let mut acc = crate::stats::DateTimeAccumulator::new();
-        for value in &present {
-            acc.update_present(value);
-        }
-        Some(acc)
-    } else {
-        None
-    };
-
-    let (unique_count, unique_count_is_approximate, unique_count_lower_bound) =
-        if analysis.skip_unique_count {
-            (None, None, None)
-        } else {
-            let (count, approximate, lower_bound) = CardinalityEstimator::count_materialized(
-                present.iter().copied(),
-                analysis.unique_count_exact_limit,
-            );
-            (Some(count), Some(approximate), lower_bound)
-        };
-
-    build_column_profile(ColumnProfileView {
-        name: name.to_string(),
-        data_type: data_type.clone(),
-        total_count,
-        null_count,
-        unique_count,
-        unique_count_is_approximate,
-        unique_count_lower_bound,
-        sample_values: SampleSlice::Borrowed(&present),
-        text_lengths: None,
-        boolean_counts: None,
-        skip_statistics: analysis.skip_statistics,
-        skip_patterns: analysis.skip_patterns,
-        locale: analysis.locale,
-        exact_numeric: None,
-        exact_date_matches: None,
-        exact_dates: exact_dates.as_ref(),
-        exact_lexical: Some(&lexical),
-        decimal_values: analysis.decimal_values && data_type == DataType::Float,
-        fingerprint: fingerprint.finish(total_count, null_count),
-        native_type,
-    })
+    state.record_preclassified_nulls(null_count, null_count);
+    state.finish_materialized_borrowed(&present)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::DataType;
 
     /// The database connectors profile through this path. A column holding
     /// only nulls and null tokens has no values, so no statistics, where it

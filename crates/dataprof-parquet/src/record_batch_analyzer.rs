@@ -8,14 +8,13 @@ use arrow::util::display::ArrayFormatter;
 use dataprof_core::ingested::{CellKind, IngestedCell};
 use dataprof_core::{
     AnalysisOptions, ColumnProfile, DataProfilerError, DataType, IsoQualityConfig, Locale,
-    NativeType, SemanticHintBinding, SemanticHints, char_len,
+    NativeType, SemanticHintBinding, SemanticHints,
 };
 mod nulls;
 use dataprof_metrics::{
-    COLUMN_SAMPLE_CAPACITY, CardinalityEstimator, ClassifiedCell, ColumnProfileInput,
-    DateTimeAccumulator, ExactNumericAggregates, LexicalTally, NumericAccumulator, ParsedNumber,
-    StreamReservoirSampler, TemporalPairTracker, TextLengths, TimelinessClockMode,
-    TimelinessTallies, TimelinessWindow, build_column_profile, spill_largest_exact_sets,
+    CardinalityEstimator, ColumnPlan, ColumnRetention, ColumnState, LexicalTally, ParsedNumber,
+    TemporalPairTracker, TimelinessClockMode, TimelinessTallies, TimelinessWindow,
+    spill_largest_exact_sets,
 };
 use dataprof_metrics::{RowCompletenessSummary, RowDuplicateSummary};
 use dataprof_runtime::{RowCompletenessTracker, RowSignature, RowUniquenessTracker};
@@ -23,8 +22,6 @@ pub(crate) use nulls::classify_batch;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
-
-const NUMERIC_SAMPLE_CAP: usize = COLUMN_SAMPLE_CAPACITY;
 
 /// Strip the physical encoding a writer chose and return the logical type the
 /// column actually holds.
@@ -436,18 +433,19 @@ impl BatchRowTracker {
     }
 }
 
-/// Each column's distinct-count estimator, in column order rather than the
-/// map's hash order, so a tie between equal sets always spills the same one.
-pub(crate) fn in_column_order<'a, A>(
+/// Each budgeted column's distinct-count estimator, in column order rather than
+/// the map's hash order, so a tie between equal sets always spills the same one.
+fn in_column_order<'a, A>(
     analyzers: &'a mut HashMap<String, A>,
     order: &[String],
-    estimator: impl Fn(&mut A) -> &mut CardinalityEstimator,
+    estimator: impl Fn(&mut A) -> Option<&mut CardinalityEstimator>,
 ) -> Vec<&'a mut CardinalityEstimator> {
     let mut columns: Vec<(Option<usize>, &mut CardinalityEstimator)> = analyzers
         .iter_mut()
-        .map(|(name, analyzer)| {
+        .filter_map(|(name, analyzer)| {
+            let distinct = estimator(analyzer)?;
             let position = order.iter().position(|column| column == name);
-            (position, estimator(analyzer))
+            Some((position, distinct))
         })
         .collect();
     columns.sort_by_key(|(position, _)| *position);
@@ -973,19 +971,21 @@ impl RecordBatchAnalyzer {
             }
             let column_name = field.name().to_string();
             let exact_limit = self.options.unique_count_exact_limit(&column_name);
+            let matcher = self.options.null_values().for_column(&column_name).clone();
             if let Entry::Vacant(entry) = self.column_analyzers.entry(column_name.clone()) {
-                self.column_order.push(column_name);
-                let mut analyzer = ColumnAnalyzer::with_exact_limit_and_timeliness(
-                    field.data_type(),
-                    exact_limit,
-                    self.timeliness_window,
-                );
+                self.column_order.push(column_name.clone());
                 // Every caller of this analyzer holds a declared Arrow schema:
                 // a Parquet file's, or the one an Arrow producer exported. The
                 // declaration is the field as given, before
                 // `logical_arrow_type` strips its encoding (#906).
-                analyzer.native_type =
-                    Some(NativeType::new(NativeType::ARROW, arrow_type_name(field)));
+                let analyzer = ColumnAnalyzer::from_parts(
+                    column_name,
+                    field.data_type(),
+                    matcher,
+                    exact_limit,
+                    self.timeliness_window,
+                    Some(NativeType::new(NativeType::ARROW, arrow_type_name(field))),
+                );
                 entry.insert(analyzer);
             }
         }
@@ -1123,28 +1123,32 @@ impl RecordBatchAnalyzer {
             if container_markers.get(column_index).is_some_and(|markers| {
                 markers.is_some_and(|markers| markers.iter().any(|&marked| marked))
             }) {
-                analyzer.fingerprint.withhold();
+                analyzer.state.withhold_fingerprint();
             }
             // A later batch may carry a column in another type; profile it in
             // the type the first batch fixed, as `process_array` does.
             if column.data_type() != &analyzer.data_type {
                 let decoded = arrow::compute::cast(column.as_ref(), &analyzer.data_type)?;
-                analyzer.process_decoded_array(decoded.as_ref(), missing[column_index])?;
+                observe_decoded_array(
+                    &mut analyzer.state,
+                    decoded.as_ref(),
+                    missing[column_index],
+                )?;
             } else {
-                analyzer.process_decoded_array(column.as_ref(), missing[column_index])?;
+                observe_decoded_array(&mut analyzer.state, column.as_ref(), missing[column_index])?;
             }
         }
 
         let held: usize = self
             .column_analyzers
             .values()
-            .map(|analyzer| analyzer.cardinality.budgeted_exact_bytes())
+            .map(|analyzer| analyzer.state.budgeted_exact_bytes())
             .sum::<usize>()
             + self.row_tracker.exact_bytes();
         if held > self.exact_sets_budget {
             let mut columns =
                 in_column_order(&mut self.column_analyzers, &self.column_order, |analyzer| {
-                    &mut analyzer.cardinality
+                    analyzer.state.budgeted_distinct_mut()
                 });
             self.row_tracker
                 .bound_exact_sets(&mut columns, self.exact_sets_budget);
@@ -1318,7 +1322,7 @@ impl RecordBatchAnalyzer {
     pub fn column_missing_count(&self, column: &str) -> Option<usize> {
         self.column_analyzers
             .get(column)
-            .map(|analyzer| analyzer.missing_count)
+            .map(|analyzer| analyzer.state.missing_count())
     }
 
     /// Present-cell count for `column` before text null-vocabulary matching.
@@ -1326,7 +1330,7 @@ impl RecordBatchAnalyzer {
     pub fn column_present_count(&self, column: &str) -> Option<usize> {
         self.column_analyzers
             .get(column)
-            .map(|analyzer| analyzer.total_count.saturating_sub(analyzer.missing_count))
+            .map(|analyzer| analyzer.state.present_count())
     }
 
     pub fn to_profiles(
@@ -1376,14 +1380,14 @@ impl RecordBatchAnalyzer {
     /// column the analyzer has not seen is ignored.
     pub fn set_native_type(&mut self, column: &str, native_type: Option<NativeType>) {
         if let Some(analyzer) = self.column_analyzers.get_mut(column) {
-            analyzer.native_type = native_type;
+            analyzer.state.set_native_type(native_type);
         }
     }
 
     pub fn create_sample_columns(&self) -> HashMap<String, Vec<String>> {
         let mut samples = HashMap::new();
         for (name, analyzer) in &self.column_analyzers {
-            samples.insert(name.clone(), analyzer.sample_values.samples().to_vec());
+            samples.insert(name.clone(), analyzer.state.sample_values().to_vec());
         }
         samples
     }
@@ -1393,7 +1397,7 @@ impl RecordBatchAnalyzer {
     pub fn lexical_tallies(&self) -> HashMap<String, LexicalTally> {
         self.column_analyzers
             .iter()
-            .map(|(name, analyzer)| (name.clone(), analyzer.lexical.clone()))
+            .map(|(name, analyzer)| (name.clone(), analyzer.state.lexical_tally().clone()))
             .collect()
     }
 
@@ -1404,7 +1408,7 @@ impl RecordBatchAnalyzer {
             columns: self
                 .column_analyzers
                 .iter()
-                .map(|(name, analyzer)| (name.clone(), analyzer.dates.clone()))
+                .map(|(name, analyzer)| (name.clone(), analyzer.state.date_statistics().clone()))
                 .collect(),
             pairs: self.temporal_pairs.finish(),
             clock_mode: self.timeliness_clock_mode,
@@ -1430,41 +1434,43 @@ impl Default for RecordBatchAnalyzer {
 }
 
 pub struct ColumnAnalyzer {
-    matcher: dataprof_core::ColumnNullMatcher,
+    /// Logical Arrow type (physical encodings stripped once at construction).
     data_type: arrow::datatypes::DataType,
-    /// The type the source declared, when the schema the analyzer was seeded
-    /// from is a declaration. `None` for an analyzer built on its own.
-    native_type: Option<NativeType>,
-    total_count: usize,
-    null_count: usize,
-    /// Typed nulls (Arrow logical nulls, struct parent nulls, and float `NaN`),
-    /// distinct from text null-vocabulary matches.
-    missing_count: usize,
-    fingerprint: dataprof_metrics::stats::canonical_value::ColumnFingerprint,
-    cardinality: CardinalityEstimator,
-    numeric: NumericAccumulator,
-    min_length: usize,
-    max_length: usize,
-    total_length: usize,
-    true_count: usize,
-    false_count: usize,
-    sample_values: StreamReservoirSampler,
-    /// Date statistics over every non-null value, independent of the
-    /// sample (#1297).
-    dates: DateTimeAccumulator,
-    /// Lexical facts over every non-null rendered value, independent of the
-    /// sample: the type of a column that reaches the profile as text,
-    /// `type_homogeneity`, consistency, precision, accuracy rules and hint
-    /// binding counts (#788).
-    lexical: LexicalTally,
+    state: ColumnState,
+}
+
+/// Whether this logical Arrow type renders as an encoding of its bytes (hex)
+/// rather than as the values themselves (#645, #852).
+fn renders_values_as_encoded_bytes(data_type: &arrow::datatypes::DataType) -> bool {
+    use arrow::datatypes::DataType as ArrowDataType;
+
+    matches!(
+        data_type,
+        ArrowDataType::Binary | ArrowDataType::LargeBinary | ArrowDataType::FixedSizeBinary(_)
+    )
+}
+
+fn is_decimal_arrow_type(data_type: &arrow::datatypes::DataType) -> bool {
+    use arrow::datatypes::DataType as ArrowDataType;
+
+    matches!(
+        data_type,
+        ArrowDataType::Decimal32(_, _)
+            | ArrowDataType::Decimal64(_, _)
+            | ArrowDataType::Decimal128(_, _)
+            | ArrowDataType::Decimal256(_, _)
+    )
 }
 
 impl ColumnAnalyzer {
     pub fn new(data_type: &arrow::datatypes::DataType) -> Self {
-        Self::with_exact_limit_and_timeliness(
+        Self::from_parts(
+            String::new(),
             data_type,
+            dataprof_core::ColumnNullMatcher::default(),
             None,
             TimelinessWindow::from_config(&IsoQualityConfig::default(), None).0,
+            None,
         )
     }
 
@@ -1476,82 +1482,58 @@ impl ColumnAnalyzer {
         options: &AnalysisOptions,
     ) -> Result<Self, DataProfilerError> {
         options.validate_null_values(&[name.to_owned()])?;
-        let mut analyzer = Self::with_exact_limit_and_timeliness(
+        Ok(Self::from_parts(
+            name.to_owned(),
             data_type,
+            options.null_values().for_column(name).clone(),
             options.unique_count_exact_limit(name),
             TimelinessWindow::from_config(&IsoQualityConfig::default(), options.reference_date()).0,
-        );
-        analyzer.matcher = options.null_values().for_column(name).clone();
-        Ok(analyzer)
+            None,
+        ))
     }
 
-    fn with_exact_limit_and_timeliness(
+    fn from_parts(
+        name: String,
         data_type: &arrow::datatypes::DataType,
+        matcher: dataprof_core::ColumnNullMatcher,
         exact_limit: Option<usize>,
         timeliness_window: TimelinessWindow,
+        native_type: Option<NativeType>,
     ) -> Self {
         use dataprof_metrics::stats::canonical_value::supports_arrow_type;
 
+        // The physical encoding is stripped once, here, so nothing
+        // downstream has to know about dictionaries or view layouts.
         let data_type = logical_arrow_type(data_type);
-        let mut fingerprint =
-            dataprof_metrics::stats::canonical_value::ColumnFingerprint::default();
+        let plan = ColumnPlan::for_text(name)
+            .with_declared_type(data_type_from_arrow_type(&data_type))
+            .with_native_type(native_type)
+            .with_value_type(Some(data_type.to_string()))
+            .with_decimal_values(is_decimal_arrow_type(&data_type))
+            .with_encoded_bytes(renders_values_as_encoded_bytes(&data_type))
+            .with_matcher(matcher)
+            // Every pack is fed into the lexical tally on this route; callers
+            // pass skip flags at finish time via `to_column_profile`.
+            .with_packs(true, true, true)
+            .with_timeliness_window(Some(timeliness_window))
+            .with_retention(ColumnRetention::bounded(exact_limit));
+        let mut state = ColumnState::bind(plan);
         if !supports_arrow_type(&data_type) {
-            fingerprint.withhold();
+            state.withhold_fingerprint();
         }
-        Self {
-            // The physical encoding is stripped once, here, so nothing
-            // downstream has to know about dictionaries or view layouts.
-            data_type,
-            matcher: Default::default(),
-            native_type: None,
-            total_count: 0,
-            null_count: 0,
-            missing_count: 0,
-            fingerprint,
-            cardinality: CardinalityEstimator::with_exact_limit(exact_limit),
-            numeric: NumericAccumulator::new(),
-            min_length: usize::MAX,
-            max_length: 0,
-            total_length: 0,
-            true_count: 0,
-            false_count: 0,
-            sample_values: StreamReservoirSampler::new(NUMERIC_SAMPLE_CAP),
-            dates: DateTimeAccumulator::with_timeliness_window(timeliness_window),
-            lexical: LexicalTally::new(),
-        }
+        Self { data_type, state }
     }
 
-    /// Returns the classified cell and parsed numeric token from the tally,
-    /// for numeric accumulation and fingerprinting of string columns (#1564).
-    fn offer_sample<'a>(&mut self, value: &'a str) -> ClassifiedCell<'a> {
-        // Every rendering the sample is offered, so the tally classifies the
-        // values the sample would hold if it held them all.
-        let classified = self.lexical.record_present_classified(value);
-        self.dates
-            .update_present_classified_returning_date(value, classified.class);
-        self.sample_values.offer(value);
-        classified
+    /// Borrow the underlying [`ColumnState`] accumulated by this analyzer.
+    #[doc(hidden)]
+    pub fn state(&self) -> &ColumnState {
+        &self.state
     }
 
-    /// Whether this column's text rendering is an *encoding* of its values
-    /// rather than the values themselves.
-    ///
-    /// This is the only thing re-inference has to know. Which types reach the
-    /// text fallback at all is already answered by the arms above it, per
-    /// analyzer — enumerating them here a second time is exactly the drift this
-    /// change removes, and the two analyzers do not have the same native arms.
-    ///
-    /// The binary families are the one case where the samples are not the
-    /// values: their formatter emits hex, so re-inferring reads the three bytes
-    /// `abc` as the integer 616263 and reports a numeric column with that mean.
-    /// What a binary column should report is #645.
-    fn renders_values_as_encoded_bytes(&self) -> bool {
-        use arrow::datatypes::DataType as ArrowDataType;
-
-        matches!(
-            &self.data_type,
-            ArrowDataType::Binary | ArrowDataType::LargeBinary | ArrowDataType::FixedSizeBinary(_)
-        )
+    /// Consume this analyzer and return its underlying [`ColumnState`].
+    #[doc(hidden)]
+    pub fn into_state(self) -> ColumnState {
+        self.state
     }
 
     pub fn process_array(&mut self, array: &dyn Array) -> Result<(), DataProfilerError> {
@@ -1560,614 +1542,9 @@ impl ColumnAnalyzer {
         } else {
             arrow::compute::cast(array, &self.data_type)?
         };
-        let (classified, missing) = nulls::classify(&decoded, &self.matcher, None, None)?;
-        self.process_decoded_array(classified.as_ref(), missing)
-    }
-
-    fn process_decoded_array(
-        &mut self,
-        array: &dyn Array,
-        missing: usize,
-    ) -> Result<(), DataProfilerError> {
-        self.total_count += array.len();
-        // logical_null_count, not null_count: a NullArray has no validity
-        // buffer, so the physical count reports 0 nulls for an all-null array.
-        let logical_nulls = array.logical_null_count();
-        self.null_count += logical_nulls;
-        self.missing_count += missing;
-
-        use arrow::datatypes::DataType as ArrowDataType;
-        // Text needs column-wide slash order. Float32 uses the same lossless
-        // promotion as its numeric statistics and Parquet/Arrow parity.
-        if !matches!(
-            array.data_type(),
-            ArrowDataType::Utf8 | ArrowDataType::LargeUtf8 | ArrowDataType::Float32
-        ) {
-            self.fingerprint.update_arrow(array)?;
-        }
-
-        match array.data_type() {
-            arrow::datatypes::DataType::Null => {
-                // Every slot of a NullArray is null, but is_null() is false on
-                // all of them (no validity buffer), so the generic path below
-                // would fabricate one string value per null slot.
-            }
-            arrow::datatypes::DataType::Float64 => {
-                self.process_float64_array(downcast_array::<Float64Array>(array)?)?;
-            }
-            arrow::datatypes::DataType::Float32 => {
-                self.process_float32_array(downcast_array::<Float32Array>(array)?)?;
-            }
-            arrow::datatypes::DataType::Int64 => {
-                self.process_int64_array(downcast_array::<Int64Array>(array)?)?;
-            }
-            arrow::datatypes::DataType::Int32 => {
-                self.process_int32_array(downcast_array::<Int32Array>(array)?)?;
-            }
-            arrow::datatypes::DataType::Int16 => {
-                self.process_int16_array(downcast_array::<Int16Array>(array)?)?;
-            }
-            arrow::datatypes::DataType::Int8 => {
-                self.process_int8_array(downcast_array::<Int8Array>(array)?)?;
-            }
-            arrow::datatypes::DataType::UInt64 => {
-                self.process_uint64_array(downcast_array::<UInt64Array>(array)?)?;
-            }
-            arrow::datatypes::DataType::UInt32 => {
-                self.process_uint32_array(downcast_array::<UInt32Array>(array)?)?;
-            }
-            arrow::datatypes::DataType::UInt16 => {
-                self.process_uint16_array(downcast_array::<UInt16Array>(array)?)?;
-            }
-            arrow::datatypes::DataType::UInt8 => {
-                self.process_uint8_array(downcast_array::<UInt8Array>(array)?)?;
-            }
-            arrow::datatypes::DataType::Utf8 => {
-                self.process_string_array(downcast_array::<StringArray>(array)?)?;
-            }
-            arrow::datatypes::DataType::LargeUtf8 => {
-                self.process_large_string_array(downcast_array::<LargeStringArray>(array)?)?;
-            }
-            arrow::datatypes::DataType::Boolean => {
-                self.process_boolean_array(downcast_array::<BooleanArray>(array)?)?;
-            }
-            arrow::datatypes::DataType::Date32 => {
-                self.process_date32_array(downcast_array::<Date32Array>(array)?)?;
-            }
-            arrow::datatypes::DataType::Date64 => {
-                self.process_date64_array(downcast_array::<Date64Array>(array)?)?;
-            }
-            arrow::datatypes::DataType::Timestamp(_, _) => {
-                self.process_timestamp_array(array)?;
-            }
-            arrow::datatypes::DataType::Binary => {
-                self.process_binary_array(downcast_array::<BinaryArray>(array)?)?;
-            }
-            arrow::datatypes::DataType::LargeBinary => {
-                self.process_binary_array(downcast_array::<LargeBinaryArray>(array)?)?;
-            }
-            arrow::datatypes::DataType::Decimal32(_, _) => {
-                self.process_decimal_array(downcast_array::<Decimal32Array>(array)?)?;
-            }
-            arrow::datatypes::DataType::Decimal64(_, _) => {
-                self.process_decimal_array(downcast_array::<Decimal64Array>(array)?)?;
-            }
-            arrow::datatypes::DataType::Decimal128(_, _) => {
-                self.process_decimal_array(downcast_array::<Decimal128Array>(array)?)?;
-            }
-            arrow::datatypes::DataType::Decimal256(_, _) => {
-                self.process_decimal_array(downcast_array::<Decimal256Array>(array)?)?;
-            }
-            arrow::datatypes::DataType::Duration(_) => {
-                self.process_duration_array(array)?;
-            }
-            // A container is counted above and nothing more: every value-level
-            // measurement of it would be a measurement of Arrow's display
-            // string, which no other input path produces (#637).
-            data_type if data_type_from_arrow_type(data_type) == Some(DataType::Nested) => {}
-            _ => {
-                self.process_generic_array(array)?;
-            }
-        }
-
-        Ok(())
-    }
-
-    fn process_float64_array(&mut self, array: &Float64Array) -> Result<(), DataProfilerError> {
-        for index in 0..array.len() {
-            if !array.is_null(index) {
-                let value = array.value(index);
-                // NaN is already masked. Infinity remains present but invalid.
-                if value.is_finite() {
-                    self.update_numeric_stats(value);
-                }
-                // `{:?}` keeps the decimal point on integral floats ("100.0",
-                // not "100"), matching Python `str(float)`, JSON numbers, and
-                // database float decoding so literal decimal scale agrees
-                // across routes.
-                let text = format!("{value:?}");
-                self.update_text_stats(&text);
-                self.offer_sample(&text);
-                self.cardinality.insert_owned(text);
-            }
-        }
-        Ok(())
-    }
-
-    fn process_float32_array(&mut self, array: &Float32Array) -> Result<(), DataProfilerError> {
-        for index in 0..array.len() {
-            if !array.is_null(index) {
-                let value = array.value(index);
-                let value_f64 = value as f64;
-                if value_f64.is_finite() {
-                    self.update_numeric_stats(value_f64);
-                }
-                // The promoted value, not the shortest Float32 text: median and
-                // mode come from these samples, so they must read the number the
-                // exact aggregates read. `{:?}` keeps the decimal point on
-                // integral floats ("100.0") to match Float64 and text routes.
-                let text = format!("{value_f64:?}");
-                self.update_text_stats(&text);
-                self.fingerprint.update_float(value_f64);
-                self.offer_sample(&text);
-                self.cardinality.insert_owned(text);
-            }
-        }
-        Ok(())
-    }
-
-    fn record_integer_text(&mut self, text: String) {
-        // An identifier hint can select text statistics after the scan.
-        self.update_text_stats(&text);
-        self.offer_sample(&text);
-        self.cardinality.insert_owned(text);
-    }
-
-    fn process_int64_array(&mut self, array: &Int64Array) -> Result<(), DataProfilerError> {
-        for index in 0..array.len() {
-            if !array.is_null(index) {
-                let value = array.value(index);
-                self.numeric.update_integer(value);
-                self.record_integer_text(value.to_string());
-            }
-        }
-        Ok(())
-    }
-
-    fn process_int32_array(&mut self, array: &Int32Array) -> Result<(), DataProfilerError> {
-        for index in 0..array.len() {
-            if !array.is_null(index) {
-                let value = array.value(index);
-                let value_f64 = value as f64;
-                self.update_numeric_stats(value_f64);
-                self.record_integer_text(value.to_string());
-            }
-        }
-        Ok(())
-    }
-
-    fn process_int16_array(&mut self, array: &Int16Array) -> Result<(), DataProfilerError> {
-        for index in 0..array.len() {
-            if !array.is_null(index) {
-                let value = array.value(index);
-                let value_f64 = value as f64;
-                self.update_numeric_stats(value_f64);
-                self.record_integer_text(value.to_string());
-            }
-        }
-        Ok(())
-    }
-
-    fn process_int8_array(&mut self, array: &Int8Array) -> Result<(), DataProfilerError> {
-        for index in 0..array.len() {
-            if !array.is_null(index) {
-                let value = array.value(index);
-                let value_f64 = value as f64;
-                self.update_numeric_stats(value_f64);
-                self.record_integer_text(value.to_string());
-            }
-        }
-        Ok(())
-    }
-
-    fn process_uint64_array(&mut self, array: &UInt64Array) -> Result<(), DataProfilerError> {
-        for index in 0..array.len() {
-            if !array.is_null(index) {
-                let value = array.value(index);
-                self.numeric.update_unsigned(value);
-                self.record_integer_text(value.to_string());
-            }
-        }
-        Ok(())
-    }
-
-    fn process_uint32_array(&mut self, array: &UInt32Array) -> Result<(), DataProfilerError> {
-        for index in 0..array.len() {
-            if !array.is_null(index) {
-                let value = array.value(index);
-                let value_f64 = value as f64;
-                self.update_numeric_stats(value_f64);
-                self.record_integer_text(value.to_string());
-            }
-        }
-        Ok(())
-    }
-
-    fn process_uint16_array(&mut self, array: &UInt16Array) -> Result<(), DataProfilerError> {
-        for index in 0..array.len() {
-            if !array.is_null(index) {
-                let value = array.value(index);
-                let value_f64 = value as f64;
-                self.update_numeric_stats(value_f64);
-                self.record_integer_text(value.to_string());
-            }
-        }
-        Ok(())
-    }
-
-    fn process_uint8_array(&mut self, array: &UInt8Array) -> Result<(), DataProfilerError> {
-        for index in 0..array.len() {
-            if !array.is_null(index) {
-                let value = array.value(index);
-                let value_f64 = value as f64;
-                self.update_numeric_stats(value_f64);
-                self.record_integer_text(value.to_string());
-            }
-        }
-        Ok(())
-    }
-
-    fn process_string_array(&mut self, array: &StringArray) -> Result<(), DataProfilerError> {
-        for index in 0..array.len() {
-            if !array.is_null(index) {
-                let value = array.value(index);
-                self.update_text_stats(value);
-                self.cardinality.insert(value);
-                let classified = self.offer_sample(value);
-                // Utf8 columns often carry numeric content (the Arrow CSV
-                // reader may deliver strings): keep the exact accumulators
-                // fed so numeric stats never fall back to the sample.
-                if let Some(number) = ParsedNumber::from_classified(classified) {
-                    self.numeric.update_number(number);
-                }
-                self.fingerprint.update_classified_cell(value, classified);
-            }
-        }
-        Ok(())
-    }
-
-    fn process_large_string_array(
-        &mut self,
-        array: &LargeStringArray,
-    ) -> Result<(), DataProfilerError> {
-        for index in 0..array.len() {
-            if !array.is_null(index) {
-                let value = array.value(index);
-                self.update_text_stats(value);
-                self.cardinality.insert(value);
-                let classified = self.offer_sample(value);
-                if let Some(number) = ParsedNumber::from_classified(classified) {
-                    self.numeric.update_number(number);
-                }
-                self.fingerprint.update_classified_cell(value, classified);
-            }
-        }
-        Ok(())
-    }
-
-    fn process_boolean_array(&mut self, array: &BooleanArray) -> Result<(), DataProfilerError> {
-        for index in 0..array.len() {
-            if !array.is_null(index) {
-                let value = array.value(index);
-                if value {
-                    self.true_count += 1;
-                } else {
-                    self.false_count += 1;
-                }
-                let value_str = if value { "True" } else { "False" };
-                self.update_text_stats(value_str);
-                self.cardinality.insert(value_str);
-                self.offer_sample(value_str);
-            }
-        }
-        Ok(())
-    }
-
-    fn process_date32_array(&mut self, array: &Date32Array) -> Result<(), DataProfilerError> {
-        let formatter = ArrayFormatter::try_new(array, &Default::default())?;
-        for index in 0..array.len() {
-            if !array.is_null(index) {
-                let days = array.value(index);
-                self.update_numeric_stats(days as f64);
-                let date_str = formatter.value(index).to_string();
-                self.update_text_stats(&date_str);
-                self.cardinality.insert(&date_str);
-                self.offer_sample(&date_str);
-            }
-        }
-        Ok(())
-    }
-
-    fn process_date64_array(&mut self, array: &Date64Array) -> Result<(), DataProfilerError> {
-        let formatter = ArrayFormatter::try_new(array, &Default::default())?;
-        for index in 0..array.len() {
-            if !array.is_null(index) {
-                let millis = array.value(index);
-                self.update_numeric_stats(millis as f64);
-                let datetime_str = formatter.value(index).to_string();
-                self.update_text_stats(&datetime_str);
-                self.cardinality.insert(&datetime_str);
-                self.offer_sample(&datetime_str);
-            }
-        }
-        Ok(())
-    }
-
-    fn process_timestamp_array(&mut self, array: &dyn Array) -> Result<(), DataProfilerError> {
-        use arrow::array::PrimitiveArray;
-
-        let formatter = ArrayFormatter::try_new(array, &Default::default())?;
-
-        if let Some(ts_array) = array
-            .as_any()
-            .downcast_ref::<PrimitiveArray<arrow::datatypes::TimestampNanosecondType>>()
-        {
-            for index in 0..ts_array.len() {
-                if !ts_array.is_null(index) {
-                    let ts_value = ts_array.value(index);
-                    self.update_numeric_stats(ts_value as f64);
-                    let ts_str = formatter.value(index).to_string();
-                    self.update_text_stats(&ts_str);
-                    self.cardinality.insert(&ts_str);
-                    self.offer_sample(&ts_str);
-                }
-            }
-        } else if let Some(ts_array) = array
-            .as_any()
-            .downcast_ref::<PrimitiveArray<arrow::datatypes::TimestampMicrosecondType>>()
-        {
-            for index in 0..ts_array.len() {
-                if !ts_array.is_null(index) {
-                    let ts_value = ts_array.value(index);
-                    self.update_numeric_stats(ts_value as f64);
-                    let ts_str = formatter.value(index).to_string();
-                    self.update_text_stats(&ts_str);
-                    self.cardinality.insert(&ts_str);
-                    self.offer_sample(&ts_str);
-                }
-            }
-        } else if let Some(ts_array) = array
-            .as_any()
-            .downcast_ref::<PrimitiveArray<arrow::datatypes::TimestampMillisecondType>>()
-        {
-            for index in 0..ts_array.len() {
-                if !ts_array.is_null(index) {
-                    let ts_value = ts_array.value(index);
-                    self.update_numeric_stats(ts_value as f64);
-                    let ts_str = formatter.value(index).to_string();
-                    self.update_text_stats(&ts_str);
-                    self.cardinality.insert(&ts_str);
-                    self.offer_sample(&ts_str);
-                }
-            }
-        } else if let Some(ts_array) = array
-            .as_any()
-            .downcast_ref::<PrimitiveArray<arrow::datatypes::TimestampSecondType>>()
-        {
-            for index in 0..ts_array.len() {
-                if !ts_array.is_null(index) {
-                    let ts_value = ts_array.value(index);
-                    self.update_numeric_stats(ts_value as f64);
-                    let ts_str = formatter.value(index).to_string();
-                    self.update_text_stats(&ts_str);
-                    self.cardinality.insert(&ts_str);
-                    self.offer_sample(&ts_str);
-                }
-            }
-        }
-
-        Ok(())
-    }
-
-    /// Distinct values are counted by their bytes, keyed by Arrow's hex
-    /// rendering: the key `FixedSizeBinary` already gets through the generic
-    /// fallback, so every binary layout counts the same data the same way. The
-    /// key used to be the byte length, so 500 distinct 16-byte tokens counted
-    /// as one value and the column was reported as constant.
-    ///
-    /// No text lengths are taken here; see `to_column_profile`.
-    fn process_binary_array<O: OffsetSizeTrait>(
-        &mut self,
-        array: &GenericBinaryArray<O>,
-    ) -> Result<(), DataProfilerError> {
-        let formatter = ArrayFormatter::try_new(array, &Default::default()).map_err(|error| {
-            DataProfilerError::arrow_with_source(
-                format!("no hex rendering for {} column: {error}", array.data_type()),
-                error,
-            )
-        })?;
-        // One buffer for every key: the estimator keeps a fingerprint, not the
-        // text, so a large blob's rendering only has to exist while it is hashed.
-        let mut key = String::new();
-        for index in 0..array.len() {
-            if !array.is_null(index) {
-                let len = array.value(index).len();
-                key.clear();
-                write!(key, "{}", formatter.value(index))
-                    .map_err(DataProfilerError::arrow_error_from)?;
-                self.cardinality.insert(&key);
-                self.offer_sample(&format!("<binary:{len} bytes>"));
-            }
-        }
-        Ok(())
-    }
-
-    /// A decimal's stored integer is its value times `10^scale`: `1234.56` in a
-    /// `decimal128(10, 2)` column is stored as `123456`. Feeding that integer
-    /// to the statistics reported every scaled decimal column `10^scale` times
-    /// too large, and a `decimal256` column never read its values at all.
-    ///
-    /// Arrow's own rendering applies the scale, negative scales included, so
-    /// each value is read through it: the number parsed from it is correctly
-    /// rounded, and the text it leaves for samples and distinct counts is the
-    /// one a CSV of the same data holds. A scale-0 decimal beyond 2^53, such
-    /// as a `decimal(20, 0)` column of 64-bit ids or epoch nanoseconds, keeps
-    /// its exact integer for the spread, as an `Int64` column does (#877).
-    /// The text is known to be a decimal's, so `parse_decimal` keeps every
-    /// value of 11 digits or more exact for the spread, and the samples are
-    /// read the same way (#1149).
-    fn process_decimal_value(&mut self, rendered: String) -> Result<(), DataProfilerError> {
-        // Every decimal Arrow stores is finite in f64: `decimal256` holds at
-        // most 76 digits, far inside the f64 range.
-        let number = ParsedNumber::parse_decimal(&rendered).ok_or_else(|| {
-            DataProfilerError::MetricsCalculationError {
-                message: format!("decimal value {rendered:?} did not parse as a number"),
-            }
-        })?;
-        self.numeric.update_number(number);
-        self.update_text_stats(&rendered);
-        self.cardinality.insert(&rendered);
-        self.offer_sample(&rendered);
-        Ok(())
-    }
-
-    /// Every width is read the same way. `decimal32` and `decimal64` used to
-    /// reach the generic text formatter, so a scale-0 column typed as an
-    /// integer and 17 digits read as the float they might be, where the same
-    /// values as a `decimal128` are a float column held exactly (#1157).
-    fn process_decimal_array<T: arrow::datatypes::DecimalType>(
-        &mut self,
-        array: &PrimitiveArray<T>,
-    ) -> Result<(), DataProfilerError> {
-        for index in 0..array.len() {
-            if !array.is_null(index) {
-                self.process_decimal_value(array.value_as_string(index))?;
-            }
-        }
-        Ok(())
-    }
-
-    fn process_duration_array(&mut self, array: &dyn Array) -> Result<(), DataProfilerError> {
-        use arrow::array::PrimitiveArray;
-
-        if let Some(dur_array) = array
-            .as_any()
-            .downcast_ref::<PrimitiveArray<arrow::datatypes::DurationNanosecondType>>()
-        {
-            for index in 0..dur_array.len() {
-                if !dur_array.is_null(index) {
-                    let dur_value = dur_array.value(index);
-                    self.numeric.update_integer(dur_value);
-                    let dur_str = format!("dur:{}ns", dur_value);
-                    self.update_text_stats(&dur_str);
-                    self.cardinality.insert(&dur_str);
-                    self.offer_sample(&dur_str);
-                }
-            }
-        } else if let Some(dur_array) = array
-            .as_any()
-            .downcast_ref::<PrimitiveArray<arrow::datatypes::DurationMicrosecondType>>()
-        {
-            for index in 0..dur_array.len() {
-                if !dur_array.is_null(index) {
-                    let dur_value = dur_array.value(index);
-                    self.numeric.update_integer(dur_value);
-                    let dur_str = format!("dur:{}us", dur_value);
-                    self.update_text_stats(&dur_str);
-                    self.cardinality.insert(&dur_str);
-                    self.offer_sample(&dur_str);
-                }
-            }
-        } else if let Some(dur_array) = array
-            .as_any()
-            .downcast_ref::<PrimitiveArray<arrow::datatypes::DurationMillisecondType>>()
-        {
-            for index in 0..dur_array.len() {
-                if !dur_array.is_null(index) {
-                    let dur_value = dur_array.value(index);
-                    self.numeric.update_integer(dur_value);
-                    let dur_str = format!("dur:{}ms", dur_value);
-                    self.update_text_stats(&dur_str);
-                    self.cardinality.insert(&dur_str);
-                    self.offer_sample(&dur_str);
-                }
-            }
-        } else if let Some(dur_array) = array
-            .as_any()
-            .downcast_ref::<PrimitiveArray<arrow::datatypes::DurationSecondType>>()
-        {
-            for index in 0..dur_array.len() {
-                if !dur_array.is_null(index) {
-                    let dur_value = dur_array.value(index);
-                    self.numeric.update_integer(dur_value);
-                    let dur_str = format!("dur:{}s", dur_value);
-                    self.update_text_stats(&dur_str);
-                    self.cardinality.insert(&dur_str);
-                    self.offer_sample(&dur_str);
-                }
-            }
-        }
-
-        Ok(())
-    }
-
-    fn process_generic_array(&mut self, array: &dyn Array) -> Result<(), DataProfilerError> {
-        match ArrayFormatter::try_new(array, &Default::default()) {
-            Ok(formatter) => {
-                for index in 0..array.len() {
-                    if !array.is_null(index) {
-                        let value_str = formatter.value(index).to_string();
-                        self.update_text_stats(&value_str);
-                        self.offer_sample(&value_str);
-                        self.cardinality.insert_owned(value_str);
-                    }
-                }
-            }
-            // A fabricated `<type:value_N>` per row used to stand in here. It
-            // made every row distinct, so a column dataprof could not read at
-            // all reported full cardinality and a uniqueness ratio of 1.0 — a
-            // decode failure turned into a plausible number, which is the worst
-            // bug class for a profiler.
-            Err(error) => {
-                return Err(DataProfilerError::arrow_with_source(
-                    format!(
-                        "no text rendering for {} column: {error}",
-                        array.data_type()
-                    ),
-                    error,
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    fn update_numeric_stats(&mut self, value: f64) {
-        debug_assert!(value.is_finite());
-        self.numeric.update(value);
-    }
-
-    /// Exact aggregates over every numeric value processed, independent of the
-    /// bounded reservoir sample. `None` when the column saw no numeric values.
-    fn exact_numeric_aggregates(&self) -> Option<ExactNumericAggregates> {
-        let (min, max) = (self.numeric.min()?, self.numeric.max()?);
-        Some(ExactNumericAggregates {
-            min,
-            max,
-            mean: self.numeric.mean(),
-            std_dev: self.numeric.sample_std_dev(),
-            variance: self.numeric.sample_variance(),
-            count: self.numeric.count() as usize,
-            min_value: self.numeric.min_value(),
-            max_value: self.numeric.max_value(),
-        })
-    }
-
-    fn update_text_stats(&mut self, value: &str) {
-        // Unicode scalar values, not UTF-8 bytes: see `dataprof_core::text_units`.
-        let len = char_len(value);
-        self.min_length = self.min_length.min(len);
-        self.max_length = self.max_length.max(len);
-        self.total_length += len;
+        let (classified, missing) =
+            nulls::classify(&decoded, &self.state.plan().matcher, None, None)?;
+        observe_decoded_array(&mut self.state, classified.as_ref(), missing)
     }
 
     pub fn to_column_profile(
@@ -2178,91 +1555,487 @@ impl ColumnAnalyzer {
         locale: Option<Locale>,
         semantic_hints: &SemanticHints,
     ) -> ColumnProfile {
-        let data_type = match self.infer_data_type() {
-            // An identifier hint types text. A container stays a container, or
-            // the hint would bring back the display-string statistics (#637).
-            DataType::Nested => DataType::Nested,
-            _ if semantic_hints.is_identifier_column(&name) => DataType::Identifier,
-            inferred => inferred,
-        };
-        let avg_length = if self.total_count > self.null_count {
-            self.total_length as f64 / (self.total_count - self.null_count) as f64
-        } else {
-            0.0
-        };
-
-        // A binary value has no characters. The only text this column holds is
-        // a rendering of its bytes (hex, or the `<binary:N bytes>` sample), so
-        // anything built from text would measure that rendering: a 2-byte value
-        // reported length 10, and 8-byte fingerprints whose hex is all digits
-        // matched Credit Card (#852). Both are skipped rather than computed and
-        // discarded. Patterns are then `None`, not empty: the bytes were never
-        // scanned, so sensitivity is unknown, not absent. Both stay absent until
-        // #645 decides what a binary column reports.
-        let encoded_bytes = self.renders_values_as_encoded_bytes();
-        build_column_profile(
-            ColumnProfileInput {
-                name,
-                data_type,
-                total_count: self.total_count,
-                null_count: self.null_count,
-                unique_count: Some(self.cardinality.estimate()),
-                unique_count_is_approximate: Some(self.cardinality.is_approximate()),
-                unique_count_lower_bound: Some(self.cardinality.distinct_lower_bound()),
-                sample_values: self.sample_values.samples(),
-                text_lengths: Some(TextLengths {
-                    min_length: self.min_length,
-                    max_length: self.max_length,
-                    avg_length,
-                }),
-                boolean_counts: if matches!(self.data_type, arrow::datatypes::DataType::Boolean) {
-                    Some((self.true_count, self.false_count))
-                } else {
-                    None
-                },
-                skip_statistics: skip_statistics || encoded_bytes,
-                skip_patterns: skip_patterns || encoded_bytes,
-                locale,
-                exact_numeric: self.exact_numeric_aggregates(),
-                exact_date_matches: Some(if encoded_bytes {
-                    0
-                } else {
-                    self.lexical.temporal_match_count()
-                }),
-                exact_dates: Some(&self.dates),
-                exact_lexical: Some(&self.lexical),
-                decimal_values: matches!(
-                    self.data_type,
-                    arrow::datatypes::DataType::Decimal32(_, _)
-                        | arrow::datatypes::DataType::Decimal64(_, _)
-                        | arrow::datatypes::DataType::Decimal128(_, _)
-                        | arrow::datatypes::DataType::Decimal256(_, _)
-                ),
-            }
-            .with_native_type(self.native_type.clone())
-            .with_fingerprint(self.fingerprint.finish(self.total_count, self.null_count)),
+        self.state.finish_profile_with(
+            &name,
+            skip_statistics,
+            skip_patterns,
+            locale,
+            semantic_hints.is_identifier_column(&name),
         )
     }
+}
 
-    fn infer_data_type(&self) -> DataType {
-        if let Some(decided) = data_type_from_arrow_type(&self.data_type) {
-            return decided;
-        }
+/// Dispatch one logical-type-decoded, batch-classified Arrow array into `state`
+/// (#886).
+fn observe_decoded_array(
+    state: &mut ColumnState,
+    array: &dyn Array,
+    missing: usize,
+) -> Result<(), DataProfilerError> {
+    use arrow::datatypes::DataType as ArrowDataType;
 
-        // Everything left reached the profile as text: `Utf8`/`LargeUtf8`
-        // natively, and every type without an arm through the generic
-        // formatter. Where those samples are the values themselves, only they
-        // say what the column holds, so they are re-inferred rather than
-        // declared `String` — which is what made a dictionary of digits profile
-        // as text while the same digits written plain profiled as integers.
-        // Where the rendering is an encoding rather than the value (hex, for
-        // binary), re-inference would read the encoding as data, so the column
-        // stays text.
-        if self.renders_values_as_encoded_bytes() {
-            DataType::String
-        } else {
-            self.lexical.data_type()
+    match array.data_type() {
+        ArrowDataType::Null => {
+            // Every slot of a NullArray is null, but is_null() is false on
+            // all of them (no validity buffer), so the generic path below
+            // would fabricate one string value per null slot.
+            state.record_preclassified_counts(array.len(), array.logical_null_count(), missing);
         }
+        // A container is counted and nothing more: every value-level
+        // measurement of it would be a measurement of Arrow's display
+        // string, which no other input path produces (#637).
+        data_type if data_type_from_arrow_type(data_type) == Some(DataType::Nested) => {
+            state.record_preclassified_counts(array.len(), array.logical_null_count(), missing);
+        }
+        ArrowDataType::Float64 => {
+            observe_float64_array(state, downcast_array::<Float64Array>(array)?, missing);
+        }
+        ArrowDataType::Float32 => {
+            observe_float32_array(state, downcast_array::<Float32Array>(array)?, missing);
+        }
+        ArrowDataType::Int64 => {
+            observe_int64_array(state, downcast_array::<Int64Array>(array)?, missing);
+        }
+        ArrowDataType::Int32 => {
+            observe_small_int_array(state, downcast_array::<Int32Array>(array)?, missing);
+        }
+        ArrowDataType::Int16 => {
+            observe_small_int_array(state, downcast_array::<Int16Array>(array)?, missing);
+        }
+        ArrowDataType::Int8 => {
+            observe_small_int_array(state, downcast_array::<Int8Array>(array)?, missing);
+        }
+        ArrowDataType::UInt64 => {
+            observe_uint64_array(state, downcast_array::<UInt64Array>(array)?, missing);
+        }
+        ArrowDataType::UInt32 => {
+            observe_small_int_array(state, downcast_array::<UInt32Array>(array)?, missing);
+        }
+        ArrowDataType::UInt16 => {
+            observe_small_int_array(state, downcast_array::<UInt16Array>(array)?, missing);
+        }
+        ArrowDataType::UInt8 => {
+            observe_small_int_array(state, downcast_array::<UInt8Array>(array)?, missing);
+        }
+        ArrowDataType::Utf8 => {
+            observe_string_array(state, downcast_array::<StringArray>(array)?, missing);
+        }
+        ArrowDataType::LargeUtf8 => {
+            observe_string_array(state, downcast_array::<LargeStringArray>(array)?, missing);
+        }
+        ArrowDataType::Boolean => {
+            observe_boolean_array(state, downcast_array::<BooleanArray>(array)?, missing);
+        }
+        ArrowDataType::Date32 => {
+            observe_date32_array(state, downcast_array::<Date32Array>(array)?, missing)?;
+        }
+        ArrowDataType::Date64 => {
+            observe_date64_array(state, downcast_array::<Date64Array>(array)?, missing)?;
+        }
+        ArrowDataType::Timestamp(_, _) => {
+            observe_timestamp_array(state, array, missing)?;
+        }
+        ArrowDataType::Binary => {
+            observe_binary_array(state, downcast_array::<BinaryArray>(array)?, missing)?;
+        }
+        ArrowDataType::LargeBinary => {
+            observe_binary_array(state, downcast_array::<LargeBinaryArray>(array)?, missing)?;
+        }
+        ArrowDataType::Decimal32(_, _) => {
+            observe_decimal_array(state, downcast_array::<Decimal32Array>(array)?, missing)?;
+        }
+        ArrowDataType::Decimal64(_, _) => {
+            observe_decimal_array(state, downcast_array::<Decimal64Array>(array)?, missing)?;
+        }
+        ArrowDataType::Decimal128(_, _) => {
+            observe_decimal_array(state, downcast_array::<Decimal128Array>(array)?, missing)?;
+        }
+        ArrowDataType::Decimal256(_, _) => {
+            observe_decimal_array(state, downcast_array::<Decimal256Array>(array)?, missing)?;
+        }
+        ArrowDataType::Duration(_) => {
+            observe_duration_array(state, array, missing);
+        }
+        _ => {
+            observe_generic_array(state, array, missing)?;
+        }
+    }
+
+    // Text needs column-wide slash order. Float32 uses the same lossless
+    // promotion as its numeric statistics and Parquet/Arrow parity. Last, so an
+    // array the arms above refuse leaves no trace in the fingerprint.
+    if !matches!(
+        array.data_type(),
+        ArrowDataType::Utf8 | ArrowDataType::LargeUtf8 | ArrowDataType::Float32
+    ) {
+        state.update_arrow_fingerprint(array)?;
+    }
+
+    Ok(())
+}
+
+fn observe_float64_array(state: &mut ColumnState, array: &Float64Array, missing: usize) {
+    state.record_preclassified_counts(array.len(), array.logical_null_count(), missing);
+    let mut text = String::new();
+    for index in 0..array.len() {
+        if !array.is_null(index) {
+            let value = array.value(index);
+            // NaN is already masked. Infinity remains present but invalid.
+            let numeric = value.is_finite().then_some(ParsedNumber::Float(value));
+            // `{:?}` keeps the decimal point on integral floats ("100.0",
+            // not "100"), matching Python `str(float)`, JSON numbers, and
+            // database float decoding so literal decimal scale agrees
+            // across routes.
+            text.clear();
+            let _ = write!(text, "{value:?}");
+            state.observe_preclassified_typed(&text, numeric, None);
+        }
+    }
+}
+
+fn observe_float32_array(state: &mut ColumnState, array: &Float32Array, missing: usize) {
+    state.record_preclassified_counts(array.len(), array.logical_null_count(), missing);
+    let mut text = String::new();
+    for index in 0..array.len() {
+        if !array.is_null(index) {
+            let value_f64 = f64::from(array.value(index));
+            let numeric = value_f64
+                .is_finite()
+                .then_some(ParsedNumber::Float(value_f64));
+            // The promoted value, not the shortest Float32 text: median and
+            // mode come from these samples, so they must read the number the
+            // exact aggregates read. `{:?}` keeps the decimal point on
+            // integral floats ("100.0") to match Float64 and text routes.
+            text.clear();
+            let _ = write!(text, "{value_f64:?}");
+            state.observe_preclassified_typed(&text, numeric, Some(value_f64));
+        }
+    }
+}
+
+fn observe_int64_array(state: &mut ColumnState, array: &Int64Array, missing: usize) {
+    state.record_preclassified_counts(array.len(), array.logical_null_count(), missing);
+    let mut text = String::new();
+    for index in 0..array.len() {
+        if !array.is_null(index) {
+            let value = array.value(index);
+            text.clear();
+            let _ = write!(text, "{value}");
+            state.observe_preclassified_typed(
+                &text,
+                Some(ParsedNumber::Integer(i128::from(value))),
+                None,
+            );
+        }
+    }
+}
+
+fn observe_uint64_array(state: &mut ColumnState, array: &UInt64Array, missing: usize) {
+    state.record_preclassified_counts(array.len(), array.logical_null_count(), missing);
+    let mut text = String::new();
+    for index in 0..array.len() {
+        if !array.is_null(index) {
+            let value = array.value(index);
+            text.clear();
+            let _ = write!(text, "{value}");
+            state.observe_preclassified_typed(
+                &text,
+                Some(ParsedNumber::Integer(i128::from(value))),
+                None,
+            );
+        }
+    }
+}
+
+fn observe_small_int_array<T>(state: &mut ColumnState, array: &PrimitiveArray<T>, missing: usize)
+where
+    T: arrow::datatypes::ArrowPrimitiveType,
+    T::Native: Into<f64> + std::fmt::Display,
+{
+    state.record_preclassified_counts(array.len(), array.logical_null_count(), missing);
+    let mut text = String::new();
+    for index in 0..array.len() {
+        if !array.is_null(index) {
+            let value = array.value(index);
+            text.clear();
+            let _ = write!(text, "{value}");
+            state.observe_preclassified_typed(&text, Some(ParsedNumber::Float(value.into())), None);
+        }
+    }
+}
+
+fn observe_string_array<O: OffsetSizeTrait>(
+    state: &mut ColumnState,
+    array: &GenericStringArray<O>,
+    missing: usize,
+) {
+    state.record_preclassified_nulls(array.logical_null_count(), missing);
+    for index in 0..array.len() {
+        if !array.is_null(index) {
+            state.observe_preclassified_present(array.value(index));
+        }
+    }
+}
+
+fn observe_boolean_array(state: &mut ColumnState, array: &BooleanArray, missing: usize) {
+    state.record_preclassified_counts(array.len(), array.logical_null_count(), missing);
+    for index in 0..array.len() {
+        if !array.is_null(index) {
+            let value_str = if array.value(index) { "True" } else { "False" };
+            state.observe_preclassified_typed(value_str, None, None);
+        }
+    }
+}
+
+fn observe_date32_array(
+    state: &mut ColumnState,
+    array: &Date32Array,
+    missing: usize,
+) -> Result<(), DataProfilerError> {
+    let formatter = ArrayFormatter::try_new(array, &Default::default())?;
+    state.record_preclassified_counts(array.len(), array.logical_null_count(), missing);
+    let mut text = String::new();
+    for index in 0..array.len() {
+        if !array.is_null(index) {
+            let days = array.value(index);
+            text.clear();
+            write!(text, "{}", formatter.value(index))
+                .map_err(DataProfilerError::arrow_error_from)?;
+            state.observe_preclassified_typed(
+                &text,
+                Some(ParsedNumber::Float(f64::from(days))),
+                None,
+            );
+        }
+    }
+    Ok(())
+}
+
+fn observe_date64_array(
+    state: &mut ColumnState,
+    array: &Date64Array,
+    missing: usize,
+) -> Result<(), DataProfilerError> {
+    let formatter = ArrayFormatter::try_new(array, &Default::default())?;
+    state.record_preclassified_counts(array.len(), array.logical_null_count(), missing);
+    let mut text = String::new();
+    for index in 0..array.len() {
+        if !array.is_null(index) {
+            let millis = array.value(index);
+            text.clear();
+            write!(text, "{}", formatter.value(index))
+                .map_err(DataProfilerError::arrow_error_from)?;
+            state.observe_preclassified_typed(
+                &text,
+                Some(ParsedNumber::Float(millis as f64)),
+                None,
+            );
+        }
+    }
+    Ok(())
+}
+
+fn observe_timestamp_primitive<T: arrow::datatypes::ArrowTimestampType>(
+    state: &mut ColumnState,
+    array: &PrimitiveArray<T>,
+    formatter: &ArrayFormatter<'_>,
+    missing: usize,
+) -> Result<(), DataProfilerError> {
+    state.record_preclassified_counts(array.len(), array.logical_null_count(), missing);
+    let mut text = String::new();
+    for index in 0..array.len() {
+        if !array.is_null(index) {
+            let ts_value = array.value(index);
+            text.clear();
+            write!(text, "{}", formatter.value(index))
+                .map_err(DataProfilerError::arrow_error_from)?;
+            state.observe_preclassified_typed(
+                &text,
+                Some(ParsedNumber::Float(ts_value as f64)),
+                None,
+            );
+        }
+    }
+    Ok(())
+}
+
+fn observe_timestamp_array(
+    state: &mut ColumnState,
+    array: &dyn Array,
+    missing: usize,
+) -> Result<(), DataProfilerError> {
+    let formatter = ArrayFormatter::try_new(array, &Default::default())?;
+
+    if let Some(ts_array) = array
+        .as_any()
+        .downcast_ref::<PrimitiveArray<arrow::datatypes::TimestampNanosecondType>>()
+    {
+        observe_timestamp_primitive(state, ts_array, &formatter, missing)?;
+    } else if let Some(ts_array) = array
+        .as_any()
+        .downcast_ref::<PrimitiveArray<arrow::datatypes::TimestampMicrosecondType>>()
+    {
+        observe_timestamp_primitive(state, ts_array, &formatter, missing)?;
+    } else if let Some(ts_array) = array
+        .as_any()
+        .downcast_ref::<PrimitiveArray<arrow::datatypes::TimestampMillisecondType>>()
+    {
+        observe_timestamp_primitive(state, ts_array, &formatter, missing)?;
+    } else if let Some(ts_array) = array
+        .as_any()
+        .downcast_ref::<PrimitiveArray<arrow::datatypes::TimestampSecondType>>()
+    {
+        observe_timestamp_primitive(state, ts_array, &formatter, missing)?;
+    }
+
+    Ok(())
+}
+
+/// Distinct values are counted by their bytes, keyed by Arrow's hex
+/// rendering: the key `FixedSizeBinary` already gets through the generic
+/// fallback, so every binary layout counts the same data the same way. The
+/// key used to be the byte length, so 500 distinct 16-byte tokens counted
+/// as one value and the column was reported as constant.
+///
+/// No text lengths are taken here; see `ColumnState::finish_profile_with`.
+fn observe_binary_array<O: OffsetSizeTrait>(
+    state: &mut ColumnState,
+    array: &GenericBinaryArray<O>,
+    missing: usize,
+) -> Result<(), DataProfilerError> {
+    let formatter = ArrayFormatter::try_new(array, &Default::default()).map_err(|error| {
+        DataProfilerError::arrow_with_source(
+            format!("no hex rendering for {} column: {error}", array.data_type()),
+            error,
+        )
+    })?;
+    state.record_preclassified_counts(array.len(), array.logical_null_count(), missing);
+    // One buffer for every key and placeholder: the estimator keeps a
+    // fingerprint, not the text, so a large blob's rendering only has to exist
+    // while it is hashed.
+    let mut key = String::new();
+    let mut placeholder = String::new();
+    for index in 0..array.len() {
+        if !array.is_null(index) {
+            let len = array.value(index).len();
+            key.clear();
+            write!(key, "{}", formatter.value(index))
+                .map_err(DataProfilerError::arrow_error_from)?;
+            placeholder.clear();
+            let _ = write!(placeholder, "<binary:{len} bytes>");
+            state.observe_preclassified_binary(&key, &placeholder);
+        }
+    }
+    Ok(())
+}
+
+/// Every width is read the same way. `decimal32` and `decimal64` used to
+/// reach the generic text formatter, so a scale-0 column typed as an
+/// integer and 17 digits read as the float they might be, where the same
+/// values as a `decimal128` are a float column held exactly (#1157).
+fn observe_decimal_array<T: arrow::datatypes::DecimalType>(
+    state: &mut ColumnState,
+    array: &PrimitiveArray<T>,
+    missing: usize,
+) -> Result<(), DataProfilerError> {
+    state.record_preclassified_counts(array.len(), array.logical_null_count(), missing);
+    for index in 0..array.len() {
+        if !array.is_null(index) {
+            let rendered = array.value_as_string(index);
+            // Every decimal Arrow stores is finite in f64: `decimal256` holds at
+            // most 76 digits, far inside the f64 range.
+            let number = ParsedNumber::parse_decimal(&rendered).ok_or_else(|| {
+                DataProfilerError::MetricsCalculationError {
+                    message: format!("decimal value {rendered:?} did not parse as a number"),
+                }
+            })?;
+            state.observe_preclassified_typed(&rendered, Some(number), None);
+        }
+    }
+    Ok(())
+}
+
+fn observe_duration_primitive<T: arrow::datatypes::ArrowPrimitiveType<Native = i64>>(
+    state: &mut ColumnState,
+    array: &PrimitiveArray<T>,
+    suffix: &str,
+    missing: usize,
+) {
+    state.record_preclassified_counts(array.len(), array.logical_null_count(), missing);
+    let mut text = String::new();
+    for index in 0..array.len() {
+        if !array.is_null(index) {
+            let dur_value = array.value(index);
+            text.clear();
+            let _ = write!(text, "dur:{dur_value}{suffix}");
+            state.observe_preclassified_typed(
+                &text,
+                Some(ParsedNumber::Integer(i128::from(dur_value))),
+                None,
+            );
+        }
+    }
+}
+
+fn observe_duration_array(state: &mut ColumnState, array: &dyn Array, missing: usize) {
+    if let Some(dur_array) = array
+        .as_any()
+        .downcast_ref::<PrimitiveArray<arrow::datatypes::DurationNanosecondType>>()
+    {
+        observe_duration_primitive(state, dur_array, "ns", missing);
+    } else if let Some(dur_array) = array
+        .as_any()
+        .downcast_ref::<PrimitiveArray<arrow::datatypes::DurationMicrosecondType>>()
+    {
+        observe_duration_primitive(state, dur_array, "us", missing);
+    } else if let Some(dur_array) = array
+        .as_any()
+        .downcast_ref::<PrimitiveArray<arrow::datatypes::DurationMillisecondType>>()
+    {
+        observe_duration_primitive(state, dur_array, "ms", missing);
+    } else if let Some(dur_array) = array
+        .as_any()
+        .downcast_ref::<PrimitiveArray<arrow::datatypes::DurationSecondType>>()
+    {
+        observe_duration_primitive(state, dur_array, "s", missing);
+    }
+}
+
+/// Nulls are the logical ones: a union has no validity buffer, so `is_null` is
+/// false for its child nulls, and a row counted as null was profiled as a value
+/// too (a uniqueness ratio of 2.0, an average length above the maximum).
+fn observe_generic_array(
+    state: &mut ColumnState,
+    array: &dyn Array,
+    missing: usize,
+) -> Result<(), DataProfilerError> {
+    match ArrayFormatter::try_new(array, &Default::default()) {
+        Ok(formatter) => {
+            state.record_preclassified_counts(array.len(), array.logical_null_count(), missing);
+            let nulls = array.logical_nulls();
+            let mut text = String::new();
+            for index in 0..array.len() {
+                if nulls.as_ref().is_none_or(|nulls| nulls.is_valid(index)) {
+                    text.clear();
+                    write!(text, "{}", formatter.value(index))
+                        .map_err(DataProfilerError::arrow_error_from)?;
+                    state.observe_preclassified_typed(&text, None, None);
+                }
+            }
+            Ok(())
+        }
+        // A fabricated `<type:value_N>` per row used to stand in here. It
+        // made every row distinct, so a column dataprof could not read at
+        // all reported full cardinality and a uniqueness ratio of 1.0 — a
+        // decode failure turned into a plausible number, which is the worst
+        // bug class for a profiler.
+        Err(error) => Err(DataProfilerError::arrow_with_source(
+            format!(
+                "no text rendering for {} column: {error}",
+                array.data_type()
+            ),
+            error,
+        )),
     }
 }
 
@@ -2333,12 +2106,9 @@ mod tests {
             .filter_map(|(name, array, [shortest, longest])| {
                 let mut analyzer = ColumnAnalyzer::new(array.data_type());
                 analyzer.process_array(array.as_ref()).expect("processes");
-                let got = (
-                    analyzer.min_length,
-                    analyzer.max_length,
-                    analyzer.total_length,
-                );
-                let want = (shortest, longest, shortest + longest);
+                let lengths = analyzer.state.text_length_stats();
+                let got = (lengths.min_length, lengths.max_length, lengths.avg_length);
+                let want = (shortest, longest, (shortest + longest) as f64 / 2.0);
                 (got != want).then(|| format!("{name}: {got:?} != {want:?}"))
             })
             .collect();
