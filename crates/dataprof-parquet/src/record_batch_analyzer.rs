@@ -1508,6 +1508,7 @@ impl ColumnAnalyzer {
         let plan = ColumnPlan::for_text(name)
             .with_declared_type(data_type_from_arrow_type(&data_type))
             .with_native_type(native_type)
+            .with_value_type(Some(data_type.to_string()))
             .with_decimal_values(is_decimal_arrow_type(&data_type))
             .with_encoded_bytes(renders_values_as_encoded_bytes(&data_type))
             .with_matcher(matcher)
@@ -1572,15 +1573,6 @@ fn observe_decoded_array(
     missing: usize,
 ) -> Result<(), DataProfilerError> {
     use arrow::datatypes::DataType as ArrowDataType;
-
-    // Text needs column-wide slash order. Float32 uses the same lossless
-    // promotion as its numeric statistics and Parquet/Arrow parity.
-    if !matches!(
-        array.data_type(),
-        ArrowDataType::Utf8 | ArrowDataType::LargeUtf8 | ArrowDataType::Float32
-    ) {
-        state.update_arrow_fingerprint(array)?;
-    }
 
     match array.data_type() {
         ArrowDataType::Null => {
@@ -1667,6 +1659,16 @@ fn observe_decoded_array(
         _ => {
             observe_generic_array(state, array, missing)?;
         }
+    }
+
+    // Text needs column-wide slash order. Float32 uses the same lossless
+    // promotion as its numeric statistics and Parquet/Arrow parity. Last, so an
+    // array the arms above refuse leaves no trace in the fingerprint.
+    if !matches!(
+        array.data_type(),
+        ArrowDataType::Utf8 | ArrowDataType::LargeUtf8 | ArrowDataType::Float32
+    ) {
+        state.update_arrow_fingerprint(array)?;
     }
 
     Ok(())

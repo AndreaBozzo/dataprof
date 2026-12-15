@@ -1281,6 +1281,13 @@ fn typed_arrow_arms_cover_decimals_float32_dicts_views_nested_binary_and_repeata
     let err = bad_tz_col.process_array(&bad_tz).unwrap_err();
     assert!(err.to_string().contains("Not/A_Zone"), "{err}");
     assert_eq!(bad_tz_col.state().total_count(), 0);
+    let untouched = ColumnAnalyzer::new(bad_tz.data_type());
+    assert!(untouched.state().finish_profile().fingerprint.is_some());
+    assert_eq!(
+        bad_tz_col.state().finish_profile().fingerprint,
+        untouched.state().finish_profile().fingerprint,
+        "a refused array must not reach the fingerprint"
+    );
 }
 
 #[cfg(feature = "arrow")]
@@ -1463,8 +1470,13 @@ fn typed_arrow_chunk_invariance_masks_markers_and_seven_way_merge() {
         (135, 35),
         (170, 40),
     ];
+    // One fixed date: the analyzers' windows must match, also across midnight.
+    let options =
+        AnalysisOptions::default().with_reference_date(chrono::NaiveDate::from_ymd_opt(2025, 1, 1));
     for (label, array) in typed_arrays {
-        let mut full = ColumnAnalyzer::new(array.data_type());
+        let analyzer =
+            || ColumnAnalyzer::new_with_options(label, array.data_type(), &options).unwrap();
+        let mut full = analyzer();
         full.process_array(array.as_ref()).unwrap();
         let expected = full.to_column_profile(
             label.to_string(),
@@ -1474,9 +1486,9 @@ fn typed_arrow_chunk_invariance_masks_markers_and_seven_way_merge() {
             &SemanticHints::default(),
         );
 
-        let mut merged = ColumnAnalyzer::new(array.data_type()).into_state();
+        let mut merged = analyzer().into_state();
         for &(offset, len) in &splits {
-            let mut part = ColumnAnalyzer::new(array.data_type());
+            let mut part = analyzer();
             part.process_array(array.slice(offset, len).as_ref())
                 .unwrap();
             merged.try_merge(&part.into_state()).unwrap();
@@ -1498,8 +1510,45 @@ fn empty_withheld_state_keeps_fingerprint_withheld_on_try_merge() {
     right.observe_value("42");
     assert!(right.finish_profile().fingerprint.is_some());
 
+    let mut reversed = right.clone();
+    reversed.try_merge(&left).unwrap();
+    assert_eq!(reversed.finish_profile().fingerprint, None);
+
     left.try_merge(&right).unwrap();
     assert_eq!(left.finish_profile().fingerprint, None);
+}
+
+/// Durations accumulate their stored integers, so `1s` beside `1000ms` would
+/// read as a mean of 500.5.
+#[cfg(feature = "arrow")]
+#[test]
+fn typed_states_of_two_units_do_not_merge() {
+    use arrow::array::{Array, DurationMillisecondArray, DurationSecondArray};
+
+    let options =
+        AnalysisOptions::default().with_reference_date(chrono::NaiveDate::from_ymd_opt(2025, 1, 1));
+    let state = |array: &dyn Array| {
+        let mut analyzer =
+            dataprof_parquet::record_batch_analyzer::ColumnAnalyzer::new_with_options(
+                "d",
+                array.data_type(),
+                &options,
+            )
+            .unwrap();
+        analyzer.process_array(array).unwrap();
+        analyzer.into_state()
+    };
+    let mut seconds = state(&DurationSecondArray::from(vec![1]));
+    let millis = state(&DurationMillisecondArray::from(vec![1000]));
+
+    let error = seconds.try_merge(&millis).unwrap_err();
+    assert!(error.to_string().contains("value_type"), "{error}");
+    assert_eq!(seconds.total_count(), 1);
+
+    seconds
+        .try_merge(&state(&DurationSecondArray::from(vec![3])))
+        .unwrap();
+    assert_eq!(seconds.total_count(), 2);
 }
 
 #[test]

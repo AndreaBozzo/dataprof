@@ -76,6 +76,10 @@ pub struct ColumnPlan {
     pub name: String,
     pub declared_type: Option<DataType>,
     pub native_type: Option<NativeType>,
+    /// The logical type the values are read in, unit included, so a merge
+    /// refuses seconds beside milliseconds. Never reported: `native_type` is
+    /// what the source declared.
+    pub value_type: Option<String>,
     pub decimal_values: bool,
     pub float32_values: bool,
     pub encoded_bytes: bool,
@@ -96,6 +100,7 @@ impl ColumnPlan {
             name: name.into(),
             declared_type: None,
             native_type: None,
+            value_type: None,
             decimal_values: false,
             float32_values: false,
             encoded_bytes: false,
@@ -130,6 +135,7 @@ impl ColumnPlan {
             timeliness_window,
             declared_type: None,
             native_type: None,
+            value_type: None,
             decimal_values: false,
             float32_values: false,
             encoded_bytes: false,
@@ -149,6 +155,11 @@ impl ColumnPlan {
 
     pub fn with_native_type(mut self, native_type: Option<NativeType>) -> Self {
         self.native_type = native_type;
+        self
+    }
+
+    pub fn with_value_type(mut self, value_type: Option<String>) -> Self {
+        self.value_type = value_type;
         self
     }
 
@@ -209,6 +220,11 @@ impl ColumnPlan {
         if self.native_type != other.native_type {
             return Err(ColumnStateMergeError::IncompatiblePlan {
                 field: "native_type",
+            });
+        }
+        if self.value_type != other.value_type {
+            return Err(ColumnStateMergeError::IncompatiblePlan {
+                field: "value_type",
             });
         }
         if self.decimal_values != other.decimal_values {
@@ -723,8 +739,12 @@ impl ColumnState {
             .checked_add(other.counters.container_count)
             .ok_or(ColumnStateMergeError::CounterOverflow)?;
 
-        // Right empty identity: leave `self` untouched.
+        // Right empty identity: leave `self` untouched, except that a withheld
+        // fingerprint stays withheld in either merge order.
         if other.counters.count == 0 {
+            if other.fingerprint.is_unavailable() {
+                self.fingerprint.withhold();
+            }
             return Ok(());
         }
 
