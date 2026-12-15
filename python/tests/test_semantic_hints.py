@@ -122,6 +122,32 @@ class TestSemanticHintValidation:
         assert binding["checked_values"] == 3
         assert binding["matched_values"] == 2
 
+    @pytest.mark.parametrize(("max_rows", "exact"), [(None, True), (1, False)])
+    def test_identifier_binding_is_exact_only_for_a_full_read(self, tmp_path, max_rows, exact):
+        csv = tmp_path / "ids.csv"
+        csv.write_text("x\n12\n345\n", encoding="utf-8")
+        jsonl = tmp_path / "ids.jsonl"
+        jsonl.write_text('{"x": 12}\n{"x": 345}\n', encoding="utf-8")
+        pa = pytest.importorskip("pyarrow")
+        parquet = tmp_path / "ids.parquet"
+        pytest.importorskip("pyarrow.parquet").write_table(pa.table({"x": [12, 345]}), parquet)
+        sources = {
+            "csv": csv,
+            "jsonl": jsonl,
+            "parquet": parquet,
+            "dict": {"x": [12, 345]},
+            "arrow": pa.table({"x": [12, 345]}),
+        }
+        checked = 2 if max_rows is None else max_rows
+        wrong = {}
+        for route, source in sources.items():
+            report = dataprof.profile(source, identifier_columns=["x"], max_rows=max_rows)
+            (binding,) = report.to_dict()["semantic_hint_bindings"]
+            got = (binding["checked_values"], binding["matched_values"], binding["exact"])
+            if got != (checked, checked, exact):
+                wrong[route] = got
+        assert not wrong
+
     def test_identifier_hint_binds_on_text_column(self):
         report = dataprof.profile({"code": ["X", "Y", "Z"]}, identifier_columns=["code"])
         binding = next(b for b in report.semantic_hint_bindings if b["column"] == "code")

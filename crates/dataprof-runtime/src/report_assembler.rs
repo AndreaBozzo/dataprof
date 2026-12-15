@@ -360,8 +360,9 @@ impl ReportAssembler {
     /// Measure how each semantic hint bound to the data.
     ///
     /// Identifier binding is structural — the hint coerces the column's type, so
-    /// it is read off the column profiles and is always exact. Positive and
-    /// temporal hints are value-driven. Streaming engines provide exact
+    /// it is read off the column profiles. Positive and temporal hints are
+    /// value-driven. No binding is exact when the scan sampled rows or stopped
+    /// before the end of the source. Streaming engines provide exact
     /// full-stream counts; callers without those accumulators fall back to the
     /// quality data and tag the result exact only when it covers every row.
     fn compute_hint_bindings(&self) -> Vec<SemanticHintBinding> {
@@ -369,6 +370,7 @@ impl ReportAssembler {
             return Vec::new();
         }
 
+        let full_coverage = self.execution.source_exhausted && !self.execution.sampling_applied;
         let mut bindings = Vec::new();
         for (_, column) in self
             .semantic_hints
@@ -387,13 +389,12 @@ impl ReportAssembler {
                     kind: SemanticHintKind::Identifier,
                     checked_values: checked,
                     matched_values: matched,
-                    exact: true,
+                    exact: full_coverage,
                 });
             }
         }
 
         if let Some(exact) = &self.exact_value_hint_bindings {
-            let full_coverage = self.execution.source_exhausted && !self.execution.sampling_applied;
             bindings.extend(exact.iter().cloned().map(|mut binding| {
                 // Engine accumulators cover every value they processed. That
                 // is every source row for ordinary reservoir-backed streaming,
@@ -403,7 +404,6 @@ impl ReportAssembler {
                 binding
             }));
         } else if let Some(tallies) = &self.lexical_tallies {
-            let full_coverage = self.execution.source_exhausted && !self.execution.sampling_applied;
             bindings.extend(compute_value_hint_bindings_from_tallies(
                 tallies,
                 &self.semantic_hints,
@@ -1220,6 +1220,30 @@ mod tests {
 
             assert!(!report.semantic_hint_bindings[0].exact);
             assert!(!report.semantic_hint_bindings[0].is_proven_inert());
+        }
+    }
+
+    /// An identifier binding counts the rows read, so it covers every row only
+    /// when the scan did.
+    #[test]
+    fn identifier_binding_is_exact_only_for_a_full_scan() {
+        let executions = [
+            (ExecutionMetadata::new(2, 1, 10), true),
+            (ExecutionMetadata::new(2, 1, 10).with_sampling(0.5), false),
+            (
+                ExecutionMetadata::new(2, 1, 10).with_truncation(TruncationReason::MaxRows(2)),
+                false,
+            ),
+        ];
+        for (execution, exact) in executions {
+            let column = dataprof_metrics::analyze_column("col", &["A1".into(), "B2".into()]);
+            let report = ReportAssembler::new(test_source(), execution)
+                .columns(vec![column])
+                .with_semantic_hints(SemanticHints::new(vec![], vec!["col".to_string()]))
+                .build();
+            assert_eq!(report.semantic_hint_bindings.len(), 1);
+            assert_eq!(report.semantic_hint_bindings[0].checked_values, 2);
+            assert_eq!(report.semantic_hint_bindings[0].exact, exact);
         }
     }
 
