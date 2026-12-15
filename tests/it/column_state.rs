@@ -902,6 +902,630 @@ fn columnar_csv_exact_budget_exempts_explicit_limit_and_spills_largest_first() {
     );
 }
 
+#[cfg(feature = "arrow")]
+#[test]
+fn typed_arrow_arms_cover_decimals_float32_dicts_views_nested_binary_and_repeatable_reads() {
+    use std::sync::Arc;
+
+    use arrow::array::{
+        Array, ArrayRef, BinaryArray, BinaryViewArray, BooleanArray, Date32Array, Date64Array,
+        Decimal32Array, Decimal64Array, Decimal128Array, Decimal256Array, DictionaryArray,
+        DurationMillisecondArray, DurationSecondArray, FixedSizeBinaryArray, Float32Array,
+        Float64Array, Int64Array, LargeBinaryArray, LargeStringArray, ListArray, StringArray,
+        StringViewArray, Time32SecondArray, TimestampMicrosecondArray, UInt64Array,
+    };
+    use arrow::buffer::{NullBuffer, OffsetBuffer};
+    use arrow::datatypes::{DataType as ArrowDataType, Field, Int8Type, Schema, i256};
+    use arrow::record_batch::RecordBatch;
+    use dataprof_parquet::RecordBatchAnalyzer;
+    use dataprof_parquet::record_batch_analyzer::ColumnAnalyzer;
+
+    // 1. All four decimal widths (32, 64, 128, 256) yield exact expected Float stats.
+    let d32 = Decimal32Array::from(vec![Some(125), None, Some(375)])
+        .with_precision_and_scale(6, 2)
+        .unwrap();
+    let d64 = Decimal64Array::from(vec![Some(125), None, Some(375)])
+        .with_precision_and_scale(12, 2)
+        .unwrap();
+    let d128 = Decimal128Array::from(vec![Some(125), None, Some(375)])
+        .with_precision_and_scale(18, 2)
+        .unwrap();
+    let d256 = Decimal256Array::from(vec![
+        Some(i256::from_i128(125)),
+        None,
+        Some(i256::from_i128(375)),
+    ])
+    .with_precision_and_scale(38, 2)
+    .unwrap();
+
+    for (label, array) in [
+        ("d32", Arc::new(d32) as ArrayRef),
+        ("d64", Arc::new(d64) as ArrayRef),
+        ("d128", Arc::new(d128) as ArrayRef),
+        ("d256", Arc::new(d256) as ArrayRef),
+    ] {
+        let mut col = ColumnAnalyzer::new(array.data_type());
+        col.process_array(array.as_ref()).unwrap();
+        let profile = col.to_column_profile(
+            label.to_string(),
+            false,
+            false,
+            None,
+            &SemanticHints::default(),
+        );
+        assert_eq!(profile.data_type, DataType::Float, "{label}");
+        assert_eq!((profile.total_count, profile.null_count), (3, 1), "{label}");
+        assert_eq!(profile.unique_count, Some(2), "{label}");
+        assert!(profile.fingerprint.is_some(), "{label} has fingerprint");
+        let ColumnStats::Numeric(stats) = profile.stats else {
+            panic!("expected numeric stats for {label}");
+        };
+        assert_eq!(stats.min, 1.25, "{label}");
+        assert_eq!(stats.max, 3.75, "{label}");
+        assert_eq!(stats.mean, 2.5, "{label}");
+    }
+
+    // 2. Float32 promotion (NaN -> missing null, Infinity -> invalid), Dict, Views, Binary, Nested, Boolean, Dates, Duration.
+    let dict: DictionaryArray<Int8Type> = vec![Some("10"), Some("20"), None, Some("30")]
+        .into_iter()
+        .collect();
+    let utf8_view = StringViewArray::from(vec![Some("10"), Some("20"), None, Some("30")]);
+    let large_utf8 = LargeStringArray::from(vec![Some("10"), Some("20"), None, Some("30")]);
+    let bin_plain = BinaryArray::from_opt_vec(vec![
+        Some(b"aa".as_slice()),
+        Some(b"bb".as_slice()),
+        None,
+        Some(b"aa".as_slice()),
+    ]);
+    let bin_large = LargeBinaryArray::from_opt_vec(vec![
+        Some(b"aa".as_slice()),
+        Some(b"bb".as_slice()),
+        None,
+        Some(b"aa".as_slice()),
+    ]);
+    let bin_view = BinaryViewArray::from(vec![
+        Some(b"aa".as_slice()),
+        Some(b"bb".as_slice()),
+        None,
+        Some(b"aa".as_slice()),
+    ]);
+    let list_item = Arc::new(Field::new("item", ArrowDataType::Int64, true));
+    let nested = ListArray::new(
+        list_item,
+        OffsetBuffer::from_lengths([1, 0, 1, 0]),
+        Arc::new(Int64Array::from(vec![1, 2])),
+        Some(NullBuffer::from(vec![true, false, true, true])),
+    );
+    let f32_col = Float32Array::from(vec![
+        Some(1.25_f32),
+        Some(f32::NAN),
+        Some(f32::INFINITY),
+        Some(3.75_f32),
+    ]);
+    let f64_promoted = Float64Array::from(vec![
+        Some(f64::from(1.25_f32)),
+        Some(f64::NAN),
+        Some(f64::INFINITY),
+        Some(f64::from(3.75_f32)),
+    ]);
+    let bool_col = BooleanArray::from(vec![Some(true), Some(false), None, Some(true)]);
+    let date32_col = Date32Array::from(vec![Some(19_723), Some(19_724), None, Some(19_725)]);
+    let date64_col = Date64Array::from(vec![
+        Some(1_704_067_200_000),
+        Some(1_704_153_600_000),
+        None,
+        Some(1_704_240_000_000),
+    ]);
+    let ts_col = TimestampMicrosecondArray::from(vec![
+        Some(1_704_067_200_000_000),
+        Some(1_704_153_600_000_000),
+        None,
+        Some(1_704_240_000_000_000),
+    ]);
+    let dur_s = DurationSecondArray::from(vec![Some(10), Some(20), None, Some(30)]);
+    let dur_ms = DurationMillisecondArray::from(vec![Some(100), Some(200), None, Some(300)]);
+    let u64_wide = UInt64Array::from(vec![
+        Some((1_u64 << 54) + 1),
+        Some((1_u64 << 54) + 3),
+        None,
+        Some((1_u64 << 54) + 5),
+    ]);
+
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("dict", dict.data_type().clone(), true),
+        Field::new("utf8_view", utf8_view.data_type().clone(), true),
+        Field::new("large_utf8", large_utf8.data_type().clone(), true),
+        Field::new("bin", bin_plain.data_type().clone(), true),
+        Field::new("large_bin", bin_large.data_type().clone(), true),
+        Field::new("bin_view", bin_view.data_type().clone(), true),
+        Field::new("nested", nested.data_type().clone(), true),
+        Field::new("f32", f32_col.data_type().clone(), true),
+        Field::new("f64", f64_promoted.data_type().clone(), true),
+        Field::new("flag", bool_col.data_type().clone(), true),
+        Field::new("d32", date32_col.data_type().clone(), true),
+        Field::new("d64", date64_col.data_type().clone(), true),
+        Field::new("ts", ts_col.data_type().clone(), true),
+        Field::new("dur_s", dur_s.data_type().clone(), true),
+        Field::new("dur_ms", dur_ms.data_type().clone(), true),
+        Field::new("u64_wide", u64_wide.data_type().clone(), true),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(dict),
+            Arc::new(utf8_view),
+            Arc::new(large_utf8),
+            Arc::new(bin_plain),
+            Arc::new(bin_large),
+            Arc::new(bin_view),
+            Arc::new(nested),
+            Arc::new(f32_col),
+            Arc::new(f64_promoted),
+            Arc::new(bool_col),
+            Arc::new(date32_col),
+            Arc::new(date64_col),
+            Arc::new(ts_col),
+            Arc::new(dur_s),
+            Arc::new(dur_ms),
+            Arc::new(u64_wide),
+        ],
+    )
+    .unwrap();
+
+    // Even with statistics/patterns/quality turned off in AnalysisOptions,
+    // RecordBatchAnalyzer keeps feeding the full lexical tally and honours
+    // the skip flags passed to `to_profiles_with_hints`.
+    let hints = SemanticHints::new(vec![], vec!["nested".to_string(), "flag".to_string()]);
+    let opts = AnalysisOptions::default()
+        .with_metric_packs(Some(vec![MetricPack::Schema]))
+        .with_semantic_hints(hints.clone());
+    let mut analyzer = RecordBatchAnalyzer::new().with_analysis_options(&opts);
+    analyzer.process_batch(&batch).unwrap();
+
+    let profiles = analyzer.to_profiles_with_hints(false, false, None, &hints);
+    let col = |name: &str| profiles.iter().find(|p| p.name == name).unwrap();
+
+    // Dictionary, Utf8View and LargeUtf8 all infer Integer with mean 20.0.
+    for name in ["dict", "utf8_view", "large_utf8"] {
+        let p = col(name);
+        assert_eq!(p.data_type, DataType::Integer, "{name}");
+        assert_eq!((p.total_count, p.null_count), (4, 1), "{name}");
+        assert_eq!(p.unique_count, Some(3), "{name}");
+        let ColumnStats::Numeric(n) = &p.stats else {
+            panic!("expected numeric stats for {name}");
+        };
+        assert_eq!((n.min, n.max, n.mean), (10.0, 30.0, 20.0), "{name}");
+    }
+
+    // Binary, LargeBinary and BinaryView: distinct by bytes (2 distinct),
+    // placeholder in sample, no stats, no patterns, canonical byte fingerprint.
+    let samples = analyzer.create_sample_columns();
+    let expected_bin_fp = col("bin").fingerprint.clone();
+    assert!(expected_bin_fp.is_some());
+    for name in ["bin", "large_bin", "bin_view"] {
+        let p = col(name);
+        assert_eq!(p.data_type, DataType::String, "{name}");
+        assert_eq!((p.total_count, p.null_count), (4, 1), "{name}");
+        assert_eq!(p.unique_count, Some(2), "{name}");
+        assert!(matches!(p.stats, ColumnStats::None), "{name}");
+        assert!(p.patterns.is_none(), "{name}");
+        assert_eq!(p.fingerprint, expected_bin_fp, "{name}");
+        assert_eq!(
+            samples[name],
+            vec!["<binary:2 bytes>", "<binary:2 bytes>", "<binary:2 bytes>"],
+            "{name}"
+        );
+    }
+
+    // Nested stays Nested even under an identifier hint, with counts only.
+    let nested_p = col("nested");
+    assert_eq!(nested_p.data_type, DataType::Nested);
+    assert_eq!((nested_p.total_count, nested_p.null_count), (4, 1));
+    assert_eq!(nested_p.unique_count, None);
+    assert_eq!(nested_p.fingerprint, None);
+    assert!(matches!(nested_p.stats, ColumnStats::None));
+
+    // Float32 matches promoted Float64 (except native_type), NaN is missing null, Inf is invalid.
+    let f32_p = col("f32");
+    let f64_p = col("f64");
+    assert_eq!((f32_p.total_count, f32_p.null_count), (4, 1));
+    assert_eq!(analyzer.column_missing_count("f32"), Some(1));
+    assert_eq!(f32_p.invalid_count, Some(1));
+    assert_eq!(f32_p.fingerprint, f64_p.fingerprint);
+    assert!(f32_p.fingerprint.is_some());
+    let ColumnStats::Numeric(f32_stats) = &f32_p.stats else {
+        panic!("expected numeric stats for f32");
+    };
+    assert_eq!(
+        (f32_stats.min, f32_stats.max, f32_stats.mean),
+        (1.25, 3.75, 2.5)
+    );
+
+    // Boolean without identifier hint reports BooleanStats; with identifier hint reports Text lengths.
+    let plain_profiles = analyzer.to_profiles(false, false, None);
+    let plain_flag = plain_profiles.iter().find(|p| p.name == "flag").unwrap();
+    assert_eq!(plain_flag.data_type, DataType::Boolean);
+    assert!(plain_flag.fingerprint.is_some());
+    let ColumnStats::Boolean(b) = &plain_flag.stats else {
+        panic!("expected boolean stats");
+    };
+    assert_eq!((b.true_count, b.false_count), (2, 1));
+    assert_eq!(col("flag").data_type, DataType::Identifier);
+    let ColumnStats::Text(flag_len) = &col("flag").stats else {
+        panic!("expected identifier text lengths on boolean column");
+    };
+    assert_eq!((flag_len.min_length, flag_len.max_length), (4, 5));
+
+    // Date32, Date64, Timestamp report Date stats and fingerprint; Duration reports Integer base stats and withheld fingerprint.
+    for name in ["d32", "d64", "ts"] {
+        let p = col(name);
+        assert_eq!(p.data_type, DataType::Date, "{name}");
+        assert_eq!(p.invalid_count, Some(0), "{name}");
+        assert!(p.fingerprint.is_some(), "{name}");
+        assert!(matches!(p.stats, ColumnStats::DateTime(_)), "{name}");
+    }
+    for (name, exp_min, exp_max, suffix) in
+        [("dur_s", 10.0, 30.0, "s"), ("dur_ms", 100.0, 300.0, "ms")]
+    {
+        let p = col(name);
+        assert_eq!(p.data_type, DataType::Integer, "{name}");
+        assert_eq!(p.fingerprint, None, "{name}");
+        let ColumnStats::Numeric(n) = &p.stats else {
+            panic!("expected numeric stats for {name}");
+        };
+        assert_eq!((n.min, n.max), (exp_min, exp_max), "{name}");
+        assert!(
+            samples[name].iter().all(|s| s.ends_with(suffix)),
+            "{name}: {:?}",
+            samples[name]
+        );
+    }
+
+    // Wide UInt64 preserves exact order extremes past 2^53.
+    let ColumnStats::Numeric(u64_stats) = &col("u64_wide").stats else {
+        panic!("expected numeric stats for u64_wide");
+    };
+    let exact = u64_stats.exact.as_ref().expect("wide u64 exact stats");
+    assert_eq!(exact.min, ((1_u64 << 54) + 1).to_string());
+    assert_eq!(exact.max, ((1_u64 << 54) + 5).to_string());
+
+    // 3. Standalone ColumnAnalyzer: repeatable reads with different options + continue processing.
+    let custom_opts = AnalysisOptions::default().with_null_values(NullValues::add(["MISSING"]));
+    let mut standalone =
+        ColumnAnalyzer::new_with_options("code", &ArrowDataType::Utf8, &custom_opts).unwrap();
+    standalone
+        .process_array(&StringArray::from(vec![Some("10"), Some("MISSING"), None]))
+        .unwrap();
+    let first_skip = standalone.to_column_profile(
+        "code".to_string(),
+        true,
+        true,
+        None,
+        &SemanticHints::default(),
+    );
+    assert!(matches!(first_skip.stats, ColumnStats::None));
+    assert!(first_skip.patterns.is_none());
+    assert_eq!((first_skip.total_count, first_skip.null_count), (3, 2));
+    assert_eq!(standalone.state().missing_count(), 1);
+
+    let first_full = standalone.to_column_profile(
+        "code".to_string(),
+        false,
+        false,
+        None,
+        &SemanticHints::default(),
+    );
+    assert_eq!(first_full.data_type, DataType::Integer);
+    assert!(matches!(first_full.stats, ColumnStats::Numeric(_)));
+
+    // Keep processing after reading a profile.
+    standalone
+        .process_array(&StringArray::from(vec![Some("30")]))
+        .unwrap();
+    let after = standalone.to_column_profile(
+        "code".to_string(),
+        false,
+        false,
+        None,
+        &SemanticHints::default(),
+    );
+    assert_eq!((after.total_count, after.null_count), (4, 2));
+    let ColumnStats::Numeric(after_n) = after.stats else {
+        panic!("expected numeric stats after second array");
+    };
+    assert_eq!((after_n.min, after_n.max, after_n.mean), (10.0, 30.0, 20.0));
+
+    // 4. Generic fallback (Time32, FixedSizeBinary) and formatter failure
+    //    (invalid timestamp timezone) propagate Err cleanly without mutating counts.
+    let time_col = Time32SecondArray::from(vec![Some(3600), None, Some(7200)]);
+    let mut time_analyzer = ColumnAnalyzer::new(time_col.data_type());
+    time_analyzer.process_array(&time_col).unwrap();
+    let time_profile = time_analyzer.to_column_profile(
+        "t".to_string(),
+        false,
+        false,
+        None,
+        &SemanticHints::default(),
+    );
+    assert_eq!((time_profile.total_count, time_profile.null_count), (3, 1));
+    assert_eq!(time_profile.unique_count, Some(2));
+    assert_eq!(time_profile.fingerprint, None);
+
+    let fsb = FixedSizeBinaryArray::try_from_sparse_iter_with_size(
+        vec![
+            Some([0x0a, 0x0b].as_slice()),
+            None,
+            Some([0x0c, 0x0d].as_slice()),
+        ]
+        .into_iter(),
+        2,
+    )
+    .unwrap();
+    let mut fsb_analyzer = ColumnAnalyzer::new(fsb.data_type());
+    fsb_analyzer.process_array(&fsb).unwrap();
+    let fsb_profile = fsb_analyzer.to_column_profile(
+        "fsb".to_string(),
+        false,
+        false,
+        None,
+        &SemanticHints::default(),
+    );
+    assert_eq!(fsb_profile.data_type, DataType::String);
+    assert_eq!(fsb_profile.unique_count, Some(2));
+    assert!(matches!(fsb_profile.stats, ColumnStats::None));
+    assert!(fsb_profile.patterns.is_none());
+    assert!(fsb_profile.fingerprint.is_some());
+
+    let bad_tz = TimestampMicrosecondArray::from(vec![Some(0)]).with_timezone("Not/A_Zone");
+    let mut bad_tz_col = ColumnAnalyzer::new(bad_tz.data_type());
+    let err = bad_tz_col.process_array(&bad_tz).unwrap_err();
+    assert!(err.to_string().contains("Not/A_Zone"), "{err}");
+    assert_eq!(bad_tz_col.state().total_count(), 0);
+}
+
+#[cfg(feature = "arrow")]
+#[test]
+fn typed_arrow_chunk_invariance_masks_markers_and_seven_way_merge() {
+    use std::sync::Arc;
+
+    use arrow::array::{
+        Array, ArrayRef, BinaryArray, BooleanArray, Date32Array, Decimal128Array, Float32Array,
+        Int64Array, LargeStringArray, ListArray, StringArray,
+    };
+    use arrow::buffer::{NullBuffer, OffsetBuffer};
+    use arrow::datatypes::{DataType as ArrowDataType, Field, Schema};
+    use arrow::record_batch::RecordBatch;
+    use dataprof_parquet::RecordBatchAnalyzer;
+    use dataprof_parquet::record_batch_analyzer::ColumnAnalyzer;
+
+    // 1. Chunk invariance (one batch vs three batches) above 10,000 rows so the
+    //    seeded reservoir sample is exercised across batch boundaries.
+    let n = 10_500usize;
+    let ids = Int64Array::from_iter((0..n).map(|i| (i % 25 != 0).then_some(i as i64)));
+    let floats =
+        Float32Array::from_iter((0..n).map(|i| (i % 31 != 0).then_some((i % 97) as f32 * 0.25)));
+    let decimals = Decimal128Array::from_iter(
+        (0..n).map(|i| (i % 29 != 0).then_some((i as i128 % 500) * 100 + 50)),
+    )
+    .with_precision_and_scale(10, 2)
+    .unwrap();
+    let labels = LargeStringArray::from_iter((0..n).map(|i| match i % 20 {
+        0 => None,
+        1 => Some("NA".to_string()),
+        _ => Some(format!("v{}", i % 113)),
+    }));
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("id", ArrowDataType::Int64, true),
+        Field::new("f32", ArrowDataType::Float32, true),
+        Field::new("dec", decimals.data_type().clone(), true),
+        Field::new("label", ArrowDataType::LargeUtf8, true),
+    ]));
+    let full_batch = RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(ids),
+            Arc::new(floats),
+            Arc::new(decimals),
+            Arc::new(labels),
+        ],
+    )
+    .unwrap();
+
+    let mut single = RecordBatchAnalyzer::new();
+    single.process_batch(&full_batch).unwrap();
+
+    let mut chunked = RecordBatchAnalyzer::new();
+    for (offset, len) in [(0, 3_333), (3_333, 4_167), (7_500, 3_000)] {
+        chunked
+            .process_batch(&full_batch.slice(offset, len))
+            .unwrap();
+    }
+
+    let single_profiles = single.to_profiles(false, false, None);
+    let chunked_profiles = chunked.to_profiles(false, false, None);
+    assert_eq!(single_profiles[0].stats_is_approximate(), Some(true));
+    assert_eq!(
+        serde_json::to_value(&single_profiles).unwrap(),
+        serde_json::to_value(&chunked_profiles).unwrap()
+    );
+    assert_eq!(
+        single.create_sample_columns(),
+        chunked.create_sample_columns()
+    );
+    assert_eq!(
+        single.column_missing_count("label"),
+        chunked.column_missing_count("label")
+    );
+    assert_eq!(single.column_missing_count("label"), Some(n / 20));
+    assert_eq!(single_profiles[3].null_count, (n / 20) * 2);
+
+    // 2. Struct parent null mask separates source-missing from text null tokens.
+    let mask_schema = Arc::new(Schema::new(vec![
+        Field::new("k", ArrowDataType::Int64, true),
+        Field::new("txt", ArrowDataType::Utf8, true),
+    ]));
+    let mask_batch = RecordBatch::try_new(
+        mask_schema,
+        vec![
+            Arc::new(Int64Array::from(vec![Some(1), Some(2), Some(3), Some(4)])),
+            Arc::new(StringArray::from(vec![
+                Some("ok"),
+                Some("NA"),
+                Some("masked_value"),
+                None,
+            ])),
+        ],
+    )
+    .unwrap();
+    let row_nulls = NullBuffer::from(vec![true, true, false, true]);
+    let mut masked_rba = RecordBatchAnalyzer::new();
+    let masked = masked_rba
+        .mask_struct_parent_nulls(&mask_batch, &row_nulls)
+        .unwrap();
+    masked_rba.process_batch(&masked).unwrap();
+    let masked_profiles = masked_rba.to_profiles(false, false, None);
+    assert_eq!(masked_profiles[0].null_count, 1);
+    assert_eq!(masked_rba.column_missing_count("k"), Some(1));
+    assert_eq!(masked_profiles[1].null_count, 3); // "NA", masked row 2, None row 3
+    assert_eq!(masked_rba.column_missing_count("txt"), Some(2)); // masked row 2 + None row 3
+    let parent_null_cols = masked_rba.into_struct_parent_null_columns();
+    assert!(parent_null_cols.contains("k"));
+    assert!(parent_null_cols.contains("txt"));
+
+    // 3. Seven-way ColumnState::try_merge across typed ColumnAnalyzer arms.
+    let total = 210usize;
+    let typed_arrays: Vec<(&str, ArrayRef)> = vec![
+        (
+            "int64",
+            Arc::new(Int64Array::from_iter(
+                (0..total).map(|i| (i % 11 != 0).then_some(i as i64 * 3)),
+            )),
+        ),
+        (
+            "float32",
+            Arc::new(Float32Array::from_iter(
+                (0..total).map(|i| (i % 13 != 0).then_some((i % 29) as f32 * 0.5)),
+            )),
+        ),
+        (
+            "decimal128",
+            Arc::new(
+                Decimal128Array::from_iter(
+                    (0..total).map(|i| (i % 17 != 0).then_some((i as i128) * 100 + 25)),
+                )
+                .with_precision_and_scale(10, 2)
+                .unwrap(),
+            ),
+        ),
+        (
+            "boolean",
+            Arc::new(BooleanArray::from_iter(
+                (0..total).map(|i| (i % 7 != 0).then_some(i % 2 == 0)),
+            )),
+        ),
+        (
+            "date32",
+            Arc::new(Date32Array::from_iter(
+                (0..total).map(|i| (i % 19 != 0).then_some(19_723 + (i % 30) as i32)),
+            )),
+        ),
+        (
+            "binary",
+            Arc::new(BinaryArray::from_iter((0..total).map(|i| {
+                (i % 9 != 0).then(|| vec![(i % 16) as u8, ((i / 16) % 16) as u8])
+            }))),
+        ),
+        (
+            "utf8",
+            Arc::new(StringArray::from_iter((0..total).map(|i| match i % 15 {
+                0 => None,
+                1 => Some("NA".to_string()),
+                _ => Some(format!("row-{}", i % 23)),
+            }))),
+        ),
+        (
+            "nested",
+            Arc::new(ListArray::new(
+                Arc::new(Field::new("item", ArrowDataType::Int64, true)),
+                OffsetBuffer::from_lengths(std::iter::repeat_n(1, total)),
+                Arc::new(Int64Array::from_iter_values(0..total as i64)),
+                Some(NullBuffer::from_iter((0..total).map(|i| i % 8 != 0))),
+            )),
+        ),
+    ];
+
+    let splits = [
+        (0, 17),
+        (17, 0),
+        (17, 43),
+        (60, 25),
+        (85, 50),
+        (135, 35),
+        (170, 40),
+    ];
+    for (label, array) in typed_arrays {
+        let mut full = ColumnAnalyzer::new(array.data_type());
+        full.process_array(array.as_ref()).unwrap();
+        let expected = full.to_column_profile(
+            label.to_string(),
+            false,
+            false,
+            None,
+            &SemanticHints::default(),
+        );
+
+        let mut merged = ColumnAnalyzer::new(array.data_type()).into_state();
+        for &(offset, len) in &splits {
+            let mut part = ColumnAnalyzer::new(array.data_type());
+            part.process_array(array.slice(offset, len).as_ref())
+                .unwrap();
+            merged.try_merge(&part.into_state()).unwrap();
+        }
+        let actual = merged.finish_profile_with(label, false, false, None, false);
+        assert_eq!(
+            serde_json::to_value(&actual).unwrap(),
+            serde_json::to_value(&expected).unwrap(),
+            "7-way merge disagreed for {label}"
+        );
+    }
+}
+
+/// A union has no validity buffer: `is_null` is false for every slot while
+/// `logical_null_count` reports its child nulls. Three rows stay three rows.
+#[cfg(feature = "arrow")]
+#[test]
+fn a_union_with_a_child_null_counts_each_row_once() {
+    use arrow::array::{Array, Int64Array, StringArray, UnionArray};
+    use arrow::buffer::ScalarBuffer;
+    use arrow::datatypes::{DataType as ArrowType, Field, UnionFields};
+    use std::sync::Arc;
+
+    let fields: UnionFields = [
+        (0_i8, Arc::new(Field::new("n", ArrowType::Int64, true))),
+        (1_i8, Arc::new(Field::new("s", ArrowType::Utf8, true))),
+    ]
+    .into_iter()
+    .collect();
+    let union = UnionArray::try_new(
+        fields,
+        ScalarBuffer::from(vec![0_i8, 0, 1]),
+        None,
+        vec![
+            Arc::new(Int64Array::from(vec![Some(1), None, None])),
+            Arc::new(StringArray::from(vec![None, None, Some("a")])),
+        ],
+    )
+    .unwrap();
+    assert_eq!((union.null_count(), union.logical_null_count()), (0, 1));
+
+    let mut analyzer =
+        dataprof_parquet::record_batch_analyzer::ColumnAnalyzer::new(union.data_type());
+    analyzer.process_array(&union).unwrap();
+    let profile =
+        analyzer.to_column_profile("u".into(), false, false, None, &SemanticHints::default());
+    assert_eq!((profile.total_count, profile.null_count), (3, 1));
+}
+
 trait ProfileStatsApproxExt {
     fn stats_is_approximate(&self) -> Option<bool>;
 }

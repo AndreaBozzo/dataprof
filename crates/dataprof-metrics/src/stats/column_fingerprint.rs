@@ -238,6 +238,10 @@ impl ColumnFingerprint {
         self.unavailable = true;
     }
 
+    pub(crate) fn is_unavailable(&self) -> bool {
+        self.unavailable
+    }
+
     pub fn merge(&mut self, other: &Self) {
         self.cells.merge(other.cells);
         self.unavailable |= other.unavailable;

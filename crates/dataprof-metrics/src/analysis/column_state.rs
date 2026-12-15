@@ -479,6 +479,124 @@ impl ColumnState {
         self.observe_classified(IngestedCell::present_text(value), Some(value))
     }
 
+    /// Count `total` pre-classified cells of one array without observing a
+    /// value, with `effective_nulls` total nulls and
+    /// `source_missing` source-missing cells (#886).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `source_missing > effective_nulls` or `effective_nulls > total`.
+    #[doc(hidden)]
+    #[inline]
+    pub fn record_preclassified_counts(
+        &mut self,
+        total: usize,
+        effective_nulls: usize,
+        source_missing: usize,
+    ) {
+        assert!(
+            source_missing <= effective_nulls,
+            "source missing count ({source_missing}) cannot exceed effective null count ({effective_nulls})"
+        );
+        assert!(
+            effective_nulls <= total,
+            "effective null count ({effective_nulls}) cannot exceed total count ({total})"
+        );
+        self.counters.count += total;
+        self.counters.null_count += effective_nulls;
+        self.counters.missing_count += source_missing;
+    }
+
+    /// Observe one pre-classified, non-null typed value whose fingerprint is
+    /// either updated per array via [`Self::update_arrow_fingerprint`] or
+    /// supplied as a promoted `f64` (`float_fingerprint`, for `Float32`) (#886).
+    ///
+    /// Feeds `numeric` directly into [`NumericAccumulator`] without re-parsing
+    /// `rendered`, and never re-runs text null matching on `rendered`.
+    ///
+    /// Does not count the row: the caller counts the whole array with
+    /// [`Self::record_preclassified_counts`].
+    #[doc(hidden)]
+    #[inline]
+    pub fn observe_preclassified_typed(
+        &mut self,
+        rendered: &str,
+        numeric: Option<ParsedNumber>,
+        float_fingerprint: Option<f64>,
+    ) {
+        if let RetentionState::Bounded {
+            sampler, distinct, ..
+        } = &mut self.retention
+        {
+            distinct.insert(rendered);
+            sampler.offer(rendered);
+        }
+        // Unicode scalar values, not UTF-8 bytes: see `dataprof_core::text_units`.
+        self.text_lengths.update(char_len(rendered));
+        let classified = self.lexical.record_present_for_packs_classified(
+            rendered,
+            self.plan.include_patterns,
+            self.plan.include_value_quality,
+        );
+        self.dates
+            .update_present_classified_returning_date(rendered, classified.class);
+        if let Some(number) = numeric {
+            self.numeric.update_number(number);
+        }
+        if let Some(value) = float_fingerprint {
+            self.fingerprint.update_float(value);
+        }
+    }
+
+    /// Observe one pre-classified, non-null binary value whose distinct key
+    /// (Arrow hex rendering) differs from its retained sample placeholder
+    /// (`"<binary:N bytes>"`), skipping character lengths and numeric parsing (#886).
+    ///
+    /// Does not count the row: the caller counts the whole array with
+    /// [`Self::record_preclassified_counts`].
+    #[doc(hidden)]
+    #[inline]
+    pub fn observe_preclassified_binary(&mut self, distinct_key: &str, sample_placeholder: &str) {
+        if let RetentionState::Bounded {
+            sampler, distinct, ..
+        } = &mut self.retention
+        {
+            distinct.insert(distinct_key);
+            sampler.offer(sample_placeholder);
+        }
+        let classified = self.lexical.record_present_for_packs_classified(
+            sample_placeholder,
+            self.plan.include_patterns,
+            self.plan.include_value_quality,
+        );
+        self.dates
+            .update_present_classified_returning_date(sample_placeholder, classified.class);
+    }
+
+    /// Replace the declared native type recorded on this column's plan (e.g.
+    /// when a DataFrame conversion supplies its own declaration) (#886).
+    #[doc(hidden)]
+    pub fn set_native_type(&mut self, native_type: Option<NativeType>) {
+        self.plan.native_type = native_type;
+    }
+
+    /// Withhold this column's canonical fingerprint (for types without a
+    /// canonical encoding, or mixed scalar/container columns) (#886).
+    #[doc(hidden)]
+    pub fn withhold_fingerprint(&mut self) {
+        self.fingerprint.withhold();
+    }
+
+    /// Feed a decoded Arrow array into the canonical column fingerprint (#886).
+    #[cfg(feature = "arrow")]
+    #[doc(hidden)]
+    pub fn update_arrow_fingerprint(
+        &mut self,
+        array: &dyn arrow_array::Array,
+    ) -> Result<(), arrow_schema::ArrowError> {
+        self.fingerprint.update_arrow(array)
+    }
+
     /// Record `effective_nulls` already-classified null cells for a batch, of
     /// which `source_missing` were already missing at source before text
     /// null-vocabulary matching (#886).
@@ -489,13 +607,7 @@ impl ColumnState {
     #[doc(hidden)]
     #[inline]
     pub fn record_preclassified_nulls(&mut self, effective_nulls: usize, source_missing: usize) {
-        assert!(
-            source_missing <= effective_nulls,
-            "source missing count ({source_missing}) cannot exceed effective null count ({effective_nulls})"
-        );
-        self.counters.count += effective_nulls;
-        self.counters.null_count += effective_nulls;
-        self.counters.missing_count += source_missing;
+        self.record_preclassified_counts(effective_nulls, effective_nulls, source_missing);
     }
 
     #[inline]
@@ -620,8 +732,12 @@ impl ColumnState {
         // empty.try_merge(x) matches x identically (including reservoir order).
         // Under a different plan the accumulators decide what still combines.
         if self.counters.count == 0 && self.plan == other.plan {
+            let was_unavailable = self.fingerprint.is_unavailable();
             self.counters = other.counters;
             self.fingerprint = other.fingerprint.clone();
+            if was_unavailable {
+                self.fingerprint.withhold();
+            }
             self.numeric = other.numeric;
             self.retention = other.retention.clone();
             self.text_lengths = other.text_lengths.clone();
