@@ -790,6 +790,60 @@ impl ParsedNumber {
         Self::read(text, DECIMAL_EXACT_DIGITS, false)
     }
 
+    /// Convert an already-classified cell into a [`ParsedNumber`] without
+    /// re-parsing its text (#1564). Produces the same result as
+    /// [`Self::parse`].
+    #[doc(hidden)]
+    pub fn from_classified(cell: crate::analysis::inference::ClassifiedCell<'_>) -> Option<Self> {
+        Self::from_classified_with(cell, TEXT_EXACT_DIGITS, true)
+    }
+
+    /// [`Self::from_classified`] for a column typed as a decimal. Produces
+    /// the same result as [`Self::parse_decimal`].
+    #[doc(hidden)]
+    pub fn from_classified_decimal(
+        cell: crate::analysis::inference::ClassifiedCell<'_>,
+    ) -> Option<Self> {
+        Self::from_classified_with(cell, DECIMAL_EXACT_DIGITS, false)
+    }
+
+    fn from_classified_with(
+        cell: crate::analysis::inference::ClassifiedCell<'_>,
+        exact_from: usize,
+        may_be_float: bool,
+    ) -> Option<Self> {
+        use crate::analysis::inference::NumericToken;
+
+        match cell.numeric {
+            NumericToken::None => None,
+            NumericToken::IntegerI64 {
+                value,
+                negative_zero,
+            } => {
+                if negative_zero {
+                    Some(Self::Float(-0.0))
+                } else if u128::from(value.unsigned_abs()) >= EXACT_F64_INTEGER {
+                    Some(Self::Integer(i128::from(value)))
+                } else {
+                    Some(Self::Float(value as f64))
+                }
+            }
+            NumericToken::IntegerU64(value) => {
+                if u128::from(value) >= EXACT_F64_INTEGER {
+                    Some(Self::Integer(i128::from(value)))
+                } else {
+                    Some(Self::Float(value as f64))
+                }
+            }
+            NumericToken::Float(value) => {
+                if !value.is_finite() {
+                    return None;
+                }
+                Self::read_finite_float(cell.trimmed, value, exact_from, may_be_float)
+            }
+        }
+    }
+
     /// `may_be_float`: the text may be a float written out, which Rust does
     /// in full: 1.2345678901234567e20 is `123456789012345670000`. Past the
     /// 64-bit range such an integer reads as the float it writes, as before
@@ -805,6 +859,18 @@ impl ParsedNumber {
         {
             return Some(Self::Integer(integer));
         }
+        Self::read_finite_float(text, value, exact_from, may_be_float)
+    }
+
+    /// Shared tail of [`Self::read`] and [`Self::from_classified_with`] once
+    /// the finite `f64` value is known and 64-bit integer tokens have already
+    /// been handled.
+    fn read_finite_float(
+        text: &str,
+        value: f64,
+        exact_from: usize,
+        may_be_float: bool,
+    ) -> Option<Self> {
         // A non-zero literal that reads as 0, or as a subnormal that is not
         // its digits, underflowed: no float wrote it, so however short it is
         // it is held as written, and 1e-400 and 2e-400 stay two values

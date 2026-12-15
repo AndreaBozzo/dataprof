@@ -523,7 +523,16 @@ impl LexicalTally {
     /// Count one value that has already survived null classification.
     #[doc(hidden)]
     pub fn record_present(&mut self, value: &str) -> LexicalClass {
-        self.record_present_for_packs(value, true, true)
+        self.record_present_for_packs_classified(value, true, true)
+            .class
+    }
+
+    /// Count one value that has already survived null classification, returning
+    /// its class together with the trimmed digits and parsed numeric token
+    /// (#1564).
+    #[doc(hidden)]
+    pub fn record_present_classified<'a>(&mut self, value: &'a str) -> ClassifiedCell<'a> {
+        self.record_present_for_packs_classified(value, true, true)
     }
 
     /// Keep type and date statistics independent of the optional packs.
@@ -535,6 +544,20 @@ impl LexicalTally {
         patterns: bool,
         quality: bool,
     ) -> LexicalClass {
+        self.record_present_for_packs_classified(value, patterns, quality)
+            .class
+    }
+
+    /// Like [`Self::record_present_for_packs`], returning the parsed numeric
+    /// token alongside the class so downstream accumulators do not parse the
+    /// same cell text again (#1564).
+    #[doc(hidden)]
+    pub fn record_present_for_packs_classified<'a>(
+        &mut self,
+        value: &'a str,
+        patterns: bool,
+        quality: bool,
+    ) -> ClassifiedCell<'a> {
         let trimmed = value.trim();
         let Classified {
             class,
@@ -545,31 +568,40 @@ impl LexicalTally {
         self.forms.record(class);
         let parsed_integer = matches!(
             numeric_token,
-            NumericToken::IntegerI64(_) | NumericToken::IntegerU64
+            NumericToken::IntegerI64 { .. } | NumericToken::IntegerU64(_)
         );
         if patterns {
             self.patterns.record(trimmed, parsed_integer, None);
         }
+        let mut is_digit_code = false;
         match class {
             LexicalClass::Numeric => {
                 self.integers += usize::from(parsed_integer);
-                if is_zero_padded_digits(trimmed) {
+                let zero_padded = is_zero_padded_digits(trimmed);
+                if zero_padded {
                     self.zero_padded += 1;
                 }
-                if is_compact_date_token(trimmed) {
+                let compact_date = is_compact_date_token(trimmed);
+                if compact_date {
                     self.compact_dates += 1;
                 }
+                is_digit_code = zero_padded || compact_date;
                 if !quality {
-                    return class;
+                    return ClassifiedCell {
+                        class,
+                        trimmed,
+                        numeric: numeric_token,
+                        is_digit_code,
+                    };
                 }
                 match numeric_token {
-                    NumericToken::IntegerI64(n) => {
+                    NumericToken::IntegerI64 { value: n, .. } => {
                         // Integer tokens are finite ASCII digits with optional sign
                         // (never `.`, `,`, or non-ASCII) and effective scale 0.
                         self.quality.decimal_scales.record(0);
                         self.quality.rule_regions[classify_rule_region_i64(n)] += 1;
                     }
-                    NumericToken::IntegerU64 => {
+                    NumericToken::IntegerU64(_) => {
                         self.quality.decimal_scales.record(0);
                         self.quality.rule_regions[classify_rule_region_u64()] += 1;
                     }
@@ -599,7 +631,12 @@ impl LexicalTally {
                 self.quality.temporal_hint_matches += usize::from(parsed);
                 // Date invalid_count uses the raw parse count even without quality.
                 if !quality {
-                    return class;
+                    return ClassifiedCell {
+                        class,
+                        trimmed,
+                        numeric: numeric_token,
+                        is_digit_code,
+                    };
                 }
                 self.quality.invalid_date_shapes += usize::from(!parsed);
                 if let Some(index) = date_format {
@@ -641,7 +678,12 @@ impl LexicalTally {
                 }
             }
         }
-        class
+        ClassifiedCell {
+            class,
+            trimmed,
+            numeric: numeric_token,
+            is_digit_code,
+        }
     }
 
     /// Add the counts of a part of the same column read separately.
@@ -1008,15 +1050,36 @@ pub fn lexical_class(value: &str) -> LexicalClass {
     classify(value).class
 }
 
-/// The parsed numeric value remembered from [`classify`], so
-/// [`LexicalTally::record`] does not parse the same token a second time for
-/// precision or accuracy rule regions.
-#[derive(Debug, Clone, Copy)]
-enum NumericToken {
+/// The parsed numeric value remembered from lexical classification (#1564),
+/// so [`LexicalTally`], [`ParsedNumber`](crate::stats::ParsedNumber) and
+/// [`ColumnFingerprint`](crate::stats::canonical_value::ColumnFingerprint)
+/// reuse one parse instead of parsing the same cell text again.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum NumericToken {
     None,
-    IntegerI64(i64),
-    IntegerU64,
+    /// Signed 64-bit integer; `negative_zero` records spellings such as `"-0"`
+    /// whose `f64` parse is `-0.0`.
+    IntegerI64 {
+        value: i64,
+        negative_zero: bool,
+    },
+    /// Unsigned 64-bit integer strictly greater than `i64::MAX`.
+    IntegerU64(u64),
+    /// Floating-point value parsed by `str::parse::<f64>()` (including
+    /// non-finite tokens such as `NaN`, `inf`, `-inf`, and overflow).
     Float(f64),
+}
+
+/// Lexical classification of one present cell, together with its trimmed
+/// slice and any numeric token parsed during classification (#1564).
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct ClassifiedCell<'a> {
+    pub class: LexicalClass,
+    pub trimmed: &'a str,
+    pub numeric: NumericToken,
+    pub is_digit_code: bool,
 }
 
 /// One value's class and the facts the tally needs beside it, from a single
@@ -1035,15 +1098,18 @@ fn classify(value: &str) -> Classified {
     if let Ok(n) = value.parse::<i64>() {
         return Classified {
             class: LexicalClass::Numeric,
-            numeric_token: NumericToken::IntegerI64(n),
+            numeric_token: NumericToken::IntegerI64 {
+                value: n,
+                negative_zero: n == 0 && value.starts_with('-'),
+            },
             inferred_date: false,
             date_format: None,
         };
     }
-    if value.parse::<u64>().is_ok() {
+    if let Ok(n) = value.parse::<u64>() {
         return Classified {
             class: LexicalClass::Numeric,
-            numeric_token: NumericToken::IntegerU64,
+            numeric_token: NumericToken::IntegerU64(n),
             inferred_date: false,
             date_format: None,
         };

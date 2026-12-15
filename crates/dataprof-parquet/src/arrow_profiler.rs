@@ -1,24 +1,22 @@
+use crate::record_batch_analyzer::BatchRowTracker;
 use crate::record_batch_analyzer::classify_batch;
-use crate::record_batch_analyzer::{BatchRowTracker, in_column_order};
 use arrow::array::{Array, ArrayRef, BooleanBufferBuilder, StringArray, make_array};
 use arrow::buffer::NullBuffer;
 use arrow::csv::ReaderBuilder;
 use arrow::datatypes::{Field, Schema};
 use arrow::record_batch::RecordBatch;
 use dataprof_core::{
-    AnalysisOptions, ColumnProfile, DataProfilerError, DataSource, DataType, ExecutionMetadata,
-    FileFormat, IsoQualityConfig, LexicalClass, Locale, MetricPack, PeakMemorySampler,
-    ProgressSink, ProgressTracker, QualityDimension, SemanticHints, StopCondition, StopEvaluator,
-    TruncationReason, char_len, content_digest::HashingReader,
+    AnalysisOptions, DataProfilerError, DataSource, ExecutionMetadata, FileFormat,
+    IsoQualityConfig, Locale, MetricPack, PeakMemorySampler, ProgressSink, ProgressTracker,
+    QualityDimension, SemanticHints, StopCondition, StopEvaluator, TruncationReason,
+    content_digest::HashingReader,
 };
 use dataprof_csv::{
     CsvEncoding, CsvParserConfig, CsvTextReader, raw_csv_byte_offset, validate_csv_syntax,
 };
 use dataprof_metrics::{
-    COLUMN_SAMPLE_CAPACITY, CardinalityEstimator, ColumnProfileInput, DateTimeAccumulator,
-    ExactNumericAggregates, LexicalTally, NumericAccumulator, ParsedNumber, StreamReservoirSampler,
-    TemporalPairTracker, TextLengths, TimelinessClockMode, TimelinessTallies, TimelinessWindow,
-    build_column_profile,
+    ColumnPlan, ColumnState, FinishedColumn, TemporalPairTracker, TimelinessClockMode,
+    TimelinessTallies, TimelinessWindow,
 };
 use dataprof_runtime::{ProfileReport, ReportAssembler, SourceIdentity};
 use std::fs::File;
@@ -27,9 +25,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-
-/// Sample cap for numeric columns (matches SAMPLE_THRESHOLD in stats::numeric)
-const NUMERIC_SAMPLE_CAP: usize = COLUMN_SAMPLE_CAPACITY;
 
 /// The source as `arrow-csv` must see it: UTF-8, checked as the bytes stream
 /// through, failing with an error that names UTF-8 so the facade reports the
@@ -378,7 +373,7 @@ fn null_padded_fields(
 
 /// Everything one Arrow decode of the file accumulated.
 struct CsvDecodeOutcome {
-    column_analyzers: std::collections::HashMap<String, ColumnAnalyzer>,
+    column_states: Vec<ColumnState>,
     row_tracker: BatchRowTracker,
     key_tracker: dataprof_runtime::CompositeKeyTracker,
     temporal_pairs: TemporalPairTracker,
@@ -817,7 +812,7 @@ impl ArrowProfiler {
             let mut memory_sampler = PeakMemorySampler::new();
             memory_sampler.sample_now();
             return Ok(CsvDecodeOutcome {
-                column_analyzers: std::collections::HashMap::new(),
+                column_states: Vec::new(),
                 row_tracker: BatchRowTracker::with_exact_limit(
                     self.options.duplicate_rows_exact_limit(),
                 ),
@@ -877,21 +872,16 @@ impl ArrowProfiler {
             .build_buffered(&mut buffered)
             .map_err(|error| classify_arrow_csv_error(file_path, error))?;
 
-        let mut column_analyzers: std::collections::HashMap<String, ColumnAnalyzer> =
-            std::collections::HashMap::new();
-        let patterns = self.options.include_patterns();
-        let quality = self.options.include_quality();
-        for name in projected_header_names {
-            column_analyzers.insert(
-                name.clone(),
-                ColumnAnalyzer::with_exact_limit_and_timeliness(
-                    self.options.unique_count_exact_limit(name),
-                    timeliness_window,
-                    patterns,
-                    quality,
-                ),
-            );
-        }
+        let mut column_states: Vec<ColumnState> = projected_header_names
+            .iter()
+            .map(|name| {
+                ColumnState::bind(ColumnPlan::from_options(
+                    name,
+                    &self.options,
+                    Some(timeliness_window),
+                ))
+            })
+            .collect();
 
         // `with_bounds` already stops at the cap, so nothing here re-applies it.
         let mut total_rows = 0;
@@ -935,8 +925,9 @@ impl ArrowProfiler {
                 batch = null_padded_fields(batch, first_row, projection, &short)
                     .map_err(CsvDecodeFailure::Other)?;
             }
-            let (classified, _) = classify_batch(&batch, self.options.null_values(), &[], &[])
-                .map_err(CsvDecodeFailure::Other)?;
+            let (classified, missing) =
+                classify_batch(&batch, self.options.null_values(), &[], &[])
+                    .map_err(CsvDecodeFailure::Other)?;
             if track_rows {
                 row_tracker.observe_batch(&batch, &classified, &[]);
             }
@@ -988,29 +979,27 @@ impl ArrowProfiler {
                 }
             }
 
-            for (col_idx, column) in classified.iter().enumerate() {
-                let schema = batch.schema();
-                let field = schema.field(col_idx);
-
-                if let Some(analyzer) = column_analyzers.get_mut(field.name()) {
-                    analyzer
-                        .process_array(column)
-                        .map_err(CsvDecodeFailure::Other)?;
-                }
+            for (col_idx, (column, &col_missing)) in classified.iter().zip(&missing).enumerate() {
+                debug_assert_eq!(
+                    batch.schema().field(col_idx).name(),
+                    &column_states[col_idx].plan().name
+                );
+                observe_utf8_array(&mut column_states[col_idx], column.as_ref(), col_missing)
+                    .map_err(CsvDecodeFailure::Other)?;
             }
 
             // The exact distinct sets are what grows with the data; keep them
             // within the memory limit.
-            let held: usize = column_analyzers
-                .values()
-                .map(|analyzer| analyzer.cardinality.budgeted_exact_bytes())
+            let held: usize = column_states
+                .iter()
+                .map(ColumnState::budgeted_exact_bytes)
                 .sum::<usize>()
                 + row_tracker.exact_bytes();
             if held > exact_sets_budget {
-                let mut columns =
-                    in_column_order(&mut column_analyzers, projected_header_names, |analyzer| {
-                        &mut analyzer.cardinality
-                    });
+                let mut columns: Vec<_> = column_states
+                    .iter_mut()
+                    .filter_map(ColumnState::budgeted_distinct_mut)
+                    .collect();
                 row_tracker.bound_exact_sets(&mut columns, exact_sets_budget);
             }
 
@@ -1058,7 +1047,7 @@ impl ArrowProfiler {
 
         memory_sampler.sample_now();
         Ok(CsvDecodeOutcome {
-            column_analyzers,
+            column_states,
             row_tracker,
             key_tracker,
             temporal_pairs,
@@ -1239,7 +1228,7 @@ impl ArrowProfiler {
         };
 
         let CsvDecodeOutcome {
-            column_analyzers,
+            column_states,
             row_tracker,
             key_tracker,
             temporal_pairs,
@@ -1292,34 +1281,28 @@ impl ArrowProfiler {
         // row is a row Arrow padded.
         let ragged_row_count = scan.map_or(padded_rows, |scan| scan.ragged_row_count);
 
-        // Convert analyzers to column profiles and extract samples
-        // Iterate in header order (from schema) to preserve source column ordering
-        let effective_packs = options.effective_metric_packs();
-        let packs = effective_packs.as_deref();
-        let skip_stats = !MetricPack::include_statistics(packs);
-        let skip_patterns = !MetricPack::include_patterns(packs);
+        // Finish column states in header order and move quality parts out.
+        let include_quality = options.include_quality();
 
-        let mut column_profiles = Vec::new();
+        let mut column_profiles = Vec::with_capacity(column_states.len());
         let mut sample_columns = std::collections::HashMap::new();
         let mut lexical_tallies = std::collections::HashMap::new();
         let mut date_accumulators = std::collections::HashMap::new();
 
-        for name in &projected_header_names {
-            if let Some(analyzer) = column_analyzers.get(name) {
-                let profile = analyzer.to_column_profile(
-                    name.clone(),
-                    skip_stats,
-                    skip_patterns,
-                    options.locale(),
-                    options.semantic_hints(),
-                );
-                column_profiles.push(profile);
-                if MetricPack::include_quality(packs) {
-                    sample_columns.insert(name.clone(), analyzer.get_sample_values());
-                    lexical_tallies.insert(name.clone(), analyzer.lexical.clone());
-                    date_accumulators.insert(name.clone(), analyzer.dates.clone());
-                }
+        for state in column_states {
+            let FinishedColumn {
+                profile,
+                samples,
+                lexical,
+                dates,
+                ..
+            } = state.finish();
+            if include_quality {
+                sample_columns.insert(profile.name.clone(), samples);
+                lexical_tallies.insert(profile.name.clone(), lexical);
+                date_accumulators.insert(profile.name.clone(), dates);
             }
+            column_profiles.push(profile);
         }
         let timeliness_tallies = TimelinessTallies {
             columns: date_accumulators,
@@ -1380,7 +1363,7 @@ impl ArrowProfiler {
         .with_composite_keys(key_tracker.summaries()?)
         .with_row_completeness(row_tracker.completeness_summary());
 
-        if !MetricPack::include_quality(packs) {
+        if !include_quality {
             // The structural hints bind without a quality sample, so they are
             // applied here as on every other route (#1594).
             assembler = assembler.with_analysis_options(options);
@@ -1452,210 +1435,116 @@ impl Default for ArrowProfiler {
     }
 }
 
-/// Analyzer for the UTF-8 arrays produced by `ArrowProfiler::analyze_csv_file`.
+/// Feed one classified UTF-8 array produced by `ArrowProfiler::analyze_csv_file`
+/// into `state`, forwarding the original source-missing count separately from
+/// effective nulls (`null_count >= missing`).
+///
 /// Typed Arrow inputs are handled separately by `record_batch_analyzer`.
-struct ColumnAnalyzer {
-    total_count: usize,
-    null_count: usize,
-    fingerprint: dataprof_metrics::stats::canonical_value::ColumnFingerprint,
-    cardinality: CardinalityEstimator,
-    // Numeric statistics
-    numeric: NumericAccumulator,
-    // Text statistics
-    min_length: usize,
-    max_length: usize,
-    total_length: usize,
-    // Reservoir sample for pattern detection and order statistics
-    sample_values: StreamReservoirSampler,
-    /// Date statistics over every non-null value, independent of the
-    /// sample (#1297).
-    dates: DateTimeAccumulator,
-    /// Lexical facts over every non-null value, independent of the sample:
-    /// the column's type, `type_homogeneity`, consistency, precision,
-    /// accuracy rules and hint binding counts (#788).
-    lexical: LexicalTally,
-    patterns: bool,
-    quality: bool,
-}
-
-impl ColumnAnalyzer {
-    fn with_exact_limit_and_timeliness(
-        limit: Option<usize>,
-        timeliness_window: TimelinessWindow,
-        patterns: bool,
-        quality: bool,
-    ) -> Self {
-        Self {
-            total_count: 0,
-            null_count: 0,
-            fingerprint: Default::default(),
-            cardinality: CardinalityEstimator::with_exact_limit(limit),
-            numeric: NumericAccumulator::new(),
-            min_length: usize::MAX,
-            max_length: 0,
-            total_length: 0,
-            sample_values: StreamReservoirSampler::new(NUMERIC_SAMPLE_CAP),
-            dates: DateTimeAccumulator::with_timeliness_window(timeliness_window),
-            lexical: LexicalTally::new(),
-            patterns,
-            quality,
+fn observe_utf8_array(
+    state: &mut ColumnState,
+    array: &dyn Array,
+    missing: usize,
+) -> Result<(), DataProfilerError> {
+    // The CSV reader has an explicit Utf8 schema; reject a violated
+    // invariant instead of casting values and losing their original text.
+    let strings = array
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .ok_or_else(|| DataProfilerError::MetricsCalculationError {
+            message: format!(
+                "Internal error: Arrow CSV profiler expected a Utf8 array, got {}",
+                array.data_type()
+            ),
+        })?;
+    state.record_preclassified_nulls(strings.null_count(), missing);
+    for i in 0..strings.len() {
+        if !strings.is_null(i) {
+            state.observe_preclassified_present(strings.value(i));
         }
     }
-
-    /// Returns the value's class from the tally, for the fingerprint.
-    fn offer_sample(&mut self, value: &str) -> Option<LexicalClass> {
-        self.dates.update_present(value);
-        let class = Some(
-            self.lexical
-                .record_present_for_packs(value, self.patterns, self.quality),
-        );
-        self.sample_values.offer(value);
-        class
-    }
-
-    fn process_array(&mut self, array: &dyn Array) -> Result<(), DataProfilerError> {
-        // The CSV reader has an explicit Utf8 schema; reject a violated
-        // invariant instead of casting values and losing their original text.
-        let strings = array
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .ok_or_else(|| DataProfilerError::MetricsCalculationError {
-                message: format!(
-                    "Internal error: Arrow CSV profiler expected a Utf8 array, got {}",
-                    array.data_type()
-                ),
-            })?;
-        self.total_count += strings.len();
-        self.null_count += strings.null_count();
-        self.process_string_array(strings);
-        Ok(())
-    }
-
-    fn process_string_array(&mut self, array: &StringArray) {
-        for i in 0..array.len() {
-            if !array.is_null(i) {
-                let value = array.value(i);
-                self.update_text_stats(value);
-                // CSV cells always arrive as strings. Keep exact aggregates
-                // over every finite number, independent of the sample.
-                // NumericAccumulator::update requires finite input, so NaN,
-                // infinities, and overflowing literals are excluded here.
-                // decode-audit: no-data — a cell that does not parse is a
-                // non-numeric value, excluded from numeric stats by design.
-                if let Some(number) = ParsedNumber::parse(value) {
-                    self.numeric.update_number(number);
-                }
-
-                self.cardinality.insert(value);
-
-                let class = self.offer_sample(value);
-                self.fingerprint.update_classified_text(value, class);
-            }
-        }
-    }
-
-    /// Exact aggregates over every numeric value processed, independent of the
-    /// bounded reservoir sample. `None` when the column saw no numeric values.
-    fn exact_numeric_aggregates(&self) -> Option<ExactNumericAggregates> {
-        let (min, max) = (self.numeric.min()?, self.numeric.max()?);
-        Some(ExactNumericAggregates {
-            min,
-            max,
-            mean: self.numeric.mean(),
-            std_dev: self.numeric.sample_std_dev(),
-            variance: self.numeric.sample_variance(),
-            count: self.numeric.count() as usize,
-            min_value: self.numeric.min_value(),
-            max_value: self.numeric.max_value(),
-        })
-    }
-
-    fn update_text_stats(&mut self, value: &str) {
-        // Unicode scalar values, not UTF-8 bytes: see `dataprof_core::text_units`.
-        let len = char_len(value);
-        self.min_length = self.min_length.min(len);
-        self.max_length = self.max_length.max(len);
-        self.total_length += len;
-    }
-
-    fn to_column_profile(
-        &self,
-        name: String,
-        skip_statistics: bool,
-        skip_patterns: bool,
-        locale: Option<Locale>,
-        semantic_hints: &SemanticHints,
-    ) -> ColumnProfile {
-        let data_type = if semantic_hints.is_identifier_column(&name) {
-            DataType::Identifier
-        } else {
-            self.lexical.data_type()
-        };
-        let avg_length = if self.total_count > self.null_count {
-            self.total_length as f64 / (self.total_count - self.null_count) as f64
-        } else {
-            0.0
-        };
-
-        build_column_profile(
-            ColumnProfileInput {
-                name,
-                data_type,
-                total_count: self.total_count,
-                null_count: self.null_count,
-                unique_count: Some(self.cardinality.estimate()),
-                unique_count_is_approximate: Some(self.cardinality.is_approximate()),
-                unique_count_lower_bound: Some(self.cardinality.distinct_lower_bound()),
-                sample_values: self.sample_values.samples(),
-                text_lengths: Some(TextLengths {
-                    min_length: self.min_length,
-                    max_length: self.max_length,
-                    avg_length,
-                }),
-                boolean_counts: None,
-                skip_statistics,
-                skip_patterns,
-                locale,
-                exact_numeric: self.exact_numeric_aggregates(),
-                exact_date_matches: Some(self.lexical.temporal_match_count()),
-                exact_dates: Some(&self.dates),
-                exact_lexical: Some(&self.lexical),
-                decimal_values: false,
-            }
-            .with_fingerprint(self.fingerprint.finish(self.total_count, self.null_count)),
-        )
-    }
-
-    /// Get collected sample values for quality metrics calculation
-    fn get_sample_values(&self) -> Vec<String> {
-        self.sample_values.samples().to_vec()
-    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dataprof_core::ColumnStats;
+    use dataprof_core::{ColumnStats, DataType};
     use std::io::Write;
     use tempfile::NamedTempFile;
 
     #[test]
     fn column_fingerprint_arrow_csv() {
-        let mut analyzer = ColumnAnalyzer::with_exact_limit_and_timeliness(
-            None,
-            TimelinessWindow::from_config(&IsoQualityConfig::default(), None).0,
-            true,
-            true,
+        let mut state = ColumnState::bind(
+            ColumnPlan::for_text("v")
+                .with_packs(false, false, true)
+                .with_timeliness_window(Some(
+                    TimelinessWindow::from_config(&IsoQualityConfig::default(), None).0,
+                )),
         );
-        analyzer
-            .process_array(&StringArray::from(vec![None, Some("1.00")]))
-            .unwrap();
-        let profile =
-            analyzer.to_column_profile("v".into(), true, true, None, &SemanticHints::default());
+        observe_utf8_array(&mut state, &StringArray::from(vec![None, Some("1.00")]), 1).unwrap();
+        let profile = state.finish_profile();
         assert_eq!(
             profile.fingerprint.as_deref(),
             Some("481db9fedb03926f0426b11cbf2ec0be")
         );
+        assert_eq!(state.missing_count(), 1);
+        assert_eq!(state.null_count(), 1);
+    }
+
+    #[test]
+    fn decode_csv_forwards_source_missing_separately_from_null_tokens()
+    -> Result<(), DataProfilerError> {
+        let mut file = NamedTempFile::new()?;
+        writeln!(file, "a,b")?;
+        writeln!(file, "1,NA")?; // b is present null token
+        writeln!(file, "2")?; // b is short-row missing
+        writeln!(file, "3,")?; // b is present empty string (kept when keeps_blanks=true)
+        writeln!(file, "4,ok")?;
+        file.flush()?;
+
+        // With NullValues::replace(["NA"]), blank fields are kept as values
+        // (`keeps_blanks = true`), so only the short row is source-missing,
+        // while `"NA"` is an effective null that arrived present.
+        let profiler = ArrowProfiler::new()
+            .csv_config(CsvParserConfig {
+                flexible: true,
+                ..CsvParserConfig::default()
+            })
+            .null_values(dataprof_core::NullValues::replace(["NA"]));
+        let opened = File::open(file.path())?;
+        let header_names = vec!["a".to_string(), "b".to_string()];
+        let projection = vec![0, 1];
+        let mut progress = ProgressTracker::new(ProgressSink::None, Duration::from_secs(1));
+        let outcome = profiler
+            .decode_csv(
+                &opened,
+                file.path(),
+                &header_names,
+                2,
+                &projection,
+                &header_names,
+                true,
+                None,
+                false,
+                &mut progress,
+                opened.metadata()?.len(),
+                true,
+            )
+            .map_err(|failure| match failure {
+                CsvDecodeFailure::Other(err) => err,
+                CsvDecodeFailure::FieldCount(err) => DataProfilerError::arrow_error_from(err),
+            })?;
+
+        let b = &outcome.column_states[1];
+        assert_eq!(b.total_count(), 4);
+        assert_eq!(b.missing_count(), 1, "only the short-row cell is missing");
+        assert_eq!(b.null_count(), 2, "short-row missing + NA token");
+        assert_eq!(
+            b.present_count(),
+            3,
+            "NA, empty string, and ok arrived present"
+        );
+        Ok(())
     }
 
     /// A source that hands out one byte per read, so every multi-byte
@@ -2354,15 +2243,11 @@ mod tests {
     #[test]
     fn test_typed_array_is_rejected_without_changing_column_state() -> Result<(), DataProfilerError>
     {
-        let mut analyzer = ColumnAnalyzer::with_exact_limit_and_timeliness(
-            None,
-            TimelinessWindow::from_config(&IsoQualityConfig::default(), None).0,
-            true,
-            true,
-        );
+        let mut state = ColumnState::bind(ColumnPlan::for_text("value").with_timeliness_window(
+            Some(TimelinessWindow::from_config(&IsoQualityConfig::default(), None).0),
+        ));
         let typed = arrow::array::Float64Array::from(vec![Some(42.0), None, Some(f64::NAN)]);
-        let error = analyzer
-            .process_array(&typed)
+        let error = observe_utf8_array(&mut state, &typed, 1)
             .expect_err("the CSV analyzer must reject typed input");
         assert!(
             error
@@ -2372,14 +2257,8 @@ mod tests {
         );
 
         // Rejection must happen before any counters or accumulators change.
-        analyzer.process_array(&StringArray::from(vec!["1", "2"]))?;
-        let profile = analyzer.to_column_profile(
-            "value".to_string(),
-            false,
-            false,
-            None,
-            &SemanticHints::default(),
-        );
+        observe_utf8_array(&mut state, &StringArray::from(vec!["1", "2"]), 0)?;
+        let profile = state.finish_profile();
         assert_eq!(profile.total_count, 2);
         assert_eq!(profile.null_count, 0);
         assert_eq!(profile.unique_count, Some(2));

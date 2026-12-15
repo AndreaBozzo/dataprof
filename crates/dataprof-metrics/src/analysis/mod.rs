@@ -17,7 +17,8 @@ pub use column_state::{
     ColumnStateMergeError, FinishedColumn,
 };
 pub use inference::{
-    LexicalTally, classify_lexical_forms, infer_type, is_null_like_token, lexical_class,
+    ClassifiedCell, LexicalTally, NumericToken, classify_lexical_forms, infer_type,
+    is_null_like_token, lexical_class,
 };
 pub use metrics::{
     MetricsCalculator, PairOrderCounts, TemporalPairTracker, TimelinessTallies,

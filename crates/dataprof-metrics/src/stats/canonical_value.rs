@@ -22,7 +22,9 @@ use super::{
     ExactDecimal,
     datetime::{parse_local_date_or_datetime, parse_zoned},
 };
-use crate::analysis::inference::{is_digit_code_token, lexical_class, parse_strict_boolean_token};
+use crate::analysis::inference::{
+    ClassifiedCell, NumericToken, is_digit_code_token, lexical_class, parse_strict_boolean_token,
+};
 
 #[path = "column_fingerprint.rs"]
 mod column_fingerprint;
@@ -69,9 +71,75 @@ pub(crate) fn encode_classified_text(raw: &str, class: LexicalClass, output: &mu
     encode_classified_text_in_order(raw, class, false, output);
 }
 
+/// [`encode_classified_text`] reusing the [`ClassifiedCell`] produced by
+/// `LexicalTally` so numeric cells avoid re-parsing (#1564).
+pub(crate) fn encode_classified_cell(raw: &str, cell: ClassifiedCell<'_>, output: &mut Vec<u8>) {
+    match cell.class {
+        LexicalClass::Numeric if !cell.is_digit_code => match cell.numeric {
+            NumericToken::IntegerI64 { value, .. } => {
+                if is_canonical_integer_spelling(cell.trimmed) {
+                    tagged(DECIMAL, cell.trimmed.as_bytes(), output);
+                } else {
+                    decimal(ExactDecimal::integer(i128::from(value)), output);
+                }
+            }
+            NumericToken::IntegerU64(value) => {
+                if is_canonical_integer_spelling(cell.trimmed) {
+                    tagged(DECIMAL, cell.trimmed.as_bytes(), output);
+                } else {
+                    decimal(ExactDecimal::integer(i128::from(value)), output);
+                }
+            }
+            NumericToken::Float(float) if !float.is_nan() => {
+                if is_canonical_decimal_spelling(cell.trimmed) {
+                    tagged(DECIMAL, cell.trimmed.as_bytes(), output);
+                } else {
+                    encode_number_with_f64(cell.trimmed, Some(float), output);
+                }
+            }
+            // A NaN spelling that survived null classification keeps its text;
+            // typed floating-point NaN stays null.
+            NumericToken::Float(_) | NumericToken::None => tagged(TEXT, raw.as_bytes(), output),
+        },
+        LexicalClass::Boolean => {
+            let boolean = parse_strict_boolean_token(cell.trimmed).expect("classified as boolean");
+            output.extend_from_slice(&[BOOLEAN, u8::from(boolean)]);
+        }
+        LexicalClass::Date => {
+            encode_date_value(raw, cell.trimmed, false, output);
+        }
+        LexicalClass::Numeric | LexicalClass::Text => tagged(TEXT, raw.as_bytes(), output),
+    }
+}
+
 /// [`encode_text`] with an ambiguous slash date read month first.
 pub(crate) fn encode_text_month_first(raw: &str, output: &mut Vec<u8>) {
     encode_classified_text_in_order(raw, lexical_class(raw.trim()), true, output);
+}
+
+fn encode_date_value(raw: &str, value: &str, month_first: bool, output: &mut Vec<u8>) {
+    if let Some(zoned) = parse_zoned(value) {
+        timestamp(
+            zoned.timestamp(),
+            zoned.timestamp_subsec_nanos(),
+            ZONED,
+            output,
+        );
+    } else if let Some((date, time)) = parse_local_date_or_datetime(value, month_first) {
+        if let Some(time) = time {
+            let time = time.and_utc();
+            timestamp(
+                time.timestamp(),
+                time.timestamp_subsec_nanos(),
+                NAIVE,
+                output,
+            );
+        } else {
+            date_bytes(date.year(), date.month(), date.day(), output);
+        }
+    } else {
+        tagged(INVALID_DATE, raw.as_bytes(), output);
+    }
 }
 
 fn encode_classified_text_in_order(
@@ -88,36 +156,13 @@ fn encode_classified_text_in_order(
             if !is_digit_code_token(value)
                 && !dataprof_core::null_tokens::is_nan_spelling(value) =>
         {
-            encode_number(value, output)
+            encode_number_with_f64(value, None, output)
         }
         LexicalClass::Boolean => {
             let boolean = parse_strict_boolean_token(value).expect("classified as boolean");
             output.extend_from_slice(&[BOOLEAN, u8::from(boolean)]);
         }
-        LexicalClass::Date => {
-            if let Some(zoned) = parse_zoned(value) {
-                timestamp(
-                    zoned.timestamp(),
-                    zoned.timestamp_subsec_nanos(),
-                    ZONED,
-                    output,
-                );
-            } else if let Some((date, time)) = parse_local_date_or_datetime(value, month_first) {
-                if let Some(time) = time {
-                    let time = time.and_utc();
-                    timestamp(
-                        time.timestamp(),
-                        time.timestamp_subsec_nanos(),
-                        NAIVE,
-                        output,
-                    );
-                } else {
-                    date_bytes(date.year(), date.month(), date.day(), output);
-                }
-            } else {
-                tagged(INVALID_DATE, raw.as_bytes(), output);
-            }
-        }
+        LexicalClass::Date => encode_date_value(raw, value, month_first, output),
         LexicalClass::Numeric | LexicalClass::Text => tagged(TEXT, raw.as_bytes(), output),
     }
 }
@@ -317,11 +362,19 @@ fn decimal(value: ExactDecimal, output: &mut Vec<u8>) {
 /// so text cells encode the same way for fingerprints and keys; declared
 /// decimal columns skip this step to preserve their literal digits.
 pub(crate) fn normalize_padded_float_encoding(raw: &str, output: &mut Vec<u8>) -> bool {
+    normalize_padded_float_encoding_with_f64(raw.trim(), None, output)
+}
+
+pub(crate) fn normalize_padded_float_encoding_with_f64(
+    trimmed: &str,
+    parsed_float: Option<f64>,
+    output: &mut Vec<u8>,
+) -> bool {
     let Some(&tag) = output.first() else {
         return false;
     };
     if (tag == WIDE_DECIMAL || (tag == DECIMAL && output.len() >= 18))
-        && let Some(float) = padded_float(raw.trim())
+        && let Some(float) = padded_float(trimmed, parsed_float)
     {
         output.clear();
         encode_float(float, format_args!("{float}"), output);
@@ -333,13 +386,14 @@ pub(crate) fn normalize_padded_float_encoding(raw: &str, output: &mut Vec<u8>) -
 /// Recover a float only if its digits are what the float writer produced.
 /// Subnormals can have extra digits at shorter precisions too. A literal
 /// that underflows to zero retains its own encoding.
-fn padded_float(value: &str) -> Option<f64> {
+fn padded_float(value: &str, parsed_float: Option<f64>) -> Option<f64> {
     let literal = WideDecimal::read(value)?;
     let digits = literal.digits().count();
     if literal.scale <= 0 || !(1..=17).contains(&digits) {
         return None;
     }
-    let float = value.parse::<f64>().expect("encoded numeric literal");
+    let float =
+        parsed_float.unwrap_or_else(|| value.parse::<f64>().expect("encoded numeric literal"));
     if !float.is_finite() || float == 0.0 || (float.is_normal() && digits != 17) {
         return None;
     }
@@ -348,6 +402,47 @@ fn padded_float(value: &str) -> Option<f64> {
     WideDecimal::read(written.as_str())
         .is_some_and(|rendered| literal.same_value(&rendered))
         .then_some(float)
+}
+
+/// True when `trimmed` (already parsed as `i64` or `u64`) is already identical
+/// to `ExactDecimal::integer(n).canonical()`.
+fn is_canonical_integer_spelling(trimmed: &str) -> bool {
+    let bytes = trimmed.as_bytes();
+    match bytes.first() {
+        Some(b'0') => bytes.len() == 1,
+        Some(b'1'..=b'9') => true,
+        Some(b'-') => matches!(bytes.get(1), Some(b'1'..=b'9')),
+        _ => false,
+    }
+}
+
+/// True when `trimmed` (already parsed as `f64`) is already identical to
+/// `ExactDecimal::from_text(trimmed).unwrap().canonical()`.
+fn is_canonical_decimal_spelling(trimmed: &str) -> bool {
+    let bytes = trimmed.as_bytes();
+    // At most 38 bytes with a `.` holds at most 37 digits and scale at most
+    // 35, always within `i128` and `MAX_DECIMAL_SCALE`.
+    if bytes.len() > 38 {
+        return false;
+    }
+    let rest = match bytes.first() {
+        Some(b'-') => &bytes[1..],
+        _ => bytes,
+    };
+    let Some(dot) = rest.iter().position(|&b| b == b'.') else {
+        return false;
+    };
+    let whole = &rest[..dot];
+    let frac = &rest[dot + 1..];
+    if whole.is_empty() || frac.is_empty() {
+        return false;
+    }
+    let whole_ok = (whole.len() == 1 && whole[0] == b'0')
+        || (matches!(whole[0], b'1'..=b'9') && whole[1..].iter().all(u8::is_ascii_digit));
+    if !whole_ok {
+        return false;
+    }
+    matches!(frac.last(), Some(b'1'..=b'9')) && frac.iter().all(u8::is_ascii_digit)
 }
 
 fn encode_float(value: f64, display: fmt::Arguments<'_>, output: &mut Vec<u8>) {
@@ -366,12 +461,13 @@ fn encode_float(value: f64, display: fmt::Arguments<'_>, output: &mut Vec<u8>) {
     }
 }
 
-fn encode_number(value: &str, output: &mut Vec<u8>) {
+fn encode_number_with_f64(value: &str, parsed_float: Option<f64>, output: &mut Vec<u8>) {
     if let Some(exact) = ExactDecimal::from_text(value) {
         decimal(exact, output);
         return;
     }
-    let float = value.parse::<f64>().expect("classified as numeric");
+    let float =
+        parsed_float.unwrap_or_else(|| value.parse::<f64>().expect("classified as numeric"));
     let Some(wide) = WideDecimal::read(value) else {
         encode_float(float, format_args!("{float}"), output);
         return;

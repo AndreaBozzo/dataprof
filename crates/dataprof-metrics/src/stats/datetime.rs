@@ -551,6 +551,27 @@ impl DateTimeAccumulator {
         }
     }
 
+    /// Like [`Self::update_present_returning_date`] when the caller already
+    /// classified `value`. Numeric and boolean tokens cannot parse as dates,
+    /// so they increment `checked` without running the date prefilter or
+    /// parsers (#1564).
+    #[doc(hidden)]
+    pub fn update_present_classified_returning_date(
+        &mut self,
+        value: &str,
+        class: dataprof_core::LexicalClass,
+    ) -> Option<DualDate> {
+        match class {
+            dataprof_core::LexicalClass::Numeric | dataprof_core::LexicalClass::Boolean => {
+                self.checked += 1;
+                None
+            }
+            dataprof_core::LexicalClass::Date | dataprof_core::LexicalClass::Text => {
+                self.update_present_returning_date(value)
+            }
+        }
+    }
+
     /// Like [`Self::update`], returning the parsed `(day_first, month_first)`
     /// dates for row-level pair comparison without reparsing.
     pub fn update_returning_date(&mut self, value: &str) -> Option<DualDate> {
@@ -1971,5 +1992,88 @@ mod tests {
             assert_eq!(legacy_timeliness_reader(compact, None), None, "{compact}");
             assert_eq!(parse_date_value(compact, None), None, "{compact}");
         }
+    }
+
+    /// Proves that numeric and boolean lexical classes can never parse as a
+    /// date in either slash order, while `update_present_classified_returning_date`
+    /// still increments `checked` and keeps parsing date and text-classified
+    /// values (such as padded dates or short years) identically (#1564).
+    #[test]
+    fn numeric_and_boolean_classes_never_parse_as_dates_and_increment_checked() {
+        use crate::analysis::inference::lexical_class;
+        use dataprof_core::LexicalClass;
+
+        let skipped_samples = [
+            "0",
+            "-0",
+            "42",
+            "-123456",
+            "007",
+            "20240115",
+            "19991231",
+            "9007199254740993",
+            "-9223372036854775808",
+            "18446744073709551615",
+            "12.34",
+            "-0.0",
+            "1e-1000000",
+            "1.5e-3",
+            "1e400",
+            "1e-400",
+            "4.9406564584124654e-324",
+            "NaN",
+            "-nan",
+            "inf",
+            "-infinity",
+            "true",
+            "false",
+            "TRUE",
+            "False",
+        ];
+        for sample in skipped_samples {
+            let class = lexical_class(sample.trim());
+            assert!(
+                matches!(class, LexicalClass::Numeric | LexicalClass::Boolean),
+                "{sample:?} classified as {class:?}"
+            );
+            assert!(
+                parse_flexible_full(sample, false).is_none()
+                    && parse_flexible_full(sample, true).is_none(),
+                "numeric/boolean token {sample:?} parsed as a date"
+            );
+        }
+
+        let mixed = [
+            "42",
+            "20240115",
+            "1e-1000000",
+            "true",
+            "2024-01-15",
+            "01/02/2024",
+            "12/31/2024",
+            "2025- 1-01",
+            "1-1-1 1:1",
+            "15 Jan 2024",
+            "not a date",
+        ];
+        let window = TimelinessWindow::new(NaiveDate::from_ymd_opt(2025, 6, 1).unwrap(), 5.0);
+        let mut plain = DateTimeAccumulator::with_timeliness_window(window);
+        let mut classified = DateTimeAccumulator::with_timeliness_window(window);
+        for value in mixed {
+            let class = lexical_class(value.trim());
+            let expected = plain.update_present_returning_date(value);
+            let actual = classified.update_present_classified_returning_date(value, class);
+            assert_eq!(actual, expected, "DualDate mismatch on {value:?}");
+        }
+        assert_eq!(classified.checked, mixed.len());
+        assert_eq!(classified.checked, plain.checked);
+        assert_eq!(
+            classified.timeliness_summary(window),
+            plain.timeliness_summary(window)
+        );
+        assert_eq!(
+            serde_json::to_value(classified.finish()).unwrap(),
+            serde_json::to_value(plain.finish()).unwrap()
+        );
     }
 }

@@ -470,6 +470,34 @@ impl ColumnState {
         self.observe_cell(IngestedCell::present_text(value))
     }
 
+    /// Observe one effective non-null text cell whose null classification has
+    /// already been applied (e.g. a valid slot of a batch-classified Arrow
+    /// string array), without re-running the column's null matcher (#886).
+    #[doc(hidden)]
+    #[inline]
+    pub fn observe_preclassified_present(&mut self, value: &str) -> Option<DualDate> {
+        self.observe_classified(IngestedCell::present_text(value), Some(value))
+    }
+
+    /// Record `effective_nulls` already-classified null cells for a batch, of
+    /// which `source_missing` were already missing at source before text
+    /// null-vocabulary matching (#886).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `source_missing > effective_nulls`.
+    #[doc(hidden)]
+    #[inline]
+    pub fn record_preclassified_nulls(&mut self, effective_nulls: usize, source_missing: usize) {
+        assert!(
+            source_missing <= effective_nulls,
+            "source missing count ({source_missing}) cannot exceed effective null count ({effective_nulls})"
+        );
+        self.counters.count += effective_nulls;
+        self.counters.null_count += effective_nulls;
+        self.counters.missing_count += source_missing;
+    }
+
     #[inline]
     fn observe_classified(
         &mut self,
@@ -505,18 +533,20 @@ impl ColumnState {
             self.text_lengths.update(char_len(value));
         }
 
-        let parsed_date = if is_bounded || self.plan.timeliness_window.is_some() {
-            self.dates.update_present_returning_date(value)
-        } else {
-            None
-        };
-
-        // The tally classifies the value once; the fingerprint reuses it.
-        let class = self.lexical.record_present_for_packs(
+        // The tally classifies the value once; dates, fingerprint and numeric
+        // accumulators reuse the class and parsed numeric token (#1564).
+        let classified = self.lexical.record_present_for_packs_classified(
             value,
             self.plan.include_patterns,
             self.plan.include_value_quality,
         );
+
+        let parsed_date = if is_bounded || self.plan.timeliness_window.is_some() {
+            self.dates
+                .update_present_classified_returning_date(value, classified.class)
+        } else {
+            None
+        };
 
         if !is_container {
             if self.plan.float32_values {
@@ -525,9 +555,10 @@ impl ColumnState {
                     Err(_) => self.fingerprint.withhold(),
                 }
             } else if self.plan.decimal_values {
-                self.fingerprint.update_present_decimal_text(value);
+                self.fingerprint
+                    .update_classified_decimal_cell(value, classified);
             } else {
-                self.fingerprint.update_classified_text(value, Some(class));
+                self.fingerprint.update_classified_cell(value, classified);
             }
         }
 
@@ -535,9 +566,9 @@ impl ColumnState {
             // The reading the sample's statistics use: these aggregates
             // replace the sample's, so a decimal must keep its digits here too.
             let number = if self.plan.decimal_values {
-                ParsedNumber::parse_decimal(value)
+                ParsedNumber::from_classified_decimal(classified)
             } else {
-                ParsedNumber::parse(value)
+                ParsedNumber::from_classified(classified)
             };
             if let Some(number) = number {
                 self.numeric.update_number(number);
@@ -818,20 +849,18 @@ impl ColumnState {
         }
     }
 
-    /// Spill the streaming exact distinct set to HyperLogLog, returning bytes
-    /// freed (0 if materialized, already spilled, or caller-pinned).
-    pub fn spill_distinct(&mut self) -> usize {
+    /// The streaming distinct estimator, for
+    /// [`spill_largest_exact_sets`](crate::spill_largest_exact_sets). `None`
+    /// when materialized or when the caller pinned an exact limit.
+    #[doc(hidden)]
+    pub fn budgeted_distinct_mut(&mut self) -> Option<&mut CardinalityEstimator> {
         match &mut self.retention {
             RetentionState::Bounded {
                 distinct,
                 limit_requested,
                 ..
-            } if !*limit_requested => {
-                let freed = distinct.exact_bytes();
-                distinct.spill();
-                freed
-            }
-            _ => 0,
+            } if !*limit_requested => Some(distinct),
+            _ => None,
         }
     }
 
