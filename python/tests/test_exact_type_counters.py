@@ -1,8 +1,7 @@
 """A column's type and lexical forms are counted over every value read (#788).
 
-A file, pandas and Arrow keep 10,000 values of each column; a dict and CSV
-bytes hold every value. A text column used to be typed and classified from the
-kept values, so one zero-padded code outside them, or a share at a type
+Every route keeps 10,000 values of each column. A text column used to be typed
+and classified from the kept values, so one zero-padded code outside them, or a share at a type
 threshold, typed the same data otherwise by route. Every route now reports the
 type, ``type_homogeneity``, ``locale_number_count`` and ``zero_padded_count`` of
 every value read. Zero-padded values make digit codes from 1% of the numbers,

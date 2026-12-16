@@ -2,9 +2,9 @@
 //! their own grammar boundary, before validating or consuming its value.
 
 use crate::{
-    CompositeKeySummary, FinishedColumn, LexicalTally, ProfileReport, ReportAssembler,
-    SourceIdentity, StreamingColumnCollection, TimelinessTallies,
-    profiles_from_streaming_with_hints, streaming_stats::FinishedStreamingCollection,
+    CompositeKeySummary, FinishedColumn, ProfileReport, ReportAssembler, SourceIdentity,
+    StreamingColumnCollection, TimelinessTallies, profiles_from_streaming_with_hints,
+    streaming_stats::FinishedStreamingCollection,
 };
 use dataprof_core::{
     AnalysisOptions, ColumnProfile, DataSource, ExecutionMetadata, TruncationReason,
@@ -288,35 +288,14 @@ impl FinishedStreamingCollection {
                 timeliness.columns.insert(name, dates);
             }
         }
-        Self::from_parts(
-            profiles,
-            samples,
-            tallies,
-            timeliness,
-            duplicates,
-            completeness,
-            keys,
-        )
-    }
-
-    #[doc(hidden)]
-    pub fn from_parts(
-        profiles: Vec<ColumnProfile>,
-        samples: HashMap<String, Vec<String>>,
-        lexical_tallies: HashMap<String, LexicalTally>,
-        timeliness_tallies: TimelinessTallies,
-        row_duplicates: Option<RowDuplicateSummary>,
-        row_completeness: Option<RowCompletenessSummary>,
-        composite_keys: Vec<CompositeKeySummary>,
-    ) -> Self {
         Self {
             profiles,
             samples,
-            lexical_tallies,
-            timeliness_tallies,
-            row_duplicates,
-            row_completeness,
-            composite_keys,
+            lexical_tallies: tallies,
+            timeliness_tallies: timeliness,
+            row_duplicates: duplicates,
+            row_completeness: completeness,
+            composite_keys: keys,
         }
     }
 }

@@ -1,12 +1,11 @@
-//! Mapping profiling errors onto Python exceptions, and the semantic-hint check
-//! of the Python container route, which builds its report without `Profiler`.
+//! Mapping profiling errors onto Python exceptions.
 
 use pyo3::exceptions::{
     PyFileNotFoundError, PyIOError, PyPermissionError, PyRuntimeError, PyValueError,
 };
 use pyo3::prelude::*;
 
-use dataprof::{DataProfilerError, ProfileReport, SemanticHints};
+use dataprof::DataProfilerError;
 
 /// Map a profiling error to the most appropriate Python exception.
 ///
@@ -140,31 +139,4 @@ fn analysis_error_to_py_uncaused(err: &DataProfilerError) -> PyErr {
         }
         _ => PyRuntimeError::new_err(format!("Analysis failed: {message}")),
     }
-}
-
-/// Enforce the semantic-hint contract against a freshly built report: every
-/// hinted column must exist, and no hint may be proven inert over the full data.
-pub(crate) fn validate_report_hints(
-    report: &ProfileReport,
-    hints: &SemanticHints,
-    quality_requested: bool,
-) -> PyResult<()> {
-    if hints.is_empty() {
-        return Ok(());
-    }
-    hints
-        .validate_quality_usage(quality_requested)
-        .map_err(|e| analysis_error_to_py(&e))?;
-    let names: Vec<&str> = report
-        .column_profiles
-        .iter()
-        .map(|c| c.name.as_str())
-        .collect();
-    hints
-        .validate_names(&names)
-        .map_err(|e| analysis_error_to_py(&e))?;
-    hints
-        .validate_bindings(&report.semantic_hint_bindings)
-        .map_err(|e| analysis_error_to_py(&e))?;
-    Ok(())
 }

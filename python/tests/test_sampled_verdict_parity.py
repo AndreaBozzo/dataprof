@@ -1,15 +1,18 @@
-"""A sampled route's verdict is the verdict of a route that reads every value (#1307).
+"""A sampled verdict is the verdict of an exact profile, or none (#1307).
 
-A file keeps a sample of each column's values past 10,000; a dict holds every
-value. The two groups are each compared within themselves elsewhere, and the
-fuzz targets stop at 32 rows, so nothing held one group to the other above the
-sample size, where the score bounds, the estimated scores and the sampled
-quality path decide. Three wrong verdicts lived there (#1293, #1304, #1305).
+Every route keeps a sample of each column's values past 10,000, where the score
+bounds, the estimated scores and the sampled quality path decide. Three wrong
+verdicts lived there (#1293, #1304, #1305).
 
 One property, per check of the policy:
 
-    For the same data and the same policy, the verdict of the file route is
-    the verdict of the dict route, or it is inconclusive.
+    The verdict on the sampled source is the verdict on an exact profile of the
+    same data, or it is inconclusive.
+
+No route is exact at this size. The reference is the same data at a quarter of
+the rows, which fits the sample with the same shares. A case that hangs on one
+single value has no such quarter: its reference is the source itself in a dict,
+and ``ORACLE`` states the verdict it must have.
 
 Each case places a few values where a sample can choose differently from the
 source: a quartile at the boundary between two values, the one slash date that
@@ -24,6 +27,7 @@ owner, and the test fails when it stops disagreeing, so the list stays true.
 from __future__ import annotations
 
 import json
+from collections import Counter
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -117,12 +121,12 @@ CASES: dict[str, tuple[Callable[[int], Columns], dict[str, Any]]] = {
 }
 
 # Cases that disagree today, with the issue that owns the fix and each
-# disagreement as (check group, file verdict, dict verdict). A case must show
+# disagreement as (check group, sampled verdict, reference verdict). A case must show
 # exactly these: another disagreement fails, and so does one of these going
 # away. The typing cases left when every route typed from every value (#788).
 KNOWN: dict[str, tuple[str, set[tuple[str, str, str]]]] = {}
 
-# What the dict must decide, so a case keeps meaning what its comment says.
+# What the reference must decide, so a case keeps meaning what its comment says.
 ORACLE: dict[str, dict[str, str]] = {
     "first quartile above": {"accuracy": "inconclusive"},
     "first quartile below": {"accuracy": "inconclusive"},
@@ -130,9 +134,21 @@ ORACLE: dict[str, dict[str, str]] = {
     "slash date future": {"forbid future_dates": "fail"},
     "slash date past": {"forbid future_dates": "pass"},
     "slash date pair": {"forbid temporal_order_violations": "pass"},
+    "zero padded": {"accuracy": "inconclusive"},
     "zero padded share": {"accuracy": "inconclusive"},
     "key duplicate": {"forbid key_duplicates": "fail"},
 }
+
+
+def _exact(columns: Columns) -> Columns | None:
+    """A quarter of the rows with the same shares, or None when a count has no quarter."""
+    counts = {name: Counter(values) for name, values in columns.items()}
+    if len(counts) > 1 or any(n % 4 for column in counts.values() for n in column.values()):
+        return None
+    return {
+        name: [value for value, n in column.items() for _ in range(n // 4)]
+        for name, column in counts.items()
+    }
 
 
 def _csv(columns: Columns) -> str:
@@ -142,7 +158,7 @@ def _csv(columns: Columns) -> str:
 
 
 def _thresholds(score: float | None) -> list[float]:
-    """The dict's score and a hundredth either side: the place a sample errs."""
+    """The reference's score and a hundredth either side: the place a sample errs."""
     if score is None:
         return [50.0]
     around = (score - 0.01, score, score + 0.01)
@@ -162,31 +178,39 @@ def _checks(oracle: dp.ProfileReport) -> Iterator[tuple[str, str, dict[str, Any]
         yield f"forbid {code}", f"forbid {code}", {"forbid_findings": [code]}
 
 
-def test_the_file_route_gives_the_verdict_of_the_dict_or_none(tmp_path: Path) -> None:
-    # Each disagreement as its (group, file verdict, dict verdict) and a line.
+def test_a_sampled_source_gives_the_verdict_of_an_exact_profile_or_none(tmp_path: Path) -> None:
+    # Each disagreement as its (group, sampled verdict, reference verdict) and a line.
     wrong: dict[str, list[tuple[tuple[str, str, str], str]]] = {name: [] for name in CASES}
     oracle_wrong = []
-    dict_verdicts: set[str] = set()
+    expected_verdicts: set[str] = set()
+    exact_cases = set()
     decided = 0
-    for name, (build, options) in CASES.items():
+    for name, (build, extra) in CASES.items():
         for order in ORDERS:
+            options: dict[str, Any] = dict(extra)
             columns = build(order)
             path = tmp_path / "data.csv"
             path.write_text(_csv(columns), encoding="utf-8")
-            oracle = dp.profile(columns, reference_date=REFERENCE, **options)
+            quarter = _exact(columns)
+            if quarter is not None:
+                exact_cases.add(name)
+                # Duplicates depend on the row count and are never sampled.
+                scored = [d for d in DIMENSIONS if d != "uniqueness"]
+                options["quality_dimensions"] = scored
+            oracle = dp.profile(quarter or columns, reference_date=REFERENCE, **options)
             report = dp.profile(str(path), reference_date=REFERENCE, **options)
             saved = dp.ProfileReport.from_json(report.to_json())
             for group, label, policy in _checks(oracle):
                 expected = oracle.check(**policy).verdict
-                dict_verdicts.add(expected)
+                expected_verdicts.add(expected)
                 want = ORACLE.get(name, {}).get(group)
                 if want is not None and expected != want:
-                    oracle_wrong.append(f"{name}, order {order}: dict {label} {expected}")
+                    oracle_wrong.append(f"{name}, order {order}: reference {label} {expected}")
                 for form, got in (("run", report), ("saved", saved)):
                     verdict = got.check(**policy).verdict
                     decided += verdict != "inconclusive"
                     if verdict not in {expected, "inconclusive"}:
-                        line = f"order {order} [{form}] {label}: {verdict}, dict {expected}"
+                        line = f"order {order} [{form}] {label}: {verdict}, reference {expected}"
                         wrong[name].append(((group, verdict, expected), line))
 
     unexpected = []
@@ -200,7 +224,8 @@ def test_the_file_route_gives_the_verdict_of_the_dict_or_none(tmp_path: Path) ->
     assert not settled, f"no longer disagree, remove from KNOWN: {', '.join(settled)}"
 
     assert not oracle_wrong, "\n".join(oracle_wrong)
-    # The comparison means something only if the dict decides both ways and
-    # the file route decides some checks rather than leaving all open.
-    assert dict_verdicts == {"pass", "fail", "inconclusive"}
+    # The comparison means something only if the reference decides both ways and
+    # the sampled source decides some checks rather than leaving all open.
+    assert set(CASES) == exact_cases | set(ORACLE)
+    assert expected_verdicts == {"pass", "fail", "inconclusive"}
     assert decided

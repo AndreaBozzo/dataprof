@@ -582,7 +582,7 @@ fn streaming_collection_merges_partitions_with_different_windows_and_limits() {
 }
 
 #[test]
-fn materialized_retention_matches_analyze_column_for_borrowed_and_owned() {
+fn materialized_retention_matches_analyze_column() {
     let raw: Vec<String> = ["2025-01-15", "2025-02-20", "", "2025-03-25", "NULL"]
         .map(String::from)
         .to_vec();
@@ -592,19 +592,13 @@ fn materialized_retention_matches_analyze_column_for_borrowed_and_owned() {
         ColumnPlan::for_text("dt").with_retention(ColumnRetention::materialized(None)),
     );
     let mut borrowed = Vec::new();
-    let mut owned = Vec::new();
     for value in &raw {
         if let Some(present) = state.observe_value(value).present {
             borrowed.push(present);
-            owned.push(present.to_string());
         }
     }
     assert_eq!(
         serde_json::to_value(state.finish_materialized_borrowed(&borrowed)).unwrap(),
-        serde_json::to_value(&expected).unwrap()
-    );
-    assert_eq!(
-        serde_json::to_value(state.finish_materialized_owned(&owned)).unwrap(),
         serde_json::to_value(&expected).unwrap()
     );
 }
@@ -664,8 +658,10 @@ fn bounded_and_materialized_retention_agree_on_decimal_values() {
     let numeric = |profile: dataprof::ColumnProfile| serde_json::to_value(&profile.stats).unwrap();
 
     let bounded = numeric(observe(ColumnRetention::bounded(None)).finish_profile());
-    let materialized =
-        numeric(observe(ColumnRetention::materialized(None)).finish_materialized_owned(&values));
+    let borrowed: Vec<_> = values.iter().map(String::as_str).collect();
+    let materialized = numeric(
+        observe(ColumnRetention::materialized(None)).finish_materialized_borrowed(&borrowed),
+    );
     assert_eq!(bounded, materialized);
     assert!(bounded.to_string().contains("0.0158"), "{bounded}");
 }

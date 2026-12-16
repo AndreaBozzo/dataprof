@@ -1359,9 +1359,9 @@ validity are still computed over a uniform sample of up to 10,000 values per
 column, so they are estimates once an outlier-eligible numeric column or a
 patterned column holds more than 10,000 non-null values. The threshold is per
 column, not per source: 40,000 rows whose numeric column has 200 non-null values
-stay exact. A route that holds every value (Python containers) lists
-the same two components as sampled past that threshold, so its record matches a
-streaming route for the same data; its interval then closes on the score. Each column weighs as many values
+stay exact. Dicts and lists of records use the same sample as files, CSV bytes
+and Arrow tables. The profiler samples present values before parsing numbers,
+so invalid values can take a place in the sample. Each column weighs as many values
 as it holds in the source, not as many as its sample kept, so a sampled score
 lies within its own interval (`metric_semantics.sampled_score_estimator`). The
 report bounds them: `report.quality_score_bounds` gives an interval per sampled
