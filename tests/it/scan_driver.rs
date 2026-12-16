@@ -47,3 +47,123 @@ fn row_caps_count_records_and_require_an_unread_record() {
         }
     }
 }
+
+#[cfg(feature = "arrow")]
+mod columnar {
+    use super::*;
+    use dataprof::{ProgressEvent, ProgressSink, StopCondition};
+    use dataprof_parquet::ArrowProfiler;
+    use std::{
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
+
+    #[test]
+    fn decoder_bounds_and_byte_stop_use_the_unread_record() {
+        let csv = input(".csv", "n,v\n1,a\n2,b\n3\n4,d\n");
+        let run = |stop| {
+            ArrowProfiler::new()
+                .batch_size(2)
+                .csv_config(CsvParserConfig::default())
+                .stop_condition(stop)
+                .analyze_csv_file(csv.path())
+                .unwrap()
+                .execution
+        };
+        for cap in [0, 3, 4, 5, usize::MAX] {
+            let e = run(StopCondition::MaxRows(cap as u64));
+            assert_eq!(e.rows_processed, cap.min(4));
+            assert_eq!(
+                e.truncation_reason,
+                (cap < 4).then_some(TruncationReason::MaxRows(cap as u64))
+            );
+            assert_eq!(e.source_exhausted, cap >= 4);
+        }
+        let both = |cap| {
+            run(StopCondition::Any(vec![
+                StopCondition::MaxBytes(1),
+                StopCondition::MaxRows(cap),
+            ]))
+        };
+        let bytes = both(3);
+        assert_eq!(bytes.rows_processed, 2);
+        assert_eq!(bytes.ragged_row_count, Some(0));
+        assert_eq!(bytes.truncation_reason, Some(TruncationReason::MaxBytes(1)));
+        let rows = both(2);
+        assert_eq!(rows.rows_processed, 2);
+        assert_eq!(rows.truncation_reason, Some(TruncationReason::MaxRows(2)));
+        let last = input(".csv", "n,v\n1,a\n2,b\n\n");
+        let full = ArrowProfiler::new()
+            .batch_size(2)
+            .stop_condition(StopCondition::MaxBytes(1))
+            .analyze_csv_file(last.path())
+            .unwrap()
+            .execution;
+        assert!(full.source_exhausted);
+        assert_eq!(full.truncation_reason, None);
+        assert_eq!(
+            full.bytes_consumed,
+            Some(last.as_file().metadata().unwrap().len())
+        );
+        assert_eq!(full.rows_processed, 2);
+    }
+
+    #[test]
+    fn wide_retry_restarts_totals_but_keeps_progress_history() {
+        let csv = input(".csv", "n,v\n1,a\n2,b\n3,c,extra\n4,d\n5,e\n");
+        let size = csv.as_file().metadata().unwrap().len();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let received = events.clone();
+        let report = ArrowProfiler::new()
+            .batch_size(2)
+            .csv_config(CsvParserConfig::default())
+            .stop_condition(StopCondition::MaxBytes(size + 1))
+            .progress(
+                ProgressSink::Callback(Arc::new(move |event| received.lock().unwrap().push(event))),
+                Duration::ZERO,
+            )
+            .analyze_csv_file(csv.path())
+            .unwrap();
+        assert_eq!(report.execution.rows_processed, 5);
+        assert_eq!(report.execution.bytes_consumed, Some(size));
+        assert_eq!(report.execution.ragged_row_count, Some(1));
+        assert_eq!(report.column_profiles[0].total_count, 5);
+        let events = events.lock().unwrap();
+        let mut history = Vec::new();
+        for event in events.iter() {
+            history.push(match event {
+                ProgressEvent::Started {
+                    estimated_total_rows: None,
+                    estimated_total_bytes: Some(bytes),
+                } => ("start", 0, *bytes),
+                ProgressEvent::SchemaDetected { column_names } if column_names == &["n", "v"] => {
+                    ("schema", 0, 0)
+                }
+                ProgressEvent::ChunkProcessed {
+                    rows_processed,
+                    bytes_consumed,
+                    ..
+                } => ("chunk", *rows_processed, *bytes_consumed),
+                ProgressEvent::Finished {
+                    total_rows,
+                    total_bytes,
+                    truncated: false,
+                    ..
+                } => ("finish", *total_rows, *total_bytes),
+                other => panic!("unexpected progress event {other:?}"),
+            });
+        }
+        assert_eq!(
+            history,
+            [
+                ("start", 0, size),
+                ("schema", 0, 0),
+                ("chunk", 2, size),
+                ("chunk", 2, size),
+                ("chunk", 4, size),
+                ("chunk", 5, size),
+                ("finish", 5, size)
+            ]
+        );
+    }
+}

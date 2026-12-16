@@ -11,27 +11,26 @@ use std::path::Path;
 use crate::record_batch_analyzer::RecordBatchAnalyzer;
 use dataprof_core::{
     AnalysisOptions, DataProfilerError, DataSource, ExecutionMetadata, FileFormat, ParquetMetadata,
-    QualityDimension, SemanticHints, TruncationReason, content_digest::hash_file_if_unchanged,
+    QualityDimension, SemanticHints, content_digest::hash_file_if_unchanged,
 };
-use dataprof_runtime::{ProfileReport, ReportAssembler, SourceIdentity};
+use dataprof_runtime::{ProfileReport, SourceIdentity, scan::Scan};
 
 /// Shared file/bytes/HTTP sampling plan. Fixed-size planning stays independent
 /// of row-group layout and reader batch size, and never allocates per row.
 pub(crate) struct ParquetRowSample {
     source_rows: usize,
-    max_rows: usize,
     ranges: Vec<std::ops::Range<usize>>,
 }
 
 impl ParquetRowSample {
     pub(crate) fn new(
         source_rows: i64,
-        max_rows: Option<usize>,
+        scan: &mut Scan,
     ) -> Result<Option<Self>, DataProfilerError> {
         let source_rows = usize::try_from(source_rows).map_err(|error| {
             DataProfilerError::parquet_with_source("Invalid Parquet source row count", error)
         })?;
-        let Some(max_rows) = max_rows.filter(|max| *max < source_rows) else {
+        let Some(max_rows) = scan.selection(source_rows) else {
             return Ok(None);
         };
         let count = max_rows.min(32);
@@ -58,7 +57,6 @@ impl ParquetRowSample {
         };
         Ok(Some(Self {
             source_rows,
-            max_rows,
             ranges,
         }))
     }
@@ -69,9 +67,7 @@ impl ParquetRowSample {
 
     pub(crate) fn record(&self, execution: ExecutionMetadata) -> ExecutionMetadata {
         let ratio = execution.rows_processed as f64 / self.source_rows as f64;
-        let mut execution = execution
-            .with_truncation(TruncationReason::MaxRows(self.max_rows as u64))
-            .with_sampling(ratio);
+        let mut execution = execution.with_sampling(ratio);
         execution.sampled_row_ranges = Some(
             self.ranges
                 .iter()
@@ -584,7 +580,6 @@ fn analyze_parquet_chunks<R: ChunkReader + 'static>(
     config: &ParquetConfig,
     options: &AnalysisOptions,
 ) -> Result<ProfileReport, DataProfilerError> {
-    let semantic_hints = options.semantic_hints();
     let start = std::time::Instant::now();
 
     let builder = ParquetRecordBatchReaderBuilder::try_new(chunks).map_err(|error| {
@@ -601,7 +596,8 @@ fn analyze_parquet_chunks<R: ChunkReader + 'static>(
     let version = file_metadata.version();
     // Parquet knows its exact row count up front, so truncation can be decided on
     // what the file holds rather than inferred from how many rows we read.
-    let row_sample = ParquetRowSample::new(file_metadata.num_rows(), config.max_rows)?;
+    let mut scan = Scan::new(config.max_rows);
+    let row_sample = ParquetRowSample::new(file_metadata.num_rows(), &mut scan)?;
 
     let compression = if num_row_groups > 0 && parquet_meta.row_group(0).num_columns() > 0 {
         format!("{:?}", parquet_meta.row_group(0).column(0).compression())
@@ -639,7 +635,9 @@ fn analyze_parquet_chunks<R: ChunkReader + 'static>(
     })?;
     let arrow_schema = reader.schema();
 
-    let mut analyzer = RecordBatchAnalyzer::new().with_analysis_options(options);
+    let mut analyzer = RecordBatchAnalyzer::new()
+        .with_analysis_options(options)
+        .with_scan(scan);
     analyzer.initialize_projected_schema(arrow_schema.as_ref())?;
     for batch_result in reader {
         let batch = batch_result.map_err(|error| {
@@ -651,14 +649,7 @@ fn analyze_parquet_chunks<R: ChunkReader + 'static>(
         analyzer.process_batch(&batch)?;
     }
 
-    let column_profiles = analyzer.to_profiles_with_hints(
-        !options.include_statistics(),
-        !options.include_patterns(),
-        options.locale(),
-        semantic_hints,
-    );
-    let total_rows = analyzer.total_rows();
-    let sample_columns = analyzer.create_sample_columns();
+    let (scan, finished) = analyzer.finish(true)?;
     let scan_time_ms = start.elapsed().as_millis();
 
     let parquet_metadata = Some(ParquetMetadata {
@@ -670,10 +661,9 @@ fn analyze_parquet_chunks<R: ChunkReader + 'static>(
         uncompressed_size_bytes: None,
     });
 
-    let num_columns = column_profiles.len();
-
-    let mut execution =
-        ExecutionMetadata::new(total_rows, num_columns, scan_time_ms).with_engine("parquet");
+    let mut execution = scan
+        .execution(finished.column_count(), scan_time_ms)
+        .with_engine("parquet");
     if let Some(sample) = &row_sample {
         execution = sample.record(execution);
     }
@@ -702,16 +692,7 @@ fn analyze_parquet_chunks<R: ChunkReader + 'static>(
         },
     };
 
-    Ok(ReportAssembler::new(data_source, execution)
-        .columns(column_profiles)
-        .with_row_duplicates(analyzer.row_duplicate_summary())
-        .with_composite_keys(analyzer.composite_key_summaries()?)
-        .with_row_completeness(analyzer.row_completeness_summary())
-        .with_quality_data(sample_columns)
-        .with_lexical_tallies(analyzer.lexical_tallies())
-        .with_timeliness_tallies(analyzer.timeliness_tallies())
-        .with_analysis_options(options)
-        .build())
+    Ok(finished.report(data_source, execution, options, None))
 }
 
 #[cfg(test)]
@@ -749,7 +730,7 @@ mod tests {
         let largest = i64::try_from(usize::MAX).unwrap_or(i64::MAX);
         for rows in [1, 2, 31, 32, 33, 100, 1_001, largest] {
             for cap in [0, 1, 2, 3, 31, 32, 33, 99, rows as usize - 1, rows as usize] {
-                let sample = ParquetRowSample::new(rows, Some(cap))?;
+                let sample = ParquetRowSample::new(rows, &mut Scan::new(Some(cap)))?;
                 if cap >= rows as usize {
                     assert!(sample.is_none());
                     continue;
@@ -775,9 +756,9 @@ mod tests {
                 assert_eq!(sample.selection().row_count(), cap);
             }
         }
-        assert!(ParquetRowSample::new(-1, Some(1)).is_err());
-        assert!(ParquetRowSample::new(0, Some(0))?.is_none());
-        assert!(ParquetRowSample::new(100, None)?.is_none());
+        assert!(ParquetRowSample::new(-1, &mut Scan::new(Some(1))).is_err());
+        assert!(ParquetRowSample::new(0, &mut Scan::new(Some(0)))?.is_none());
+        assert!(ParquetRowSample::new(100, &mut Scan::new(None))?.is_none());
         Ok(())
     }
 

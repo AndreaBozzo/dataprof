@@ -18,7 +18,11 @@ use dataprof_metrics::{
 };
 use dataprof_metrics::{RowCompletenessSummary, RowDuplicateSummary};
 use dataprof_runtime::{RowCompletenessTracker, RowSignature, RowUniquenessTracker};
-pub(crate) use nulls::classify_batch;
+use dataprof_runtime::{
+    scan::{FinishedEvidence, Scan},
+    streaming_stats::FinishedStreamingCollection,
+};
+use nulls::classify_batch;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
@@ -816,7 +820,9 @@ pub struct RecordBatchAnalyzer {
     /// without adding any column.
     schema_initialized: bool,
     struct_parent_null_columns: BTreeSet<String>,
-    total_rows: usize,
+    pub(crate) scan: Scan,
+    csv_text: bool,
+    track_rows: bool,
     row_tracker: BatchRowTracker,
     key_tracker: dataprof_runtime::CompositeKeyTracker,
     temporal_pairs: TemporalPairTracker,
@@ -870,7 +876,9 @@ impl RecordBatchAnalyzer {
             column_order: Vec::new(),
             schema_initialized: false,
             struct_parent_null_columns: BTreeSet::new(),
-            total_rows: 0,
+            scan: Scan::new(None),
+            csv_text: false,
+            track_rows: true,
             row_tracker: BatchRowTracker::default(),
             key_tracker: dataprof_runtime::CompositeKeyTracker::default(),
             temporal_pairs: TemporalPairTracker::default(),
@@ -922,6 +930,90 @@ impl RecordBatchAnalyzer {
             self.temporal_pairs.register_columns(&self.column_order);
         }
         self
+    }
+
+    #[doc(hidden)]
+    pub fn with_scan(mut self, scan: Scan) -> Self {
+        self.scan = scan;
+        self
+    }
+
+    #[doc(hidden)]
+    pub fn scan(&mut self) -> &mut Scan {
+        &mut self.scan
+    }
+
+    // CSV supplies undeclared raw text. Keep its lexical plan and skip
+    // duplicate tracking when quality was not requested.
+    pub(crate) fn csv(
+        scan: Scan,
+        options: &AnalysisOptions,
+        names: &[String],
+        memory_limit_mb: usize,
+    ) -> Self {
+        let mut analyzer = Self::new().with_analysis_options(options).with_scan(scan);
+        analyzer.csv_text = true;
+        analyzer.track_rows = options.include_quality();
+        analyzer.schema_initialized = true;
+        analyzer.exact_sets_budget = memory_limit_mb.saturating_mul(1024 * 1024) / 100 * 80;
+        analyzer.column_order = names.to_vec();
+        analyzer.temporal_pairs.register_columns(names);
+        for name in names {
+            let plan = ColumnPlan::from_options(name, options, Some(analyzer.timeliness_window));
+            analyzer.column_analyzers.insert(
+                name.clone(),
+                ColumnAnalyzer {
+                    data_type: arrow::datatypes::DataType::Utf8,
+                    state: ColumnState::bind(plan),
+                },
+            );
+        }
+        analyzer
+    }
+
+    #[cfg(test)]
+    pub(crate) fn column_state(&self, name: &str) -> &ColumnState {
+        self.column_analyzers[name].state()
+    }
+
+    /// Move retained evidence in declared order. Public borrowed reads
+    /// remain available until the caller chooses this consuming finish.
+    #[doc(hidden)]
+    pub fn finish(
+        mut self,
+        retain_quality: bool,
+    ) -> Result<(Scan, FinishedEvidence), DataProfilerError> {
+        let duplicates = self.row_duplicate_summary();
+        let completeness = self.row_completeness_summary();
+        let keys = self.composite_key_summaries()?;
+        let states = self.column_order.into_iter().map(|name| {
+            let column = self
+                .column_analyzers
+                .remove(&name)
+                .expect("column order and analyzers must stay in sync");
+            (name, column.into_state())
+        });
+        let columns = FinishedStreamingCollection::from_states(
+            states,
+            &self.options,
+            retain_quality,
+            TimelinessTallies {
+                columns: HashMap::new(),
+                pairs: if retain_quality {
+                    self.temporal_pairs.finish()
+                } else {
+                    HashMap::new()
+                },
+                clock_mode: self.timeliness_clock_mode,
+                window: self.timeliness_window,
+            },
+            duplicates,
+            completeness,
+            keys,
+        );
+        let mut evidence = FinishedEvidence::new(columns, retain_quality);
+        evidence.struct_parent_null_columns = self.struct_parent_null_columns;
+        Ok((self.scan, evidence))
     }
 
     /// Initialize column analyzers from a known Arrow schema.
@@ -1107,19 +1199,24 @@ impl RecordBatchAnalyzer {
         if self.temporal_pairs.is_enabled() {
             self.observe_temporal_pairs_batch(batch, &classified, container_markers)?;
         }
-        self.total_rows += batch.num_rows();
-        self.row_tracker
-            .observe_batch(batch, &classified, container_markers);
+        self.scan.advance(batch.num_rows());
+        if self.track_rows {
+            self.row_tracker
+                .observe_batch(batch, &classified, container_markers);
+        }
 
         for (column_index, column) in classified.iter().enumerate() {
             let schema = batch.schema();
             let field = schema.field(column_index);
-            let column_name = field.name().to_string();
+            let column_name = field.name();
             let analyzer = self
                 .column_analyzers
-                .get_mut(&column_name)
+                .get_mut(column_name)
                 .expect("schema initialization creates every column analyzer");
-
+            if self.csv_text {
+                observe_utf8_array(&mut analyzer.state, column.as_ref(), missing[column_index])?;
+                continue;
+            }
             if container_markers.get(column_index).is_some_and(|markers| {
                 markers.is_some_and(|markers| markers.iter().any(|&marked| marked))
             }) {
@@ -1157,7 +1254,7 @@ impl RecordBatchAnalyzer {
     }
 
     pub fn total_rows(&self) -> usize {
-        self.total_rows
+        self.scan.rows()
     }
 
     fn observe_key_batch(
@@ -1177,13 +1274,25 @@ impl RecordBatchAnalyzer {
             }) {
                 self.key_tracker.unsupported_field(field.name());
             }
-            let values = classified[index].clone();
-            fields.push((field.name(), values));
+            let values = classified[index].as_ref();
+            let text = if self.csv_text {
+                Some(downcast_array::<StringArray>(values)?)
+            } else {
+                None
+            };
+            fields.push((field.name(), values, text));
         }
         for row in 0..batch.num_rows() {
-            for (name, values) in &fields {
-                self.key_tracker
-                    .present_arrow_field(name, values.as_ref(), row)?;
+            for &(name, values, text) in &fields {
+                if let Some(strings) = text {
+                    self.key_tracker.present_text_field(
+                        name,
+                        (!strings.is_null(row)).then(|| strings.value(row)),
+                        false,
+                    );
+                } else {
+                    self.key_tracker.present_arrow_field(name, values, row)?;
+                }
             }
             self.key_tracker.finish_row();
         }
@@ -1762,6 +1871,25 @@ where
             state.observe_preclassified_typed(&text, Some(ParsedNumber::Float(value.into())), None);
         }
     }
+}
+
+/// The CSV decoder must never cast a typed value to text.
+pub(crate) fn observe_utf8_array(
+    state: &mut ColumnState,
+    array: &dyn Array,
+    missing: usize,
+) -> Result<(), DataProfilerError> {
+    let strings = array
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .ok_or_else(|| DataProfilerError::MetricsCalculationError {
+            message: format!(
+                "Internal error: Arrow CSV profiler expected a Utf8 array, got {}",
+                array.data_type()
+            ),
+        })?;
+    observe_string_array(state, strings, missing);
+    Ok(())
 }
 
 fn observe_string_array<O: OffsetSizeTrait>(
