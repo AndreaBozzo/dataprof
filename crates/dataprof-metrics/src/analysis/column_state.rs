@@ -168,7 +168,7 @@ impl ColumnPlan {
         self
     }
 
-    pub fn with_float32_values(mut self, float32_values: bool) -> Self {
+    pub(crate) fn with_float32_values(mut self, float32_values: bool) -> Self {
         self.float32_values = float32_values;
         self
     }
@@ -291,23 +291,6 @@ pub struct ColumnCounters {
 }
 
 impl ColumnCounters {
-    #[inline]
-    pub fn total_count(&self) -> usize {
-        self.count
-    }
-
-    #[inline]
-    pub fn null_count(&self) -> usize {
-        self.null_count
-    }
-
-    /// Cells that arrived missing at ingestion (source-declared null, absent
-    /// field, or float NaN), before text null-vocabulary matching.
-    #[inline]
-    pub fn missing_count(&self) -> usize {
-        self.missing_count
-    }
-
     /// Cells that arrived present at ingestion (including present empty strings
     /// and text null markers).
     #[inline]
@@ -317,26 +300,14 @@ impl ColumnCounters {
 
     /// Cells that survived null-vocabulary classification.
     #[inline]
-    pub fn effective_present_count(&self) -> usize {
+    fn effective_present_count(&self) -> usize {
         self.count.saturating_sub(self.null_count)
-    }
-
-    /// Effective present cells whose source kind was [`CellKind::Container`](dataprof_core::ingested::CellKind::Container).
-    #[inline]
-    pub fn container_count(&self) -> usize {
-        self.container_count
     }
 
     /// True when every effective non-null cell observed was a container.
     #[inline]
-    pub fn is_pure_container(&self) -> bool {
+    fn is_pure_container(&self) -> bool {
         self.container_count > 0 && self.container_count == self.effective_present_count()
-    }
-
-    /// True when at least one container cell was observed.
-    #[inline]
-    pub fn has_containers(&self) -> bool {
-        self.container_count > 0
     }
 }
 
@@ -915,9 +886,6 @@ impl ColumnState {
     }
 
     pub fn fingerprint(&self) -> Option<String> {
-        if self.counters.has_containers() {
-            return None;
-        }
         self.fingerprint
             .finish(self.counters.count, self.counters.null_count)
     }
@@ -961,15 +929,6 @@ impl ColumnState {
             return DataType::String;
         }
         self.lexical.data_type()
-    }
-
-    /// Heap held by the streaming exact distinct set (0 for materialized or
-    /// already-spilled columns).
-    pub fn exact_bytes(&self) -> usize {
-        match &self.retention {
-            RetentionState::Bounded { distinct, .. } => distinct.exact_bytes(),
-            RetentionState::Materialized { .. } => 0,
-        }
     }
 
     /// Exact distinct bytes subject to a shared memory budget (0 when the
@@ -1062,31 +1021,21 @@ impl ColumnState {
         locale: Option<Locale>,
         identifier: bool,
     ) -> ColumnProfile {
-        assert!(
-            matches!(self.retention, RetentionState::Bounded { .. }),
-            "a materialized column state is finished with the caller's values"
-        );
+        let RetentionState::Bounded { distinct, .. } = &self.retention else {
+            panic!("a materialized column state is finished with the caller's values");
+        };
         let data_type = self.resolved_data_type(identifier);
         let text_stats = self.text_length_stats();
         let encoded_bytes = self.plan.encoded_bytes;
-        let (unique_count, unique_count_is_approximate, unique_count_lower_bound) =
-            match &self.retention {
-                RetentionState::Bounded { distinct, .. } => (
-                    Some(distinct.estimate()),
-                    Some(distinct.is_approximate()),
-                    Some(distinct.distinct_lower_bound()),
-                ),
-                RetentionState::Materialized { .. } => (None, None, None),
-            };
 
         build_column_profile(ColumnProfileView {
             name: name.to_string(),
             data_type: data_type.clone(),
             total_count: self.counters.count,
             null_count: self.counters.null_count,
-            unique_count,
-            unique_count_is_approximate,
-            unique_count_lower_bound,
+            unique_count: Some(distinct.estimate()),
+            unique_count_is_approximate: Some(distinct.is_approximate()),
+            unique_count_lower_bound: Some(distinct.distinct_lower_bound()),
             sample_values: SampleSlice::Owned(self.sample_values()),
             text_lengths: Some(TextLengths {
                 min_length: text_stats.min_length,
@@ -1147,7 +1096,7 @@ impl ColumnState {
 
     /// Move retained samples, lexical tally, and date accumulator out of this
     /// state without rebuilding a [`ColumnProfile`].
-    pub fn into_quality_parts(self) -> (Vec<String>, LexicalTally, DateTimeAccumulator) {
+    fn into_quality_parts(self) -> (Vec<String>, LexicalTally, DateTimeAccumulator) {
         let samples = match self.retention {
             RetentionState::Bounded { sampler, .. } => sampler.into_samples(),
             RetentionState::Materialized { .. } => Vec::new(),
@@ -1156,13 +1105,15 @@ impl ColumnState {
     }
 
     /// Borrowed finish for a [`ColumnRetention::Materialized`] state whose
-    /// caller holds borrowed `&str` present values (designed for metrics
-    /// slice helpers in 1f).
+    /// caller holds borrowed present values.
     pub fn finish_materialized_borrowed(&self, present: &[&str]) -> ColumnProfile {
-        assert!(
-            matches!(self.retention, RetentionState::Materialized { .. }),
-            "a bounded column state is finished from its own sample"
-        );
+        let RetentionState::Materialized {
+            skip_distinct,
+            distinct_exact_limit,
+        } = self.retention
+        else {
+            panic!("a bounded column state is finished from its own sample");
+        };
         let data_type = self.resolved_data_type(self.plan.identifier);
         if data_type == DataType::Nested {
             return build_column_profile(ColumnProfileView::nested(
@@ -1172,14 +1123,6 @@ impl ColumnState {
                 self.plan.native_type.clone(),
             ));
         }
-
-        let (skip_distinct, distinct_exact_limit) = match self.retention {
-            RetentionState::Materialized {
-                skip_distinct,
-                distinct_exact_limit,
-            } => (skip_distinct, distinct_exact_limit),
-            RetentionState::Bounded { .. } => (false, None),
-        };
 
         let (unique_count, unique_count_is_approximate, unique_count_lower_bound) = if skip_distinct
         {

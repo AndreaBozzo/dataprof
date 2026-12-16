@@ -1,34 +1,9 @@
 use dataprof_core::ingested::IngestedColumn;
 use dataprof_core::{AnalysisOptions, NativeType};
 
-use crate::types::{ColumnProfile, ColumnStats, Locale};
+use crate::types::{ColumnProfile, ColumnStats};
 
 use crate::analysis::column_state::{ColumnPlan, ColumnRetention, ColumnState};
-
-/// Which parts of a column analysis to perform.
-///
-/// The streaming engines express the same choices through
-/// `profile_builder::build_column_profile`; this is the in-memory equivalent for
-/// callers that hold a whole column as `Vec<String>` (the database connectors).
-struct ColumnAnalysis {
-    /// Produce [`ColumnStats::None`] instead of computing statistics.
-    skip_statistics: bool,
-    /// Produce `patterns: None` instead of running detection.
-    skip_patterns: bool,
-    /// Locale used to rank detected patterns.
-    locale: Option<Locale>,
-    /// Leave `unique_count` absent instead of counting distinct values.
-    skip_unique_count: bool,
-    unique_count_exact_limit: Option<usize>,
-    /// The source declared a decimal, so a `Float` column's values are read
-    /// as a decimal's renderings, as `build_column_profile` reads an Arrow
-    /// decimal's (#1268).
-    decimal_values: bool,
-    /// A binary32 database value rendered at its native shortest precision.
-    float32_values: bool,
-    /// Coerce the column to [`DataType::Identifier`] per `identifier_columns`.
-    identifier: bool,
-}
 
 /// The statistics a column carries: none when it holds no non-null value.
 ///
@@ -49,40 +24,22 @@ pub fn stats_over_values(stats: ColumnStats, total_count: usize, null_count: usi
 /// Analyze a column with full profiling (includes pattern detection and unique counts)
 pub fn analyze_column(name: &str, data: &[String]) -> ColumnProfile {
     analyze_column_with_options(
-        name,
         data,
         |i| !dataprof_core::ColumnNullMatcher::default().is_text_null(&data[i]),
-        &ColumnAnalysis {
-            skip_statistics: false,
-            skip_patterns: false,
-            locale: None,
-            skip_unique_count: false,
-            unique_count_exact_limit: None,
-            decimal_values: false,
-            float32_values: false,
-            identifier: false,
-        },
-        None,
+        ColumnPlan::for_text(name)
+            .with_retention(ColumnRetention::materialized(None))
+            .with_packs(true, true, false),
     )
 }
 
 /// Analyze a column in fast mode (skips expensive operations)
 pub fn analyze_column_fast(name: &str, data: &[String]) -> ColumnProfile {
     analyze_column_with_options(
-        name,
         data,
         |i| !dataprof_core::ColumnNullMatcher::default().is_text_null(&data[i]),
-        &ColumnAnalysis {
-            skip_statistics: false,
-            skip_patterns: true,
-            locale: None,
-            skip_unique_count: true,
-            unique_count_exact_limit: None,
-            decimal_values: false,
-            float32_values: false,
-            identifier: false,
-        },
-        None,
+        ColumnPlan::for_text(name)
+            .with_retention(ColumnRetention::materialized_without_distinct())
+            .with_packs(true, false, false),
     )
 }
 
@@ -165,54 +122,26 @@ pub fn analyze_selected_column(
             (NativeType::POSTGRESQL, "FLOAT4") | (NativeType::MYSQL, "FLOAT")
         )
     });
-    analyze_column_with_options(
-        name,
-        data,
-        present,
-        &ColumnAnalysis {
-            skip_statistics: !options.include_statistics(),
-            skip_patterns: !options.include_patterns(),
-            locale: options.locale(),
-            skip_unique_count: false,
-            unique_count_exact_limit: options.unique_count_exact_limit(name),
-            decimal_values,
-            float32_values,
-            identifier: options.semantic_hints().is_identifier_column(name),
-        },
-        native_type,
-    )
+    let plan = ColumnPlan::from_options(name, options, None)
+        .with_retention(ColumnRetention::materialized(
+            options.unique_count_exact_limit(name),
+        ))
+        .with_native_type(native_type)
+        .with_decimal_values(decimal_values)
+        .with_float32_values(float32_values)
+        .with_packs(
+            options.include_statistics(),
+            options.include_patterns(),
+            false,
+        );
+    analyze_column_with_options(data, present, plan)
 }
 
-/// Analyze a column with configurable options
-///
-/// # Performance Considerations
-/// - Skipping patterns and unique counts avoids the expensive passes
-/// - Whitespace-only values are treated as null (aligned with inference logic)
-///
-/// # Returns
-/// Complete column profile including type, stats, and optionally patterns
 fn analyze_column_with_options(
-    name: &str,
     data: &[String],
     valid: impl Fn(usize) -> bool,
-    analysis: &ColumnAnalysis,
-    native_type: Option<NativeType>,
+    plan: ColumnPlan,
 ) -> ColumnProfile {
-    let retention = if analysis.skip_unique_count {
-        ColumnRetention::materialized_without_distinct()
-    } else {
-        ColumnRetention::materialized(analysis.unique_count_exact_limit)
-    };
-    let plan = ColumnPlan::for_text(name)
-        .with_retention(retention)
-        .with_native_type(native_type)
-        .with_decimal_values(analysis.decimal_values)
-        .with_float32_values(analysis.float32_values)
-        .with_packs(!analysis.skip_statistics, !analysis.skip_patterns, false)
-        .with_locale(analysis.locale)
-        .with_identifier(analysis.identifier)
-        .with_timeliness_window(None);
-
     let mut state = ColumnState::bind(plan);
     let mut present: Vec<&str> = Vec::with_capacity(data.len());
     let mut null_count = 0usize;
@@ -234,8 +163,7 @@ mod tests {
     use super::*;
     use crate::types::DataType;
 
-    /// The database connectors profile through this path. A column holding
-    /// only nulls and null tokens has no values, so no statistics, where it
+    /// A column holding only nulls and null tokens has no values, so no statistics, where it
     /// used to report text lengths of 0 (#983); one value restores them.
     #[test]
     fn a_column_without_a_value_has_no_statistics() {
@@ -488,8 +416,7 @@ mod tests {
 
     #[test]
     fn text_lengths_exclude_null_like_tokens() {
-        // This path feeds the database connectors; the streaming engines use a
-        // null-excluding length accumulator. A token counted as a null must not
+        // The streaming engines use a null-excluding length accumulator. A token counted as a null must not
         // also be counted as a four-character string (#547).
         let data = vec![
             "NULL".to_string(),

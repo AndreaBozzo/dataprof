@@ -9,8 +9,8 @@ use std::collections::HashMap;
 
 use dataprof_core::{ColumnProfile, DataType, Locale, SemanticHints};
 pub use dataprof_metrics::{
-    ColumnProfileInput, ColumnProfileView, ExactNumericAggregates, TextLengths,
-    build_column_profile, mark_container_columns, nested_column_profile,
+    ColumnProfileInput, ExactNumericAggregates, TextLengths, build_column_profile,
+    mark_container_columns, nested_column_profile,
 };
 
 use crate::streaming_stats::{StreamingColumnCollection, StreamingStatistics};

@@ -75,6 +75,19 @@ fn json_positions_and_byte_counts_ignore_read_sizes() {
             assert!(error.to_string().contains(place), "{input:?}: {error}");
         }
     }
+    // `skip` keeps no position, so there is none to take the held-back character from.
+    for input in ["\u{e9}", "  \u{e9}", "\n \u{1F600}"] {
+        for error in [
+            Profiler::new().analyze_reader(input.as_bytes(), FileFormat::Json, "x"),
+            Profiler::new().analyze_reader(Slow(input.as_bytes()), FileFormat::Json, "x"),
+        ] {
+            let error = error.unwrap_err().to_string();
+            assert!(
+                error.contains("No valid JSON records"),
+                "{input:?}: {error}"
+            );
+        }
+    }
     for (input, cap, consumed) in [
         ("[{\"a\":1}]", 0, 1),
         ("[{\"a\":1},{\"a\":2}]", 1, 9),

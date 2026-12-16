@@ -3,14 +3,13 @@ use crate::types::{ColumnStats, FrequencyItem, TextStats};
 use dataprof_core::char_len;
 use std::collections::HashMap;
 
-/// Streaming text-length tracker with min, max, mean and log-bucket histogram.
+/// Streaming text-length tracker with min, max and mean.
 #[derive(Debug, Clone)]
 pub struct TextLengthStats {
     pub min_length: usize,
     pub max_length: usize,
     pub avg_length: f64,
     welford: NumericAccumulator,
-    histogram: [u64; 32],
 }
 
 impl TextLengthStats {
@@ -20,7 +19,6 @@ impl TextLengthStats {
             max_length: 0,
             avg_length: 0.0,
             welford: NumericAccumulator::new(),
-            histogram: [0u64; 32],
         }
     }
 
@@ -29,13 +27,6 @@ impl TextLengthStats {
         self.max_length = self.max_length.max(length);
         self.welford.update(length as f64);
         self.avg_length = self.welford.mean();
-
-        let bucket = if length == 0 {
-            0
-        } else {
-            (usize::BITS - length.leading_zeros()).min(31) as usize
-        };
-        self.histogram[bucket] += 1;
     }
 
     pub fn merge(&mut self, other: &TextLengthStats) {
@@ -51,10 +42,6 @@ impl TextLengthStats {
         self.max_length = self.max_length.max(other.max_length);
         self.welford.merge(&other.welford);
         self.avg_length = self.welford.mean();
-
-        for (left, right) in self.histogram.iter_mut().zip(other.histogram.iter()) {
-            *left += *right;
-        }
     }
 
     pub fn count(&self) -> u64 {
@@ -67,7 +54,6 @@ impl TextLengthStats {
             max_length: 0,
             avg_length: 0.0,
             welford: NumericAccumulator::new(),
-            histogram: [0u64; 32],
         }
     }
 }

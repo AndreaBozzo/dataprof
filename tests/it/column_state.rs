@@ -1,4 +1,4 @@
-//! Guards for steps 1a and 1b of #886:
+//! Guards for the one column state (#886):
 //! - Single canonical `build_column_profile` exit in `dataprof-metrics`
 //! - `ColumnState` (`bind`, `observe_cell`, `try_merge`/`merge`, `finish`)
 //!   with `Bounded` and `Materialized` retention

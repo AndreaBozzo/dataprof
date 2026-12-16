@@ -18,7 +18,6 @@ chrono = { workspace = true }
 dataprof-core = { workspace = true }
 dataprof-metrics = { workspace = true }
 log = { workspace = true }
-rand = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

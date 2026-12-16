@@ -18,16 +18,7 @@ impl StreamReservoirSampler {
     const DEFAULT_SEED: u64 = 0xDA7A_900D_F00D_5EED;
 
     pub fn new(capacity: usize) -> Self {
-        let capacity = capacity.max(1);
-        Self {
-            reservoir: Vec::with_capacity(capacity.min(1024)),
-            capacity,
-            count: 0,
-            // Profiling the same ordered source must produce the same report.
-            // Callers that need randomized admission have an explicit sampling
-            // strategy; this internal bounded-memory sample is deterministic.
-            rng: SmallRng::seed_from_u64(Self::DEFAULT_SEED),
-        }
+        Self::seed(capacity, Self::DEFAULT_SEED)
     }
 
     #[doc(hidden)]
@@ -58,15 +49,12 @@ impl StreamReservoirSampler {
         &self.reservoir
     }
 
-    pub fn into_samples(self) -> Vec<String> {
+    pub(crate) fn into_samples(self) -> Vec<String> {
         self.reservoir
     }
 
-    pub fn capacity(&self) -> usize {
-        self.capacity
-    }
-
-    pub fn count(&self) -> u64 {
+    #[cfg(test)]
+    fn count(&self) -> u64 {
         self.count
     }
 
