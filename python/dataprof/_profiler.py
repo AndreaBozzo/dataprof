@@ -70,7 +70,7 @@ class Profiler:
         return self
 
     def content_digest(self, enabled: bool = True) -> Profiler:
-        """Enable or disable SHA-256 content digest computation for local files."""
+        """Enable or disable SHA-256 content digest computation for files and byte buffers."""
         self._kwargs["content_digest"] = enabled
         return self
 

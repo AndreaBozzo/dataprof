@@ -81,8 +81,6 @@ def test_every_route_records_what_delimiter_detection_saw(tmp_path: Path) -> Non
 
 
 def test_a_configured_delimiter_records_no_detection_and_no_finding(tmp_path: Path) -> None:
-    # The clear file: synchronous bytes are always strict, and the tie file
-    # read on semicolon leaves a trailing empty field the header lacks.
     data = CASES[-1][1]
     path = tmp_path / "source.csv"
     path.write_bytes(data)
@@ -114,14 +112,13 @@ def test_a_stored_report_keeps_the_detection_and_the_finding(tmp_path: Path) -> 
     assert not wrong, "\n".join(wrong)
 
 
-def test_bytes_record_a_configured_unicode_delimiter() -> None:
-    # Python's csv reader splits CSV bytes on one character, so ``§`` reads,
-    # and the report records it rather than refusing it (#1215 review).
-    report = dp.profile("a§b\n1§2\n".encode(), format="csv", csv_delimiter="§")
-    assert (report.csv_metadata, [c.name for c in report.profiles]) == (
-        {"delimiter": "§"},
-        ["a", "b"],
-    )
+def test_bytes_and_files_require_a_single_byte_delimiter(tmp_path: Path) -> None:
+    data = "a§b\n1§2\n".encode()
+    path = tmp_path / "source.csv"
+    path.write_bytes(data)
+    for run in _routes(path, data, csv_delimiter="§").values():
+        with pytest.raises(ValueError, match="csv_delimiter"):
+            run()
 
 
 @pytest.mark.parametrize(

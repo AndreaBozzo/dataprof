@@ -774,7 +774,7 @@ fn parquet_content_digest_is_opt_in_and_hashes_raw_on_disk_bytes() {
         }
     }
 
-    // In-memory Parquet bytes stay absent even with content_digest(true).
+    // An opted-in Parquet buffer hashes the same bytes as the file.
     #[cfg(feature = "parquet")]
     {
         let bytes_report = dataprof::analyze_parquet_bytes(
@@ -785,7 +785,11 @@ fn parquet_content_digest_is_opt_in_and_hashes_raw_on_disk_bytes() {
             &dataprof::SemanticHints::default(),
         )
         .unwrap();
-        if bytes_report.source_identity.is_some() {
+        let got = bytes_report
+            .source_identity
+            .as_ref()
+            .and_then(|id| id.content_sha256.as_ref());
+        if got != Some(&expected_sha) {
             wrong.push((
                 "parquet bytes",
                 "source_identity",

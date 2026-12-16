@@ -336,11 +336,15 @@ fn is_wide_integer(token: &[u8]) -> bool {
 /// as the same digits in a CSV do (#1156). Values inside an array or object
 /// keep the `f64`: they are profiled as the container's text.
 pub fn object_record(obj: JsonObject, raw: &[u8]) -> JsonRecord {
+    object_record_at_depth(obj, raw, 1)
+}
+
+pub(crate) fn object_record_at_depth(obj: JsonObject, raw: &[u8], cell_depth: usize) -> JsonRecord {
     let mut negative_zeros = Vec::new();
     let mut lossy_fields = Vec::new();
     for literal in number_literals(raw) {
         if is_float_literal(literal.token) {
-            if literal.depth == 1 && is_lossy_float_literal(literal.token) {
+            if literal.depth == cell_depth && is_lossy_float_literal(literal.token) {
                 lossy_fields.push((literal.start, literal.token.len()));
             }
         } else if is_wide_integer(literal.token) {

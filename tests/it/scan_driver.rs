@@ -1,5 +1,5 @@
 //! Boundary values for the scan driver (#886).
-use dataprof::{CsvParserConfig, JsonParserConfig, ProfileReport, TruncationReason};
+use dataprof::{CsvParserConfig, DataSource, JsonParserConfig, ProfileReport, TruncationReason};
 use std::io::Write;
 
 fn input(suffix: &str, data: &str) -> tempfile::NamedTempFile {
@@ -10,6 +10,12 @@ fn input(suffix: &str, data: &str) -> tempfile::NamedTempFile {
 }
 
 fn assert_prefix(report: ProfileReport, cap: usize, total: usize) {
+    let DataSource::File {
+        size_bytes: size, ..
+    } = report.data_source
+    else {
+        panic!("a file source");
+    };
     let e = report.execution;
     assert_eq!(e.rows_processed, cap.min(total));
     assert_eq!(e.source_exhausted, cap >= total);
@@ -17,7 +23,12 @@ fn assert_prefix(report: ProfileReport, cap: usize, total: usize) {
         e.truncation_reason,
         (cap < total).then_some(TruncationReason::MaxRows(cap as u64))
     );
-    assert_eq!(e.bytes_consumed, None);
+    if e.source_exhausted {
+        assert_eq!(e.bytes_consumed, Some(size));
+    } else {
+        // One record past the cap may have been read to find it.
+        assert!(e.bytes_consumed.is_none_or(|count| count <= size));
+    }
     assert_eq!(e.memory_peak_mb, None);
 }
 

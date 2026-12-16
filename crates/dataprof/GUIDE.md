@@ -25,50 +25,28 @@ println!("Rows read: {}", report.execution.rows_processed);
 # }
 ```
 
-## Profile bytes
+## Profile bytes and synchronous readers
 
-For CSV, JSON, or JSONL bytes in memory, wrap the slice in `std::io::Cursor`
-and call [`analyze_csv_from_reader`] or [`analyze_json_from_reader`]. For a
-Parquet buffer, use the [synchronous `analyze_parquet_bytes` function][Parquet bytes],
-which requires the `parquet` feature and `bytes = "1"`.
+[`Profiler::analyze_bytes`] accepts an owned buffer or a static byte slice.
+CSV, JSON, JSONL and Parquet use the file engines and options. A nonempty
+JSON object of arrays in a buffer declares columns. The file and reader
+routes read that object as a single record.
 
-```rust
-# #[cfg(feature = "parquet")]
-use dataprof::{analyze_parquet_bytes, ParquetConfig};
-
-# #[cfg(feature = "parquet")]
-fn main() -> Result<(), dataprof::DataProfilerError> {
-    // Pass `bytes::Bytes` holding a materialized Parquet buffer.
-    let _ = (analyze_parquet_bytes, ParquetConfig::default());
-    Ok(())
-}
-# #[cfg(not(feature = "parquet"))]
-# fn main() {}
-```
-
-## Profile a synchronous reader
-
-[`analyze_csv_from_reader`] accepts any `std::io::Read`. Its four outputs
-are the column profiles, streaming accumulators, rows read, and source header
-names. [`analyze_json_from_reader`] accepts a buffered reader and returns
-profiles, accumulators, rows read, a skipped malformed-line count, and the
-detected format. These parser calls omit the quality assessment.
-The synchronous [`Profiler::analyze_source`] accepts [`DataSource::File`].
-See [#884](https://github.com/AndreaBozzo/dataprof/issues/884) for Rust entry
-point work and [#720](https://github.com/AndreaBozzo/dataprof/issues/720) for
-the facade tiers.
+[`Profiler::analyze_reader`] accepts any `std::io::Read` for CSV, JSON and JSONL.
+It runs a single pass with the row decoder. Use a byte buffer for Parquet,
+a CSV byte limit or the columnar memory budget. Both APIs return a
+[`ProfileReport`] with quality metrics and take an explicit format and name.
 
 ```rust
-use dataprof::{CsvParserConfig, analyze_csv_from_reader};
-use std::io::Cursor;
+use dataprof::{FileFormat, Profiler};
 
 # fn main() -> Result<(), dataprof::DataProfilerError> {
-let reader = Cursor::new(b"customer_id,amount\n101,10\n102,20\n");
-let (columns, _stats, rows, headers) =
-    analyze_csv_from_reader(reader, &CsvParserConfig::default())?;
-assert_eq!(rows, 2);
-assert_eq!(headers, ["customer_id", "amount"]);
-assert_eq!(columns[0].null_count, 0);
+let csv = b"customer_id,amount\n101,10\n102,20\n";
+let profiler = Profiler::new();
+let report = profiler.analyze_reader(&csv[..], FileFormat::Csv, "orders")?;
+assert_eq!(report.execution.rows_processed, 2);
+let buffered = profiler.analyze_bytes(csv, FileFormat::Csv, "orders")?;
+assert_eq!(buffered.column_profiles[0].null_count, 0);
 # Ok(())
 # }
 ```

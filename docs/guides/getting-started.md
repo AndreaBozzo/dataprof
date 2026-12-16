@@ -452,7 +452,7 @@ asks for `csv_delimiter`.
 
 In a CSV file, rows with another number of fields than the header are read by
 default and reported: `report.ragged_row_count` and the `ragged_rows` finding count them.
-CSV bytes given to `profile()` refuse such a row; `csv_flexible=False` refuses such a file instead:
+CSV bytes follow the same rule. Set `csv_flexible=False` to refuse ragged rows on either route.
 
 ```python
 report = dp.profile("messy.csv", csv_flexible=False)  # raises on a ragged row

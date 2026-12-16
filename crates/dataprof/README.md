@@ -42,8 +42,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Embed dataprof
 
-For CSV or JSON streams, implement `std::io::Read` (or `BufRead`) with
-`analyze_csv_from_reader` or `analyze_json_from_reader`. For Arrow batches, use
+Use `Profiler::analyze_reader` for a synchronous CSV, JSON or JSONL reader
+and `Profiler::analyze_bytes` for in-memory file contents. For Arrow batches, use
 `dataprof_parquet::RecordBatchAnalyzer` with that crate's `arrow` feature.
 The [Rust guide and API reference](https://docs.rs/dataprof/latest/dataprof/)
 cover feature selection, synchronous readers, and report comparison.

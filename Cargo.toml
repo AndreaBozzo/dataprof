@@ -114,6 +114,7 @@ dataprof-csv = { workspace = true }
 dataprof-json = { workspace = true }
 dataprof-parquet = { workspace = true, optional = true }
 dataprof-runtime = { workspace = true }
+bytes = { workspace = true, optional = true }
 chrono = { workspace = true }
 
 [dev-dependencies]
@@ -180,6 +181,7 @@ arrow = [
 parquet = [
     "arrow",
     "dataprof-parquet/parquet",
+    "dep:bytes",
 ]
 
 

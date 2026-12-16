@@ -90,6 +90,7 @@ pub struct HashingReader<R> {
     inner: R,
     hasher: Option<ContentHasher>,
     outcome: DigestOutcome,
+    bytes_read: u64,
 }
 
 impl<R> HashingReader<R> {
@@ -99,7 +100,13 @@ impl<R> HashingReader<R> {
             inner,
             hasher: enabled.then(ContentHasher::new),
             outcome: DigestOutcome::default(),
+            bytes_read: 0,
         }
+    }
+
+    /// Raw bytes delivered to the decoder, including buffered read-ahead.
+    pub fn bytes_read(&self) -> u64 {
+        self.bytes_read
     }
 
     /// Handle to the completed digest, readable after this reader has been
@@ -112,6 +119,7 @@ impl<R> HashingReader<R> {
 impl<R: Read> Read for HashingReader<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let read = self.inner.read(buf)?;
+        self.bytes_read += read as u64;
         if read == 0 {
             if !buf.is_empty()
                 && let Some(hasher) = self.hasher.take()

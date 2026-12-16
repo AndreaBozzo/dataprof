@@ -159,18 +159,51 @@ impl<R: std::io::Read> std::io::Read for CountingReader<R> {
     }
 }
 
+/// Each pass starts at zero. The short-row tracker runs concurrently with
+/// the main decode and needs an independent position even on a shared handle.
+#[derive(Clone, Copy)]
+enum CsvInput<'a> {
+    File(&'a File, &'a Path),
+    Bytes(&'a [u8], &'a str),
+}
+
+impl<'a> CsvInput<'a> {
+    fn reader(self) -> std::io::Result<Box<dyn Read + 'a>> {
+        match self {
+            Self::File(mut file, _) => {
+                file.rewind()?;
+                Ok(Box::new(file))
+            }
+            Self::Bytes(data, _) => Ok(Box::new(std::io::Cursor::new(data))),
+        }
+    }
+
+    fn independent(self) -> std::io::Result<Box<dyn Read + 'a>> {
+        match self {
+            Self::File(file, _) => Ok(Box::new(PositionalReader {
+                file: file.try_clone()?,
+                position: 0,
+            })),
+            Self::Bytes(..) => self.reader(),
+        }
+    }
+
+    fn label(self) -> &'a Path {
+        match self {
+            Self::File(_, path) => path,
+            Self::Bytes(_, name) => Path::new(name),
+        }
+    }
+}
+
 /// Translate a source-byte limit without moving the pre-scan reader's cursor.
 fn decoded_legacy_prefix_len(
-    mut file: &File,
+    file: CsvInput<'_>,
     raw_limit: u64,
     encoding: CsvEncoding,
 ) -> std::io::Result<u64> {
-    let cursor = file.stream_position()?;
-    file.rewind()?;
-    let mut prefix = CsvTextReader::new(file.by_ref().take(raw_limit), Some(encoding));
-    let decoded = std::io::copy(&mut prefix, &mut std::io::sink());
-    file.seek(SeekFrom::Start(cursor))?;
-    decoded
+    let mut prefix = CsvTextReader::new(file.independent()?.take(raw_limit), Some(encoding));
+    std::io::copy(&mut prefix, &mut std::io::sink())
 }
 
 /// Whether input is left that holds a record: anything past line ends, which
@@ -547,10 +580,9 @@ impl ArrowProfiler {
     /// `has_header=false`, the first data row, which is what the column count
     /// and the generated `column_N` names come from. Either way this reads one
     /// record rather than the body.
-    fn read_headers(&self, mut file: &File) -> Result<csv::StringRecord, DataProfilerError> {
-        file.rewind()?;
+    fn read_headers(&self, file: CsvInput<'_>) -> Result<csv::StringRecord, DataProfilerError> {
         let (builder, _) = self.csv_reader_builder();
-        let mut reader = builder.from_reader(CsvTextReader::new(file, self.csv_encoding));
+        let mut reader = builder.from_reader(CsvTextReader::new(file.reader()?, self.csv_encoding));
         Ok(reader.headers()?.clone())
     }
 
@@ -575,14 +607,13 @@ impl ArrowProfiler {
     /// (never short of that batch, at most one batch beyond).
     fn pre_scan(
         &self,
-        mut file: &File,
+        file: CsvInput<'_>,
         max_rows: Option<usize>,
         byte_limit: Option<u64>,
     ) -> Result<CsvPreScan, DataProfilerError> {
-        file.rewind()?;
         let (builder, _) = self.csv_reader_builder();
 
-        let source = self.quote_tracked(CsvTextReader::new(file, self.csv_encoding));
+        let source = self.quote_tracked(CsvTextReader::new(file.reader()?, self.csv_encoding));
         let quote_outcome = source.outcome();
         let mut reader = builder.from_reader(source);
         let header_width = reader.headers()?.len();
@@ -604,7 +635,11 @@ impl ArrowProfiler {
                 // The parser counts decoded bytes. Translate the source limit
                 // only on the first boundary that could reach it.
                 if let Some(encoding) = legacy_encoding.take() {
-                    byte_limit = if limit <= file.metadata()?.len() {
+                    byte_limit = if limit
+                        <= match file {
+                            CsvInput::File(f, _) => f.metadata()?.len(),
+                            CsvInput::Bytes(data, _) => data.len() as u64,
+                        } {
                         Some(decoded_legacy_prefix_len(file, limit, encoding)?)
                     } else {
                         None
@@ -648,7 +683,7 @@ impl ArrowProfiler {
         })
     }
 
-    fn pre_scan_error(&self, mut file: &File, error: csv::Error) -> DataProfilerError {
+    fn pre_scan_error(&self, file: CsvInput<'_>, error: csv::Error) -> DataProfilerError {
         let Some(encoding) = self.csv_encoding.filter(|encoding| encoding.is_legacy()) else {
             return error.into();
         };
@@ -664,8 +699,8 @@ impl ArrowProfiler {
         // The parser stopped on this error, so rewind the same file to translate
         // its position. If the reread fails, keep the parse error.
         let Ok(byte) = file
-            .rewind()
-            .and_then(|()| raw_csv_byte_offset(BufReader::new(file), encoding, position.byte()))
+            .reader()
+            .and_then(|file| raw_csv_byte_offset(BufReader::new(file), encoding, position.byte()))
         else {
             return error.into();
         };
@@ -686,7 +721,7 @@ impl ArrowProfiler {
     /// before the decode reads it, so there is nothing to track.
     fn short_row_tracker(
         &self,
-        file: &File,
+        file: CsvInput<'_>,
     ) -> Result<Option<ShortRowTracker<impl Read>>, DataProfilerError> {
         let flexible = self
             .csv_config
@@ -696,10 +731,7 @@ impl ArrowProfiler {
             return Ok(None);
         }
         let (builder, _) = self.csv_reader_builder();
-        let source = PositionalReader {
-            file: file.try_clone()?,
-            position: 0,
-        };
+        let source = file.independent()?;
         let source = CsvTextReader::new(source, self.csv_encoding);
         Ok(Some(ShortRowTracker::new(&builder, source)?))
     }
@@ -712,8 +744,7 @@ impl ArrowProfiler {
     #[allow(clippy::too_many_arguments)]
     fn decode_csv(
         &self,
-        mut file: &File,
-        file_path: &Path,
+        file: CsvInput<'_>,
         header_names: &[String],
         max_fields: usize,
         projection: &[usize],
@@ -742,9 +773,10 @@ impl ArrowProfiler {
         }
         let schema = Arc::new(Schema::new(fields));
 
-        file.rewind()
+        let reader = file
+            .reader()
             .map_err(|error| CsvDecodeFailure::Other(error.into()))?;
-        let (counting, bytes_counter) = CountingReader::new(file);
+        let (counting, bytes_counter) = CountingReader::new(reader);
         let hashing = HashingReader::new(counting, self.hashes_content());
         let digest_outcome = hashing.outcome();
         let text = CsvTextReader::new(hashing, self.csv_encoding);
@@ -810,12 +842,11 @@ impl ArrowProfiler {
         let mut buffered = std::io::BufReader::new(Utf8CheckedReader::new(source));
         let mut csv_reader = arrow_builder
             .build_buffered(&mut buffered)
-            .map_err(|error| classify_arrow_csv_error(file_path, error))?;
+            .map_err(|error| classify_arrow_csv_error(file, error))?;
 
         let mut memory_sampler = PeakMemorySampler::new();
         for batch_result in csv_reader.by_ref() {
-            let mut batch =
-                batch_result.map_err(|error| classify_arrow_csv_error(file_path, error))?;
+            let mut batch = batch_result.map_err(|error| classify_arrow_csv_error(file, error))?;
 
             // Drop overflow and unselected columns before anything observes the
             // batch, so every downstream calculation sees the same projection.
@@ -851,7 +882,7 @@ impl ArrowProfiler {
         let padded_rows = csv_reader.truncated_row_count();
         analyzer.scan.check_remainder(|| {
             has_unread_record(&mut buffered)
-                .map_err(|error| classify_arrow_csv_error(file_path, error.into()))
+                .map_err(|error| classify_arrow_csv_error(file, error.into()))
         })?;
         // Every byte the decode pulled from the file, the look included.
         let bytes_read = bytes_counter.load(Ordering::Relaxed);
@@ -886,6 +917,39 @@ impl ArrowProfiler {
         file: File,
         file_path: &Path,
     ) -> Result<ProfileReport, DataProfilerError> {
+        let metadata = file.metadata()?;
+        let source = DataSource::File {
+            path: file_path.display().to_string(),
+            format: FileFormat::Csv,
+            size_bytes: metadata.len(),
+            modified_at: dataprof_core::source::file_modified_at(&metadata),
+            parquet_metadata: None,
+            csv_metadata: None,
+        };
+        self.analyze_csv(CsvInput::File(&file, file_path), source, metadata.len())
+    }
+
+    #[doc(hidden)]
+    pub fn analyze_csv_bytes(
+        &self,
+        data: &[u8],
+        name: &str,
+    ) -> Result<ProfileReport, DataProfilerError> {
+        let source = DataSource::Bytes {
+            name: name.into(),
+            format: FileFormat::Csv,
+            size_bytes: data.len() as u64,
+            csv_metadata: None,
+        };
+        self.analyze_csv(CsvInput::Bytes(data, name), source, data.len() as u64)
+    }
+
+    fn analyze_csv(
+        &self,
+        file: CsvInput<'_>,
+        source: DataSource,
+        file_size_bytes: u64,
+    ) -> Result<ProfileReport, DataProfilerError> {
         self.options.null_values().validate()?;
         if let Some(config) = &self.csv_config {
             validate_csv_syntax(
@@ -905,14 +969,9 @@ impl ArrowProfiler {
             ));
         }
         let start = std::time::Instant::now();
-        let metadata = file.metadata()?;
-        let file_size_bytes = metadata.len();
-        let modified_at = dataprof_core::source::file_modified_at(&metadata);
-        let _file_size_mb = file_size_bytes as f64 / 1_048_576.0;
-
         // Only the header is needed up front. What the body looks like comes
         // from the decoder, and from `pre_scan` only when Arrow cannot say.
-        let headers = self.read_headers(&file)?;
+        let headers = self.read_headers(file)?;
         let has_header = self
             .csv_config
             .as_ref()
@@ -966,7 +1025,7 @@ impl ArrowProfiler {
         // the whole capped range to the strict field count, rows the decode
         // never reads, and fail a profile the same limit alone returns.
         let mut scan = match max_rows {
-            Some(_) if !driver.checks_bytes() => Some(self.pre_scan(&file, max_rows, None)?),
+            Some(_) if !driver.checks_bytes() => Some(self.pre_scan(file, max_rows, None)?),
             _ => None,
         };
 
@@ -984,8 +1043,7 @@ impl ArrowProfiler {
             );
             let max_fields = scan.as_ref().map_or(header_width, |scan| scan.max_fields);
             match self.decode_csv(
-                &file,
-                file_path,
+                file,
                 &header_names,
                 max_fields,
                 &projection,
@@ -1000,15 +1058,15 @@ impl ArrowProfiler {
                         // The schema already covers the widest record the `csv`
                         // crate found, so the two parsers disagree on where
                         // records end.
-                        return Err(map_arrow_csv_error(file_path, error));
+                        return Err(map_arrow_csv_error(file, error));
                     }
                     // Strict parsing rejects inside the pre-scan, with the field
                     // counts named. Flexible parsing gets the width to retry at.
                     // A byte-limited decode never reaches past the batch that
                     // crosses the limit, so the width is found over that prefix.
-                    let rescan = self.pre_scan(&file, max_rows, analyzer.scan.byte_limit())?;
+                    let rescan = self.pre_scan(file, max_rows, analyzer.scan.byte_limit())?;
                     if rescan.max_fields <= header_width {
-                        return Err(map_arrow_csv_error(file_path, error));
+                        return Err(map_arrow_csv_error(file, error));
                     }
                     scan = Some(rescan);
                     driver = analyzer.scan.retry();
@@ -1024,7 +1082,7 @@ impl ArrowProfiler {
             bytes_read,
         } = outcome;
         if let Some(limit) = analyzer.scan.rescan_limit(scan.is_some()) {
-            scan = Some(self.pre_scan(&file, Some(limit), None)?);
+            scan = Some(self.pre_scan(file, Some(limit), None)?);
         }
         analyzer
             .scan
@@ -1062,19 +1120,7 @@ impl ArrowProfiler {
         if let Some(peak_mb) = peak_memory_mb {
             execution = execution.with_memory_peak_mb(peak_mb);
         }
-        Ok(finished.report(
-            DataSource::File {
-                path: file_path.display().to_string(),
-                format: FileFormat::Csv,
-                size_bytes: file_size_bytes,
-                modified_at,
-                parquet_metadata: None,
-                csv_metadata: None,
-            },
-            execution,
-            options,
-            content_sha256,
-        ))
+        Ok(finished.report(source, execution, options, content_sha256))
     }
 }
 
@@ -1094,18 +1140,27 @@ fn is_field_count_error_message(message: &str) -> bool {
 }
 
 /// Separate the one Arrow error a wider schema can fix from every other one.
-fn classify_arrow_csv_error(file_path: &Path, error: arrow::error::ArrowError) -> CsvDecodeFailure {
+fn classify_arrow_csv_error(
+    file: CsvInput<'_>,
+    error: arrow::error::ArrowError,
+) -> CsvDecodeFailure {
     if is_field_count_error(&error) {
         return CsvDecodeFailure::FieldCount(error);
     }
-    CsvDecodeFailure::Other(map_arrow_csv_error(file_path, error))
+    CsvDecodeFailure::Other(map_arrow_csv_error(file, error))
 }
 
-fn map_arrow_csv_error(file_path: &Path, error: arrow::error::ArrowError) -> DataProfilerError {
+fn map_arrow_csv_error(file: CsvInput<'_>, error: arrow::error::ArrowError) -> DataProfilerError {
+    let file_path = file.label();
     if let Some(offset) = utf8_fault_offset(&error) {
         // The same variant the facade builds for a fault inside its sniff
         // window, so a fault anywhere in the file reports one way.
-        let diagnostic = dataprof_csv::diagnose_non_utf8_at(file_path, offset);
+        let diagnostic = match file {
+            CsvInput::File(..) => dataprof_csv::diagnose_non_utf8_at(file_path, offset),
+            CsvInput::Bytes(data, _) => {
+                dataprof_csv::diagnose_byte(data.get(offset as usize).copied(), offset)
+            }
+        };
         return DataProfilerError::EncodingError {
             path: file_path.display().to_string(),
             detail: diagnostic.detail(),
@@ -1199,8 +1254,7 @@ mod tests {
         );
         profiler
             .decode_csv(
-                &opened,
-                file.path(),
+                CsvInput::File(&opened, file.path()),
                 &header_names,
                 2,
                 &projection,
@@ -1903,7 +1957,10 @@ mod tests {
         let write_only = File::create(directory.path().join("unreadable.csv"))?;
         let error = ArrowProfiler::new()
             .csv_encoding(Some(CsvEncoding::Latin1))
-            .pre_scan_error(&write_only, parse_error);
+            .pre_scan_error(
+                CsvInput::File(&write_only, Path::new("unreadable.csv")),
+                parse_error,
+            );
 
         let DataProfilerError::CsvParsingError {
             message,
@@ -2101,10 +2158,11 @@ mod tests {
             .batch_size(10)
             .csv_config(CsvParserConfig::default());
         let handle = File::open(file.path()).unwrap();
+        let input = CsvInput::File(&handle, file.path());
 
-        let whole = profiler.pre_scan(&handle, None, None).unwrap();
+        let whole = profiler.pre_scan(input, None, None).unwrap();
         assert_eq!(whole.max_fields, 5);
-        let bounded = profiler.pre_scan(&handle, None, Some(10)).unwrap();
+        let bounded = profiler.pre_scan(input, None, Some(10)).unwrap();
         assert_eq!(bounded.max_fields, 3);
         assert_eq!(bounded.ragged_row_count, 1);
     }

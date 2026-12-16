@@ -105,11 +105,15 @@ def test_characters_outside_white_space_stay_refused_around_a_document(
     assert not wrong, "\n".join(wrong)
 
 
-def test_a_bytes_decode_error_keeps_its_position() -> None:
-    # The white space is blanked, not cut, so the line and column still name
-    # the original text.
-    with pytest.raises(ValueError, match=r"line 2, column 7"):
-        dp.profile('\xa0\n{"a": }'.encode(), format="json")
+def test_a_bytes_decode_error_matches_the_file_position(tmp_path: Path) -> None:
+    data = '\xa0\n{"a": }'.encode()
+    path = tmp_path / "source.json"
+    path.write_bytes(data)
+    with pytest.raises(ValueError) as expected:
+        dp.profile(path, jsonl_on_error="strict")
+    with pytest.raises(ValueError) as actual:
+        dp.profile(data, format="json", jsonl_on_error="strict")
+    assert str(actual.value) == str(expected.value)
 
 
 def test_white_space_after_a_malformed_array_is_not_unread_input(tmp_path: Path) -> None:
@@ -120,9 +124,10 @@ def test_white_space_after_a_malformed_array_is_not_unread_input(tmp_path: Path)
         data = ('[{"a": 1}' + c).encode("utf-8")
         path = tmp_path / "source.json"
         path.write_bytes(data)
-        # Synchronous bytes decode the document whole and refuse a truncated
-        # array, so they have no read to leave unfinished.
-        routes = {"file": lambda: dp.profile(path)}
+        routes = {
+            "file": lambda: dp.profile(path),
+            "bytes": lambda: dp.profile(data, format="json"),
+        }
         for route, run in routes.items():
             report = run()
             seen = (report.rows, report.source_exhausted, report.error_count)

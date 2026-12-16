@@ -428,9 +428,7 @@ class ProfileReport:
 def analyze_file(
     path: str, config: ProfilerConfig | None = None, *, null_values: _NullValuesInput | None = None
 ) -> ProfileReport: ...
-def _decode_csv_text(data: bytes, encoding: str) -> str: ...
-def _detect_csv_delimiter(data: bytes) -> tuple[str, int, str | None, str | None]: ...
-def _jsonl_line_error(line: str, line_number: int) -> str | None: ...
+def analyze_bytes(data: bytes, name: str, config: ProfilerConfig) -> ProfileReport: ...
 def report_delta_json(a: ProfileReport | str, b: ProfileReport | str) -> str: ...
 def findings_from_input_json(
     input: str, null_heavy_percentage: float, mixed_types_percentage: float
@@ -459,17 +457,6 @@ def profile_columns(
     name: str,
     max_rows: int | None,
     config: ProfilerConfig | None,
-    error_count: int = 0,
     row_count: int | None = None,
-    source_type: str = "dataframe",
-    source_format: str | None = None,
-    source_bytes: int | None = None,
-    csv_source: tuple[str, tuple[int, str | None, str | None] | None] | None = None,
     columns_declared: bool = True,
-) -> ProfileReport: ...
-def profile_parquet_bytes(
-    data: bytes,
-    name: str,
-    max_rows: int | None,
-    config: ProfilerConfig | None,
 ) -> ProfileReport: ...

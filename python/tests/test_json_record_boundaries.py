@@ -218,19 +218,6 @@ def test_every_line_separator_agrees_on_every_transport(separator, place, on_err
     _agree(_all_transports(payload, "jsonl", tmp_path, jsonl_on_error=on_error))
 
 
-def test_the_bytes_reader_trims_what_rust_trims():
-    # Rust's str::trim removes Unicode White_Space: Python's str.isspace() set
-    # without the four ASCII information separators U+001C to U+001F.
-    from dataprof._inputs import _RECORD_WHITESPACE
-
-    expected = {
-        chr(code)
-        for code in range(0x110000)
-        if chr(code).isspace() and chr(code) not in "\x1c\x1d\x1e\x1f"
-    }
-    assert set(_RECORD_WHITESPACE) == expected
-
-
 def test_the_json_grammar_error_points_at_the_jsonl_option(tmp_path):
     # Reading a JSONL file as JSON is the likely mistake, so the error names the
     # option that reads it correctly.

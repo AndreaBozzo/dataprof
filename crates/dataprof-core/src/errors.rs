@@ -1,6 +1,6 @@
 use crate::binary_input::BinarySignature;
 use crate::shell_hint::Shell;
-use crate::source::FileFormat;
+use crate::source::{CsvEncoding, FileFormat};
 use std::fs::Metadata;
 use std::io::{self, ErrorKind};
 use std::path::Path;
@@ -10,8 +10,13 @@ use thiserror::Error;
 /// `guess`, with a command for the shell of the platform this build runs on.
 fn reencode_advice(path: &str, guess: &str) -> String {
     let note = Shell::HOST.placeholder_note(path);
+    let option = if guess.parse::<CsvEncoding>().is_ok() {
+        format!("Set the CSV encoding option to {guess} if that is right. ")
+    } else {
+        String::new()
+    };
     format!(
-        "Re-encode the file as UTF-8 (e.g. `{}`) and profile the result.{note}",
+        "{option}Re-encode the file as UTF-8 (e.g. `{}`) and profile the result.{note}",
         Shell::HOST.reencode(path, guess)
     )
 }

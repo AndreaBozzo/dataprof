@@ -1,17 +1,7 @@
 """Ragged CSV policy parity across file and bytes inputs (#418, #462, #470).
 
-A row whose field count differs from the header is a structural violation. The
-shipped policy per transport is deliberately not uniform, and this file is the
-record of which difference is intended:
-
-====================  =========================================================
-file (auto/increm.)   recover, count in ``execution.ragged_row_count``
-``engine="columnar"`` recover, count — identical numbers to the file path, in
-                      both directions (missing *and* extra fields)
-sync bytes            reject with a ValueError naming the row (no flexible
-                      engine behind the pure-Python bytes reader)
-``csv_flexible``      ``False`` rejects on the file and columnar paths
-====================  =========================================================
+Files and buffers recover and count short and wide rows by default.
+Passing csv_flexible=False rejects either.
 
 What no covered path may do is recover silently: a repaired scan must never
 report as a clean one. Every rejection is a ``ValueError`` — malformed data is
@@ -119,12 +109,10 @@ def test_bytes_clean_reports_zero():
 # --- Rejecting paths --------------------------------------------------------
 
 
-def test_sync_bytes_reject_and_point_at_the_flexible_engine():
-    with pytest.raises(ValueError) as excinfo:
-        dp.profile(RAGGED, format="csv")
-    message = str(excinfo.value)
-    assert "row 3" in message, message
-    assert "csv_flexible" in message, message
+def test_bytes_count_both_widths_or_refuse_in_strict_mode():
+    assert dp.profile(RAGGED, format="csv").ragged_row_count == 2
+    with pytest.raises(ValueError, match="3 fields"):
+        dp.profile(RAGGED, format="csv", csv_flexible=False)
 
 
 def test_file_csv_flexible_false_rejects(tmp_path):

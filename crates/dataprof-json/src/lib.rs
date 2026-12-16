@@ -34,8 +34,8 @@ use dataprof_runtime::{
 };
 use record::{
     JsonRecord, drain_to_end, json_document_error, json_value_cell, json_value_kind,
-    malformed_array_error, non_object_record_error, object_record, read_json_record,
-    read_jsonl_line, rest_is_white_space, skip_ascii_whitespace, skip_leading_white_space,
+    malformed_array_error, non_object_record_error, read_json_record, read_jsonl_line,
+    rest_is_white_space, skip_ascii_whitespace, skip_leading_white_space,
     wide_integer_record_error,
 };
 use serde_json::Value;
@@ -349,6 +349,7 @@ where
         reader,
         config,
         &mut Scan::new(config.max_rows),
+        None,
         |scan, obj| {
             on_object(obj);
             scan.advance(1);
@@ -360,6 +361,7 @@ fn scan_json<R: BufRead>(
     reader: R,
     config: &JsonParserConfig,
     scan: &mut Scan,
+    column_root: Option<&mut JsonObject>,
     mut on_object: impl FnMut(&mut Scan, &JsonObject),
 ) -> Result<JsonScanSummary, DataProfilerError> {
     let mut reader = Utf8BomReader::new(reader).map_err(DataProfilerError::from)?;
@@ -448,8 +450,13 @@ fn scan_json<R: BufRead>(
                 // The other shape a standard JSON document takes: a single
                 // object, which is one record. It may be pretty-printed across
                 // lines, which is why this is not the JSONL grammar.
-                malformed_lines =
-                    scan_single_json_object(&mut reader, config, scan, &mut on_object)?;
+                malformed_lines = scan_single_json_object(
+                    &mut reader,
+                    config,
+                    scan,
+                    column_root,
+                    &mut on_object,
+                )?;
             } else {
                 // The array loop starts after the opening bracket.
                 consume_peeked(&mut reader)?;
@@ -628,6 +635,7 @@ fn scan_single_json_object<R, F>(
     reader: &mut R,
     config: &JsonParserConfig,
     scan: &mut Scan,
+    column_root: Option<&mut JsonObject>,
     on_object: &mut F,
 ) -> Result<usize, DataProfilerError>
 where
@@ -639,14 +647,32 @@ where
         .read_to_string(&mut text)
         .map_err(DataProfilerError::from)?;
 
-    if text.trim().is_empty() || scan.stop_before_record() {
+    if text.trim().is_empty() || (column_root.is_none() && scan.stop_before_record()) {
         return Ok(0);
     }
 
-    match serde_json::from_str::<Value>(text.trim()) {
-        Ok(Value::Object(obj)) => match object_record(obj, text.as_bytes()) {
+    let value = serde_json::from_str::<Value>(text.trim());
+    // Byte buffers also accept a column-oriented root. Decide here, where
+    // we already know this is a single document and have parsed its object.
+    let columns = column_root.filter(|_| {
+        matches!(&value, Ok(Value::Object(obj))
+        if !obj.is_empty() && obj.values().all(Value::is_array))
+    });
+    if columns.is_none() && scan.stop_before_record() {
+        return Ok(0);
+    }
+    match value {
+        Ok(Value::Object(obj)) => match record::object_record_at_depth(
+            obj,
+            text.as_bytes(),
+            if columns.is_some() { 2 } else { 1 },
+        ) {
             JsonRecord::Object(obj) => {
-                on_object(scan, &obj);
+                if let Some(root) = columns {
+                    *root = obj;
+                } else {
+                    on_object(scan, &obj);
+                }
                 Ok(0)
             }
             _ => {
@@ -834,7 +860,7 @@ pub fn analyze_json_from_reader_with_options<R: BufRead>(
     DataProfilerError,
 > {
     options.null_values().validate()?;
-    let (stats, scan, summary) = analyze_json_from_reader_full(reader, config, options)?;
+    let (stats, scan, summary) = analyze_json_from_reader_full(reader, config, options, false)?;
     Ok((
         reader_profiles(&stats, options),
         stats,
@@ -848,22 +874,61 @@ fn analyze_json_from_reader_full<R: BufRead>(
     reader: R,
     config: &JsonParserConfig,
     options: &AnalysisOptions,
+    allow_columns: bool,
 ) -> Result<(StreamingColumnCollection, Scan, JsonScanSummary), DataProfilerError> {
     let mut scan = Scan::new(config.max_rows);
     let mut column_stats = StreamingColumnCollection::from_options(options);
     let mut known_columns = Vec::new();
     let mut known_columns_set = HashSet::new();
     let mut row_buffer = Vec::new();
-    let summary = scan_json(reader, config, &mut scan, |scan, obj| {
-        feed_json_object(
-            obj,
-            scan,
-            &mut known_columns,
-            &mut known_columns_set,
-            &mut column_stats,
-            &mut row_buffer,
-        );
-    })?;
+    let mut root = JsonObject::new();
+    let mut summary = scan_json(
+        reader,
+        config,
+        &mut scan,
+        allow_columns.then_some(&mut root),
+        |scan, obj| {
+            feed_json_object(
+                obj,
+                scan,
+                &mut known_columns,
+                &mut known_columns_set,
+                &mut column_stats,
+                &mut row_buffer,
+            );
+        },
+    )?;
+
+    if !root.is_empty() {
+        let names = root.keys().cloned().collect::<Vec<_>>();
+        let columns = root
+            .values()
+            .map(|value| value.as_array().expect("checked column root"))
+            .collect::<Vec<_>>();
+        let rows = columns[0].len();
+        if columns.iter().any(|column| column.len() != rows) {
+            return Err(DataProfilerError::json_parsing_error(
+                "JSON columns must all have the same length",
+            ));
+        }
+        column_stats.init_columns(&names);
+        for row in 0..rows {
+            if scan.stop_before_record() {
+                break;
+            }
+            row_buffer.clear();
+            row_buffer.extend(columns.iter().map(|col| json_value_cell(&col[row])));
+            scan.row(
+                &mut column_stats,
+                &names,
+                row_buffer
+                    .iter()
+                    .map(|(text, tag)| tag.cell(text.as_deref().unwrap_or(""))),
+            );
+        }
+        summary.rows_read = scan.rows();
+        summary.truncated = scan.truncated();
+    }
 
     if let Some(indices) = options.column_indices(&column_stats.column_names())? {
         let available = column_stats.column_names();
@@ -939,11 +1004,39 @@ pub fn analyze_json_file_with_options(
     let metadata = file
         .metadata()
         .map_err(|error| DataProfilerError::io_at(file_path, error))?;
-    let hashing = HashingReader::new(file, config.content_digest);
-    let digest_outcome = hashing.outcome();
-    let buf_reader = std::io::BufReader::new(hashing);
+    report_from_reader(
+        file,
+        |format| DataSource::File {
+            path: file_path.display().to_string(),
+            format,
+            size_bytes: metadata.len(),
+            modified_at: dataprof_core::source::file_modified_at(&metadata),
+            parquet_metadata: None,
+            csv_metadata: None,
+        },
+        config,
+        options,
+        false,
+        start,
+    )
+}
 
-    let (column_stats, scan, summary) = analyze_json_from_reader_full(buf_reader, config, options)?;
+/// Shared report path. Only materialized bytes accept a root object of columns.
+#[doc(hidden)]
+pub fn report_from_reader(
+    reader: impl Read,
+    source: impl FnOnce(FileFormat) -> DataSource,
+    config: &JsonParserConfig,
+    options: &AnalysisOptions,
+    allow_columns: bool,
+    start: std::time::Instant,
+) -> Result<ProfileReport, DataProfilerError> {
+    let mut hashing = HashingReader::new(reader, config.content_digest);
+    let mut buf_reader = std::io::BufReader::new(&mut hashing);
+    let (column_stats, scan, summary) =
+        analyze_json_from_reader_full(&mut buf_reader, config, options, allow_columns)?;
+    // Bytes buffered past a row cap were read ahead, not consumed.
+    let read_ahead = buf_reader.buffer().len() as u64;
     let JsonScanSummary {
         rows_read,
         malformed_lines,
@@ -952,17 +1045,8 @@ pub fn analyze_json_file_with_options(
         ..
     } = summary;
     let read_as_json_document = format == FileFormat::Json;
-
-    let file_source = DataSource::File {
-        path: file_path.display().to_string(),
-        format,
-        size_bytes: metadata.len(),
-        modified_at: dataprof_core::source::file_modified_at(&metadata),
-        parquet_metadata: None,
-        csv_metadata: None,
-    };
-
-    let finished = if rows_read == 0 {
+    let file_source = source(format);
+    let finished = if rows_read == 0 && column_stats.column_names().is_empty() {
         if malformed_lines > 0 {
             // Nothing parsed under the JSON grammar most often means the source
             // is JSONL, so say so here too: under the default skip policy this
@@ -985,14 +1069,15 @@ pub fn analyze_json_file_with_options(
     };
     let mut execution = scan
         .execution(finished.column_count(), start.elapsed().as_millis())
-        .with_engine("json");
+        .with_engine("json")
+        .with_bytes_consumed(hashing.bytes_read() - read_ahead);
     if rows_read > 0 {
         execution = execution.with_error_count(malformed_lines);
     }
     if unread_after_fault {
         execution = execution.with_source_exhausted(false);
     }
-    Ok(finished.report(file_source, execution, options, digest_outcome.at_end()))
+    Ok(finished.report(file_source, execution, options, hashing.outcome().at_end()))
 }
 
 /// The grammar a file name advertises, if it advertises one.

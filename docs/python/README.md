@@ -113,8 +113,8 @@ dp.profile(
     max_rows=None,                   # int -- row cap; Parquet samples across the file
     name=None,                       # str -- label for DataFrame/Arrow sources
     csv_delimiter=None,              # str -- override auto-detection (e.g. ";")
-    csv_flexible=None,               # bool -- files: False refuses rows of another width (default: read and reported); bytes always refuse them
-    jsonl_on_error="skip",           # "skip" | "strict" -- malformed records; a syntax error inside JSON array bytes always raises
+    csv_flexible=None,               # bool -- files and buffers count ragged rows by default, False rejects them
+    jsonl_on_error="skip",           # "skip" | "strict" -- malformed records; skip keeps the prefix before a JSON array syntax error
     stop_condition=None,             # StopCondition
     on_progress=None,                # Callable[[ProgressEvent], None]
     progress_interval_ms=None,       # int -- ms between progress events
@@ -133,7 +133,7 @@ dp.profile(
     unique_keys=None,                # list[list[str]] -- column groups whose repeated keys are counted (0.15+)
     unique_keys_exact_limit=None,    # int -- distinct keys kept per group (default 1,000,000, 0.15+)
     source_version=None,             # str -- the caller's version of the source, recorded verbatim
-    content_digest=None,             # bool | None -- SHA-256 of local file bytes (default: on for CSV/JSON/JSONL, opt-in for Parquet)
+    content_digest=None,             # bool | None -- SHA-256 of raw file or buffer bytes (default: on for CSV/JSON/JSONL, opt-in for Parquet)
 ) -> ProfileReport
 ```
 
@@ -178,7 +178,7 @@ any of them raises `ValueError`. Use `max_rows` to profile a prefix.
 | Arrow `RecordBatchReader` / `__arrow_c_stream__` producer | One-shot, incremental batch profiling; supports DuckDB relations and any object exposing `__arrow_c_stream__`. Also includes `polars.LazyFrame.collect_batches()` (flat selections; nested columns require `.collect()`). |
 | `dict[str, list]` | Columns of cells; profiled natively, no dependencies |
 | `list[dict]` | Row-oriented notebook data; rows may omit keys, which read as nulls |
-| `bytes` or `io.BytesIO` | In-memory file contents; requires `format="csv"`, `"json"`, `"jsonl"`, or `"parquet"` |
+| `bytes`, `bytearray`, `memoryview` or `io.BytesIO` | In-memory file contents; requires `format="csv"`, `"json"`, `"jsonl"`, or `"parquet"` |
 
 Dict, row-dict, and byte inputs are profiled by the Rust core directly, so they
 need no third-party package. That includes `format="parquet"`: byte buffers go
@@ -267,16 +267,15 @@ Semantic hints are resolved against the projection too — a `positive_columns`
 hint naming a column that projection excluded raises, since that column is not
 in the report it would describe.
 
-Synchronous byte inputs use the in-memory columnar path. They support
-`max_rows`, metric/quality selection, semantic hints, CSV delimiters, and JSONL
-error policy, but reject streaming-only controls (
-`memory_limit_mb`, `stop_condition`, progress callbacks, and flexible CSV
-recovery) instead of silently ignoring them. For those controls, pass a file
-path. JSON and JSONL byte buffers follow RFC 8259:
-the non-standard `NaN` and `Infinity` constants are malformed input, and so are
+Byte inputs use the file engines, including the same sampling, progress,
+stop conditions, memory settings and content digests. CSV recovery defaults
+to `csv_flexible=True`. JSON bytes also accept a nonempty object of
+equal-length arrays as columns. A file treats that shape as one record.
+Under `jsonl_on_error="skip"` an array syntax error preserves the records
+before the fault and counts the error. JSON and JSONL buffers follow RFC 8259.
+Like files, they treat the non-standard `NaN` and `Infinity` constants as malformed input, as well as
 an integer outside the 64-bit range, a number that overflows a float, such as
-`1e400`, and a string escape for a lone surrogate, such as `"\ud800"`, as they
-are in a file.
+`1e400`, and a string escape for a lone surrogate, such as `"\ud800"`.
 
 **JSON record policy.** Only JSON objects are profileable records — they are the
 only JSON value with named fields to become columns. A record that is valid JSON
@@ -383,14 +382,14 @@ Returned by `profile()` and all analysis functions.
 | `analysis_settings` | `dict[str, Any] \| None` | The settings it was profiled with that change what a score measures and are recorded nowhere else: `{"pattern_locale": "IT", "columns": {"selection": "all"}, "metric_packs": ["schema", "statistics", "patterns", "quality"], "temporal_pairs": []}`, where `"none"` means no locale, a `columns=` projection reads `{"selection": "listed", "names": [...]}`, `metric_packs` lists the packs the run computed (`"schema"` always), and `temporal_pairs` the declared start/end pairs as `[{"start": ..., "end": ...}]`, sorted, each once, both absent before 0.14; `None` for a report written before 0.13, whose settings are unknown |
 | `metric_semantics` | `dict[str, str \| dict] \| None` | How the measurements were defined (`null_tokens` is `"common_markers"` or, for a report measured with another vocabulary, a dict; see [the schema notes](../schema/README.md)), e.g. `{"text_length_unit": "unicode_scalar", "null_tokens": "common_markers", "pattern_match_count": "validated", "shape_moments": "adjusted_sample", "range_rule_count": "violating_values", "key_uniqueness_units": "non_null_values", "distinct_ratio_units": "non_null_values", "outlier_units": "tested_values", "key_column_source": "declared", "accuracy_comparison": "exact_values", "json_number_reading": "literal_digits", "sampled_score_estimator": "population_weighted", "date_statistics": "every_value", "outlier_spread": "nonzero_iqr", "date_forms": "month_name_dates", "value_facts": "scan_tallies", "timeliness_staleness": "declared_only", "precision_scoring": "diagnostic_literal_scale", "accuracy_scoring": "rules_only", "completeness_scoring": "cell_share", "column_fingerprint": "xxh3_128_sum_v1", "slash_date_consistency": "majority_order"}`; `None` for a report written before 0.12, whose definitions are unknown. A 0.12 report records only `text_length_unit`: it counted only empty, `null` and `nan` as missing, counted every regex match as a pattern match, and used another skewness and kurtosis estimator |
 | `generator` | `dict[str, Any] \| None` | The dataprof build that produced it: `{"version": "0.13.0", "commit": "<40-hex>", "dirty": False}`. A development build carries the version of the release it follows; `commit` and `dirty` (uncommitted changes in the compiled Rust sources) tell them apart, and are absent where the build did not record them, as from an sdist. `None` for a report written before 0.13 |
-| `source_identity` | `dict[str, Any] \| None` | Which data the report describes: `"version"` holds the `source_version=` the caller passed verbatim, `"http"` holds HTTP validators observed during a remote HTTP read (`{"pinned": bool}`, plus `"etag"` and `"last_modified"` verbatim when sent by the server), and `"content_sha256"` holds the lowercase hex SHA-256 of a local file's raw on-disk bytes (computed in-pass by default on complete CSV/JSON/JSONL reads; opt-in via `content_digest=True` on Parquet). `None` when nothing was recorded. Local-file reports (both sync and async `profile_file`) also record the file's mtime as RFC 3339 UTC (second precision), exposed as `report.modified_at` and under `data_source["modified_at"]` in `to_json()` |
+| `source_identity` | `dict[str, Any] \| None` | Which data the report describes: `"version"` holds the `source_version=` the caller passed verbatim, `"http"` holds HTTP validators observed during a remote HTTP read (`{"pinned": bool}`, plus `"etag"` and `"last_modified"` verbatim when sent by the server), and `"content_sha256"` holds the lowercase hex SHA-256 of the raw file or buffer bytes (computed in-pass by default on complete CSV/JSON/JSONL reads; opt-in via `content_digest=True` on Parquet). `None` when nothing was recorded. Local-file reports (both sync and async `profile_file`) also record the file's mtime as RFC 3339 UTC (second precision), exposed as `report.modified_at` and under `data_source["modified_at"]` in `to_json()` |
 | `execution_time_ms` | `int` | Total processing time |
 | `throughput` | `float \| None` | Rows per second |
 | `memory_peak_mb` | `float \| None` | Peak memory usage |
 | `truncation_reason` | `str \| None` | Why processing stopped early |
 | `source_exhausted` | `bool` | Whether the entire source was read |
-| `ragged_row_count` | `int \| None` | Rows whose field count differed from the header (`0` = no ragged rows). Fresh reports always return an `int`; `None` when a loaded document omits the field. Reported for file, async and columnar CSV inputs |
-| `unterminated_quote` | `bool \| None` | `True` when a CSV source ended inside a quoted field: a quote was never closed, so the last record holds every row after it. `None` for non-CSV input and for a scan stopped before the end of the source. `csv_flexible=False` refuses such a source, and CSV bytes passed to `profile()` always do |
+| `ragged_row_count` | `int \| None` | Rows whose field count differed from the header (`0` = no ragged rows). Fresh reports always return an `int`; `None` when a loaded document omits the field. Reported for CSV files and buffers |
+| `unterminated_quote` | `bool \| None` | `True` when a CSV source ended inside a quoted field: a quote was never closed, so the last record holds every row after it. `None` for non-CSV input and for a scan stopped before the end of the source. `csv_flexible=False` refuses such a source on both files and buffers |
 | `csv_metadata` | `dict \| None` | How a CSV source was split: `delimiter`, and `delimiter_detection` when detection chose it (`header_fields`, plus `runner_up` or `unlisted_delimiter` when the choice was not clear). `None` for other sources and for reports written before 0.14 |
 | `recovery_events` | `list[dict[str, str]] \| None` | Ordered failed attempts and retries; `[]` means no recovery, `None` means history was not recorded |
 | `sampling_applied` | `bool` | Whether sampling was used |
@@ -1360,7 +1359,7 @@ validity are still computed over a uniform sample of up to 10,000 values per
 column, so they are estimates once an outlier-eligible numeric column or a
 patterned column holds more than 10,000 non-null values. The threshold is per
 column, not per source: 40,000 rows whose numeric column has 200 non-null values
-stay exact. A route that holds every value (CSV bytes, Python containers) lists
+stay exact. A route that holds every value (Python containers) lists
 the same two components as sampled past that threshold, so its record matches a
 streaming route for the same data; its interval then closes on the score. Each column weighs as many values
 as it holds in the source, not as many as its sample kept, so a sampled score

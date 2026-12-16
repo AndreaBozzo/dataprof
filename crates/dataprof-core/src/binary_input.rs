@@ -266,7 +266,38 @@ pub fn reject_binary_input_for_facade(
     explicit_format: Option<&FileFormat>,
     parquet_enabled: bool,
 ) -> Result<(), DataProfilerError> {
-    match sniff_binary_file(path) {
+    reject_signature(
+        sniff_binary_file(path),
+        path,
+        explicit_format,
+        parquet_enabled,
+    )
+}
+
+/// Check a materialized input without opening its display name as a path.
+#[doc(hidden)]
+pub fn reject_binary_bytes(
+    data: &[u8],
+    name: &str,
+    format: &FileFormat,
+    parquet_enabled: bool,
+) -> Result<(), DataProfilerError> {
+    let signature = BinarySignature::from_prefix(data).or_else(|| {
+        BOTH_ENDS_MAGIC.into_iter().find_map(|(magic, signature)| {
+            (data.len() >= 2 * magic.len() && data.starts_with(magic) && data.ends_with(magic))
+                .then_some(signature)
+        })
+    });
+    reject_signature(signature, Path::new(name), Some(format), parquet_enabled)
+}
+
+fn reject_signature(
+    signature: Option<BinarySignature>,
+    path: &Path,
+    explicit_format: Option<&FileFormat>,
+    parquet_enabled: bool,
+) -> Result<(), DataProfilerError> {
+    match signature {
         Some(BinarySignature::Parquet) if !parquet_enabled => {
             Err(DataProfilerError::parquet_binary_disabled(path))
         }

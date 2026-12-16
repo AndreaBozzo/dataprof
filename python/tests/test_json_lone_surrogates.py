@@ -3,9 +3,9 @@
 ``json.loads`` keeps an unpaired ``\\ud800`` escape as a code point no UTF-8
 string can hold, so synchronous bytes raised ``UnicodeEncodeError`` when the
 record reached the core, under ``skip`` as well as ``strict``, while the file
-reader refused the record while decoding (#1142). Bytes now refuse
-it as a decode error: strict raises, skip drops and counts a JSONL record, and
-a JSON document, which bytes load at once, is refused whole.
+reader refused the record while decoding (#1142).
+Both routes skip a bad line or keep the prefix before a syntax error in a JSON
+array.
 """
 
 from __future__ import annotations
@@ -22,7 +22,6 @@ except ImportError:
         allow_module_level=True,
     )
 
-LONE = "a lone surrogate escape"
 
 #: label -> the middle record, as JSON text: the backslashes are the file's.
 LONE_RECORDS: dict[str, str] = {
@@ -81,28 +80,18 @@ def test_a_lone_surrogate_is_refused_on_every_route(tmp_path: Path) -> None:
             for route, outcome in strict.items():
                 if not isinstance(outcome, str):
                     wrong[f"{case} strict {route}"] = outcome
-            if LONE not in str(strict["bytes"]):
+            if strict["bytes"] != strict["file"]:
                 wrong[f"{case} strict bytes message"] = strict["bytes"]
-
             skip = _routes(path, data, fmt, "skip")
-            if fmt == "json":
-                # Bytes load the whole document, so they refuse it. The other
-                # routes stop at the element and leave the rest unread, as at
-                # any decoder error inside an array (#1106): one row, one error.
-                if not (isinstance(skip["bytes"], str) and LONE in skip["bytes"]):
-                    wrong[f"{case} skip bytes"] = skip["bytes"]
-                if skip["file"] != (1, 1):
-                    wrong[f"{case} skip file"] = skip["file"]
-            else:
-                for route, outcome in skip.items():
-                    if outcome != (2, 1):
-                        wrong[f"{case} skip {route}"] = outcome
+            for route, outcome in skip.items():
+                if outcome != (1 if fmt == "json" else 2, 1):
+                    wrong[f"{case} skip {route}"] = outcome
     assert not wrong, wrong
 
 
 def test_the_strict_jsonl_error_locates_the_escape() -> None:
     data = _payload("jsonl", r'{"v":"\ud800"}')
-    with pytest.raises(ValueError, match=r"line 2, column 7 \(a lone surrogate escape"):
+    with pytest.raises(ValueError, match=r"line 2, column 13: unexpected end of hex escape"):
         dp.profile(data, format="jsonl", jsonl_on_error="strict")
 
 

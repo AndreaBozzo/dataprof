@@ -57,6 +57,7 @@ mod distinct_drop_gate;
 mod distinct_ratio_units;
 mod duplicate_rows_exact_limit;
 mod encoding_sample_boundary;
+mod entry_points;
 mod error_contract;
 mod error_hint_commands;
 mod exact_accuracy_rules;

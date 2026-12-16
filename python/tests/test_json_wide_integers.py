@@ -5,9 +5,6 @@ The file and async readers held such an integer as the nearest float, so
 ``max_duplicate_rows=0`` failed on a duplicate the input does not contain,
 while synchronous bytes kept them apart (#1103). Every route now refuses the
 integer as a decode error: strict raises, skip drops and counts the record.
-Synchronous JSON bytes load the whole document at once, so they refuse the
-document, as they do for a non-standard constant like ``NaN``.
-
 ``tests/it/json_wide_integers.rs`` is the Rust twin.
 """
 
@@ -83,13 +80,7 @@ def test_wide_integers_are_refused_on_every_route(tmp_path: Path) -> None:
                 wrong[f"[{label}] strict {route}"] = outcome
 
         for route, outcome in _routes(path, data, fmt, "skip").items():
-            whole_document = route == "bytes" and fmt == "json"
-            ok = (
-                WIDE in outcome
-                if whole_document and isinstance(outcome, str)
-                else outcome == (2, 1)
-            )
-            if not ok:
+            if outcome != (2, 1):
                 wrong[f"[{label}] skip {route}"] = outcome
     assert not wrong, wrong
 
@@ -125,7 +116,7 @@ CAPPED: dict[str, tuple[str, bytes]] = {
 @pytest.mark.parametrize("on_error", ["strict", "skip"])
 @pytest.mark.parametrize("cap", [0, 1])
 @pytest.mark.parametrize("label", list(CAPPED))
-def test_a_capped_async_read_leaves_the_records_past_the_cap_undecoded(
+def test_a_capped_bytes_read_leaves_the_records_past_the_cap_undecoded(
     tmp_path: Path, label: str, cap: int, on_error: str
 ) -> None:
     # The async reader decoded ahead of the cap: strict raised on a record the
@@ -142,3 +133,4 @@ def test_a_capped_async_read_leaves_the_records_past_the_cap_undecoded(
 
     expected = summary(dp.profile(path, max_rows=cap, jsonl_on_error=on_error))
     assert expected == (cap, 0, False, f"max_rows({cap})")
+    assert summary(dp.profile(data, format=fmt, max_rows=cap, jsonl_on_error=on_error)) == expected

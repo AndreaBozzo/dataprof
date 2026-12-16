@@ -30,8 +30,8 @@ mod quote_state;
 
 pub use dataprof_core::CsvEncoding;
 pub use encoding::{
-    CsvTextReader, EncodingDiagnostic, diagnose_non_utf8, diagnose_non_utf8_at,
-    raw_csv_byte_offset, validate_csv_syntax,
+    CsvTextReader, EncodingDiagnostic, diagnose_byte, diagnose_non_utf8, diagnose_non_utf8_at,
+    diagnose_reader, raw_csv_byte_offset, validate_csv_syntax,
 };
 pub use quote_state::{QuoteOutcome, QuoteTrackingReader, unterminated_quote_error};
 
@@ -695,32 +695,48 @@ pub fn analyze_csv_file_with_options(
     let metadata = file
         .metadata()
         .map_err(|error| DataProfilerError::io_at(file_path, error))?;
-    let hashing = HashingReader::new(file, config.content_digest);
-    let digest_outcome = hashing.outcome();
-    let buf_reader = std::io::BufReader::new(hashing);
-
-    let scan = scan_csv(buf_reader, config, options)?;
-    let finished = FinishedEvidence::new(scan.column_stats.finish_with_options(options)?, true);
-
     let file_source = DataSource::File {
         path: file_path.display().to_string(),
         format: FileFormat::Csv,
         size_bytes: metadata.len(),
         modified_at: dataprof_core::source::file_modified_at(&metadata),
         parquet_metadata: None,
-        csv_metadata: Some(scan.csv_metadata.clone()),
+        csv_metadata: None,
     };
+    report_from_reader(file, file_source, config, options, None, start)
+}
+
+/// Shared row decoder for files, byte buffers and forward-only readers.
+#[doc(hidden)]
+pub fn report_from_reader(
+    reader: impl Read,
+    source: DataSource,
+    config: &CsvParserConfig,
+    options: &AnalysisOptions,
+    encoding: Option<CsvEncoding>,
+    start: std::time::Instant,
+) -> Result<ProfileReport, DataProfilerError> {
+    let mut hashing = HashingReader::new(reader, config.content_digest);
+    let text = CsvTextReader::new(&mut hashing, encoding);
+    let scan = scan_csv(std::io::BufReader::new(text), config, options)?;
+    let finished = FinishedEvidence::new(scan.column_stats.finish_with_options(options)?, true);
+    let file_source = source.with_csv_metadata(scan.csv_metadata.with_encoding(encoding));
 
     let mut execution = scan
         .driver
         .execution(finished.column_count(), start.elapsed().as_millis())
         .with_engine("csv")
         .with_ragged_row_count(scan.ragged_rows);
+    // A capped scan leaves read-ahead in the decoder's buffers, so its count
+    // would include bytes no row came from.
+    if !scan.driver.truncated() {
+        execution = execution.with_bytes_consumed(hashing.bytes_read());
+    }
     if let Some(ended_inside_quotes) = scan.unterminated_quote {
         execution = execution.with_unterminated_quote(ended_inside_quotes);
     }
 
-    Ok(finished.report(file_source, execution, options, digest_outcome.at_end()))
+    Ok(finished.report(file_source, execution, options, hashing.outcome().at_end()))
 }
 
 #[cfg(test)]

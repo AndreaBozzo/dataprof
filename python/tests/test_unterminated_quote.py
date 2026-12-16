@@ -5,12 +5,7 @@ field, so an unclosed quote swallows every following row into one value.
 ``report.unterminated_quote`` is the sign of it on the paths that recover, and
 the Rust twin is ``tests/it/unterminated_quote.rs``:
 
-====================  =========================================================
-file (every engine)   profile, ``unterminated_quote`` is ``True``
-sync bytes            reject with a ValueError naming the line, as it rejects a
-                      ragged row
-``csv_flexible``      ``False`` rejects on the file path
-====================  =========================================================
+Files and bytes record the flag by default and reject the input in strict mode.
 
 ``None`` means the check did not run: non-CSV input, or a scan that stopped
 before the end of its source, where that quote sits.
@@ -18,14 +13,10 @@ before the end of its source, where that quote sits.
 
 from __future__ import annotations
 
-import csv
-import io
-import itertools
 from pathlib import Path
 
 import dataprof as dp
 import pytest
-from dataprof._inputs import _unclosed_quote_at
 
 UNCLOSED = b'id,text\n1,"never closed\n2,x\n3,y\n'
 CLOSED_ACROSS_LINES = b'id,text\n1,"line one\nline two"\n2,x\n'
@@ -68,9 +59,10 @@ def test_json_input_is_not_checked(tmp_path):
     assert dp.profile_file(path).unterminated_quote is None
 
 
-def test_sync_bytes_refuse_and_name_the_line():
-    with pytest.raises(ValueError, match="opened on line 2 is never closed"):
-        dp.profile(UNCLOSED, format="csv")
+def test_bytes_flag_unclosed_quotes_and_refuse_in_strict_mode():
+    assert dp.profile(UNCLOSED, format="csv").unterminated_quote is True
+    with pytest.raises(ValueError, match="never closed"):
+        dp.profile(UNCLOSED, format="csv", csv_flexible=False)
     assert dp.profile(CLOSED_ACROSS_LINES, format="csv").rows == 2
 
 
@@ -88,20 +80,3 @@ def test_a_saved_report_keeps_the_flag_and_the_finding(tmp_path):
     document = dp.profile_file(json_path).to_dict()
     assert "unterminated_quote" not in document["execution"]
     assert dp.ProfileReport.from_dict(document).unterminated_quote is None
-
-
-def _rows(text: str) -> int:
-    return sum(1 for _ in csv.reader(io.StringIO(text, newline="")))
-
-
-def test_the_quote_scan_agrees_with_the_csv_module_on_every_short_input():
-    # Text appended after a line break starts a new row, unless the input
-    # ended inside a quoted field, where it lands in that field instead.
-    inside = 0
-    for length in range(7):
-        for chars in itertools.product('a,"\r\n', repeat=length):
-            text = "".join(chars)
-            expected = _rows(text + "\nZ") == _rows(text)
-            assert (_unclosed_quote_at(text, ",") is not None) == expected, repr(text)
-            inside += expected
-    assert inside > 2_000

@@ -381,7 +381,7 @@ impl PyProfilerConfig {
         self.temporal_pairs.clone()
     }
 
-    /// Whether to compute SHA-256 content digests for local files (`None` = format default)
+    /// Whether to compute SHA-256 content digests for files and buffers (`None` = format default)
     #[getter]
     fn content_digest(&self) -> Option<bool> {
         self.content_digest

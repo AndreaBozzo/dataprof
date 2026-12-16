@@ -612,7 +612,7 @@ class ProfileReport:
         verbatim. ``http`` is recorded on HTTP reads with ``pinned`` (bool)
         and, when the server sent them, verbatim ``etag`` and
         ``last_modified`` header values. ``content_sha256`` is the lowercase
-        hex SHA-256 digest of a local file's raw bytes on disk when every byte
+        hex SHA-256 digest of the raw file or buffer bytes when every byte
         was hashed consistently.
 
         ``None`` when nothing was recorded. A stored report keeps the value it

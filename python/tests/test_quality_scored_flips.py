@@ -529,7 +529,7 @@ def test_40k_output_contract_parity_across_every_route(tmp_path: Path) -> None:
     for name, report in routes:
         snap = _scores_and_exact_contribs(report)
         assert snap == ref_snap, f"[{name}] diverged from [{ref_name}]"
-        if name not in {"csv_bytes", "dict", "list_of_dicts"}:
+        if name not in {"dict", "list_of_dicts"}:
             acc = report.to_dict()["quality"]["accuracy"]
             if reservoir_accuracy is None:
                 reservoir_accuracy = acc

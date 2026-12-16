@@ -301,23 +301,6 @@ class TestProfileAdHocInputs:
         with pytest.raises(ValueError, match="bytes and BytesIO sources require format="):
             dataprof.profile(b"a,b\n1,2\n")
 
-    def test_sync_bytes_reject_controls_they_cannot_apply(self):
-        data = b"a,b\n1,2\n3,4\n"
-        unsupported = [
-            lambda: dataprof.profile(data, format="csv", memory_limit_mb=1),
-            lambda: dataprof.profile(
-                data,
-                format="csv",
-                stop_condition=dataprof.StopCondition.max_rows(1),
-            ),
-            lambda: dataprof.profile(data, format="csv", on_progress=lambda _event: None),
-            lambda: dataprof.profile(data, format="csv", progress_interval_ms=1),
-            lambda: dataprof.profile(data, format="csv", csv_flexible=True),
-        ]
-        for call in unsupported:
-            with pytest.raises(ValueError, match="cannot apply"):
-                call()
-
     def test_ad_hoc_inputs_do_not_import_pandas(self, monkeypatch):
         """The base wheel has no dependencies; profiling must not reach for one."""
 
@@ -409,7 +392,7 @@ class TestProfileAdHocInputs:
         """
         from dataprof import _dataprof
 
-        report = dataprof.ProfileReport(_dataprof.profile_columns([], "x", None, None, 0, 3))
+        report = dataprof.ProfileReport(_dataprof.profile_columns([], "x", None, None, row_count=3))
         assert (report.rows, report.columns) == (3, 0)
 
     def test_raw_extension_rejects_a_row_count_the_columns_contradict(self):
@@ -418,7 +401,7 @@ class TestProfileAdHocInputs:
         from dataprof import _dataprof
 
         with pytest.raises(ValueError, match="row_count is 5"):
-            _dataprof.profile_columns([("a", ["1", "2"], [], [])], "x", None, None, 0, 5)
+            _dataprof.profile_columns([("a", ["1", "2"], [], [])], "x", None, None, row_count=5)
 
     @pytest.mark.parametrize(
         "profile", [dataprof.profile, dataprof.Profiler().profile], ids=["function", "builder"]
@@ -483,13 +466,13 @@ class TestProfileAdHocInputs:
         r = dataprof.profile(b"\xef\xbb\xbfa,b\n1,2\n", format="csv")
         assert list(r.column_profiles) == ["a", "b"]
 
-    def test_csv_bytes_reject_ragged_rows(self):
-        with pytest.raises(ValueError, match="row 2 has 3 fields"):
-            dataprof.profile(b"a,b\n1,2,3\n", format="csv")
+    def test_csv_bytes_count_ragged_rows(self):
+        report = dataprof.profile(b"a,b\n1,2,3\n", format="csv")
+        assert report.ragged_row_count == 1
 
     def test_csv_bytes_reject_duplicate_headers(self):
         # Would otherwise report 3 columns but shadow one 'x' at mapping access.
-        with pytest.raises(ValueError, match="duplicate column name"):
+        with pytest.raises(ValueError, match="Duplicate column name"):
             dataprof.profile(b"x,x,y\n1,2,a\n3,4,b\n", format="csv")
 
     def test_csv_file_reject_duplicate_headers(self, tmp_path):
