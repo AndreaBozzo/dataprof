@@ -15,6 +15,7 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![doc = include_str!("../README.md")]
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::io::{BufRead, Read};
 use std::path::Path;
@@ -33,9 +34,9 @@ use dataprof_runtime::{
     scan::{FinishedEvidence, Scan, reader_profiles},
 };
 use record::{
-    JsonRecord, drain_to_end, json_document_error, json_value_cell, json_value_kind,
-    malformed_array_error, non_object_record_error, read_json_record, read_jsonl_line,
-    rest_is_white_space, skip_ascii_whitespace, skip_leading_white_space,
+    JsonRecord, Position, PositionReader, drain_to_end, json_document_error, json_value_cell,
+    json_value_kind, malformed_array_error, non_object_record_error, read_json_record,
+    read_jsonl_line, rest_is_white_space, skip_ascii_whitespace, skip_leading_white_space,
     wide_integer_record_error,
 };
 use serde_json::Value;
@@ -364,7 +365,12 @@ fn scan_json<R: BufRead>(
     column_root: Option<&mut JsonObject>,
     mut on_object: impl FnMut(&mut Scan, &JsonObject),
 ) -> Result<JsonScanSummary, DataProfilerError> {
-    let mut reader = Utf8BomReader::new(reader).map_err(DataProfilerError::from)?;
+    // Only a strict error names a position in the document (#1228).
+    let position = Cell::new(Position::START);
+    let mut reader = PositionReader {
+        inner: Utf8BomReader::new(reader).map_err(DataProfilerError::from)?,
+        at: (config.error_policy == JsonErrorPolicy::Strict).then_some(&position),
+    };
     // The Unicode White_Space before a document is skipped, so detection
     // and the array branch see past it as the object and JSONL readers'
     // `trim` does (#1146). An explicit JSONL source is read from its first
@@ -455,6 +461,7 @@ fn scan_json<R: BufRead>(
                     config,
                     scan,
                     column_root,
+                    position.get(),
                     &mut on_object,
                 )?;
             } else {
@@ -511,6 +518,12 @@ fn scan_json<R: BufRead>(
                             break;
                         }
 
+                        // A number is decoded as one token, after it is read.
+                        let number = next == b'-' || next.is_ascii_digit();
+                        if number {
+                            record::skip_ascii_whitespace(&mut reader)?;
+                        }
+                        let start = position.get();
                         match read_json_record(&mut reader, next)? {
                             JsonRecord::Object(obj) => {
                                 on_object(scan, &obj);
@@ -529,7 +542,13 @@ fn scan_json<R: BufRead>(
                             }
                             JsonRecord::Malformed(err) => {
                                 if config.error_policy == JsonErrorPolicy::Strict {
-                                    return Err(malformed_record_error(err));
+                                    // serde reads a byte at a time, so the
+                                    // reader stopped at the fault.
+                                    let mut at = position.get();
+                                    if number {
+                                        at.column = start.column + err.column();
+                                    }
+                                    return Err(malformed_record_error(err, at));
                                 }
                                 malformed_lines += 1;
                                 drain_remainder = true;
@@ -636,6 +655,7 @@ fn scan_single_json_object<R, F>(
     config: &JsonParserConfig,
     scan: &mut Scan,
     column_root: Option<&mut JsonObject>,
+    start: Position,
     on_object: &mut F,
 ) -> Result<usize, DataProfilerError>
 where
@@ -690,7 +710,17 @@ where
         }
         Err(err) => {
             if config.error_policy == JsonErrorPolicy::Strict {
-                return Err(json_document_error(err));
+                let fault = text
+                    .trim()
+                    .split_inclusive('\n')
+                    .take(err.line())
+                    .enumerate()
+                    .map(|(line, text)| match line + 1 == err.line() {
+                        true => &text.as_bytes()[..err.column().min(text.len())],
+                        false => text.as_bytes(),
+                    })
+                    .fold(start, Position::advance);
+                return Err(json_document_error(err, fault));
             }
             Ok(1)
         }
@@ -711,11 +741,11 @@ fn consume_peeked<R: BufRead>(reader: &mut R) -> Result<(), DataProfilerError> {
     Ok(())
 }
 
-/// Build a strict-mode parse error from a serde failure. The serde message
-/// carries line/column context but never the record contents, so it is safe to
-/// surface directly.
-fn malformed_record_error(err: serde_json::Error) -> DataProfilerError {
-    let message = format!("malformed JSON record: {err}");
+/// Build a strict-mode parse error from a serde failure, at its position in the
+/// document. The serde message never holds the record contents, so it is safe
+/// to surface directly.
+fn malformed_record_error(err: serde_json::Error, at: Position) -> DataProfilerError {
+    let message = format!("malformed JSON record: {}", at.describe(&err));
     DataProfilerError::json_parsing_with_source(message, err)
 }
 

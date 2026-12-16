@@ -130,3 +130,23 @@ def test_column_document():
     assert dp.profile(data, format="json").rows == 2
     zero = dp.profile(data, format="json", max_rows=0)
     assert zero.rows == 0 and list(zero.column_profiles) == ["a", "b"]
+
+
+@pytest.mark.parametrize(
+    ("data", "line", "column"),
+    [
+        (b'[{"v":1},{"v":2},{"v":3},{"v":inf},{"v":5}]', 1, 31),
+        (b'\n\n[{"v":1},\n  {"v":inf}]', 4, 8),
+        ('[{"v":"\u00e9\u00e9"},{"v":inf}]'.encode(), 1, 18),
+        (b'[{"v":1},\n 1.2.3]', 2, 5),
+        (b'[{"v":1},{"v":', 1, 14),
+        (b'\n {"v":\n inf}', 3, 2),
+        (b'\xef\xbb\xbf{"v":inf}', 1, 6),
+    ],
+)
+def test_strict_json_names_the_place_in_the_document(tmp_path, data, line, column):
+    path = tmp_path / "input.json"
+    path.write_bytes(data)
+    for source, options in ((path, {}), (data, {"format": "json"})):
+        with pytest.raises(ValueError, match=f"at line {line} column {column}\\b"):
+            dp.profile(source, jsonl_on_error="strict", **options)
