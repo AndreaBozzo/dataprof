@@ -284,6 +284,12 @@ pub(crate) fn profile_stream(
             "Arrow streams cannot apply file/transport controls; use max_rows for a row cap",
         ));
     }
+    // decode-audit: no-data — absent configuration selects the default options.
+    let profiler = config.cloned().unwrap_or_default().batch_profiler(max_rows);
+    // Before the import, which consumes a one-shot stream.
+    profiler
+        .check_batch_options()
+        .map_err(|error| analysis_error_to_py(&error))?;
     let stream = ImportedStream::new(source)?;
     let names: Vec<_> = stream
         .schema
@@ -312,10 +318,7 @@ pub(crate) fn profile_stream(
             })
             .collect(),
     );
-    // decode-audit: no-data — absent configuration selects the default options.
-    let config = config.cloned().unwrap_or_default();
-    config
-        .batch_profiler(max_rows)
+    profiler
         .analyze_batch_source(input, StreamSource { py, stream }, |_, _| {
             DataSource::Stream {
                 topic: name,

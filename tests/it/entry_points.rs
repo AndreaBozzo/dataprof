@@ -20,12 +20,16 @@ fn one_byte_reads_preserve_metadata_and_counts() {
     let stream = p
         .analyze_reader(Slow(csv), FileFormat::Csv, "orders")
         .unwrap();
-    let bytes = p.analyze_bytes(csv, FileFormat::Csv, "orders").unwrap();
-    assert!(
-        matches!(bytes.data_source, DataSource::Bytes{size_bytes, ref name,..} if size_bytes==csv.len() as u64 && name=="orders")
-    );
+    // The row decoder of a build without `arrow` takes UTF-8 bytes only.
+    let bytes =
+        cfg!(feature = "arrow").then(|| p.analyze_bytes(csv, FileFormat::Csv, "orders").unwrap());
+    if let Some(bytes) = &bytes {
+        assert!(
+            matches!(bytes.data_source, DataSource::Bytes{size_bytes, ref name,..} if size_bytes==csv.len() as u64 && name=="orders")
+        );
+    }
     assert!(stream.data_source.is_stream());
-    for r in [&stream, &bytes] {
+    for r in std::iter::once(&stream).chain(&bytes) {
         assert_eq!(r.execution.rows_processed, 2);
         assert_eq!(r.execution.bytes_consumed, Some(csv.len() as u64));
         assert_eq!(r.execution.ragged_row_count, Some(1));
@@ -49,6 +53,43 @@ fn one_byte_reads_preserve_metadata_and_counts() {
         assert_eq!(r.execution.error_count, 1);
         assert_eq!(r.execution.bytes_consumed, Some(input.len() as u64));
         assert_eq!(r.column_profiles[0].name, "id");
+    }
+}
+
+/// Neither the position of a fault nor the byte count depends on how the
+/// source cuts its reads (#1602).
+#[test]
+fn json_positions_and_byte_counts_ignore_read_sizes() {
+    use dataprof::JsonErrorPolicy;
+    let strict = Profiler::new().json_error_policy(JsonErrorPolicy::Strict);
+    for (input, place) in [
+        ("\u{e9}", "line 1 column 1"),
+        ("\n \u{1F600}", "line 2 column 2"),
+        ("{\"v\":\n\n  ", "line 3 column 2"),
+        ("[{\"v\":\n\n  ", "line 3 column 2"),
+        ("[{\"v\":\"\u{e9}\"},oops]", "line 1 column 12"),
+    ] {
+        let whole = strict.analyze_reader(input.as_bytes(), FileFormat::Json, "x");
+        let slow = strict.analyze_reader(Slow(input.as_bytes()), FileFormat::Json, "x");
+        for error in [whole.unwrap_err(), slow.unwrap_err()] {
+            assert!(error.to_string().contains(place), "{input:?}: {error}");
+        }
+    }
+    for (input, cap, consumed) in [
+        ("[{\"a\":1}]", 0, 1),
+        ("[{\"a\":1},{\"a\":2}]", 1, 9),
+        ("{\"a\":1}", 0, 0),
+        ("\u{feff}[{\"a\":1}]", 0, 4),
+        ("\u{feff}[{\"a\":1}]", 1, 12),
+    ] {
+        let capped = Profiler::new().stop_when(StopCondition::MaxRows(cap));
+        for report in [
+            capped.analyze_reader(input.as_bytes(), FileFormat::Json, "x"),
+            capped.analyze_reader(Slow(input.as_bytes()), FileFormat::Json, "x"),
+        ] {
+            let read = report.unwrap().execution.bytes_consumed;
+            assert_eq!(read, Some(consumed), "{input:?} cap {cap}");
+        }
     }
 }
 

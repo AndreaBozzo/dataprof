@@ -182,6 +182,18 @@ impl Profiler {
         )
     }
 
+    /// The option checks that need no schema, for a caller whose source can be
+    /// taken only once: a refusal then leaves the source usable.
+    #[doc(hidden)]
+    pub fn check_batch_options(&self) -> Result<(), DataProfilerError> {
+        self.validate_source_version()?;
+        self.ensure_row_limit_only("Arrow input")?;
+        let options = self.analysis_options();
+        options
+            .semantic_hints()
+            .validate_quality_usage(options.include_quality())
+    }
+
     /// The batch loop every Arrow route runs. `data_source` receives the rows
     /// and columns profiled.
     #[doc(hidden)]
@@ -191,8 +203,7 @@ impl Profiler {
         mut source: S,
         data_source: impl FnOnce(usize, usize) -> DataSource,
     ) -> Result<ProfileReport, S::Error> {
-        self.validate_source_version()?;
-        self.ensure_row_limit_only("Arrow input")?;
+        self.check_batch_options()?;
         self.profile_input(false, None, |options| {
             let BatchInput {
                 schema,
@@ -204,7 +215,6 @@ impl Profiler {
             } = input;
             let include_quality = options.include_quality();
             let hints = options.semantic_hints();
-            hints.validate_quality_usage(include_quality)?;
             let names: Vec<String> = schema.fields().iter().map(|f| f.name().clone()).collect();
             let indices = options.column_indices(&names)?;
             let selected = match &indices {

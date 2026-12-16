@@ -165,7 +165,7 @@ impl PyProfilerConfig {
             .map(|d| {
                 if d.len() != 1 {
                     return Err(PyValueError::new_err(
-                        "csv_delimiter must be a single character",
+                        "csv_delimiter must be a single ASCII character",
                     ));
                 }
                 Ok(d.as_bytes()[0])

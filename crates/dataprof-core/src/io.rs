@@ -46,6 +46,11 @@ impl<R: Read> Utf8BomReader<R> {
             prefix_pos: 0,
         })
     }
+
+    /// Bytes taken from the source to look for a mark and not yet read on.
+    pub fn unread(&self) -> usize {
+        self.prefix_len - self.prefix_pos
+    }
 }
 
 impl<R: Read> Read for Utf8BomReader<R> {

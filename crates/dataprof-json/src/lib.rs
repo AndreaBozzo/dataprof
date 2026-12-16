@@ -251,6 +251,10 @@ pub struct JsonScanSummary {
     /// records is unknown, so the source was not exhausted: reporting it as
     /// read in full let a drained remainder pass as a complete profile (#1106).
     pub unread_after_fault: bool,
+    /// Bytes the scanner took from its reader and left unread, which a caller
+    /// counting consumed bytes has to leave out.
+    #[doc(hidden)]
+    pub read_ahead: usize,
 }
 
 /// Scan JSON or JSONL input and invoke `on_object` for each object record.
@@ -383,6 +387,9 @@ fn scan_json<R: BufRead>(
     // decode-audit: no-data — an explicit JSONL source skips nothing, so no
     // character was held back to chain in front of the reader.
     let pending = leading.map(|leading| leading.pending).unwrap_or_default();
+    // The character held back was counted when it was read, and is read again.
+    let mut start = position.get();
+    start.column -= Position::START.advance(&pending).column;
     let mut reader = std::io::Cursor::new(pending).chain(reader);
     let format = match config.format {
         Some(JsonFormat::Json) => FileFormat::Json,
@@ -461,7 +468,7 @@ fn scan_json<R: BufRead>(
                     config,
                     scan,
                     column_root,
-                    position.get(),
+                    first.map(|_| start),
                     &mut on_object,
                 )?;
             } else {
@@ -611,12 +618,16 @@ fn scan_json<R: BufRead>(
         _ => unreachable!("json scanner only returns json or jsonl formats"),
     }
 
+    let (pending, reader) = reader.into_inner();
+    let read_ahead = pending.get_ref().len() - pending.position() as usize + reader.inner.unread();
+
     Ok(JsonScanSummary {
         rows_read: scan.rows(),
         malformed_lines,
         format,
         truncated: scan.truncated(),
         unread_after_fault,
+        read_ahead,
     })
 }
 
@@ -646,7 +657,8 @@ fn next_record_line<R: BufRead>(
 
 /// Read a whole-input single JSON object as one record.
 ///
-/// Returns the malformed count. Anything that is not exactly one object
+/// `start` is where the document begins, or `None` for an empty input. Returns
+/// the malformed count. Anything that is not exactly one object
 /// filling the input is an error under [`JsonErrorPolicy::Strict`] and a counted
 /// malformed record otherwise, so a truncated or concatenated document never
 /// profiles as clean.
@@ -655,21 +667,23 @@ fn scan_single_json_object<R, F>(
     config: &JsonParserConfig,
     scan: &mut Scan,
     column_root: Option<&mut JsonObject>,
-    start: Position,
+    start: Option<Position>,
     on_object: &mut F,
 ) -> Result<usize, DataProfilerError>
 where
     R: BufRead,
     F: FnMut(&mut Scan, &JsonObject),
 {
+    // A zero cap needs no more than the document's first byte, which spares a
+    // live source from being read to its end.
+    let Some(start) = start else { return Ok(0) };
+    if column_root.is_none() && scan.stop_before_record() {
+        return Ok(0);
+    }
     let mut text = String::new();
     reader
         .read_to_string(&mut text)
         .map_err(DataProfilerError::from)?;
-
-    if text.trim().is_empty() || (column_root.is_none() && scan.stop_before_record()) {
-        return Ok(0);
-    }
 
     let value = serde_json::from_str::<Value>(text.trim());
     // Byte buffers also accept a column-oriented root. Decide here, where
@@ -710,6 +724,10 @@ where
         }
         Err(err) => {
             if config.error_policy == JsonErrorPolicy::Strict {
+                if err.classify() == serde_json::error::Category::Eof {
+                    let end = start.advance(text.as_bytes());
+                    return Err(json_document_error(err, end));
+                }
                 let fault = text
                     .trim()
                     .split_inclusive('\n')
@@ -1066,14 +1084,16 @@ pub fn report_from_reader(
     let (column_stats, scan, summary) =
         analyze_json_from_reader_full(&mut buf_reader, config, options, allow_columns)?;
     // Bytes buffered past a row cap were read ahead, not consumed.
-    let read_ahead = buf_reader.buffer().len() as u64;
+    let buffered = buf_reader.buffer().len();
     let JsonScanSummary {
         rows_read,
         malformed_lines,
         format,
         unread_after_fault,
+        read_ahead: scanner_ahead,
         ..
     } = summary;
+    let read_ahead = (buffered + scanner_ahead) as u64;
     let read_as_json_document = format == FileFormat::Json;
     let file_source = source(format);
     let finished = if rows_read == 0 && column_stats.column_names().is_empty() {

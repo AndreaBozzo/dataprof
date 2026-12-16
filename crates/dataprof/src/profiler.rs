@@ -598,7 +598,9 @@ impl Profiler {
 
     /// Profile CSV, JSON or JSONL from one forward pass over a reader.
     /// Memory holds the current record, the delimiter sample and profiling
-    /// state. CSV encodings are decoded incrementally. For Parquet, CSV byte
+    /// state. A JSON document that is one object is one record, read whole, and
+    /// neither it nor a long line is bounded by a row cap: limit an untrusted
+    /// source with [`Read::take`]. CSV encodings are decoded incrementally. For Parquet, CSV byte
     /// stops or the columnar memory budget, use [`Self::analyze_bytes`].
     pub fn analyze_reader(
         &self,
