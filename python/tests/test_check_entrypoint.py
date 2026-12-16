@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import codecs
+import hashlib
 import json
 import os
 import subprocess
@@ -50,6 +51,81 @@ def test_human_output_keeps_stdout_empty(source: Path):
     assert result.returncode == 0, result.stderr
     assert result.stdout == ""
     assert "pass:" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("encoding", "canonical_encoding", "text"),
+    [
+        ("utf-8", "utf-8", "name;amount\ncafé;1\n"),
+        ("LATIN-1", "latin-1", "città;valore\nForlì;1\n"),
+        ("cp1252", "windows-1252", "ville;prix€\ncœur;1\n"),
+    ],
+)
+def test_cli_csv_encoding_matches_utf8(
+    tmp_path: Path, encoding: str, canonical_encoding: str, text: str
+):
+    source = tmp_path / "orders.csv"
+    source_bytes = text.encode(encoding)
+    source.write_bytes(source_bytes)
+    reference = tmp_path / "utf8.csv"
+    reference.write_text(text, encoding="utf-8")
+    report_path = tmp_path / "report.json"
+
+    result = run_check(
+        source,
+        "--encoding",
+        encoding,
+        "--min-rows",
+        "1",
+        "--content-digest",
+        "--report",
+        report_path,
+        "--json",
+    )
+
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert json.loads(result.stdout)["verdict"] == "pass"
+    document = json.loads(report_path.read_text(encoding="utf-8"))
+    expected = json.loads(dp.profile_file(reference).to_json())
+    assert document["column_profiles"] == expected["column_profiles"]
+    assert document["quality"] == expected["quality"]
+    assert document["data_source"]["csv_metadata"]["encoding"] == canonical_encoding
+    assert document["data_source"]["size_bytes"] == len(source_bytes)
+    assert document["source_identity"]["content_sha256"] == hashlib.sha256(source_bytes).hexdigest()
+
+
+@pytest.mark.parametrize("encoding", ["cp1250", "nonexistent-codec"])
+def test_cli_csv_encoding_rejects_unsupported_names(tmp_path: Path, encoding: str):
+    result = run_check(tmp_path / "missing.csv", "--encoding", encoding, "--json")
+    assert result.returncode == 3
+    assert result.stderr == ""
+    error = json.loads(result.stdout)["error"]
+    assert error["kind"] == "argument"
+    assert f'Unsupported CSV encoding "{encoding}"' in error["message"]
+
+
+def test_cli_csv_without_encoding_still_requires_utf8(tmp_path: Path):
+    legacy = tmp_path / "legacy.csv"
+    legacy.write_bytes(b"city\nMontr\xe9al\n")
+    result = run_check(legacy, "--min-rows", "1", "--json")
+    assert result.returncode == 3
+    error = json.loads(result.stdout)["error"]
+    assert error["kind"] == "input"
+    assert "looks like latin-1" in error["message"]
+
+
+def test_cli_csv_encoding_applies_to_directory_sources(tmp_path: Path):
+    (tmp_path / "legacy.csv").write_bytes(b"city\nMontr\xe9al\n")
+    (tmp_path / "other.json").write_text('[{"city":"Québec"}]', encoding="utf-8")
+    result = run_check(tmp_path, "--encoding", "latin-1", "--min-rows", "1", "--json")
+    assert result.returncode == 3, (result.stdout, result.stderr)
+    document = json.loads(result.stdout)
+    assert document["verdict"] == "error"
+    sources = {Path(item["path"]).name: item for item in document["sources"]}
+    assert sources["legacy.csv"]["result"]["verdict"] == "pass"
+    error = sources["other.json"]["error"]
+    assert error["kind"] == "input"
+    assert "encoding option applies only to CSV" in error["message"]
 
 
 @pytest.mark.parametrize("existing_report", [False, True])
@@ -1433,6 +1509,7 @@ def test_help_documents_flags_and_exit_codes():
     for text in (
         "--policy PATH",
         "--report PATH",
+        "--encoding ENCODING",
         "--json",
         "--min-quality",
         "--baseline PATH",
