@@ -407,9 +407,11 @@ fn estimate_memory_bytes(
     }
 }
 
-/// Apply a row limit across a batch sequence, reporting whether anything was cut.
+/// Apply the scan's row limit across a batch sequence, recording on the scan
+/// whether anything was cut.
 ///
-/// Retain a schema even when the first slice is empty.
+/// The first batch is kept even when its slice is empty, so the schema still
+/// reaches the report.
 fn limit_batches(batches: Vec<ImportedBatch>, scan: &mut Scan) -> Vec<ImportedBatch> {
     if scan.limit().is_none() {
         return batches;
