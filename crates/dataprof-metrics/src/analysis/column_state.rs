@@ -1053,8 +1053,7 @@ impl ColumnState {
     ///
     /// On a [`ColumnRetention::Materialized`] state, which holds no values of
     /// its own: finish it with
-    /// [`finish_materialized_borrowed`](Self::finish_materialized_borrowed) or
-    /// [`finish_materialized_owned`](Self::finish_materialized_owned).
+    /// [`finish_materialized_borrowed`](Self::finish_materialized_borrowed).
     pub fn finish_profile_with(
         &self,
         name: &str,
@@ -1160,16 +1159,6 @@ impl ColumnState {
     /// caller holds borrowed `&str` present values (designed for metrics
     /// slice helpers in 1f).
     pub fn finish_materialized_borrowed(&self, present: &[&str]) -> ColumnProfile {
-        self.finish_materialized_slice(SampleSlice::Borrowed(present))
-    }
-
-    /// Borrowed finish for a [`ColumnRetention::Materialized`] state whose
-    /// caller owns `String` present values (designed for Python containers in 1f).
-    pub fn finish_materialized_owned(&self, present: &[String]) -> ColumnProfile {
-        self.finish_materialized_slice(SampleSlice::Owned(present))
-    }
-
-    fn finish_materialized_slice(&self, samples: SampleSlice<'_>) -> ColumnProfile {
         assert!(
             matches!(self.retention, RetentionState::Materialized { .. }),
             "a bounded column state is finished from its own sample"
@@ -1196,16 +1185,10 @@ impl ColumnState {
         {
             (None, None, None)
         } else {
-            let (count, approximate, lower_bound) = match samples {
-                SampleSlice::Owned(slice) => CardinalityEstimator::count_materialized(
-                    slice.iter().map(String::as_str),
-                    distinct_exact_limit,
-                ),
-                SampleSlice::Borrowed(slice) => CardinalityEstimator::count_materialized(
-                    slice.iter().copied(),
-                    distinct_exact_limit,
-                ),
-            };
+            let (count, approximate, lower_bound) = CardinalityEstimator::count_materialized(
+                present.iter().copied(),
+                distinct_exact_limit,
+            );
             (Some(count), Some(approximate), lower_bound)
         };
 
@@ -1217,17 +1200,8 @@ impl ColumnState {
             && data_type == DataType::Date
         {
             let mut acc = DateTimeAccumulator::new();
-            match samples {
-                SampleSlice::Owned(slice) => {
-                    for value in slice {
-                        acc.update_present(value);
-                    }
-                }
-                SampleSlice::Borrowed(slice) => {
-                    for value in slice {
-                        acc.update_present(value);
-                    }
-                }
+            for value in present {
+                acc.update_present(value);
             }
             Some(acc)
         } else {
@@ -1254,7 +1228,7 @@ impl ColumnState {
             unique_count,
             unique_count_is_approximate,
             unique_count_lower_bound,
-            sample_values: samples,
+            sample_values: SampleSlice::Borrowed(present),
             text_lengths: None,
             boolean_counts: None,
             skip_statistics,

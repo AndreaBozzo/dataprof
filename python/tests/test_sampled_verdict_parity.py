@@ -1,10 +1,7 @@
-"""A sampled route's verdict is the verdict of a route that reads every value (#1307).
+"""Compare file and dict verdicts beyond the shared sample limit (#1307).
 
-A file keeps a sample of each column's values past 10,000; a dict holds every
-value. The two groups are each compared within themselves elsewhere, and the
-fuzz targets stop at 32 rows, so nothing held one group to the other above the
-sample size, where the score bounds, the estimated scores and the sampled
-quality path decide. Three wrong verdicts lived there (#1293, #1304, #1305).
+The score bounds, estimated scores and sampled quality path affect verdicts
+above 10,000 present values (#1293, #1304, #1305).
 
 One property, per check of the policy:
 

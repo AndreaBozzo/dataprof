@@ -1,9 +1,7 @@
 """A sampled accuracy score's bounds cover a full scan's outlier fences (#1304).
 
-`tests/it/sampled_outlier_fences.rs` is the Rust twin. Here every route that
-keeps a sample (file engines, bytes, pandas, Arrow) is held to the verdict of
-the same values in a dict, which keeps every value, and so is a report read
-back from ``to_json()``.
+`tests/it/sampled_outlier_fences.rs` is the Rust twin. Compare each route
+and its JSON round trip with the dict verdict on the same values.
 
 A column of zeros and fives with a share of zeros near 75% has its third
 quartile at 0 or 5 depending on a handful of values, so a sample can land on
@@ -88,18 +86,22 @@ def test_every_sampled_route_gives_the_verdict_of_the_dict_or_none(tmp_path: Pat
 
 
 def test_a_column_whose_quartiles_coincide_is_not_tested_for_outliers() -> None:
-    # Coinciding quartiles skip the outlier test completely.
-    quality = json.loads(dp.profile({"v": _values(30_008, 0, ORDERS[0])}).to_json())["quality"]
+    # Keep both sides of the 75% boundary exact at the sample limit.
+    quality = json.loads(dp.profile({"v": [0] * 7_501 + [5] * 2_499}).to_json())["quality"]
     assert "accuracy" not in quality["metrics"]
     assert quality["scores"]["dimension_scores"]["accuracy"] is None
-    # One zero fewer than 75% runs the diagnostic outlier test (`scored: false`),
-    # reporting `outlier_values_checked == ROWS` while keeping score `None`.
-    quality = json.loads(dp.profile({"v": _values(29_999, 0, ORDERS[0])}).to_json())["quality"]
-    assert quality["metrics"]["accuracy"]["outlier_values_checked"] == ROWS
+    # One zero fewer than 75% runs the diagnostic test without scoring it.
+    quality = json.loads(dp.profile({"v": [0] * 7_499 + [5] * 2_501}).to_json())["quality"]
+    assert quality["metrics"]["accuracy"]["outlier_values_checked"] == 10_000
     assert quality["scores"]["dimension_scores"]["accuracy"] is None
     semantics = dp.profile({"v": [1, 2]}).metric_semantics
     assert semantics is not None
     assert semantics["outlier_spread"] == "nonzero_iqr"
+
+
+def test_dict_outlier_coverage_stops_at_the_sample_limit() -> None:
+    quality = json.loads(dp.profile({"v": _values(20_000, 0, ORDERS[0])}).to_json())["quality"]
+    assert quality["metrics"]["accuracy"]["outlier_values_checked"] == 10_000
 
 
 def test_an_overall_score_the_full_scan_may_lift_is_never_decided_against_it(

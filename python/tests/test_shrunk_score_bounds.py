@@ -213,7 +213,7 @@ def test_40k_identical_numbers_leave_accuracy_unlisted_on_every_route(
     tmp_path: Path,
 ) -> None:
     """Coinciding quartiles leave accuracy unassessed once a full scan agrees, so
-    no route lists it as sampled, including those that hold every value."""
+    no route lists it as sampled."""
     columns: dict[str, list[str | None]] = {"v": ["7"] * ROWS}
     wrong = {}
     for name, run in _routes(tmp_path, columns, reference_date=REFERENCE).items():
@@ -238,11 +238,7 @@ def test_40k_sampled_routes_agree_on_bounds_and_omit_exact_dimension_intervals(
         "event_date": [f"2024-03-{1 + (i % 28):02d}" for i in range(ROWS)],
     }
 
-    reservoir_routes = {
-        name: run
-        for name, run in _routes(tmp_path, columns, reference_date=REFERENCE).items()
-        if name not in {"dict", "list_of_dicts"}
-    }
+    reservoir_routes = _routes(tmp_path, columns, reference_date=REFERENCE)
 
     baseline: dict[str, Any] | None = None
     wrong: list[str] = []

@@ -1,4 +1,4 @@
-"""Guards for Python materialized columns on ColumnState (#886 step 1f)."""
+"""Guards for Python columns on the shared scan driver (#886)."""
 
 from __future__ import annotations
 
@@ -70,25 +70,45 @@ def test_containers_mixed_nested_declared_empty_and_empty_records() -> None:
     assert empty_records["execution"]["rows_processed"] == 3
 
 
-def test_python_materialized_past_10000_values_and_row_pass_invariants() -> None:
-    # Materialized columns keep every present value and sample parsed numbers at
-    # 10,000: 9,900 valid integers + 1,100 invalid tokens stay exact on median,
-    # whereas streaming would drop valid values from the reservoir.
-    values: list[str] = [str(i) for i in range(1, 9_901)] + [f"bad_{i}" for i in range(1_100)]
-    report = dp.profile({"v": values}).to_dict()
-    col = report["columns"][0]
-    assert col["data_type"] == "float"
-    assert col["total_count"] == 11_000
-    assert col["invalid_count"] == 1_100
-    assert col["stats"]["median"] == 4_950.5
-    assert col["stats"].get("is_approximate") is not True
+def test_python_columns_share_the_sample_above_10000() -> None:
+    pa = pytest.importorskip("pyarrow")
+    values = [str(i) for i in range(1, 9_901)] + [f"bad_{i}" for i in range(1_100)]
+    outliers = [str(i % 10) for i in range(10_500)] + ["1000000"] * 500
+    columns = {"v": values, "outliers": outliers}
+    records = [{"v": v, "outliers": o} for v, o in zip(values, outliers, strict=True)]
+    csv = "v,outliers\n" + "".join(f"{v},{o}\n" for v, o in zip(values, outliers, strict=True))
+    reports = [
+        dp.profile(csv.encode(), format="csv"),
+        dp.profile(columns),
+        dp.profile(records),
+        dp.profile(pa.table(columns)),
+    ]
+    summaries = [report.to_dict() for report in reports]
+    for summary in summaries:
+        for field in (
+            "source",
+            "source_type",
+            "source_format",
+            "source_identity",
+            "columns_declared",
+            "execution",
+            "csv_metadata",
+        ):
+            summary.pop(field, None)
+    # Only the Arrow source declares its physical string type.
+    for column in summaries[-1]["columns"]:
+        assert column.pop("native_type") == {"system": "arrow", "name": "string"}
+    invalid, extreme = summaries[0]["columns"]
+    assert invalid["data_type"] == "float"
+    assert invalid["total_count"] == 11_000
+    assert invalid["invalid_count"] == 1_100
+    assert invalid["stats"]["is_approximate"] is True
+    assert 0 < extreme["stats"]["outlier_count"] < 500
+    for summary in summaries[1:]:
+        assert summary == summaries[0]
 
-    # Above 10,000 parsed numbers, outliers are still counted over all parsed values.
-    outlier_values: list[str] = [str(i % 10) for i in range(10_500)] + ["1000000"] * 500
-    outlier_col = dp.profile({"v": outlier_values}).to_dict()["columns"][0]
-    assert outlier_col["stats"]["is_approximate"] is True
-    assert outlier_col["stats"]["outlier_count"] == 500
 
+def test_python_row_pass_invariants() -> None:
     # Row pass invariants (duplicates, completeness, composite keys, temporal pairs,
     # and date stats with quality-only pack) remain intact on Python columns.
     row_report = dp.profile(
@@ -108,3 +128,19 @@ def test_python_materialized_past_10000_values_and_row_pass_invariants() -> None
     assert row_report["quality"]["uniqueness"]["duplicate_rows"] == 1
     assert row_report["quality"]["timeliness"]["temporal_violations"] == 2
     assert row_report["quality"]["timeliness"]["date_values_checked"] == 6
+
+
+@pytest.mark.parametrize("cap", [0, 1, 2, 3])
+def test_known_python_row_limits(cap: int) -> None:
+    for source in ({"v": ["one", "two"]}, [{"v": "one"}, {"v": "two"}], [{}, {}]):
+        direct = dp.profile(source, max_rows=cap)
+        reports = [direct]
+        if cap:
+            reports.append(dp.profile(source, stop_condition=dp.StopCondition.max_rows(cap)))
+        for report in reports:
+            assert report.rows == min(cap, 2)
+            assert report.source_exhausted == (cap >= 2)
+            assert report.truncation_reason == (f"max_rows({cap})" if cap < 2 else None)
+            assert report.columns_declared is isinstance(source, dict)
+        with pytest.raises(ValueError, match="Cannot use both max_rows and stop_condition"):
+            dp.profile(source, max_rows=cap, stop_condition=dp.StopCondition.max_rows(1))

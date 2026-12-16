@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::ops::Deref;
 
-use dataprof_core::ingested::{CellKind, IngestedCell};
+use dataprof_core::ingested::{CellKind, IngestedCell, MissingReason};
 use dataprof_core::{
     AnalysisOptions, ColumnProfile, DataProfilerError, IsoQualityConfig, Locale, SemanticHints,
 };
@@ -245,6 +245,7 @@ impl RowSignature {
     #[doc(hidden)]
     pub fn push_cell(&mut self, cell: IngestedCell<'_>, present: bool) {
         match cell {
+            IngestedCell::Missing(MissingReason::NullContainer) => self.push_container_field(""),
             IngestedCell::Missing(_) => self.push_missing_field(),
             IngestedCell::Present {
                 value,

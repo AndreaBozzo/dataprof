@@ -325,13 +325,7 @@ def test_truncated_run_marks_hint_bindings_non_exact_on_dict_and_file(tmp_path: 
 def test_a_numeric_column_past_the_sample_keeps_accuracy_sampled_on_every_route(
     tmp_path: Path,
 ) -> None:
-    """A route that holds every value must not call the outlier fences exact.
-
-    The dict and bytes routes keep all 40,000 values of ``v``, while the file
-    routes keep the 10,000-value sample, so a rule that compared the values a
-    route kept with the column's count put ``accuracy`` in ``exact_dimensions``
-    on the first and in ``sampled_dimensions`` on the second.
-    """
+    """Outlier fences past the sample limit are approximate on every route."""
     # "null", not an empty cell: a one-column CSV reads an empty cell as a blank line.
     cells = ["0"] * 29_992 + ["5"] * 10_008 + ["null"] * 10_000
     text = "v\n" + "\n".join(cells) + "\n"

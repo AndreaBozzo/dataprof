@@ -1,28 +1,11 @@
-//! Native profiling of columnar Python data, with no third-party dependency.
-//!
-//! `dict`, and list-of-dicts all reduce to "named columns
-//! of optional strings". Routing them through this module keeps the base wheel's
-//! promise -- ad-hoc inputs profile with zero Python dependencies -- and makes
-//! the result independent of whether pandas happens to be installed.
-
-use std::collections::HashSet;
+//! Dicts and lists of records arrive as named columns of optional strings.
+//! The Python adapter supplies the source shape and original cell kinds.
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-use dataprof::{
-    AnalysisOptions, ColumnProfile, DataFrameLibrary, DataSource, ExecutionMetadata,
-    IsoQualityConfig, MetricPack, TruncationReason,
-};
-use dataprof_core::ingested::{CellKind, IngestedCell};
-use dataprof_metrics::{
-    ColumnPlan, ColumnRetention, ColumnState, RowCompletenessSummary, RowDuplicateSummary,
-};
-use dataprof_runtime::{
-    LexicalTally, RowCompletenessTracker, RowSignature, RowUniquenessTracker, TemporalPairTracker,
-    TimelinessTallies, TimelinessWindow, scan::FinishedEvidence,
-    streaming_stats::FinishedStreamingCollection,
-};
+use dataprof::{DataFrameLibrary, DataSource};
+use dataprof_core::ingested::{CellKind, IngestedCell, MissingReason};
 
 use super::config::PyProfilerConfig;
 use super::types::PyProfileReport;
@@ -39,12 +22,9 @@ pub type PyColumn = (String, Vec<Option<String>>, Vec<usize>, Vec<usize>);
 
 /// Profile named columns of optional strings.
 ///
-/// A cell is null when Python handed us `None` *or* when it is a null-like token
-/// (see `dataprof_core::is_null_like_token`), which is the same rule the Arrow
-/// string path and the CSV engine apply. Nulls take no part in statistics, uniqueness, or inference.
-///
-/// Column order is preserved as given, so reports over the same input are
-/// byte-identical across processes.
+/// Python `None` and values matching the column's null rule are null.
+/// The scan samples up to 10,000 present values per column for distribution
+/// statistics and sampled quality checks.
 ///
 /// `row_count` states how many rows the source held. It is only needed when
 /// `columns` is empty and the source still had rows -- JSON records with no
@@ -61,26 +41,13 @@ pub type PyColumn = (String, Vec<Option<String>>, Vec<usize>, Vec<usize>);
 #[pyo3(signature = (columns, name = "dataframe".to_string(), max_rows = None, config = None, row_count = None, columns_declared = true))]
 pub fn profile_columns(
     py: Python<'_>,
-    mut columns: Vec<PyColumn>,
+    columns: Vec<PyColumn>,
     name: String,
     max_rows: Option<usize>,
     config: Option<&PyProfilerConfig>,
     row_count: Option<usize>,
     columns_declared: bool,
 ) -> PyResult<PyProfileReport> {
-    let start = std::time::Instant::now();
-
-    let options = config
-        .map(PyProfilerConfig::analysis_options)
-        .unwrap_or_default();
-    let resolved_packs = options.effective_metric_packs();
-    let packs = resolved_packs.as_deref();
-    let include_quality = MetricPack::include_quality(packs);
-    let semantic_hints = options.semantic_hints().clone();
-
-    let effective_max_rows =
-        max_rows.or_else(|| config.and_then(|c| c.max_rows.map(|v| v as usize)));
-
     // This function is reachable from Python without going through `dp.profile`,
     // so ragged input must raise rather than panic across the FFI boundary --
     // and a short first column must not silently truncate the rest.
@@ -144,245 +111,71 @@ pub fn profile_columns(
         .map(|value| value.len() as u64)
         .sum();
 
-    if let Some(indices) = options
-        .column_indices(&column_names)
-        .map_err(|error| PyValueError::new_err(error.to_string()))?
-    {
-        let selected = indices.into_iter().collect::<HashSet<_>>();
-        columns = columns
-            .into_iter()
-            .enumerate()
-            .filter_map(|(index, column)| selected.contains(&index).then_some(column))
-            .collect();
-    }
-
-    let num_rows = effective_max_rows
-        .map(|cap| cap.min(source_rows))
-        .unwrap_or(source_rows);
-    let truncated = num_rows < source_rows;
-    let num_cols = columns.len();
-
-    // Analysis is pure Rust over owned data, so the GIL buys us nothing here.
-    let analyzed = py.detach(|| analyze_python_columns(columns, num_rows, &options));
-    let AnalyzedColumns {
-        profiles: column_profiles,
-        samples: sample_columns,
-        tallies: lexical_tallies,
-        timeliness: timeliness_tallies,
-        row_duplicates,
-        row_completeness,
-        composite_keys,
-        ..
-    } = analyzed;
-
-    let mut exec = ExecutionMetadata::new(num_rows, num_cols, start.elapsed().as_millis())
-        .with_engine("columnar");
-    if truncated {
-        exec = exec.with_truncation(TruncationReason::MaxRows(
-            effective_max_rows.unwrap_or(0) as u64
-        ));
-    }
-
-    let data_source = DataSource::DataFrame {
-        name,
-        source_library: DataFrameLibrary::Custom("python".to_string()),
-        row_count: num_rows,
-        column_count: num_cols,
-        memory_bytes: Some(source_memory_bytes),
-        columns_declared: Some(columns_declared),
-    };
-
-    let evidence = FinishedStreamingCollection::from_parts(
-        column_profiles,
-        sample_columns,
-        lexical_tallies,
-        timeliness_tallies,
-        row_duplicates,
-        row_completeness,
-        composite_keys.map_err(|error| PyValueError::new_err(error.to_string()))?,
-    );
-    let report =
-        FinishedEvidence::new(evidence, include_quality).report(data_source, exec, &options, None);
-    super::errors::validate_report_hints(&report, &semantic_hints, include_quality)?;
-
-    Ok(PyProfileReport::new(report))
+    let profiler = config.cloned().unwrap_or_default().batch_profiler(max_rows);
+    py.detach(move || {
+        profiler.analyze_rows(
+            column_names,
+            columns,
+            source_rows,
+            python_cell,
+            |row_count, column_count| DataSource::DataFrame {
+                name,
+                source_library: DataFrameLibrary::Custom("python".to_string()),
+                row_count,
+                column_count,
+                memory_bytes: Some(source_memory_bytes),
+                columns_declared: Some(columns_declared),
+            },
+        )
+    })
+    .map(PyProfileReport::new)
+    .map_err(|error| super::errors::analysis_error_to_py(&error))
 }
 
 /// A Python boolean or temporal value arrives rendered as text; its kind keeps
 /// a text null vocabulary off it, as on a typed Arrow column. The kind matters
 /// only to that vocabulary, so one marker serves both.
-fn python_cell(raw: Option<&str>, is_container: bool, is_scalar: bool) -> IngestedCell<'_> {
-    match raw {
+fn python_cell(column: &mut PyColumn, row: usize) -> IngestedCell<'_> {
+    let (_, cells, containers, scalars) = column;
+    if row > 0 {
+        cells[row - 1] = None;
+    }
+    let is_container = containers.binary_search(&row).is_ok();
+    match cells[row].as_deref() {
+        None if is_container => IngestedCell::Missing(MissingReason::NullContainer),
         None => IngestedCell::null(),
         Some(value) if is_container => IngestedCell::container(value),
-        Some(value) if is_scalar => IngestedCell::present(value, CellKind::OtherScalar),
+        Some(value) if scalars.binary_search(&row).is_ok() => {
+            IngestedCell::present(value, CellKind::OtherScalar)
+        }
         Some(value) => IngestedCell::present_text(value),
-    }
-}
-
-struct AnalyzedColumns {
-    profiles: Vec<ColumnProfile>,
-    samples: std::collections::HashMap<String, Vec<String>>,
-    tallies: std::collections::HashMap<String, LexicalTally>,
-    timeliness: TimelinessTallies,
-    row_duplicates: Option<RowDuplicateSummary>,
-    row_completeness: Option<RowCompletenessSummary>,
-    #[cfg_attr(not(test), allow(dead_code))]
-    typed_row_completeness: Option<RowCompletenessSummary>,
-    #[cfg_attr(not(test), allow(dead_code))]
-    column_missing_counts: std::collections::HashMap<String, usize>,
-    composite_keys: Result<Vec<dataprof_runtime::CompositeKeySummary>, dataprof::DataProfilerError>,
-}
-
-fn analyze_python_columns(
-    mut columns: Vec<PyColumn>,
-    num_rows: usize,
-    options: &AnalysisOptions,
-) -> AnalyzedColumns {
-    let include_quality = options.include_quality();
-    let semantic_hints = options.semantic_hints();
-
-    let num_cols = columns.len();
-    let mut profiles = Vec::with_capacity(num_cols);
-    let mut samples = std::collections::HashMap::new();
-    let mut tallies = std::collections::HashMap::new();
-    let mut date_accumulators = std::collections::HashMap::new();
-    let mut column_missing_counts = std::collections::HashMap::with_capacity(num_cols);
-    let (timeliness_window, timeliness_clock_mode) =
-        TimelinessWindow::from_config(&IsoQualityConfig::default(), options.reference_date());
-
-    // Full-stream duplicate-row tracking over the row-aligned input, through
-    // the same `RowSignature` encoding the file engines use, keeping the
-    // original `Option` distinct from an explicit empty string `""`.
-    let mut row_tracker =
-        RowUniquenessTracker::with_exact_limit(options.duplicate_rows_exact_limit());
-    let mut completeness_tracker = RowCompletenessTracker::default();
-    let mut typed_completeness_tracker = RowCompletenessTracker::default();
-    let mut key_tracker = dataprof_runtime::CompositeKeyTracker::new(options);
-    let mut temporal_pairs = TemporalPairTracker::new(&semantic_hints.temporal_pairs);
-    let projected_names: Vec<String> = columns.iter().map(|(n, _, _, _)| n.clone()).collect();
-    temporal_pairs.register_columns(&projected_names);
-    let mut missing_counts = vec![0; num_cols];
-    let matchers: Vec<_> = projected_names
-        .iter()
-        .map(|name| options.null_values().for_column(name))
-        .collect();
-    if num_cols > 0 {
-        for row_index in 0..num_rows {
-            let mut row_signature = RowSignature::default();
-            let mut row_has_null = false;
-            let mut row_has_missing = false;
-            for (i, (name, cells, containers, scalars)) in columns.iter_mut().enumerate() {
-                // Validated above as ascending, so a binary search holds.
-                let is_container = containers.binary_search(&row_index).is_ok();
-                let is_scalar = scalars.binary_search(&row_index).is_ok();
-                let cell = python_cell(cells[row_index].as_deref(), is_container, is_scalar);
-                let present = matchers[i].as_present(cell);
-                row_has_missing |= cell.is_missing();
-                row_has_null |= present.is_none();
-                missing_counts[i] += usize::from(cell.is_missing());
-                if is_container {
-                    // A marker on None historically signs as an empty container.
-                    row_signature.push_container_field(cell.as_present().unwrap_or(""));
-                    key_tracker.unsupported_field(name);
-                } else {
-                    row_signature.push_cell(cell, present.is_some());
-                    if key_tracker.is_enabled() {
-                        key_tracker.present_text_field(name, present, false);
-                    }
-                }
-                if temporal_pairs.is_enabled() {
-                    temporal_pairs.record_present_text(name, present.filter(|_| !is_container));
-                }
-                // Sign the original cell first, then reuse the owned strings
-                // for the column calculations and quality sample.
-                if present.is_none() {
-                    cells[row_index] = None;
-                }
-            }
-            row_tracker.observe(row_signature.finish());
-            completeness_tracker.observe(row_has_null);
-            typed_completeness_tracker.observe(row_has_missing);
-            key_tracker.finish_row();
-            temporal_pairs.finish_row();
-        }
-    }
-
-    for ((col_name, cells, containers, _), missing_count) in columns.into_iter().zip(missing_counts)
-    {
-        // Counted against the same null rule as `present`, so a container
-        // index on a null cell cannot make a column look fully nested.
-        let analyzed_containers = containers
-            .iter()
-            .take_while(|&&row| row < num_rows)
-            .filter(|&&row| cells[row].is_some())
-            .count();
-        let present: Vec<_> = cells.into_iter().take(num_rows).flatten().collect();
-        let null_count = num_rows - present.len();
-        let fully_nested = analyzed_containers > 0 && analyzed_containers == present.len();
-
-        let mut plan = ColumnPlan::from_options(&col_name, options, Some(timeliness_window))
-            .with_retention(ColumnRetention::materialized(
-                options.unique_count_exact_limit(&col_name),
-            ));
-        if fully_nested {
-            plan = plan.with_declared_type(Some(dataprof::DataType::Nested));
-        }
-
-        let mut state = ColumnState::bind(plan);
-        if fully_nested {
-            state.record_preclassified_counts(num_rows, null_count, missing_count);
-            column_missing_counts.insert(col_name.clone(), state.missing_count());
-            profiles.push(state.finish_materialized_owned(&[]));
-            if include_quality {
-                let (_, _, date_acc) = state.into_quality_parts();
-                samples.insert(col_name.clone(), Vec::new());
-                date_accumulators.insert(col_name, date_acc);
-            }
-            continue;
-        }
-
-        if analyzed_containers > 0 {
-            state.withhold_fingerprint();
-        }
-        state.record_preclassified_nulls(null_count, missing_count);
-        for value in &present {
-            state.observe_preclassified_present(value);
-        }
-        column_missing_counts.insert(col_name.clone(), state.missing_count());
-
-        profiles.push(state.finish_materialized_owned(&present));
-        if include_quality {
-            let (_, lexical, date_acc) = state.into_quality_parts();
-            samples.insert(col_name.clone(), present);
-            tallies.insert(col_name.clone(), lexical);
-            date_accumulators.insert(col_name, date_acc);
-        }
-    }
-
-    let timeliness = TimelinessTallies {
-        columns: date_accumulators,
-        pairs: temporal_pairs.finish(),
-        clock_mode: timeliness_clock_mode,
-        window: timeliness_window,
-    };
-
-    AnalyzedColumns {
-        profiles,
-        samples,
-        tallies,
-        timeliness,
-        row_duplicates: row_tracker.summary(),
-        row_completeness: completeness_tracker.summary(),
-        typed_row_completeness: typed_completeness_tracker.summary(),
-        column_missing_counts,
-        composite_keys: key_tracker.summaries(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dataprof::AnalysisOptions;
+    use dataprof_runtime::{StreamingColumnCollection, scan::Scan};
+
+    fn scan_columns(
+        mut columns: Vec<PyColumn>,
+        rows: usize,
+        options: &AnalysisOptions,
+    ) -> StreamingColumnCollection {
+        let names: Vec<_> = columns.iter().map(|column| column.0.clone()).collect();
+        let mut collection = StreamingColumnCollection::from_options(options);
+        collection.init_columns(&names);
+        let mut scan = Scan::new(None);
+        for row in 0..rows {
+            scan.row(
+                &mut collection,
+                &names,
+                columns.iter_mut().map(|c| python_cell(c, row)),
+            );
+        }
+        collection
+    }
 
     #[test]
     fn python_columns_keep_none_distinct_from_empty_and_null_text() {
@@ -400,18 +193,19 @@ mod tests {
             vec![],
         )];
         let options = AnalysisOptions::default().with_unique_keys(vec![vec!["v".into()]]);
-        let analyzed = analyze_python_columns(columns.clone(), 6, &options);
+        let analyzed = scan_columns(columns.clone(), 6, &options);
 
         // Only the Python `None` (or float NaN mapped to `None`) is missing at
         // ingestion; explicit `""`, `" "`, `"NA"`, `"null"`, and `"ok"` are all
         // present before text null matching runs.
-        assert_eq!(analyzed.column_missing_counts.get("v"), Some(&1));
+        assert_eq!(analyzed.get_column_stats("v").unwrap().missing_count(), 1);
         let typed = analyzed
-            .typed_row_completeness
+            .typed_row_completeness_summary()
             .expect("typed completeness tracked");
         assert_eq!((typed.complete_rows, typed.rows_checked), (5, 6));
 
         // Default report semantics remain unchanged.
+        let analyzed = analyzed.finish_with_options(&options).unwrap();
         let default = analyzed
             .row_completeness
             .expect("default completeness tracked");
@@ -419,18 +213,60 @@ mod tests {
         assert_eq!(analyzed.profiles[0].total_count, 6);
         assert_eq!(analyzed.profiles[0].null_count, 5);
 
-        let keys = analyzed.composite_keys.expect("composite keys");
+        let keys = analyzed.composite_keys;
         assert_eq!(keys[0].rows_counted, 1);
         assert_eq!(keys[0].rows_skipped_all_null, 5);
 
         let options = options.with_null_values(dataprof::NullValues::typed_only());
-        let retained = analyze_python_columns(columns, 6, &options);
+        let retained = scan_columns(columns, 6, &options)
+            .finish_with_options(&options)
+            .unwrap();
         assert_eq!(retained.profiles[0].null_count, 1);
         assert_eq!(retained.row_completeness.unwrap().complete_rows, 5);
-        assert_eq!(retained.composite_keys.unwrap()[0].rows_counted, 5);
+        assert_eq!(retained.composite_keys[0].rows_counted, 5);
         assert_eq!(retained.row_duplicates.unwrap().duplicate_rows, 0);
-        assert_eq!(retained.tallies["v"].values_checked(), 5);
+        assert_eq!(retained.lexical_tallies["v"].values_checked(), 5);
         assert_eq!(retained.samples["v"], ["", " ", "NA", "null", "ok"]);
+    }
+
+    #[test]
+    fn null_container_marker_rejects_keys_without_making_the_column_nested() {
+        let columns = vec![(
+            "v".into(),
+            vec![None, Some("plain".into())],
+            vec![0],
+            vec![],
+        )];
+        let options = AnalysisOptions::default().with_unique_keys(vec![vec!["v".into()]]);
+        let scanned = scan_columns(columns, 2, &options);
+        assert!(scanned.composite_key_summaries().is_err());
+        let state = scanned.get_column_state("v").unwrap();
+        assert_eq!(state.container_count(), 0);
+        assert_eq!(state.null_count(), 1);
+        assert!(state.fingerprint().is_some());
+    }
+
+    #[test]
+    fn temporal_pairs_skip_a_container_even_when_its_text_parses() {
+        let columns = vec![
+            (
+                "start".into(),
+                vec![Some("2024-01-03".into()), Some("2024-01-01".into())],
+                vec![0],
+                vec![],
+            ),
+            (
+                "end".into(),
+                vec![Some("2024-01-02".into()); 2],
+                vec![],
+                vec![],
+            ),
+        ];
+        let scanned = scan_columns(columns, 2, &AnalysisOptions::default());
+        let pairs = scanned.timeliness_tallies().pairs;
+        let counts = &pairs[&("start".into(), "end".into())];
+        assert_eq!(counts.pairs_checked, 1);
+        assert_eq!(counts.violations, [[0; 2]; 2]);
     }
 
     #[test]
@@ -451,10 +287,12 @@ mod tests {
                 vec![],
             ),
         ];
-        let analyzed = analyze_python_columns(columns, 2, &AnalysisOptions::default());
+        let analyzed = scan_columns(columns, 2, &AnalysisOptions::default());
 
-        let duplicates = analyzed.row_duplicates.expect("duplicates tracked");
+        let duplicates = analyzed
+            .row_duplicate_summary()
+            .expect("duplicates tracked");
         assert_eq!(duplicates.duplicate_rows, 1);
-        assert_eq!(analyzed.column_missing_counts.get("v"), Some(&1));
+        assert_eq!(analyzed.get_column_stats("v").unwrap().missing_count(), 1);
     }
 }

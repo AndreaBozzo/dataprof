@@ -596,6 +596,64 @@ impl Profiler {
         )
     }
 
+    /// Scan a known number of rows from named, owned columns. The decoder
+    /// lends one cell at a time and can release the previous row's storage.
+    #[doc(hidden)]
+    pub fn analyze_rows<C>(
+        &self,
+        names: Vec<String>,
+        mut columns: Vec<C>,
+        rows: usize,
+        cell: impl Fn(&mut C, usize) -> dataprof_core::ingested::IngestedCell<'_>,
+        source: impl FnOnce(usize, usize) -> DataSource,
+    ) -> Result<ProfileReport, DataProfilerError> {
+        use dataprof_runtime::{
+            StreamingColumnCollection,
+            scan::{FinishedEvidence, Scan},
+        };
+
+        self.validate_source_version()?;
+        self.ensure_row_limit_only("Python columns")?;
+        self.profile_input(false, None, |options| {
+            let started = std::time::Instant::now();
+            let mut names = names;
+            if let Some(indices) = options.column_indices(&names)? {
+                let mut selected = indices.into_iter().peekable();
+                (names, columns) = names
+                    .into_iter()
+                    .zip(columns)
+                    .enumerate()
+                    .filter_map(|(i, column)| selected.next_if_eq(&i).map(|_| column))
+                    .unzip();
+            }
+            let mut scan = Scan::new(self.stop_max_rows());
+            let count = scan.selection(rows).unwrap_or(rows);
+            let mut collection = StreamingColumnCollection::from_options(options);
+            collection.init_columns(&names);
+            if names.is_empty() {
+                // Fieldless records carry a row count but no row evidence.
+                scan.advance(count);
+            } else {
+                for row in 0..count {
+                    scan.row(
+                        &mut collection,
+                        &names,
+                        columns.iter_mut().map(|c| cell(c, row)),
+                    );
+                }
+            }
+            drop(columns);
+            let evidence = FinishedEvidence::new(
+                collection.finish_with_options(options)?,
+                options.include_quality(),
+            );
+            let execution = scan
+                .execution(names.len(), started.elapsed().as_millis())
+                .with_engine("columnar");
+            Ok(evidence.report(source(scan.rows(), names.len()), execution, options, None))
+        })
+    }
+
     /// Profile CSV, JSON or JSONL from one forward pass over a reader.
     /// Memory holds the current record, the delimiter sample and profiling
     /// state. A JSON document that is one object is one record, read whole, and

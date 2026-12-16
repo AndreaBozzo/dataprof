@@ -6,8 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dataprof::{
-    AnalysisOptions, FileFormat, JsonErrorPolicy, Locale, MetricPack, Profiler, QualityDimension,
-    SemanticHints, StopCondition,
+    FileFormat, JsonErrorPolicy, Locale, MetricPack, Profiler, QualityDimension, StopCondition,
 };
 
 use super::null_values::PyNullValues;
@@ -507,40 +506,6 @@ impl PyProfilerConfig {
             Some(max) => profiler.stop_when(StopCondition::MaxRows(max as u64)),
             None => profiler,
         }
-    }
-
-    pub(crate) fn semantic_hints(&self) -> SemanticHints {
-        SemanticHints::new(
-            self.positive_columns.clone(),
-            self.identifier_columns.clone(),
-        )
-        .with_temporal_columns(self.temporal_columns.clone())
-        .with_temporal_pairs(self.temporal_pairs.clone())
-    }
-
-    /// The analysis selection this config asks for.
-    ///
-    /// The container route (dicts and lists of dicts) bypasses `Profiler` and
-    /// reads this, so it honours the same `metrics=`, `quality_dimensions=`
-    /// and `locale=`.
-    pub(crate) fn analysis_options(&self) -> AnalysisOptions {
-        AnalysisOptions::default()
-            .with_null_values(
-                self.null_values
-                    .as_ref()
-                    .map(|v| v.inner.clone())
-                    .unwrap_or_default(),
-            )
-            .with_columns(self.columns.clone())
-            .with_metric_packs(self.metric_packs.clone())
-            .with_quality_dimensions(self.quality_dimensions.clone())
-            .with_locale(self.locale)
-            .with_reference_date(self.reference_date)
-            .with_duplicate_rows_exact_limit(self.duplicate_rows_exact_limit)
-            .with_unique_count_exact_limits(self.unique_count_exact_limits.clone())
-            .with_unique_keys(self.unique_keys.clone())
-            .with_unique_keys_exact_limit(self.unique_keys_exact_limit)
-            .with_semantic_hints(self.semantic_hints())
     }
 }
 
