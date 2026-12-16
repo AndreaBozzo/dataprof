@@ -1,29 +1,25 @@
 //! Incremental, owning import of one-shot Arrow C Stream producers.
 //!
-//! Drive the callbacks directly: arrow-rs's `ArrowArrayStreamReader` panics on a
-//! producer that omits `get_schema` or `get_next`, folds the producer's message
-//! into one error string instead of a cause, and drops the struct-level null
-//! mask rather than propagating it to child columns. All three are valid inputs
-//! that must stay catchable or faithful on the Python side, with the producer
-//! cause intact.
+//! Drive `FFI_ArrowArrayStream`'s callbacks directly: arrow-rs's
+//! `RecordBatchStreamReader` panics on a producer that omits `get_schema` or
+//! `get_next`, folds the producer's message into one error string instead of a
+//! cause, and drops the struct-level null mask rather than propagating it to
+//! child columns. All three are valid inputs that must stay catchable or
+//! faithful on the Python side, with the producer cause intact.
 //!
-//! The capsule holds a C Data Interface `ArrowArrayStream`, so that is what is
-//! declared below; its layout is fixed by the spec, not by arrow-rs. arrow 60.0
-//! cannot supply the struct instead: apache/arrow-rs#10431 made
-//! `FFI_ArrowArrayStream`'s callback fields private and added getters only for
-//! `release` and `private_data`, leaving a consumer no way to reach the three
-//! callbacks it has to drive. apache/arrow-rs#11125 adds those getters, but it
-//! merged three days after 60.0.0 was cut. Delete this struct and read the
-//! callbacks off `FFI_ArrowArrayStream` once the arrow release carrying it
-//! lands.
+//! `FFI_ArrowArrayStream`'s own `Drop` invokes `release` directly. Releasing a
+//! reader can wait for producer I/O threads that need the interpreter, so
+//! `DetachedStream` wraps `FFI_ArrowArrayStream` and drops it detached from the
+//! Python GIL on every exit path (#1132).
 #![allow(unsafe_code)]
 
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::CStr;
 use std::sync::Arc;
 
 use arrow::array::StructArray;
 use arrow::datatypes::{DataType, Schema, SchemaRef};
 use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema};
+use arrow::ffi_stream::FFI_ArrowArrayStream;
 use dataprof::{
     BatchInput, BatchSource, BatchStage, DataProfilerError, DataSource, FileFormat, NativeType,
     SourceBatch,
@@ -37,56 +33,34 @@ use crate::config::PyProfilerConfig;
 use crate::errors::{BatchFault, analysis_error_to_py, arrow_error_to_py};
 use crate::types::PyProfileReport;
 
-/// The C Data Interface `ArrowArrayStream`, as the capsule stores it.
+/// Owns an `FFI_ArrowArrayStream` and drops it detached from the Python GIL.
 ///
-/// Field order and types are the spec's; `#[repr(C)]` is what makes this the
-/// same struct the producer wrote. A NULL `release` marks a released stream.
-#[repr(C)]
-struct ArrowArrayStream {
-    get_schema: Option<
-        unsafe extern "C" fn(stream: *mut ArrowArrayStream, out: *mut FFI_ArrowSchema) -> c_int,
-    >,
-    get_next: Option<
-        unsafe extern "C" fn(stream: *mut ArrowArrayStream, out: *mut FFI_ArrowArray) -> c_int,
-    >,
-    get_last_error: Option<unsafe extern "C" fn(stream: *mut ArrowArrayStream) -> *const c_char>,
-    release: Option<unsafe extern "C" fn(stream: *mut ArrowArrayStream)>,
-    private_data: *mut c_void,
-}
+/// `FFI_ArrowArrayStream` already implements `Send`, so moving it into
+/// `py.detach` needs no `unsafe impl Send`.
+struct DetachedStream(Option<FFI_ArrowArrayStream>);
 
-// SAFETY: `Python::detach` asks for `Send` only as a proxy for "holds nothing
-// tied to the interpreter"; its closure runs on the calling thread. The
-// stream never leaves the thread that imported it, and its callbacks are
-// called one at a time, as the C interface requires.
-unsafe impl Send for ArrowArrayStream {}
+impl DetachedStream {
+    fn new(stream: FFI_ArrowArrayStream) -> Self {
+        Self(Some(stream))
+    }
 
-impl ArrowArrayStream {
-    /// The all-NULL struct a moved-from producer slot is left holding.
-    fn empty() -> Self {
-        Self {
-            get_schema: None,
-            get_next: None,
-            get_last_error: None,
-            release: None,
-            private_data: std::ptr::null_mut(),
-        }
+    fn get(&self) -> &FFI_ArrowArrayStream {
+        self.0.as_ref().expect("live detached stream")
+    }
+
+    fn get_mut(&mut self) -> &mut FFI_ArrowArrayStream {
+        self.0.as_mut().expect("live detached stream")
     }
 }
 
-impl Drop for ArrowArrayStream {
+impl Drop for DetachedStream {
     fn drop(&mut self) {
-        if let Some(release) = self.release {
+        if let Some(stream) = self.0.take()
+            && stream.release().is_some()
+        {
             // Detached like every other callback: releasing a reader can wait
             // for I/O threads that need the interpreter.
-            Python::attach(|py| {
-                py.detach(|| {
-                    // SAFETY: the callback belongs to this stream and is called
-                    // once, on the struct this type owns. It NULLs `release`
-                    // itself, and the capsule's copy was already emptied by the
-                    // move in `new`.
-                    unsafe { release(self) }
-                })
-            });
+            Python::attach(|py| py.detach(|| drop(stream)));
         }
     }
 }
@@ -97,7 +71,7 @@ impl Drop for ArrowArrayStream {
 /// written in Python). A callback that runs Python on this thread takes the
 /// GIL itself, as PyArrow's exported readers and ctypes callbacks do.
 struct ImportedStream {
-    stream: ArrowArrayStream,
+    stream: DetachedStream,
     schema: SchemaRef,
     /// Struct data type with `nullable = true` on fields that may hold nulls,
     /// so arrow-rs validation accepts batches whose `not null` columns carry
@@ -112,35 +86,41 @@ impl ImportedStream {
         let pointer = capsule
             .pointer_checked(Some(c"arrow_array_stream"))
             .map_err(|_| PyTypeError::new_err("Expected PyCapsule named 'arrow_array_stream'"))?;
-        // SAFETY: the named capsule contains an ArrowArrayStream. Replacing it
-        // with the empty struct moves it here and clears the original release
-        // callback, so the capsule destructor cannot release it a second time.
-        let mut stream = unsafe {
-            std::ptr::replace(
-                pointer.as_ptr().cast::<ArrowArrayStream>(),
-                ArrowArrayStream::empty(),
-            )
-        };
-        if stream.release.is_none() {
+        // SAFETY: the named capsule contains an FFI_ArrowArrayStream. `from_raw`
+        // moves it out and leaves an empty (NULL release) struct in the capsule
+        // slot, so the capsule destructor cannot release it a second time.
+        let mut stream = DetachedStream::new(unsafe {
+            FFI_ArrowArrayStream::from_raw(pointer.as_ptr().cast::<FFI_ArrowArrayStream>())
+        });
+        if stream.get().release().is_none() {
             return Err(PyValueError::new_err(
                 "Arrow stream was already consumed or released",
             ));
         }
-        let get_schema = stream.get_schema.ok_or_else(|| {
+        let get_schema = stream.get().get_schema().ok_or_else(|| {
             PyTypeError::new_err("Arrow stream is missing its get_schema callback")
         })?;
-        if stream.get_next.is_none() {
+        if stream.get().get_next().is_none() {
             return Err(PyTypeError::new_err(
                 "Arrow stream is missing its get_next callback",
             ));
         }
         let mut schema = FFI_ArrowSchema::empty();
-        // SAFETY: stream is owned and the output is an initialized empty FFI struct.
-        let status = source
-            .py()
-            .detach(|| unsafe { get_schema(&mut stream, &mut schema) });
+        // SAFETY: `get_schema` was read from `stream`, which is owned and live,
+        // and `schema` is an initialized empty FFI struct.
+        let status = {
+            let stream_ref = stream.get_mut();
+            source
+                .py()
+                .detach(|| unsafe { get_schema(stream_ref, &mut schema) })
+        };
         if status != 0 {
-            return Err(stream_error(source.py(), &mut stream, "schema", status));
+            return Err(stream_error(
+                source.py(),
+                stream.get_mut(),
+                "schema",
+                status,
+            ));
         }
         // A stream of something other than record batches (a top-level
         // schema that is not a struct, such as a pandas Series) is the wrong
@@ -171,11 +151,17 @@ impl ImportedStream {
     /// rows.
     fn next(&mut self, py: Python<'_>, remaining: Option<usize>) -> PyResult<Option<SourceBatch>> {
         let mut array = FFI_ArrowArray::empty();
-        let get_next = self.stream.get_next.expect("validated stream callback");
-        // SAFETY: the stream owns its callbacks and array is a valid output slot.
-        let status = py.detach(|| unsafe { get_next(&mut self.stream, &mut array) });
+        let get_next = self
+            .stream
+            .get()
+            .get_next()
+            .expect("validated stream callback");
+        let stream = self.stream.get_mut();
+        // SAFETY: `get_next` was read from `stream`, which is owned and live,
+        // and `array` is a valid empty output slot.
+        let status = py.detach(|| unsafe { get_next(stream, &mut array) });
         if status != 0 {
-            return Err(stream_error(py, &mut self.stream, "batch", status));
+            return Err(stream_error(py, stream, "batch", status));
         }
         if array.is_released() {
             return Ok(None);
@@ -213,8 +199,13 @@ impl ImportedStream {
 
 /// The C interface carries error text, not a Python exception object. Copy it
 /// before releasing the stream, retaining it as the explicit Python cause.
-fn stream_error(py: Python<'_>, stream: &mut ArrowArrayStream, stage: &str, status: i32) -> PyErr {
-    let message = stream.get_last_error.and_then(|callback| {
+fn stream_error(
+    py: Python<'_>,
+    stream: &mut FFI_ArrowArrayStream,
+    stage: &str,
+    status: i32,
+) -> PyErr {
+    let message = stream.get_last_error().and_then(|callback| {
         py.detach(|| {
             // SAFETY: callback belongs to the live stream; the returned string
             // is borrowed only until the next callback, and is copied here
