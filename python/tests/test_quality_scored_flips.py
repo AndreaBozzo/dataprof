@@ -525,16 +525,12 @@ def test_40k_output_contract_parity_across_every_route(tmp_path: Path) -> None:
     assert ref_snap["precision"]["decimal_places_consistency"] == 100.0
     assert ref_snap["completeness"]["complete_records_ratio"] == 40.0
 
-    reservoir_accuracy: dict[str, Any] | None = None
+    ref_accuracy = ref_report.to_dict()["quality"]["accuracy"]
     for name, report in routes:
         snap = _scores_and_exact_contribs(report)
         assert snap == ref_snap, f"[{name}] diverged from [{ref_name}]"
-        if name not in {"dict", "list_of_dicts"}:
-            acc = report.to_dict()["quality"]["accuracy"]
-            if reservoir_accuracy is None:
-                reservoir_accuracy = acc
-            else:
-                assert acc == reservoir_accuracy, f"[{name}] reservoir accuracy diverged"
+        accuracy = report.to_dict()["quality"]["accuracy"]
+        assert accuracy == ref_accuracy, f"[{name}] accuracy diverged from [{ref_name}]"
 
 
 def test_confidence_tracks_scored_dimensions_only(tmp_path: Path) -> None:
