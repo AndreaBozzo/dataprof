@@ -5,7 +5,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use dataprof::{DataFrameLibrary, DataSource};
-use dataprof_core::ingested::{CellKind, IngestedCell, MissingReason};
+use dataprof_core::ingested::{CellKind, IngestedCell};
 
 use super::config::PyProfilerConfig;
 use super::types::PyProfileReport;
@@ -140,11 +140,9 @@ fn python_cell(column: &mut PyColumn, row: usize) -> IngestedCell<'_> {
     if row > 0 {
         cells[row - 1] = None;
     }
-    let is_container = containers.binary_search(&row).is_ok();
     match cells[row].as_deref() {
-        None if is_container => IngestedCell::Missing(MissingReason::NullContainer),
         None => IngestedCell::null(),
-        Some(value) if is_container => IngestedCell::container(value),
+        Some(value) if containers.binary_search(&row).is_ok() => IngestedCell::container(value),
         Some(value) if scalars.binary_search(&row).is_ok() => {
             IngestedCell::present(value, CellKind::OtherScalar)
         }
@@ -230,19 +228,17 @@ mod tests {
     }
 
     #[test]
-    fn null_container_marker_rejects_keys_without_making_the_column_nested() {
+    fn a_container_marker_on_a_missing_cell_says_nothing_about_the_column() {
         let columns = vec![(
             "v".into(),
             vec![None, Some("plain".into())],
             vec![0],
             vec![],
         )];
-        let options = AnalysisOptions::default().with_unique_keys(vec![vec!["v".into()]]);
-        let scanned = scan_columns(columns, 2, &options);
-        assert!(scanned.composite_key_summaries().is_err());
+        let scanned = scan_columns(columns, 2, &AnalysisOptions::default());
         let state = scanned.get_column_state("v").unwrap();
         assert_eq!(state.container_count(), 0);
-        assert_eq!(state.null_count(), 1);
+        assert_eq!(state.missing_count(), 1);
         assert!(state.fingerprint().is_some());
     }
 
@@ -267,32 +263,5 @@ mod tests {
         let counts = &pairs[&("start".into(), "end".into())];
         assert_eq!(counts.pairs_checked, 1);
         assert_eq!(counts.violations, [[0; 2]; 2]);
-    }
-
-    #[test]
-    fn marked_none_still_signs_as_an_empty_container() {
-        // A container marker on `None` signed like a marked `""` before typed
-        // nulls, so these two rows were duplicates; they still are.
-        let columns: Vec<PyColumn> = vec![
-            (
-                "v".to_string(),
-                vec![None, Some(String::new())],
-                vec![0, 1],
-                vec![],
-            ),
-            (
-                "id".to_string(),
-                vec![Some("x".to_string()), Some("x".to_string())],
-                vec![],
-                vec![],
-            ),
-        ];
-        let analyzed = scan_columns(columns, 2, &AnalysisOptions::default());
-
-        let duplicates = analyzed
-            .row_duplicate_summary()
-            .expect("duplicates tracked");
-        assert_eq!(duplicates.duplicate_rows, 1);
-        assert_eq!(analyzed.get_column_stats("v").unwrap().missing_count(), 1);
     }
 }

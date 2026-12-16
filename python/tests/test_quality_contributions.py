@@ -505,16 +505,15 @@ def test_40k_sampled_coverage_matches_sampled_dimensions_on_every_route(tmp_path
         _assert_recompute_matches(report, label=name)
 
         # Reservoir routes agree bit-for-bit on sampled contributions as well.
-        if name not in {"dict", "list_of_dicts"}:
-            doc = json.loads(report.to_json())
-            snap = {
-                dim: doc["quality"]["metrics"][dim]["contributions"]
-                for dim in ("completeness", "consistency", "uniqueness", "accuracy", "validity")
-            }
-            if reservoir_baseline is None:
-                reservoir_baseline = snap
-            else:
-                assert snap == reservoir_baseline, f"[{name}] reservoir contributions diverged"
+        doc = json.loads(report.to_json())
+        snap = {
+            dim: doc["quality"]["metrics"][dim]["contributions"]
+            for dim in ("completeness", "consistency", "uniqueness", "accuracy", "validity")
+        }
+        if reservoir_baseline is None:
+            reservoir_baseline = snap
+        else:
+            assert snap == reservoir_baseline, f"[{name}] reservoir contributions diverged"
 
 
 def test_40k_mixed_population_sampled_recompute_on_every_route(tmp_path: Path) -> None:
@@ -564,19 +563,12 @@ def test_40k_mixed_population_sampled_recompute_on_every_route(tmp_path: Path) -
         assert by_col["sparse_amount"]["coverage"] == "complete"
         dense_cov = by_col["dense_amount"]["coverage"]
         assert isinstance(dense_cov, dict) and "sampled" in dense_cov
-        if name in {"dict", "list_of_dicts"}:
-            sample_size = dense_cov["sampled"]["sample_size"]
-            population = dense_cov["sampled"]["population"]
-            assert sample_size == population
-            assert population in {30_000, ROWS}
-            assert f"sampled: {sample_size} of {population}" in report.explain("accuracy")
+        assert dense_cov["sampled"] == {"sample_size": 10_000, "population": 30_000}
+        assert "sampled: 10000 of 30000" in report.explain("accuracy")
+        if reservoir_baseline is None:
+            reservoir_baseline = entries
         else:
-            assert dense_cov["sampled"] == {"sample_size": 10_000, "population": 30_000}
-            assert "sampled: 10000 of 30000" in report.explain("accuracy")
-            if reservoir_baseline is None:
-                reservoir_baseline = entries
-            else:
-                assert entries == reservoir_baseline, f"[{name}] reservoir contributions diverged"
+            assert entries == reservoir_baseline, f"[{name}] reservoir contributions diverged"
 
         # Round trips preserve `population` and `explain()` wording.
         for restored in (

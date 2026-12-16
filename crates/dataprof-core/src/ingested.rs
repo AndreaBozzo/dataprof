@@ -48,8 +48,6 @@ pub enum MissingReason {
     Nan = 11,
     /// Unsupported binary value placeholder (built-in DB BLOB/BYTEA, #645).
     UnsupportedBinary = 12,
-    /// Source null carrying a container marker for row identity and key checks.
-    NullContainer = 13,
 }
 
 /// Compact 1-byte per-cell tag encoding either a present [`CellKind`] or a
@@ -74,8 +72,6 @@ pub enum CellTag {
     Absent = 10,
     Nan = 11,
     UnsupportedBinary = 12,
-    /// Source null carrying a container marker for row identity and key checks.
-    NullContainer = 13,
 }
 
 impl CellTag {
@@ -98,7 +94,6 @@ impl CellTag {
     pub const fn from_missing(reason: MissingReason) -> Self {
         match reason {
             MissingReason::Null => Self::Null,
-            MissingReason::NullContainer => Self::NullContainer,
             MissingReason::Absent => Self::Absent,
             MissingReason::Nan => Self::Nan,
             MissingReason::UnsupportedBinary => Self::UnsupportedBinary,
@@ -117,7 +112,7 @@ impl CellTag {
 
     #[inline]
     pub const fn is_container(self) -> bool {
-        matches!(self, Self::Container | Self::NullContainer)
+        matches!(self, Self::Container)
     }
 
     #[inline]
@@ -132,11 +127,7 @@ impl CellTag {
             Self::Temporal => Some(CellKind::Temporal),
             Self::OtherScalar => Some(CellKind::OtherScalar),
             Self::Container => Some(CellKind::Container),
-            Self::Null
-            | Self::Absent
-            | Self::Nan
-            | Self::UnsupportedBinary
-            | Self::NullContainer => None,
+            Self::Null | Self::Absent | Self::Nan | Self::UnsupportedBinary => None,
         }
     }
 
@@ -144,7 +135,6 @@ impl CellTag {
     pub const fn missing_reason(self) -> Option<MissingReason> {
         match self {
             Self::Null => Some(MissingReason::Null),
-            Self::NullContainer => Some(MissingReason::NullContainer),
             Self::Absent => Some(MissingReason::Absent),
             Self::Nan => Some(MissingReason::Nan),
             Self::UnsupportedBinary => Some(MissingReason::UnsupportedBinary),
@@ -236,7 +226,7 @@ impl<'a> IngestedCell<'a> {
             Self::Present {
                 kind: CellKind::Container,
                 ..
-            } | Self::Missing(MissingReason::NullContainer)
+            }
         )
     }
 
