@@ -16,6 +16,8 @@ pub mod profile_report;
 pub mod quality_gate;
 pub mod report_assembler;
 pub mod report_delta;
+#[doc(hidden)]
+pub mod scan;
 pub mod streaming_stats;
 
 pub use dataprof_metrics::stats::composite_keys::{
