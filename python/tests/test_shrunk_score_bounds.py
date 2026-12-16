@@ -241,7 +241,7 @@ def test_40k_sampled_routes_agree_on_bounds_and_omit_exact_dimension_intervals(
     reservoir_routes = {
         name: run
         for name, run in _routes(tmp_path, columns, reference_date=REFERENCE).items()
-        if name not in {"dict", "list_of_dicts", "csv_bytes"}
+        if name not in {"dict", "list_of_dicts"}
     }
 
     baseline: dict[str, Any] | None = None

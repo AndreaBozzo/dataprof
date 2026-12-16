@@ -58,10 +58,17 @@ def test_bytes_tolerant_counts_non_standard_numeric_constants(constant):
     assert report.error_count == 1
 
 
-@pytest.mark.parametrize("constant", [b"NaN", b"Infinity", b"-Infinity"])
-def test_bytes_strict_rejects_non_standard_numeric_constants(constant):
+@pytest.mark.parametrize(
+    ("constant", "reason"),
+    [
+        (b"NaN", "column 7: expected value"),
+        (b"Infinity", "column 7: expected value"),
+        (b"-Infinity", "column 8: invalid number"),
+    ],
+)
+def test_bytes_strict_rejects_non_standard_numeric_constants(constant, reason):
     data = b'{"id":1}\n{"id":' + constant + b"}\n"
-    with pytest.raises(ValueError, match="non-standard numeric constant"):
+    with pytest.raises(ValueError, match=f"line 2, {reason}"):
         dataprof.profile(data, format="jsonl", jsonl_on_error="strict")
 
 

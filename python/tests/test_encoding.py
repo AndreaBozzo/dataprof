@@ -131,7 +131,7 @@ def test_explicit_csv_encoding_matches_utf8(tmp_path, encoding, legacy, original
 
 def test_csv_bytes_require_explicit_legacy_encoding():
     legacy = b"name,price\ncaf\xe9,10\n"
-    with pytest.raises(UnicodeDecodeError):
+    with pytest.raises(ValueError, match="encoding option to latin-1"):
         dataprof.profile(legacy, format="csv")
     with pytest.raises(ValueError, match="encoding"):
         dataprof.profile(legacy, format="csv", encoding="unsupported")

@@ -1,9 +1,6 @@
 """Structural JSON-array errors must never produce a clean profile.
 
-File inputs stream array elements and can retain a valid prefix under the
-default tolerant policy. Synchronous bytes decode the whole document and
-therefore reject it. Every path must at least surface the malformed container,
-and strict mode must always raise.
+Both routes retain a valid prefix under skip and reject the fault under strict.
 """
 
 from __future__ import annotations
@@ -49,16 +46,20 @@ def test_file_strict_rejects_invalid_container(tmp_path, data, case):
 
 
 @pytest.mark.parametrize(("data", "case"), INVALID_WITH_VALID_PREFIX)
-def test_bytes_reject_invalid_container(data, case):
-    with pytest.raises(ValueError, match="malformed JSON"):
-        dataprof.profile(data, format="json")
+def test_bytes_count_invalid_container(data, case):
+    report = dataprof.profile(data, format="json")
+    assert (report.rows, report.error_count) == (1, 1), case
+    with pytest.raises(ValueError, match="malformed JSON array"):
+        dataprof.profile(data, format="json", jsonl_on_error="strict")
 
 
 @pytest.mark.parametrize("constant", [b"NaN", b"Infinity", b"-Infinity"])
 def test_bytes_reject_non_standard_numeric_constants(constant):
     data = b'[{"id":1},{"id":' + constant + b"}]"
-    with pytest.raises(ValueError, match="non-standard numeric constant"):
-        dataprof.profile(data, format="json")
+    report = dataprof.profile(data, format="json")
+    assert (report.rows, report.error_count) == (1, 1)
+    with pytest.raises(ValueError, match="malformed JSON"):
+        dataprof.profile(data, format="json", jsonl_on_error="strict")
 
 
 @pytest.mark.parametrize("source_kind", ["file", "bytes"])

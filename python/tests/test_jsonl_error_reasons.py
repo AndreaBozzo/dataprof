@@ -5,15 +5,9 @@ and the bytes route gave a position with no reason. serde's reason is now
 given, and the boundary rule only for data after a complete value and a value
 the line break cuts short. The column counts characters of the source line,
 leading white space included, and a record that ends early is located just
-past its last character. The bytes route decodes with ``json`` and takes the
-file readers' message for a line ``json`` refuses, so all three routes report
-the same text.
+past its last character. File and byte routes use the same Rust decoder.
 
-A token the bytes route's ``json.loads`` hooks refuse keeps the bytes route's
-own description. It was located by searching for its text, which found the
-first occurrence, even inside a string; it is now found where ``json`` read it.
-
-``tests/it/jsonl_error_reasons.rs`` is the Rust twin for the file and async routes.
+``tests/it/jsonl_error_reasons.rs`` is the Rust twin.
 """
 
 from __future__ import annotations
@@ -26,7 +20,7 @@ import pytest
 BOUNDARY = "a JSONL record must be one complete JSON value on one line"
 
 #: (label, line 2, tail), where the tail is what every route says after
-#: "malformed JSON record on line 2, "; bytes adds its prefix and a full stop.
+#: "malformed JSON record on line 2, ".
 CASES = [
     ("invalid escape", b'{"v":"a\\qb"}', "column 9: invalid escape"),
     ("control character", b'{"v":"a\x01b"}',
@@ -59,33 +53,30 @@ CASES = [
     ("non-ASCII before the fault", '{"éé":1 "w":2}'.encode(), "column 9: expected `,` or `}`"),
 ]  # fmt: skip
 
-#: Bytes only: a refused token whose text also appears earlier in the line.
+#: a refused token whose text also appears earlier in the line.
 #: (label, line 2, bytes tail)
 TOKEN_CASES = [
     ("number out of range", b'{"v":1e400}',
-     "column 6 (a number outside the 64-bit float range)."),
+     "column 10: number out of range"),
     ("float in a string first", b'{"a":"1e400","v":1e400}',
-     "column 18 (a number outside the 64-bit float range)."),
+     "column 22: number out of range"),
     ("integer in a string first", b'{"a":"18446744073709551616","v":18446744073709551616}',
-     "column 33 (an integer outside the 64-bit range; "
-     "write such integers as strings to profile them)."),
+     "holds an integer outside the 64-bit range"),
     ("constant in a string first", b'{"a":"NaN","v":NaN}',
-     "column 16 (non-standard numeric constant 'NaN')."),
-    # json hands the number to its hook before it reads the text after it.
+     "column 16: expected value"),
     ("refused number before other text", b'{"v":1e400foo,"w":1e400}',
-     "column 6 (a number outside the 64-bit float range)."),
+     "column 10: number out of range"),
     # An accepted float whose digits spell the refused integer.
     ("integer inside an earlier literal",
      b'{"a":18446744073709551616e-10,"v":18446744073709551616}',
-     "column 35 (an integer outside the 64-bit range; "
-     "write such integers as strings to profile them)."),
+     "holds an integer outside the 64-bit range"),
     ("surrogate pair before a lone surrogate", b'{"a":"\\ud83d\\ude00","v":"\\ud83d"}',
-     "column 26 (a lone surrogate escape, which is not valid Unicode)."),
+     "column 32: unexpected end of hex escape"),
     ("low surrogate after a joined pair", b'{"v":"\\ud83d\\ude00\\ude00"}',
-     "column 19 (a lone surrogate escape, which is not valid Unicode)."),
+     "column 24: lone leading surrogate in hex escape"),
     # `\\` is one escape, so the text after it only looks like a high escape.
     ("low surrogate after an escaped backslash", b'{"v":"\\\\ud800\\udc00"}',
-     "column 14 (a lone surrogate escape, which is not valid Unicode)."),
+     "column 19: lone leading surrogate in hex escape"),
 ]  # fmt: skip
 
 
@@ -122,7 +113,7 @@ def test_every_route_names_the_decoders_reason(tmp_path: Path):
             ),
             "bytes": (
                 lambda: dataprof.profile(data, format="jsonl", jsonl_on_error="strict"),
-                f"jsonl bytes: malformed JSON record on line 2, {tail}.",
+                f"malformed JSON record on line 2, {tail}",
             ),
         }
         for route, (run, expected) in routes.items():
@@ -135,7 +126,11 @@ def test_every_route_names_the_decoders_reason(tmp_path: Path):
 def test_bytes_route_locates_the_refused_token():
     wrong = []
     for label, line, tail in TOKEN_CASES:
-        expected = f"jsonl bytes: malformed JSON record on line 2, {tail}"
+        expected = (
+            f"JSON record on line 2 {tail}"
+            if tail.startswith("holds")
+            else f"malformed JSON record on line 2, {tail}"
+        )
         error = _strict_error(
             lambda: dataprof.profile(_data(line), format="jsonl", jsonl_on_error="strict")
         )

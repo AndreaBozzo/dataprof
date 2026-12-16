@@ -89,6 +89,7 @@ def _recorded(report: dp.ProfileReport) -> list[Any]:
 
 def _expected_default_identity(tmp_path: Path, name: str) -> dict[str, Any] | None:
     text_files = {
+        "csv bytes": tmp_path / "ids.csv",
         "csv columnar": tmp_path / "ids.csv",
         "json": tmp_path / "ids.json",
         "jsonl": tmp_path / "ids.jsonl",
@@ -361,7 +362,7 @@ def test_check_refuses_an_empty_version_as_an_input_error(tmp_path: Path):
     assert "source_version" in completed.stderr
 
 
-def test_content_sha256_matches_hashlib_and_withholds_when_stopped_disabled_or_in_memory(
+def test_content_sha256_matches_hashlib_and_withholds_when_stopped_disabled_or_unencoded(
     tmp_path: Path,
 ):
     csv = tmp_path / "data.csv"
@@ -401,9 +402,9 @@ def test_content_sha256_matches_hashlib_and_withholds_when_stopped_disabled_or_i
         ("profile json max_rows", dp.profile(json_file, max_rows=1), None),
         ("profile jsonl max_rows", dp.profile(jsonl, max_rows=1), None),
         ("profile json fault unread", dp.profile(fault_json), None),
-        ("profile csv bytes", dp.profile(csv.read_bytes(), format="csv"), None),
-        ("profile json bytes", dp.profile(json_file.read_bytes(), format="json"), None),
-        ("profile jsonl bytes", dp.profile(jsonl.read_bytes(), format="jsonl"), None),
+        ("profile csv bytes", dp.profile(csv.read_bytes(), format="csv"), csv_sha),
+        ("profile json bytes", dp.profile(json_file.read_bytes(), format="json"), json_sha),
+        ("profile jsonl bytes", dp.profile(jsonl.read_bytes(), format="jsonl"), jsonl_sha),
         ("profile dict", dp.profile(ROWS), None),
         ("profile rows", dp.profile([{"id": 1}, {"id": 2}]), None),
     ]
@@ -456,7 +457,7 @@ def test_parquet_content_digest_is_opt_in_including_gzip_compressed_and_check_cl
         (
             "parquet bytes",
             dp.profile(parquet.read_bytes(), format="parquet", content_digest=True),
-            None,
+            expected_sha,
         ),
     ]
 

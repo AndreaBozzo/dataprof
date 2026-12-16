@@ -95,7 +95,7 @@ def test_a_decimal_column_reads_as_a_decimal_with_or_without_statistics(tmp_path
 
 
 def test_a_pandas_object_column_of_decimals_declares_no_decimal():
-    # Pins a known gap, tracked on #884: an `object` column declares no type, though
+    # Pins a known gap, tracked on #886: an `object` column declares no type, though
     # pyarrow reads its `Decimal` values into a decimal, which the statistics
     # read exactly. A run without statistics has no declaration to go by and
     # reads the values as text, so the float fences miss the outlier.

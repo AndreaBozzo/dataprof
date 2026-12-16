@@ -505,7 +505,7 @@ def test_40k_sampled_coverage_matches_sampled_dimensions_on_every_route(tmp_path
         _assert_recompute_matches(report, label=name)
 
         # Reservoir routes agree bit-for-bit on sampled contributions as well.
-        if name not in {"dict", "list_of_dicts", "csv_bytes"}:
+        if name not in {"dict", "list_of_dicts"}:
             doc = json.loads(report.to_json())
             snap = {
                 dim: doc["quality"]["metrics"][dim]["contributions"]
@@ -564,7 +564,7 @@ def test_40k_mixed_population_sampled_recompute_on_every_route(tmp_path: Path) -
         assert by_col["sparse_amount"]["coverage"] == "complete"
         dense_cov = by_col["dense_amount"]["coverage"]
         assert isinstance(dense_cov, dict) and "sampled" in dense_cov
-        if name in {"dict", "list_of_dicts", "csv_bytes"}:
+        if name in {"dict", "list_of_dicts"}:
             sample_size = dense_cov["sampled"]["sample_size"]
             population = dense_cov["sampled"]["population"]
             assert sample_size == population

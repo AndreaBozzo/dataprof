@@ -165,7 +165,7 @@ impl PyProfilerConfig {
             .map(|d| {
                 if d.len() != 1 {
                     return Err(PyValueError::new_err(
-                        "csv_delimiter must be a single character",
+                        "csv_delimiter must be a single ASCII character",
                     ));
                 }
                 Ok(d.as_bytes()[0])
@@ -381,7 +381,7 @@ impl PyProfilerConfig {
         self.temporal_pairs.clone()
     }
 
-    /// Whether to compute SHA-256 content digests for local files (`None` = format default)
+    /// Whether to compute SHA-256 content digests for files and buffers (`None` = format default)
     #[getter]
     fn content_digest(&self) -> Option<bool> {
         self.content_digest
@@ -499,6 +499,16 @@ impl PyProfilerConfig {
             .unique_keys(self.unique_keys.clone())
     }
 
+    /// The profiler for rows already in memory or streamed as Arrow batches,
+    /// where a `max_rows` argument wins over the config's own stop condition.
+    pub(crate) fn batch_profiler(&self, max_rows: Option<usize>) -> Profiler {
+        let profiler = self.to_profiler();
+        match max_rows {
+            Some(max) => profiler.stop_when(StopCondition::MaxRows(max as u64)),
+            None => profiler,
+        }
+    }
+
     pub(crate) fn semantic_hints(&self) -> SemanticHints {
         SemanticHints::new(
             self.positive_columns.clone(),
@@ -510,10 +520,9 @@ impl PyProfilerConfig {
 
     /// The analysis selection this config asks for.
     ///
-    /// The entry points that bypass `Profiler` — the in-memory ones and the
-    /// Parquet byte buffer — pass this instead of picking out the two or three
-    /// options they happen to know about, so every Python surface honours the
-    /// same `metrics=`, `quality_dimensions=`, and `locale=`.
+    /// The container route (dicts and lists of dicts) bypasses `Profiler` and
+    /// reads this, so it honours the same `metrics=`, `quality_dimensions=`
+    /// and `locale=`.
     pub(crate) fn analysis_options(&self) -> AnalysisOptions {
         AnalysisOptions::default()
             .with_null_values(

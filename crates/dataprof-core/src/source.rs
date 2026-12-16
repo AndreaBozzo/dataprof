@@ -247,8 +247,7 @@ impl CsvSourceMetadata {
     }
 
     /// A delimiter character the caller set, for a reader that splits on
-    /// characters rather than bytes: Python's `csv` module, which reads
-    /// synchronous CSV bytes, takes any one character, `§` included.
+    /// characters, including multibyte delimiters.
     pub fn configured_char(delimiter: char) -> Self {
         Self {
             delimiter: delimiter.to_string(),

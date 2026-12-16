@@ -487,7 +487,12 @@ pub fn analyze_parquet_bytes_with_options(
 ) -> Result<ProfileReport, DataProfilerError> {
     options.null_values().validate()?;
     let byte_len = data.len() as u64;
-    analyze_parquet_chunks(
+    let digest = config.content_digest.then(|| {
+        let mut hash = dataprof_core::content_digest::ContentHasher::new();
+        hash.update(&data);
+        hash.finalize_hex()
+    });
+    let mut report = analyze_parquet_chunks(
         data,
         ParquetOrigin::Memory {
             name: name.to_string(),
@@ -495,7 +500,11 @@ pub fn analyze_parquet_bytes_with_options(
         },
         config,
         options,
-    )
+    )?;
+    if let Some(digest) = digest {
+        report.source_identity = Some(SourceIdentity::with_content_sha256(digest));
+    }
+    Ok(report)
 }
 
 /// Widen the legacy dimensions-and-hints parameter pair into the full selection.

@@ -164,12 +164,14 @@ const ENCODING_SNIFF_LIMIT: usize = 1 << 20; // 1 MiB
 /// reported directly; otherwise a byte in `0x80..=0x9F` points at windows-1252
 /// and anything else at latin-1 — a best-effort guess, not a definitive verdict.
 pub fn diagnose_non_utf8(path: &Path) -> Option<EncodingDiagnostic> {
-    use std::io::Read;
-
     // decode-audit: unknown — this runs only to enrich an error the caller
     // already has. If the file cannot be reopened/read for sniffing, returning
     // None keeps that original engine error, so the failure is surfaced, not lost.
-    let mut file = std::fs::File::open(path).ok()?;
+    diagnose_reader(std::fs::File::open(path).ok()?)
+}
+
+#[doc(hidden)]
+pub fn diagnose_reader(mut file: impl Read) -> Option<EncodingDiagnostic> {
     let mut sample = Vec::new();
     // decode-audit: unknown — as above; a read failure abandons the guess and
     // preserves the caller's original error rather than swallowing it.
@@ -250,7 +252,12 @@ pub fn diagnose_non_utf8_at(path: &Path, offset: u64) -> EncodingDiagnostic {
             file.read_exact(&mut byte)
         })
         .is_ok();
-    let guess = if found && (0x80..=0x9F).contains(&byte[0]) {
+    diagnose_byte(found.then_some(byte[0]), offset)
+}
+
+#[doc(hidden)]
+pub fn diagnose_byte(byte: Option<u8>, offset: u64) -> EncodingDiagnostic {
+    let guess = if byte.is_some_and(|b| (0x80..=0x9F).contains(&b)) {
         "windows-1252"
     } else {
         "latin-1"

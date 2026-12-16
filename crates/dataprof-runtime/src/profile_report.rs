@@ -978,11 +978,10 @@ pub struct SourceIdentity {
     )]
     #[schemars(with = "HttpSourceIdentity")]
     pub http: Option<HttpSourceIdentity>,
-    /// Lowercase hexadecimal SHA-256 digest of the raw file bytes as stored on
-    /// disk (matching `sha256sum`). Recorded only when every byte of a local
-    /// file was hashed consistently; `None` when not computed, when a CSV or
-    /// JSON scan stopped early, or for non-file sources. An opted-in Parquet
-    /// digest covers the whole file on disk, so a row cap does not remove it.
+    /// Lowercase hexadecimal SHA-256 digest of the raw input bytes.
+    /// Complete text scans hash files, buffers and readers by default.
+    /// An opted-in Parquet digest covers the entire file or buffer even
+    /// when a row cap limits profiling.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

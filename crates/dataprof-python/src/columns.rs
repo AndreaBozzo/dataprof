@@ -1,6 +1,6 @@
 //! Native profiling of columnar Python data, with no third-party dependency.
 //!
-//! `dict`, list-of-dicts, and decoded byte buffers all reduce to "named columns
+//! `dict`, and list-of-dicts all reduce to "named columns
 //! of optional strings". Routing them through this module keeps the base wheel's
 //! promise -- ad-hoc inputs profile with zero Python dependencies -- and makes
 //! the result independent of whether pandas happens to be installed.
@@ -11,9 +11,8 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use dataprof::{
-    AnalysisOptions, ColumnProfile, CsvSourceMetadata, DataFrameLibrary, DataSource,
-    DelimiterDetection, ExecutionMetadata, FileFormat, IsoQualityConfig, MetricPack,
-    TruncationReason,
+    AnalysisOptions, ColumnProfile, DataFrameLibrary, DataSource, ExecutionMetadata,
+    IsoQualityConfig, MetricPack, TruncationReason,
 };
 use dataprof_core::ingested::{CellKind, IngestedCell};
 use dataprof_metrics::{
@@ -53,33 +52,20 @@ pub type PyColumn = (String, Vec<Option<String>>, Vec<usize>, Vec<usize>);
 /// columns are present their cell count already carries the row count, and a
 /// `row_count` that disagrees with it is rejected rather than silently ignored.
 ///
-/// `source_bytes` is the length of the original buffer, required when
-/// `source_type` is `"bytes"`: the decoded cells are a different size from the
-/// bytes they came out of, so the caller is the only one who knows it.
-///
 /// A column whose every non-null cell within the analyzed rows is a container
 /// is profiled as `nested`: its counts, and nothing measured on the JSON text.
 ///
 /// Raises `ValueError` when the columns do not all have the same length, or
 /// when a column's container indices are not ascending row indices.
-// One flat parameter per Python keyword argument: the pyo3 signature is the
-// call surface, so grouping them into a struct would only move the list into
-// `#[derive(FromPyObject)]`. Same reasoning as `PyProfilerConfig::new`.
-#[allow(clippy::too_many_arguments)]
 #[pyfunction]
-#[pyo3(signature = (columns, name = "dataframe".to_string(), max_rows = None, config = None, error_count = 0, row_count = None, source_type = "dataframe".to_string(), source_format = None, source_bytes = None, csv_source = None, columns_declared = true))]
+#[pyo3(signature = (columns, name = "dataframe".to_string(), max_rows = None, config = None, row_count = None, columns_declared = true))]
 pub fn profile_columns(
     py: Python<'_>,
     mut columns: Vec<PyColumn>,
     name: String,
     max_rows: Option<usize>,
     config: Option<&PyProfilerConfig>,
-    error_count: usize,
     row_count: Option<usize>,
-    source_type: String,
-    source_format: Option<String>,
-    source_bytes: Option<u64>,
-    csv_source: Option<CsvSourceArg>,
     columns_declared: bool,
 ) -> PyResult<PyProfileReport> {
     let start = std::time::Instant::now();
@@ -190,53 +176,20 @@ pub fn profile_columns(
     } = analyzed;
 
     let mut exec = ExecutionMetadata::new(num_rows, num_cols, start.elapsed().as_millis())
-        .with_engine("columnar")
-        // Malformed records skipped upstream (e.g. tolerant JSONL byte parsing)
-        // are reported here so a partial profile is distinguishable from a clean one.
-        .with_error_count(error_count);
+        .with_engine("columnar");
     if truncated {
         exec = exec.with_truncation(TruncationReason::MaxRows(
             effective_max_rows.unwrap_or(0) as u64
         ));
     }
 
-    let data_source = if source_type == "bytes" {
-        let format = match source_format.as_deref() {
-            Some("csv") => FileFormat::Csv,
-            Some("json") => FileFormat::Json,
-            Some("jsonl") => FileFormat::Jsonl,
-            Some("parquet") => FileFormat::Parquet,
-            other => FileFormat::Unknown(other.unwrap_or_default().to_string()),
-        };
-        // `memory_bytes` is the decoded cells added up, which is not the size of
-        // the buffer they were parsed from -- delimiters, quoting and encoding
-        // all move it, and for Parquet it is off by the compression ratio.
-        // Reporting it as the buffer size would be a plausible wrong number.
-        let size_bytes = source_bytes.ok_or_else(|| {
-            pyo3::exceptions::PyValueError::new_err(
-                "source_type='bytes' requires source_bytes, the length of the original buffer",
-            )
-        })?;
-        DataSource::Bytes {
-            name,
-            format,
-            size_bytes,
-            csv_metadata: csv_source
-                .map(csv_source_metadata)
-                .transpose()?
-                .map(|metadata| {
-                    metadata.with_encoding(config.and_then(|config| config.csv_encoding))
-                }),
-        }
-    } else {
-        DataSource::DataFrame {
-            name,
-            source_library: DataFrameLibrary::Custom("python".to_string()),
-            row_count: num_rows,
-            column_count: num_cols,
-            memory_bytes: Some(source_memory_bytes),
-            columns_declared: Some(columns_declared),
-        }
+    let data_source = DataSource::DataFrame {
+        name,
+        source_library: DataFrameLibrary::Custom("python".to_string()),
+        row_count: num_rows,
+        column_count: num_cols,
+        memory_bytes: Some(source_memory_bytes),
+        columns_declared: Some(columns_declared),
     };
 
     let evidence = FinishedStreamingCollection::from_parts(
@@ -253,45 +206,6 @@ pub fn profile_columns(
     super::errors::validate_report_hints(&report, &semantic_hints, include_quality)?;
 
     Ok(PyProfileReport::new(report))
-}
-
-/// How Python-decoded CSV bytes were split: the delimiter, with
-/// `(header_fields, runner_up, unlisted_delimiter)` from detection when the
-/// delimiter was not set explicitly.
-type CsvSourceArg = (String, Option<(usize, Option<String>, Option<String>)>);
-
-/// The CSV source metadata of Python-decoded CSV bytes.
-fn csv_source_metadata((delimiter, detection): CsvSourceArg) -> PyResult<CsvSourceMetadata> {
-    let byte = |text: &str| match text.as_bytes() {
-        [byte] => Ok(*byte),
-        _ => Err(PyValueError::new_err(format!(
-            "csv_source delimiter must be one ASCII character, got {text:?}"
-        ))),
-    };
-    Ok(match detection {
-        // Python's csv reader splits on one character, not one byte, so a
-        // configured `§` is recorded as itself (#1215 review).
-        None => {
-            let mut chars = delimiter.chars();
-            match (chars.next(), chars.next()) {
-                (Some(character), None) => CsvSourceMetadata::configured_char(character),
-                _ => {
-                    return Err(PyValueError::new_err(format!(
-                        "csv_source delimiter must be one character, got {delimiter:?}"
-                    )));
-                }
-            }
-        }
-        // Detection only chooses an ASCII candidate.
-        Some((header_fields, runner_up, unlisted)) => CsvSourceMetadata::detected(
-            DelimiterDetection::new(
-                byte(&delimiter)?,
-                header_fields,
-                runner_up.as_deref().map(byte).transpose()?,
-            )
-            .with_unlisted_delimiter(unlisted.as_deref().map(byte).transpose()?),
-        ),
-    })
 }
 
 /// A Python boolean or temporal value arrives rendered as text; its kind keeps

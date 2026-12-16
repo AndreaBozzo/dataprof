@@ -1151,15 +1151,14 @@ what it promotes.
 | `http.etag` | string | the HTTP `ETag` header verbatim as sent by the server (including quotes and any weak `W/` prefix); absent when the server sent none |
 | `http.last_modified` | string | the HTTP `Last-Modified` header verbatim as sent by the server; absent when the server sent none |
 | `http.pinned` | boolean | `true` when every byte the report read came from one single HTTP response (streaming CSV/JSON/JSONL) or from ranged responses verified against a strong `ETag` (HTTP Parquet with a strong `ETag`); `false` otherwise |
-| `content_sha256` | string (`^[0-9a-f]{64}$`) | lowercase hexadecimal SHA-256 digest of a local file's raw on-disk bytes (matching `sha256sum`); computed in-pass by default on complete CSV, JSON, and JSONL file reads, opt-in via `content_digest` on Parquet (verified against size and mtime before and after the hash read), and absent on early-stopped CSV/JSON/JSONL scans, bytes, in-memory, database, and HTTP reads; an opted-in Parquet digest covers the whole file, so a `max_rows` cap keeps it |
+| `content_sha256` | string (`^[0-9a-f]{64}$`) | lowercase hexadecimal SHA-256 digest of the raw input bytes (matching `sha256sum`) |
 
-dataprof neither interprets nor verifies `version`. Complete local-file CSV,
-JSON, and JSONL reads record `content_sha256` in-pass by default (unless
-disabled with `content_digest=false`); local Parquet files record it when
-`content_digest=true` is opted in and the file's size and mtime stay unchanged.
-Byte-buffer, DataFrame, Arrow, database, and non-HTTP stream paths record no
-`source_identity` unless the caller supplied `version`; HTTP routes record
-`http` automatically.
+dataprof records `version` verbatim. Complete CSV, JSON and JSONL reads
+from a file, buffer or reader record `content_sha256` in pass by default.
+Set `content_digest=false` to disable it. Early stops omit the text digest.
+For Parquet, `content_digest=true` hashes the whole file or buffer even with
+a row cap. File digests require unchanged size and mtime across the reads.
+DataFrame and Arrow inputs record caller versions only.
 Local-file reads (both synchronous `analyze_file` / `profile` and asynchronous
 `profile_file`, across CSV, JSON, JSONL, and Parquet) record a `file` source
 with `path`, `format`, `size_bytes` from filesystem metadata, and

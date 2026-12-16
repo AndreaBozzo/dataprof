@@ -573,3 +573,17 @@ def test_c_callbacks_release_once_and_allow_missing_error_text(stage, error_text
     assert fetched == ([1] if stage in ("batch", "end") else [])
     assert released == [1]
     assert stream.release is None  # ownership moved out of the capsule
+
+
+def test_a_refused_option_leaves_a_one_shot_stream_usable():
+    class OneShot:
+        def __init__(self, table):
+            self.capsule = table.to_reader().__arrow_c_stream__()
+
+        def __arrow_c_stream__(self, requested_schema=None):
+            return self.capsule
+
+    source = OneShot(pa.table({"x": [1, 2]}))
+    with pytest.raises(ValueError, match="positive"):
+        dataprof.profile(source, metrics=["statistics"], positive_columns=["x"])
+    assert dataprof.profile(source).rows == 2

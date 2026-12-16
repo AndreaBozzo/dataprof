@@ -151,7 +151,7 @@ def test_a_newest_date_past_the_sample_is_decided_on_a_complete_scan(
     )
     assert (fresh.status, fresh.observed) == ("passed", 1)
 
-    # CSV bytes are profiled in memory, over every value.
+    # Date evidence covers every value, including on CSV buffers.
     in_memory = _check(
         dp.profile(_csv(stale), format="csv", reference_date="2026-09-30").check(
             max_date_age={"published_at": 3}

@@ -486,6 +486,7 @@ jobs:
           cargo run --example before_after_cleaning
           cargo run --example baseline_checkpoint
           cargo run --example key_collapse_gate
+          cargo run --example in_memory_gate
           cargo run --example freshness_guardrail
 
       # Sync without the project, then build it once; see python-tests.

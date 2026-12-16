@@ -1,3 +1,7 @@
+#[cfg(feature = "arrow")]
+mod batches;
+
+use std::io::{Cursor, Read};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,6 +14,10 @@ use dataprof_core::{
 use dataprof_csv::CsvTextReader;
 use dataprof_csv::{CsvEncoding, validate_csv_syntax};
 use dataprof_runtime::{ProfileReport, QualityPolicy, SourceIdentity};
+
+#[cfg(feature = "arrow")]
+#[doc(hidden)]
+pub use batches::{BatchInput, BatchSource, BatchStage, SourceBatch};
 
 /// The formats this build reads, for the unsupported-format error: Parquet
 /// only when the `parquet` feature is compiled in.
@@ -500,12 +508,186 @@ impl Profiler {
                 SUPPORTED_FORMATS,
             ));
         }
-        let is_csv = matches!(format, FileFormat::Csv);
+        let csv = format == FileFormat::Csv;
+        self.profile_input(
+            csv && cfg!(feature = "arrow"),
+            metadata.ok().map(|m| m.len()),
+            |options| {
+                let result = self.run_file(path, format, options);
+                if csv {
+                    result.map_err(|err| {
+                        map_csv_encoding_error(path, err, || dataprof_csv::diagnose_non_utf8(path))
+                    })
+                } else {
+                    result
+                }
+            },
+        )
+    }
 
-        // The columnar CSV engine reports progress as it reads; every other
-        // route is bracketed here, so a sink always sees a run start and finish.
-        let bracket = self.progress_sink.is_active() && !(is_csv && cfg!(feature = "arrow"));
-        let source_bytes = metadata.ok().map(|meta| meta.len());
+    /// Profile an owned buffer or a static byte slice with the file engines.
+    /// The buffer stays in place, including when a CSV pass needs to rewind.
+    /// Parquet requires the parquet feature. A nonempty JSON object whose values
+    /// are all arrays declares columns on this route, even with a zero cap.
+    pub fn analyze_bytes(
+        &self,
+        data: impl AsRef<[u8]> + Send + 'static,
+        format: FileFormat,
+        name: &str,
+    ) -> Result<ProfileReport, DataProfilerError> {
+        self.validate_source_version()?;
+        self.validate_encoding_format(&format)?;
+        let size = data.as_ref().len() as u64;
+        if format != FileFormat::Parquet {
+            dataprof_core::binary_input::reject_binary_bytes(
+                data.as_ref(),
+                name,
+                &format,
+                cfg!(feature = "parquet"),
+            )?;
+        }
+        self.profile_input(
+            format == FileFormat::Csv && cfg!(feature = "arrow"),
+            Some(size),
+            |options| match format {
+                FileFormat::Parquet => {
+                    #[cfg(feature = "parquet")]
+                    {
+                        self.ensure_row_limit_only("the Parquet parser")?;
+                        dataprof_parquet::analyze_parquet_bytes_with_options(
+                            bytes::Bytes::from_owner(data),
+                            name,
+                            &self.parquet_config_for_stop(),
+                            options,
+                        )
+                    }
+                    #[cfg(not(feature = "parquet"))]
+                    Err(DataProfilerError::unsupported_format(
+                        "parquet (enable the `parquet` feature)",
+                        SUPPORTED_FORMATS,
+                    ))
+                }
+                #[cfg(feature = "arrow")]
+                FileFormat::Csv => {
+                    let bytes = data.as_ref();
+                    self.columnar_csv(Cursor::new(bytes), options, |engine, _| {
+                        engine.analyze_csv_bytes(bytes, name)
+                    })
+                    .map_err(|e| {
+                        map_csv_encoding_error(Path::new(name), e, || {
+                            dataprof_csv::diagnose_reader(bytes)
+                        })
+                    })
+                }
+                _ => {
+                    #[cfg(not(feature = "arrow"))]
+                    if format == FileFormat::Csv {
+                        self.validate_row_csv()?;
+                    }
+                    let source = DataSource::Bytes {
+                        name: name.into(),
+                        format: format.clone(),
+                        size_bytes: size,
+                        csv_metadata: None,
+                    };
+                    self.run_reader(Cursor::new(data.as_ref()), format, source, options)
+                }
+            },
+        )
+    }
+
+    /// Profile CSV, JSON or JSONL from one forward pass over a reader.
+    /// Memory holds the current record, the delimiter sample and profiling
+    /// state. A JSON document that is one object is one record, read whole, and
+    /// neither it nor a long line is bounded by a row cap: limit an untrusted
+    /// source with [`Read::take`]. CSV encodings are decoded incrementally. For Parquet, CSV byte
+    /// stops or the columnar memory budget, use [`Self::analyze_bytes`].
+    pub fn analyze_reader(
+        &self,
+        reader: impl Read,
+        format: FileFormat,
+        name: &str,
+    ) -> Result<ProfileReport, DataProfilerError> {
+        self.validate_source_version()?;
+        let unsupported = |option: &str| {
+            DataProfilerError::invalid_config(
+                &format!("analyze_reader cannot apply {option}"),
+                "Use analyze_bytes for seekable input or remove the option.",
+            )
+        };
+        if !matches!(
+            format,
+            FileFormat::Csv | FileFormat::Json | FileFormat::Jsonl
+        ) {
+            return Err(unsupported(&format!("format {format}")));
+        }
+        if !self.config.stop_condition.is_row_limit_only() {
+            return Err(unsupported("stop_condition with MaxBytes"));
+        }
+        if self.config.memory_limit_mb.is_some() {
+            return Err(unsupported("memory_limit_mb"));
+        }
+        if format != FileFormat::Csv {
+            if self.config.csv_encoding.is_some() {
+                return Err(unsupported("csv_encoding"));
+            }
+            if self.config.csv_delimiter.is_some() {
+                return Err(unsupported("csv_delimiter"));
+            }
+            if self.config.csv_flexible.is_some() {
+                return Err(unsupported("csv_flexible"));
+            }
+        }
+        self.validate_encoding_format(&format)?;
+        let source = stream_source(name, format.clone());
+        self.profile_input(false, None, |options| {
+            self.run_reader(reader, format, source, options)
+        })
+    }
+
+    fn run_reader(
+        &self,
+        reader: impl Read,
+        format: FileFormat,
+        source: DataSource,
+        options: &AnalysisOptions,
+    ) -> Result<ProfileReport, DataProfilerError> {
+        let start = std::time::Instant::now();
+        match format {
+            FileFormat::Json | FileFormat::Jsonl => {
+                self.ensure_row_limit_only("the JSON parser")?;
+                let allow_columns = source.is_bytes();
+                dataprof_json::report_from_reader(
+                    reader,
+                    |_| source,
+                    &self.json_config_for(format),
+                    options,
+                    allow_columns,
+                    start,
+                )
+            }
+            FileFormat::Csv => dataprof_csv::report_from_reader(
+                reader,
+                source,
+                &self.csv_parser_config().max_rows(self.stop_max_rows()),
+                options,
+                self.config.csv_encoding,
+                start,
+            ),
+            _ => Err(DataProfilerError::unsupported_format(
+                &format.to_string(),
+                SUPPORTED_FORMATS,
+            )),
+        }
+    }
+
+    fn profile_input<E: From<DataProfilerError>>(
+        &self,
+        engine_progress: bool,
+        source_bytes: Option<u64>,
+        run: impl FnOnce(&AnalysisOptions) -> Result<ProfileReport, E>,
+    ) -> Result<ProfileReport, E> {
+        let bracket = self.progress_sink.is_active() && !engine_progress;
         let started = std::time::Instant::now();
         if bracket {
             self.progress_sink.emit(ProgressEvent::Started {
@@ -515,15 +697,7 @@ impl Profiler {
         }
 
         let options = self.analysis_options();
-        let result = self.run_file(path, format, &options);
-        // The CSV reader requires UTF-8 and its raw errors differ in variant and
-        // wording by input path. Normalize at the shared file boundary so one
-        // encoding diagnostic reaches the caller.
-        let report = if is_csv {
-            result.map_err(|err| map_csv_encoding_error(path, err))?
-        } else {
-            result?
-        };
+        let report = run(&options)?;
         let report = if let Some(encoding) = self.config.csv_encoding {
             let metadata = report
                 .data_source
@@ -820,16 +994,22 @@ impl Profiler {
         }
         #[cfg(not(feature = "arrow"))]
         {
-            self.ensure_row_limit_only("CSV profiling without the `arrow` feature")?;
-            if self.config.csv_encoding.is_some() {
-                return Err(DataProfilerError::invalid_config(
-                    "An explicit CSV encoding needs the `arrow` feature",
-                    "Enable the `arrow` feature, or omit the encoding option.",
-                ));
-            }
+            self.validate_row_csv()?;
             let csv_config = self.csv_parser_config().max_rows(self.stop_max_rows());
             dataprof_csv::analyze_csv_file_with_options(file_path, &csv_config, options)
         }
+    }
+
+    #[cfg(not(feature = "arrow"))]
+    fn validate_row_csv(&self) -> Result<(), DataProfilerError> {
+        self.ensure_row_limit_only("CSV profiling without the `arrow` feature")?;
+        if self.config.csv_encoding.is_some() {
+            return Err(DataProfilerError::invalid_config(
+                "An explicit CSV encoding needs the `arrow` feature",
+                "Enable the `arrow` feature, or omit the encoding option.",
+            ));
+        }
+        Ok(())
     }
 
     /// Profile an already-opened CSV file on the columnar engine, detecting
@@ -843,16 +1023,29 @@ impl Profiler {
         options: &AnalysisOptions,
     ) -> Result<ProfileReport, DataProfilerError> {
         use std::io::Seek;
+        (&file).rewind()?;
+        self.columnar_csv(file, options, |engine, file| {
+            engine.analyze_csv_opened_file(file, file_path)
+        })
+    }
 
+    #[cfg(feature = "arrow")]
+    fn columnar_csv<R: Read>(
+        &self,
+        mut reader: R,
+        options: &AnalysisOptions,
+        run: impl FnOnce(dataprof_parquet::ArrowProfiler, R) -> Result<ProfileReport, DataProfilerError>,
+    ) -> Result<ProfileReport, DataProfilerError> {
         let (csv_config, csv_metadata) = match self.config.csv_delimiter {
             Some(delimiter) => (
                 self.csv_parser_config(),
                 CsvSourceMetadata::configured(delimiter),
             ),
             None => {
-                (&file).rewind()?;
-                let mut reader =
-                    CsvTextReader::new(std::io::BufReader::new(&file), self.config.csv_encoding);
+                let mut reader = CsvTextReader::new(
+                    std::io::BufReader::new(&mut reader),
+                    self.config.csv_encoding,
+                );
                 let (detection, _) =
                     dataprof_csv::detect_delimiter_detailed_with_head(&mut reader)?;
                 let delimiter = dataprof_csv::detection_byte(&detection);
@@ -862,9 +1055,7 @@ impl Profiler {
                 )
             }
         };
-        let report = self
-            .arrow_engine(options, csv_config)
-            .analyze_csv_opened_file(file, file_path)?;
+        let report = run(self.arrow_engine(options, csv_config), reader)?;
         Ok(with_csv_metadata(report, Some(csv_metadata)))
     }
 
@@ -889,6 +1080,21 @@ impl Profiler {
             Some(mb) => profiler.memory_limit_mb(mb),
             None => profiler,
         }
+    }
+}
+
+fn stream_source(name: &str, format: FileFormat) -> DataSource {
+    DataSource::Stream {
+        topic: name.into(),
+        batch_id: String::new(),
+        partition: None,
+        consumer_group: None,
+        source_system: None,
+        format: Some(format),
+        session_id: None,
+        first_record_at: None,
+        last_record_at: None,
+        csv_metadata: None,
     }
 }
 
@@ -921,11 +1127,15 @@ fn is_utf8_error(err: &DataProfilerError) -> bool {
 
 /// Turn a raw engine failure on non-UTF-8 input into one clear encoding
 /// diagnostic. Non-encoding errors pass through untouched.
-fn map_csv_encoding_error(file_path: &Path, err: DataProfilerError) -> DataProfilerError {
+fn map_csv_encoding_error(
+    file_path: &Path,
+    err: DataProfilerError,
+    diagnose: impl FnOnce() -> Option<dataprof_csv::EncodingDiagnostic>,
+) -> DataProfilerError {
     if !is_utf8_error(&err) {
         return err;
     }
-    match dataprof_csv::diagnose_non_utf8(file_path) {
+    match diagnose() {
         Some(diagnostic) => DataProfilerError::EncodingError {
             path: file_path.display().to_string(),
             detail: diagnostic.detail(),

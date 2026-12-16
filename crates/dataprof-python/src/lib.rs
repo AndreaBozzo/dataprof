@@ -23,7 +23,7 @@ pub mod stop_condition;
 pub mod types;
 
 // Re-exports for module registration
-pub use analysis::{analyze_file, profile_parquet_bytes};
+pub use analysis::{analyze_bytes, analyze_file};
 pub use arrow_export::{profile_arrow, profile_dataframe};
 pub use columns::profile_columns;
 pub use config::PyProfilerConfig;
@@ -77,10 +77,7 @@ pub fn dataprof(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     // Core analysis
     m.add_function(wrap_pyfunction!(analyze_file, m)?)?;
-    m.add_function(wrap_pyfunction!(profile_parquet_bytes, m)?)?;
-    m.add_function(wrap_pyfunction!(analysis::decode_csv_text, m)?)?;
-    m.add_function(wrap_pyfunction!(analysis::detect_csv_delimiter, m)?)?;
-    m.add_function(wrap_pyfunction!(analysis::jsonl_line_error, m)?)?;
+    m.add_function(wrap_pyfunction!(analyze_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(report_delta_json, m)?)?;
     m.add_function(wrap_pyfunction!(decode_null_tokens_json, m)?)?;
     m.add_function(wrap_pyfunction!(findings_from_input_json, m)?)?;

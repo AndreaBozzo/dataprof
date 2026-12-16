@@ -321,6 +321,19 @@ uv run examples/dlt_preload_checkpoint.py
 
 ## Running them
 
+### 9. Gate data that never becomes a file
+
+Rust.
+
+Orders arrive as CSV text from a reader, then as Arrow record batches. Each
+route ends in the same policy and reaches all three verdicts: a clean drop
+passes, a lost order id fails, and the same drop read under a row cap is
+`inconclusive`. A batch that fails gives an error and no report.
+
+```bash
+cargo run --example in_memory_gate
+```
+
 ### More checks in 0.14
 
 The cookbook covers these checks, added in 0.14:

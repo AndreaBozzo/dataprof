@@ -3,9 +3,9 @@
 ``json.loads`` decodes a finite token past the float range, like ``1e400``, as
 ``inf``. Synchronous bytes then profiled it as one invalid float with no parse
 error, and a strict run passed a 100-point gate, while the file reader refused
-the same bytes as out of range (#1086). Bytes now refuse it as
-a decode error: strict raises, skip drops and counts a JSONL record, and a JSON
-document, which bytes load at once, is refused whole, as for a wide integer.
+the same bytes as out of range (#1086).
+Both routes skip a bad line or keep the prefix before a syntax error in a JSON
+array.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ except ImportError:
         allow_module_level=True,
     )
 
-OVERFLOW = "outside the 64-bit float range"
+OVERFLOW = "number out of range"
 
 #: label -> (format, bytes); the middle record holds the overflowing number,
 #: so skip must keep reading past it.
@@ -74,22 +74,12 @@ def test_an_overflowing_number_is_refused_on_every_route(tmp_path: Path) -> None
         for route, outcome in strict.items():
             if not isinstance(outcome, str):
                 wrong[f"[{label}] strict {route}"] = outcome
-        if OVERFLOW not in str(strict["bytes"]):
+        if strict["bytes"] != strict["file"]:
             wrong[f"[{label}] strict bytes message"] = strict["bytes"]
-
         skip = _routes(path, data, fmt, "skip")
-        if fmt == "json":
-            # Bytes load the whole document, so they refuse it. The other
-            # routes stop at the element and leave the rest unread, as at any
-            # decoder error inside an array (#1106): one row, one error.
-            if not (isinstance(skip["bytes"], str) and OVERFLOW in skip["bytes"]):
-                wrong[f"[{label}] skip bytes"] = skip["bytes"]
-            if skip["file"] != (1, 1):
-                wrong[f"[{label}] skip file"] = skip["file"]
-        else:
-            for route, outcome in skip.items():
-                if outcome != (2, 1):
-                    wrong[f"[{label}] skip {route}"] = outcome
+        for route, outcome in skip.items():
+            if outcome != (1 if fmt == "json" else 2, 1):
+                wrong[f"[{label}] skip {route}"] = outcome
     assert not wrong, wrong
 
 

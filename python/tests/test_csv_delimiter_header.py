@@ -89,12 +89,6 @@ CASES: dict[str, tuple[bytes, list[tuple[str, int]], int]] = {
     ),
 }
 
-#: Synchronous bytes refuse a ragged row rather than cut it, on every release.
-STRICT_BYTES = {
-    "semicolon rows with a trailing empty field",
-    "semicolon rows with a quoted empty trailing field",
-}
-
 
 def _shape(report: dp.ProfileReport) -> dict[str, Any]:
     doc = report.to_dict()
@@ -110,8 +104,7 @@ def test_detected_delimiter_keeps_every_value(tmp_path: Path) -> None:
         path = tmp_path / "probe.csv"
         path.write_bytes(data)
         routes: dict[str, dict[str, Any]] = {}
-        if label not in STRICT_BYTES:
-            routes["bytes"] = _shape(dp.profile(data, format="csv"))
+        routes["bytes"] = _shape(dp.profile(data, format="csv"))
         routes["columnar"] = _shape(dp.profile(path))
 
         expected = {"columns": columns, "duplicate_rows": duplicates}
@@ -127,17 +120,15 @@ def test_bytes_gate_sees_the_null_a_file_sees() -> None:
 
 
 def test_bytes_restore_the_csv_field_limit() -> None:
-    # The limit is process-wide: raised for the parse, then put back.
+    # Rust parsing leaves the Python CSV limit untouched.
     before = csv.field_size_limit()
     dp.profile(("id;note\n1;" + "x" * 200_000 + "\n").encode(), format="csv")
     assert csv.field_size_limit() == before
 
 
 def test_bytes_restore_the_csv_field_limit_after_a_refusal() -> None:
-    # A refused parse must not leave the process at the raised limit either.
-    # The input has to pass 131,072 bytes, or the limit is never raised.
     before = csv.field_size_limit()
-    with pytest.raises(ValueError, match="duplicate column"):
+    with pytest.raises(ValueError, match="Duplicate column"):
         dp.profile(("a;a\n1;" + "x" * 200_000 + "\n").encode(), format="csv")
     assert csv.field_size_limit() == before
 

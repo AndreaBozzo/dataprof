@@ -292,25 +292,12 @@ def test_a_real_dataframe_still_reports_dataframe():
     assert report.source_type == "dataframe"
 
 
-def test_a_bytes_source_cannot_be_built_without_the_buffer_length():
-    """`size_bytes` is a statement about the input handed over, and the decoded
-    cells are not it — quoting, delimiters and encoding all move the number, and
-    Parquet is off by the compression ratio. The entry point refuses to guess
-    rather than record a plausible wrong size."""
-    from dataprof._dataprof import profile_columns
+def test_bytes_length_comes_from_the_buffer():
+    import json
 
-    with pytest.raises(ValueError, match="source_bytes"):
-        profile_columns(
-            [("id", ["1", "2"], [], [])],
-            "csv_bytes",
-            None,
-            None,
-            0,
-            None,
-            "bytes",
-            "csv",
-            None,
-        )
+    payload = b'id,name\n1,"a,b"\n'
+    report = dp.profile(payload, format="csv")
+    assert json.loads(report.to_json())["data_source"]["size_bytes"] == len(payload)
 
 
 def test_name_overrides_the_default_label(tmp_path):

@@ -3,7 +3,6 @@
 from __future__ import annotations as _annotations
 
 import io as _io
-import json as _json
 import os as _os
 import pathlib as _pathlib
 import sys as _sys
@@ -17,24 +16,13 @@ from ._dataprof import (
     ProfilerConfig,
     ProgressEvent,
     StopCondition,
+    analyze_bytes as _analyze_bytes,
     analyze_file as _analyze_file,
     profile_arrow as _profile_arrow,
     profile_columns as _profile_columns,
     profile_dataframe as _profile_dataframe,
-    profile_parquet_bytes as _profile_parquet_bytes,
 )
-from ._inputs import (
-    _blank_outer_white_space,
-    _bytes_buffer,
-    _Column,
-    _columns_from_csv_bytes,
-    _columns_from_dict,
-    _columns_from_records,
-    _NonStandardJsonConstant,
-    _scan_json_array_records,
-    _scan_jsonl_records,
-    _strict_json_loads,
-)
+from ._inputs import _Column, _columns_from_dict, _columns_from_records
 from ._paths import _normalize_existing_file
 from ._report import ProfileReport, _check_source_version
 
@@ -89,8 +77,7 @@ def profile_file(
 ) -> ProfileReport:
     """Profile a file path and return a report.
 
-    This is the explicit file-oriented counterpart to :func:`profile`, with
-    all file-only options kept in one place.
+    This is the explicit file-oriented counterpart to :func:`profile`.
 
     Args:
         path: File path to profile.
@@ -117,14 +104,14 @@ def profile_file(
             "latin1" and "iso-8859-1" select Latin-1. "cp1252" selects Windows-1252.
             The default requires UTF-8. An explicit choice is recorded in
             the report's CSV metadata.
-        csv_flexible: Allow variable-length CSV records. Applies to file inputs,
+        csv_flexible: Allow variable-length CSV records. Applies to files and bytes,
             where True (default) recovers a row whose field count
             differs from the header and counts it in
             ``report.ragged_row_count``, and False raises ValueError on the
             first such row the profile reads: a row past ``max_rows`` is not
             judged. A source ending inside a quoted field is likewise
             profiled with ``report.unterminated_quote`` set, or refused under
-            False. CSV bytes are always parsed strictly.
+            False.
         jsonl_on_error: How to handle a JSON/JSONL record that cannot become a
             row — malformed JSON, or valid JSON that is not an object and so
             has no fields to profile: "skip" (default) skips it, counts it in
@@ -198,7 +185,7 @@ def profile_file(
             interprets nor verifies it; a pipeline compares it with the version
             it promotes. A non-empty string, or None to record nothing.
         content_digest: Whether to compute ``report.source_identity["content_sha256"]``
-            (lowercase hex SHA-256 of the raw file bytes on disk). None uses
+            (lowercase hex SHA-256 of the raw input bytes). None uses
             the format default: enabled in-pass for CSV, JSON, and JSONL, and
             opt-in for Parquet (where True runs a whole-file streaming hash
             verified against file size and mtime).
@@ -301,9 +288,8 @@ def profile(
     file contents when ``format=`` is provided. For pandas DataFrames, only
     ``df.columns`` are profiled; the index (unnamed, named, or ``MultiIndex``)
     is never included as a column. Call ``df.reset_index()`` first to profile
-    index levels as data. Synchronous bytes use the
-    in-memory columnar path and reject streaming-only controls such as
-    ``memory_limit_mb``, ``stop_condition``, and progress callbacks.
+    index levels as data. Bytes use the file engines and options. A JSON
+    object of arrays in a byte buffer is read as columns.
 
     Args:
         source: Data source to profile.
@@ -325,21 +311,21 @@ def profile(
             select up to 32 ranges spread across the source and record the
             selection in ``report.sampled_row_ranges``; other inputs, CSV and
             JSON bytes included, stop at the row cap.
-        name: Name for DataFrame sources in the report.
+        name: Name for in-memory sources in the report.
         csv_delimiter: Single-character CSV delimiter (default: detected
             from the data).
         encoding: Explicit CSV encoding ("utf-8", "latin-1", or "windows-1252").
             "latin1" and "iso-8859-1" select Latin-1. "cp1252" selects Windows-1252.
             The default requires UTF-8. An explicit choice is recorded in
             the report's CSV metadata.
-        csv_flexible: Allow variable-length CSV records. Applies to file inputs,
+        csv_flexible: Allow variable-length CSV records. Applies to files and bytes,
             where True (default) recovers a row whose field count
             differs from the header and counts it in
             ``report.ragged_row_count``, and False raises ValueError on the
             first such row the profile reads: a row past ``max_rows`` is not
             judged. A source ending inside a quoted field is likewise
             profiled with ``report.unterminated_quote`` set, or refused under
-            False. CSV bytes are always parsed strictly.
+            False.
         jsonl_on_error: How to handle a JSON/JSONL record that cannot become a
             row — malformed JSON, or valid JSON that is not an object and so has
             no fields to profile — applied identically to file and byte
@@ -417,7 +403,7 @@ def profile(
             interprets nor verifies it; a pipeline compares it with the version
             it promotes. A non-empty string, or None to record nothing.
         content_digest: Whether to compute ``report.source_identity["content_sha256"]``
-            (lowercase hex SHA-256 of the raw file bytes on disk). None uses
+            (lowercase hex SHA-256 of the raw input bytes). None uses
             the format default: enabled in-pass for CSV, JSON, and JSONL, and
             opt-in for Parquet (where True runs a whole-file streaming hash
             verified against file size and mtime).
@@ -448,10 +434,8 @@ def profile(
     )
     _check_source_version(source_version)
 
-    # File path — build config and delegate to Rust
-    if isinstance(source, (str, _pathlib.PurePath)):
-        return profile_file(
-            source,
+    if isinstance(source, (str, _pathlib.PurePath, bytes, bytearray, memoryview, _io.BytesIO)):
+        config = ProfilerConfig(
             memory_limit_mb=memory_limit_mb,
             format=format,
             max_rows=max_rows,
@@ -476,18 +460,26 @@ def profile(
             null_values=null_values,
             unique_keys=unique_keys,
             unique_keys_exact_limit=unique_keys_exact_limit,
-            source_version=source_version,
             content_digest=content_digest,
         )
+        if isinstance(source, (str, _pathlib.PurePath)):
+            rust_report = _analyze_file(_normalize_existing_file(source, arg_name="path"), config)
+        else:
+            if format is None:
+                raise ValueError(
+                    "bytes and BytesIO sources require format='csv', 'json', 'jsonl', or 'parquet'."
+                )
+            data = source.getvalue() if isinstance(source, _io.BytesIO) else bytes(source)
+            rust_report = _analyze_bytes(data, name or f"{format.lower()}_bytes", config)
+        return ProfileReport(rust_report)._record_source_version(source_version)
 
     # DataFrame/Arrow paths — build config for metric packs + quality dims + locale
-    def _df_config(csv_encoding: str | None = None) -> ProfilerConfig | None:
+    def _df_config() -> ProfilerConfig | None:
         """Build a ProfilerConfig if any DataFrame-relevant options are set."""
         if any(
             v is not None
             for v in (
                 max_rows,
-                csv_encoding,
                 quality_dimensions,
                 metrics,
                 columns,
@@ -506,7 +498,6 @@ def profile(
         ):
             return ProfilerConfig(
                 max_rows=max_rows,
-                encoding=csv_encoding,
                 quality_dimensions=quality_dimensions,
                 metrics=metrics,
                 columns=columns,
@@ -550,7 +541,7 @@ def profile(
         if ignored:
             _warnings.warn(
                 f"Config kwargs {ignored} are ignored for DataFrame/Arrow sources. "
-                "These options only apply to file paths.",
+                "These options only apply to file paths and bytes.",
                 stacklevel=3,
             )
 
@@ -561,31 +552,20 @@ def profile(
     def _profile_python_columns(
         columns: list[_Column],
         default_name: str,
-        error_count: int = 0,
         row_count: int | None = None,
-        source_type: str = "dataframe",
-        source_format: str | None = None,
-        source_bytes: int | None = None,
-        csv_source: tuple[str, tuple[int, str | None, str | None] | None] | None = None,
         columns_declared: bool = True,
-        csv_encoding: str | None = None,
     ) -> ProfileReport:
         rust_report = _profile_columns(
             columns,
             name or default_name,
             max_rows,
-            _df_config(csv_encoding) if csv_encoding is not None else memory_config,
-            error_count,
+            memory_config,
             row_count,
-            source_type,
-            source_format,
-            source_bytes,
-            csv_source,
             columns_declared,
         )
         return ProfileReport(rust_report)._record_source_version(source_version)
 
-    if encoding is not None and not isinstance(source, (bytes, bytearray, memoryview, _io.BytesIO)):
+    if encoding is not None:
         raise ValueError("encoding applies only to CSV file paths or CSV bytes.")
 
     if isinstance(source, dict):
@@ -604,103 +584,6 @@ def profile(
             return _profile_python_columns(
                 record_columns, "dataframe", row_count=record_rows, columns_declared=False
             )
-
-    if isinstance(source, (bytes, bytearray, memoryview, _io.BytesIO)):
-        if format is None:
-            raise ValueError(
-                "bytes and BytesIO sources require format='csv', 'json', 'jsonl', or 'parquet'."
-            )
-        unsupported: list[str] = []
-        if memory_limit_mb is not None:
-            unsupported.append("memory_limit_mb")
-        if stop_condition is not None:
-            unsupported.append("stop_condition")
-        if on_progress is not None:
-            unsupported.append("on_progress")
-        if progress_interval_ms is not None:
-            unsupported.append("progress_interval_ms")
-        if csv_flexible is True:
-            unsupported.append("csv_flexible=True")
-        if unsupported:
-            joined = ", ".join(unsupported)
-            raise ValueError(
-                f"Synchronous bytes input cannot apply: {joined}. Use max_rows for a row cap."
-            )
-        fmt = format.lower()
-        if encoding is not None and fmt != "csv":
-            raise ValueError("encoding applies only to CSV input.")
-        buffer = _bytes_buffer(source)
-
-        skipped = 0
-        row_count: int | None = None
-        csv_source = None
-        if fmt == "csv":
-            decoded_columns, csv_source = _columns_from_csv_bytes(
-                buffer, csv_delimiter, max_rows, encoding
-            )
-        elif fmt == "jsonl":
-            rows, skipped = _scan_jsonl_records(buffer, jsonl_on_error, max_rows)
-            decoded_columns, row_count = _columns_from_records(rows, max_rows)
-        elif fmt == "json":
-            text = buffer.getvalue().decode("utf-8-sig")
-            try:
-                rows = _strict_json_loads(_blank_outer_white_space(text))
-            except _json.JSONDecodeError as exc:
-                # Surface a dataprof error category, not a bare decoder exception.
-                raise ValueError(
-                    f"json bytes: malformed JSON (line {exc.lineno}, column {exc.colno})."
-                ) from None
-            except _NonStandardJsonConstant as exc:
-                raise ValueError(f"json bytes: malformed JSON ({exc.description}).") from None
-            if isinstance(rows, dict):
-                # `all(...)` is vacuously true for `{}`, which would read an
-                # empty object as a column-oriented document holding no rows.
-                # The file scanner reads a root `{}` as one record instead, so
-                # require at least one column before taking that branch.
-                if rows and all(isinstance(values, (list, tuple)) for values in rows.values()):
-                    decoded_columns = _columns_from_dict(rows)
-                else:
-                    decoded_columns, row_count = _columns_from_records([rows], max_rows)
-            elif isinstance(rows, list):
-                # An array is a document of records: elements that are not
-                # objects follow the same policy the file scanner applies,
-                # instead of rejecting the whole array.
-                records, skipped = _scan_json_array_records(rows, jsonl_on_error)
-                decoded_columns, row_count = _columns_from_records(records, max_rows)
-            else:
-                raise ValueError(
-                    f"{fmt} bytes must decode to an object of columns or an array of "
-                    f"row objects, got {type(rows).__name__}."
-                )
-        elif fmt == "parquet":
-            # Read by the compiled Arrow/Parquet stack, the same one the file
-            # path uses. Routing through pandas would put an optional
-            # dependency behind an API documented as needing none, and would
-            # change types and column order on the way through.
-            return ProfileReport(
-                _profile_parquet_bytes(
-                    buffer.getvalue(),
-                    name or "parquet_bytes",
-                    max_rows,
-                    memory_config,
-                )
-            )._record_source_version(source_version)
-        else:
-            raise ValueError("Unsupported bytes format. Use 'csv', 'json', 'jsonl', or 'parquet'.")
-
-        # The buffer's own length, not the decoded cells: `size_bytes` on the
-        # report is a statement about the input the caller handed over.
-        return _profile_python_columns(
-            decoded_columns,
-            f"{fmt}_bytes",
-            skipped,
-            row_count,
-            "bytes",
-            fmt,
-            len(buffer.getvalue()),
-            csv_source,
-            csv_encoding=encoding,
-        )
 
     # DataFrame detection via module name. A polars or pandas object that is not
     # a DataFrame (e.g. polars LazyFrame.collect_batches()) falls through to the

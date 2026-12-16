@@ -8,7 +8,6 @@ explicit empty strings ``""``.
 
 from __future__ import annotations
 
-import io
 from pathlib import Path
 from typing import Any
 
@@ -72,14 +71,9 @@ def test_python_input_adapters_preserve_typed_nulls_apart_from_empty_strings() -
     assert row_count == 6
     assert row_cols[0][1] == [None, None, "", "null", None, "ok"]
 
-    # Explicit empty CSV fields remain present empty strings ("") rather than
-    # being flattened to None during Python CSV-bytes decoding.
     csv_payload = b"a,b\n1,\n2,ok\n"
-    csv_cols, _ = _inputs._columns_from_csv_bytes(io.BytesIO(csv_payload), delimiter=",")
-    assert csv_cols[0][1] == ["1", "2"]
-    assert csv_cols[1][1] == ["", "ok"]
-
-    # Default report on those same CSV bytes still counts the blank as null.
+    # A blank CSV field is missing whatever the vocabulary, as in a file.
+    assert dp.profile(csv_payload, format="csv", null_values=[])["b"].null_count == 1
     report = dp.profile(csv_payload, format="csv")
     assert report["b"].total_count == 2
     assert report["b"].null_count == 1

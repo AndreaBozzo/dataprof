@@ -114,6 +114,8 @@ dataprof-csv = { workspace = true }
 dataprof-json = { workspace = true }
 dataprof-parquet = { workspace = true, optional = true }
 dataprof-runtime = { workspace = true }
+arrow = { workspace = true, optional = true }
+bytes = { workspace = true, optional = true }
 chrono = { workspace = true }
 
 [dev-dependencies]
@@ -131,6 +133,10 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 serial_test = { workspace = true }
 predicates = { workspace = true }
+
+[[example]]
+name = "in_memory_gate"
+required-features = ["arrow"]
 
 [[bench]]
 name = "benchmarks"
@@ -173,6 +179,7 @@ debug = "line-tables-only"
 default = ["parquet"]
 
 arrow = [
+    "dep:arrow",
     "dataprof-core/arrow",
     "dep:dataprof-parquet",
     "dataprof-parquet/arrow",
@@ -180,6 +187,7 @@ arrow = [
 parquet = [
     "arrow",
     "dataprof-parquet/parquet",
+    "dep:bytes",
 ]
 
 

@@ -410,6 +410,7 @@ dependencies = [
 name = "dataprof"
 version = "0.15.1"
 dependencies = [
+ "arrow",
  "chrono",
  "dataprof-core",
  "dataprof-csv",

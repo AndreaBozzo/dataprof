@@ -21,8 +21,7 @@ pub enum JsonRecord {
     /// 64-bit range. serde_json keeps such an integer as the nearest `f64`, so
     /// distinct values would round to one before they are counted (#1103).
     /// The text decides, not the parsed value, so a literal a later duplicate
-    /// key overwrites counts too, as it does for the Python bytes reader,
-    /// which sees every integer token. The record was read in full, so the
+    /// key overwrites counts too. The record was read in full, so the
     /// caller can skip it and keep reading.
     WideInteger,
 }
@@ -336,11 +335,15 @@ fn is_wide_integer(token: &[u8]) -> bool {
 /// as the same digits in a CSV do (#1156). Values inside an array or object
 /// keep the `f64`: they are profiled as the container's text.
 pub fn object_record(obj: JsonObject, raw: &[u8]) -> JsonRecord {
+    object_record_at_depth(obj, raw, 1)
+}
+
+pub(crate) fn object_record_at_depth(obj: JsonObject, raw: &[u8], cell_depth: usize) -> JsonRecord {
     let mut negative_zeros = Vec::new();
     let mut lossy_fields = Vec::new();
     for literal in number_literals(raw) {
         if is_float_literal(literal.token) {
-            if literal.depth == 1 && is_lossy_float_literal(literal.token) {
+            if literal.depth == cell_depth && is_lossy_float_literal(literal.token) {
                 lossy_fields.push((literal.start, literal.token.len()));
             }
         } else if is_wide_integer(literal.token) {
@@ -399,9 +402,7 @@ const JSONL_BOUNDARY_RULE: &str = "a JSONL record must be one complete JSON valu
 /// line break cuts short (#1143). The column counts characters of the line as
 /// the source has it, the white space [`read_jsonl_line`] trims included, where
 /// serde counts bytes of the trimmed text; a record that ends early is located
-/// just past its last character. The Python bytes reader takes the same
-/// message through [`jsonl_line_error_message`]. The record's text is never
-/// included.
+/// just past its last character. The record's text is never included.
 pub fn malformed_jsonl_record_error(
     line_number: usize,
     line: &str,
@@ -409,19 +410,6 @@ pub fn malformed_jsonl_record_error(
 ) -> DataProfilerError {
     let message = malformed_jsonl_record_message(line_number, line, &err);
     DataProfilerError::json_parsing_with_source(message, err)
-}
-
-/// The message of [`malformed_jsonl_record_error`] for a JSONL `line`, or
-/// `None` when [`read_jsonl_line`] does not refuse it as malformed.
-///
-/// The Python bytes reader decodes with `json` and asks for this message when
-/// `json` refuses a line, so all three routes report one reason, one column
-/// and one boundary rule for the same fault (#1143).
-pub fn jsonl_line_error_message(line_number: usize, line: &str) -> Option<String> {
-    match read_jsonl_line(line) {
-        JsonRecord::Malformed(err) => Some(malformed_jsonl_record_message(line_number, line, &err)),
-        _ => None,
-    }
 }
 
 fn malformed_jsonl_record_message(
@@ -613,14 +601,83 @@ pub fn malformed_array_error(message: &str) -> DataProfilerError {
 /// The most common cause is JSONL read with the JSON grammar — several objects
 /// back to back parse as one value plus trailing characters — so the message
 /// names the option that would read it correctly.
-pub fn json_document_error(err: serde_json::Error) -> DataProfilerError {
+pub(crate) fn json_document_error(err: serde_json::Error, at: Position) -> DataProfilerError {
+    let err_text = at.describe(&err);
     let message = format!(
         // One source line on purpose: rustfmt may join a `\`-continued
         // literal and leave its indentation inside the string, which silently
         // corrupted this very message once.
-        "malformed JSON document: {err}. A JSON source must hold exactly one array or object; for one record per line use format=\"jsonl\""
+        "malformed JSON document: {err_text}. A JSON source must hold exactly one array or object; for one record per line use format=\"jsonl\""
     );
     DataProfilerError::json_parsing_with_source(message, err)
+}
+
+/// A place in a JSON document: the 1-based line, and how many characters of it
+/// have been read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Position {
+    pub line: usize,
+    pub column: usize,
+}
+
+impl Position {
+    pub const START: Self = Self { line: 1, column: 0 };
+
+    pub fn advance(mut self, bytes: &[u8]) -> Self {
+        let tail = match bytes.iter().rposition(|&byte| byte == b'\n') {
+            Some(last) => {
+                self.line += bytes.iter().filter(|&&byte| byte == b'\n').count();
+                self.column = 0;
+                &bytes[last + 1..]
+            }
+            None => bytes,
+        };
+        // A UTF-8 continuation byte belongs to the character before it.
+        self.column += tail.iter().filter(|&&byte| byte & 0xC0 != 0x80).count();
+        self
+    }
+
+    /// serde's reason, with this position in place of the one it appends,
+    /// which counts from where the decoder started.
+    pub fn describe(self, err: &serde_json::Error) -> String {
+        let rendered = err.to_string();
+        let position = format!(" at line {} column {}", err.line(), err.column());
+        let reason = rendered.strip_suffix(&position).unwrap_or(&rendered);
+        format!("{reason} at line {} column {}", self.line, self.column)
+    }
+}
+
+/// A reader that keeps the position of what was read, when it is asked for.
+pub(crate) struct PositionReader<'a, R> {
+    pub inner: R,
+    pub at: Option<&'a std::cell::Cell<Position>>,
+}
+
+impl<R: Read> Read for PositionReader<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.inner.read(buffer)?;
+        if let Some(at) = self.at {
+            at.set(at.get().advance(&buffer[..read]));
+        }
+        Ok(read)
+    }
+}
+
+impl<R: BufRead> BufRead for PositionReader<'_, R> {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        self.inner.fill_buf()
+    }
+
+    fn consume(&mut self, amount: usize) {
+        // The bytes are the ones `fill_buf` returned, so this reads nothing.
+        if let Some(at) = self.at
+            && amount > 0
+            && let Ok(buffer) = self.inner.fill_buf()
+        {
+            at.set(at.get().advance(&buffer[..amount]));
+        }
+        self.inner.consume(amount);
+    }
 }
 
 /// Consume the rest of the input, returning how many bytes that was.

@@ -11,7 +11,7 @@ private modules. The native extension remains `dataprof._dataprof`, implemented 
 | Module | Responsibility |
 | --- | --- |
 | `_api.py` | Dispatch `profile()` inputs, construct native options, and wrap native reports; expose the lightweight file and pattern helpers. |
-| `_inputs.py` | Decode dependency-free Python inputs and byte buffers into named columns, preserving parse errors and field order. |
+| `_inputs.py` | Convert Python dictionaries and lists of records into named columns in field order. |
 | `_paths.py` | Normalize path-like values and validate existing files. |
 | `_profiler.py` | Accumulate builder options, then call the same profiling entry point. |
 | `_capabilities.py` | Read native feature metadata and discover optional Python dependencies without importing them. |
