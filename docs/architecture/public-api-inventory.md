@@ -38,7 +38,7 @@ available through their owning workspace crates when needed.
 
 | Surface | Reason to review |
 | --- | --- |
-| Engine implementation modules | Use `Profiler` for files. The `arrow` feature of `dataprof-parquet` exposes `ArrowProfiler` and `RecordBatchAnalyzer` directly. |
+| Engine implementation modules | Use `Profiler` for files, bytes, readers and Arrow batches. The `arrow` feature of `dataprof-parquet` exposes `ArrowProfiler` and `RecordBatchAnalyzer` directly. |
 | Parser submodules | Format implementations belong in `dataprof-csv`, `dataprof-json`, and `dataprof-parquet`; the facade exposes only common entry points. |
 | Runtime assembly helpers | Report assembly and streaming stats belong in `dataprof-runtime`. |
 | Low-level acceleration and serialization helpers | Implementation details owned by `dataprof-metrics` and `dataprof-core`. |

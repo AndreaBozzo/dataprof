@@ -1,3 +1,6 @@
+#[cfg(feature = "arrow")]
+mod batches;
+
 use std::io::{Cursor, Read};
 use std::path::Path;
 use std::sync::Arc;
@@ -11,6 +14,10 @@ use dataprof_core::{
 use dataprof_csv::CsvTextReader;
 use dataprof_csv::{CsvEncoding, validate_csv_syntax};
 use dataprof_runtime::{ProfileReport, QualityPolicy, SourceIdentity};
+
+#[cfg(feature = "arrow")]
+#[doc(hidden)]
+pub use batches::{BatchInput, BatchSource, BatchStage, SourceBatch};
 
 /// The formats this build reads, for the unsupported-format error: Parquet
 /// only when the `parquet` feature is compiled in.
@@ -672,12 +679,12 @@ impl Profiler {
         }
     }
 
-    fn profile_input(
+    fn profile_input<E: From<DataProfilerError>>(
         &self,
         engine_progress: bool,
         source_bytes: Option<u64>,
-        run: impl FnOnce(&AnalysisOptions) -> Result<ProfileReport, DataProfilerError>,
-    ) -> Result<ProfileReport, DataProfilerError> {
+        run: impl FnOnce(&AnalysisOptions) -> Result<ProfileReport, E>,
+    ) -> Result<ProfileReport, E> {
         let bracket = self.progress_sink.is_active() && !engine_progress;
         let started = std::time::Instant::now();
         if bracket {

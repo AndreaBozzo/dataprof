@@ -1,7 +1,8 @@
 # dataprof-parquet
 
 The [`dataprof` facade](https://docs.rs/dataprof) handles Parquet files with
-`parquet`. For Arrow batches you already hold, use this crate directly.
+`parquet` and Arrow batches with `Profiler::analyze_batches`. Use this crate
+directly for column profiles without a report.
 
 Enable this crate's `arrow` feature and add `arrow = "60.1"` to your own
 manifest. Cargo can unify versions compatible with `60.1.0`.

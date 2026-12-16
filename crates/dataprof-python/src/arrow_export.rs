@@ -29,12 +29,13 @@ use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyCapsule, PyDict, PyType};
 
-use dataprof::{DataFrameLibrary, DataSource, NativeType};
-use dataprof_parquet::record_batch_analyzer::RecordBatchAnalyzer;
-use dataprof_runtime::scan::Scan;
+use dataprof::{
+    BatchInput, BatchSource, BatchStage, DataFrameLibrary, DataProfilerError, DataSource,
+    NativeType, SourceBatch,
+};
 
 use super::config::PyProfilerConfig;
-use super::errors::{analysis_error_to_py, arrow_error_to_py};
+use super::errors::{BatchFault, arrow_error_to_py};
 
 // ============================================================================
 // Analysis Functions
@@ -67,112 +68,18 @@ pub fn profile_dataframe(
     if is_stream_source(df.bind(py))? {
         return super::arrow_stream::profile_stream(py, df.bind(py), name, max_rows, Some(&config));
     }
-    let start = std::time::Instant::now();
-
-    let options = config.analysis_options();
-    let include_quality = options.include_quality();
-
-    // max_rows from direct param or config
-    let effective_max_rows = max_rows.or_else(|| config.max_rows.map(|v| v as usize));
-
-    // Detect source library
+    let started = std::time::Instant::now();
     let source_library = detect_dataframe_library(py, &df)?;
-
-    // Import as a batch sequence and keep it that way, exactly as the pyarrow
-    // path does: a chunked frame has more than one batch, and concatenating
-    // them here would both allocate for rows the row limit is about to discard
-    // and peak at roughly twice the input.
-    let ImportedDataFrame {
-        batches,
-        container_markers,
-        scalar_markers,
-        native_types,
-    } = convert_dataframe_to_batches(py, &df, &source_library)?;
-
-    // Optionally limit rows before analysis
-    let mut scan = Scan::new(effective_max_rows);
-    let batches = limit_batches(batches, &mut scan);
-    let available_columns = batches[0]
-        .schema()
-        .fields()
-        .iter()
-        .map(|field| field.name().clone())
-        .collect::<Vec<_>>();
-    let indices = options
-        .column_indices(&available_columns)
-        .map_err(|error| analysis_error_to_py(&error))?;
-    let column_markers = ordered_markers(container_markers, available_columns.len(), &indices);
-    let column_scalars = ordered_markers(scalar_markers, available_columns.len(), &indices);
-    let batches = match indices {
-        Some(indices) => batches
-            .into_iter()
-            .map(|batch| {
-                batch
-                    .project(&indices)
-                    .map_err(|error| arrow_error_to_py(error, "Arrow projection failed: "))
-            })
-            .collect::<PyResult<Vec<_>>>()?,
-        None => batches,
-    };
-
-    // convert_dataframe_to_batches never yields an empty sequence, and
-    // limit_batches always keeps one batch for its schema.
-    let num_cols = batches[0].num_columns();
-
-    // Process using existing RecordBatchAnalyzer
-    let mut analyzer = RecordBatchAnalyzer::new()
-        .with_analysis_options(&options)
-        .with_scan(scan);
-    for (index, batch) in batches.iter().enumerate() {
-        let row_offset = analyzer.total_rows();
-        let end = row_offset + batch.num_rows();
-        let batch_markers = slice_markers(&column_markers, row_offset..end);
-        let batch_scalars = slice_markers(&column_scalars, row_offset..end);
-        analyze_imported_batch(
-            &mut analyzer,
-            batch,
-            &batch_markers,
-            &batch_scalars,
-            index == 0,
-        )?;
-    }
-    // Matched by the names the frame had before the column selection; a
-    // column the selection dropped is not in the analyzer and is skipped.
-    if let Some(native_types) = native_types {
-        for (column, native_type) in available_columns.iter().zip(native_types) {
-            analyzer.set_native_type(
-                column,
-                native_type.map(|name| NativeType::new(NativeType::PANDAS, name)),
-            );
-        }
-    }
-
-    let (scan, finished) = analyzer
-        .finish(include_quality)
-        .map_err(|error| analysis_error_to_py(&error))?;
-    let exec = scan
-        .execution(finished.column_count(), start.elapsed().as_millis())
-        .with_engine("columnar");
-
-    // Estimate memory usage before consuming the source library value
-    let memory_bytes = estimate_memory_bytes(py, &df, &source_library);
-
-    let report = finished.report(
-        DataSource::DataFrame {
-            name,
-            source_library,
-            row_count: scan.rows(),
-            column_count: num_cols,
-            memory_bytes,
-            columns_declared: Some(true),
-        },
-        exec,
-        &options,
-        None,
-    );
-    super::errors::validate_report_hints(&report, options.semantic_hints(), include_quality)?;
-
-    Ok(super::types::PyProfileReport::new(report))
+    let frame = convert_dataframe_to_batches(py, &df, &source_library)?;
+    profile_frame(
+        frame,
+        started,
+        &config,
+        max_rows,
+        name,
+        source_library,
+        |library| estimate_memory_bytes(py, &df, library),
+    )
 }
 
 /// Profile a PyArrow Table, RecordBatch, or Arrow C Stream producer directly.
@@ -207,88 +114,97 @@ pub fn profile_arrow(
             Some(&config),
         );
     }
-    let start = std::time::Instant::now();
-
-    let options = config.analysis_options();
-    let include_quality = options.include_quality();
-
-    // max_rows from direct param or config
-    let effective_max_rows = max_rows.or_else(|| config.max_rows.map(|v| v as usize));
-
+    let started = std::time::Instant::now();
     let bound = table.bind(py);
+    let frame = ImportedFrame::new(import_batches_from_pyarrow(py, bound)?);
+    profile_frame(
+        frame,
+        started,
+        &config,
+        max_rows,
+        name,
+        DataFrameLibrary::PyArrow,
+        |library| estimate_memory_bytes(py, &table, library),
+    )
+}
 
-    // Import as a batch sequence and keep it that way: concatenating a chunked
-    // Table before the row limit is applied would allocate for rows that are
-    // about to be discarded, and concat_batches peaks at roughly twice its
-    // input.
-    let batches = import_batches_from_pyarrow(py, bound)?;
+/// Profile imported batches through the shared Arrow entry. The batches keep
+/// the source's chunking: concatenating them would allocate for rows the row
+/// limit is about to discard and peak at roughly twice the input.
+fn profile_frame(
+    frame: ImportedFrame,
+    started: std::time::Instant,
+    config: &PyProfilerConfig,
+    max_rows: Option<usize>,
+    name: String,
+    source_library: DataFrameLibrary,
+    memory_bytes: impl FnOnce(&DataFrameLibrary) -> Option<u64>,
+) -> PyResult<super::types::PyProfileReport> {
+    // The importers never yield an empty sequence: a source with no rows
+    // carries its schema on one empty batch.
+    let mut input = BatchInput::new(frame.batches[0].batch.schema());
+    input.materialized = true;
+    input.started = started;
+    input.native_types = Some(frame.native_types);
+    input.container_markers = frame.container_markers;
+    input.scalar_markers = frame.scalar_markers;
+    config
+        .batch_profiler(max_rows)
+        .analyze_batch_source(
+            input,
+            FrameSource(frame.batches.into_iter()),
+            |row_count, column_count| DataSource::DataFrame {
+                name,
+                memory_bytes: memory_bytes(&source_library),
+                source_library,
+                row_count,
+                column_count,
+                columns_declared: Some(true),
+            },
+        )
+        .map(super::types::PyProfileReport::new)
+        .map_err(|fault| fault.0)
+}
 
-    // Optionally limit rows before analysis
-    let mut scan = Scan::new(effective_max_rows);
-    let batches = limit_batches(batches, &mut scan);
-    let available_columns = batches[0]
-        .schema()
-        .fields()
-        .iter()
-        .map(|field| field.name().clone())
-        .collect::<Vec<_>>();
-    let batches = match options
-        .column_indices(&available_columns)
-        .map_err(|error| analysis_error_to_py(&error))?
-    {
-        Some(indices) => batches
-            .into_iter()
-            .map(|batch| {
-                batch
-                    .project(&indices)
-                    .map_err(|error| arrow_error_to_py(error, "Arrow projection failed: "))
-            })
-            .collect::<PyResult<Vec<_>>>()?,
-        None => batches,
-    };
+struct FrameSource(std::vec::IntoIter<ImportedBatch>);
 
-    // import_batches_from_pyarrow never yields an empty sequence, and
-    // limit_batches always keeps one batch for its schema.
-    let num_cols = batches[0].num_columns();
+impl BatchSource for FrameSource {
+    type Error = BatchFault;
 
-    // Estimate memory from pyarrow's nbytes
-    // decode-audit: no-data — memory estimate is best-effort metadata; failure
-    // stays None (unknown), never a fabricated size.
-    let memory_bytes: Option<u64> = bound
-        .getattr("nbytes")
-        .and_then(|v| v.extract::<u64>())
-        .ok();
-
-    // Process using existing RecordBatchAnalyzer
-    let mut analyzer = RecordBatchAnalyzer::new()
-        .with_analysis_options(&options)
-        .with_scan(scan);
-    for (index, batch) in batches.iter().enumerate() {
-        analyze_imported_batch(&mut analyzer, batch, &[], &[], index == 0)?;
+    fn pull(&mut self, _: Option<usize>) -> Result<Option<SourceBatch>, BatchFault> {
+        Ok(self.0.next().map(|imported| imported.batch_with_nulls()))
     }
 
-    let (scan, finished) = analyzer
-        .finish(include_quality)
-        .map_err(|error| analysis_error_to_py(&error))?;
-    let exec = scan
-        .execution(finished.column_count(), start.elapsed().as_millis())
-        .with_engine("columnar");
-    let report = finished.report(
-        DataSource::DataFrame {
-            name,
-            source_library: DataFrameLibrary::PyArrow,
-            row_count: scan.rows(),
-            column_count: num_cols,
-            memory_bytes,
-            columns_declared: Some(true),
-        },
-        exec,
-        &options,
-        None,
-    );
-    super::errors::validate_report_hints(&report, options.semantic_hints(), include_quality)?;
+    /// Validate the rows and columns that will be read, and no others.
+    ///
+    /// `arrow::ffi::from_ffi` builds its `ArrayData` with
+    /// `ArrayData::new_unchecked` and only realigns buffers, so nothing on the
+    /// import path checks buffer lengths, offsets, UTF-8 or dictionary keys.
+    /// The first accessor to touch invalid data panics, and pyo3 derives
+    /// `PanicException` from `BaseException`, so `except Exception` around
+    /// `profile()` does not catch it.
+    ///
+    /// `validate_full()` is recursive and covers the dictionary-key bounds the
+    /// import skips. On a 200k-row batch with two wide string columns it costs
+    /// about 0.6% of the profiling pass that follows (1.8ms against 317ms).
+    /// It is O(n), so it runs on the batch the row limit and the column
+    /// selection have already cut: corruption in rows beyond `max_rows` is not
+    /// reported, because those rows are never read.
+    fn check_batch(&self, batch: &RecordBatch) -> Result<(), BatchFault> {
+        for column in batch.columns() {
+            validate_imported_array(&column.to_data())?;
+        }
+        Ok(())
+    }
 
-    Ok(super::types::PyProfileReport::new(report))
+    fn stage_error(&self, stage: BatchStage, error: DataProfilerError) -> BatchFault {
+        let context = match stage {
+            BatchStage::Project => "Arrow projection failed: ",
+            BatchStage::Mask => "Arrow struct array cannot be profiled: ",
+            BatchStage::Analyze => "Analysis failed: ",
+        };
+        arrow_error_to_py(error, context).into()
+    }
 }
 
 // ============================================================================
@@ -407,45 +323,13 @@ fn estimate_memory_bytes(
     }
 }
 
-/// Apply the scan's row limit across a batch sequence, recording on the scan
-/// whether anything was cut.
-///
-/// The first batch is kept even when its slice is empty, so the schema still
-/// reaches the report.
-fn limit_batches(batches: Vec<ImportedBatch>, scan: &mut Scan) -> Vec<ImportedBatch> {
-    if scan.limit().is_none() {
-        return batches;
-    }
-
-    let mut kept: Vec<ImportedBatch> = Vec::with_capacity(batches.len());
-    let mut taken = 0usize;
-    for batch in batches {
-        let len = scan.batch_prefix(taken, batch.num_rows());
-        if scan.truncated() {
-            if len > 0 || kept.is_empty() {
-                kept.push(batch.slice(0, len));
-            }
-            break;
-        }
-        taken += len;
-        kept.push(batch);
-    }
-    kept
-}
-
-/// An imported batch, with the null mask of the struct array it came from when
-/// that struct has null rows.
-///
-/// The mask is applied by `analyze_imported_batch`, after the row limit and the
-/// column selection, so only the rows and columns that are read are masked and
-/// validated, and a column that cannot take a mask fails only when it is
-/// selected (#1474). Its methods mirror `RecordBatch`'s.
+/// An imported batch, unmasked, with the null mask of the struct array it came
+/// from when that struct has null rows.
 struct ImportedBatch {
     batch: RecordBatch,
     /// The schema the producer declared, before nullability was relaxed so
     /// arrow-rs can validate and hold columns declared `not null` that carry
-    /// nulls (#1483). Used to initialize `RecordBatchAnalyzer` so `native_type`
-    /// keeps the producer's declared type.
+    /// nulls (#1483). `native_type` reports this one.
     declared_schema: SchemaRef,
     row_nulls: Option<NullBuffer>,
 }
@@ -460,53 +344,15 @@ impl ImportedBatch {
         }
     }
 
-    fn num_rows(&self) -> usize {
-        self.batch.num_rows()
-    }
-
-    fn num_columns(&self) -> usize {
-        self.batch.num_columns()
-    }
-
-    fn schema(&self) -> SchemaRef {
-        self.batch.schema()
-    }
-
-    fn declared_schema(&self) -> &SchemaRef {
-        &self.declared_schema
-    }
-
-    fn slice(&self, offset: usize, length: usize) -> Self {
-        Self {
-            batch: self.batch.slice(offset, length),
-            declared_schema: Arc::clone(&self.declared_schema),
-            row_nulls: self
-                .row_nulls
-                .as_ref()
-                .map(|nulls| nulls.slice(offset, length)),
-        }
-    }
-
-    fn project(&self, indices: &[usize]) -> Result<Self, arrow::error::ArrowError> {
-        Ok(Self {
-            batch: self.batch.project(indices)?,
-            declared_schema: Arc::new(self.declared_schema.project(indices)?),
-            row_nulls: self.row_nulls.clone(),
-        })
-    }
-
-    /// The batch with the struct's null rows made null in every column.
-    fn masked(&self, analyzer: &mut RecordBatchAnalyzer) -> PyResult<RecordBatch> {
-        match &self.row_nulls {
-            Some(row_nulls) => analyzer
-                .mask_struct_parent_nulls(&self.batch, row_nulls)
-                .map_err(|e| arrow_error_to_py(e, "Arrow struct array cannot be profiled: ")),
-            None => Ok(self.batch.clone()),
+    fn batch_with_nulls(self) -> SourceBatch {
+        SourceBatch {
+            batch: self.batch,
+            row_nulls: self.row_nulls,
         }
     }
 }
 
-struct ImportedDataFrame {
+struct ImportedFrame {
     batches: Vec<ImportedBatch>,
     /// Original column positions and full-frame row flags, before limits or
     /// projection. Only pandas columns that needed text fallback have entries.
@@ -514,10 +360,31 @@ struct ImportedDataFrame {
     /// The same layout for cells that were typed scalars (see
     /// `_is_typed_scalar` in `dataprof._inputs`).
     scalar_markers: HashMap<usize, Vec<bool>>,
-    /// Per Arrow column, in schema order, the type the frame declared when
-    /// it is not the Arrow type (#906). `None` keeps the Arrow schema as the
-    /// declaration, which it is for every library but pandas.
-    native_types: Option<Vec<Option<String>>>,
+    /// Per Arrow column, in schema order, the type the source declared: its
+    /// Arrow type, or the pandas dtype (#906).
+    native_types: Vec<Option<NativeType>>,
+}
+
+impl ImportedFrame {
+    fn new(batches: Vec<ImportedBatch>) -> Self {
+        let native_types = batches[0]
+            .declared_schema
+            .fields()
+            .iter()
+            .map(|field| {
+                Some(NativeType::new(
+                    NativeType::ARROW,
+                    dataprof_parquet::arrow_type_name(field),
+                ))
+            })
+            .collect();
+        Self {
+            batches,
+            container_markers: HashMap::new(),
+            scalar_markers: HashMap::new(),
+            native_types,
+        }
+    }
 }
 
 /// Convert a DataFrame to the sequence of Arrow batches backing it.
@@ -530,7 +397,7 @@ fn convert_dataframe_to_batches(
     py: Python<'_>,
     df: &Py<PyAny>,
     source_library: &DataFrameLibrary,
-) -> PyResult<ImportedDataFrame> {
+) -> PyResult<ImportedFrame> {
     let bound = df.bind(py);
 
     let batches = match source_library {
@@ -553,19 +420,14 @@ fn convert_dataframe_to_batches(
             }
         }
     }?;
-    Ok(ImportedDataFrame {
-        batches,
-        container_markers: HashMap::new(),
-        scalar_markers: HashMap::new(),
-        native_types: None,
-    })
+    Ok(ImportedFrame::new(batches))
 }
 
 /// Convert a pandas DataFrame to its Arrow batches.
 ///
 /// An Arrow-backed frame whose columns are chunked exports as several batches,
 /// which is why this returns the whole sequence rather than `to_batches()[0]`.
-fn convert_pandas_to_batches(py: Python<'_>, df: &Bound<'_, PyAny>) -> PyResult<ImportedDataFrame> {
+fn convert_pandas_to_batches(py: Python<'_>, df: &Bound<'_, PyAny>) -> PyResult<ImportedFrame> {
     let pyarrow = py.import("pyarrow").map_err(|_| {
         PyRuntimeError::new_err(
             "pyarrow required for pandas DataFrames. Install with: pip install pyarrow",
@@ -591,8 +453,8 @@ fn convert_pandas_to_batches(py: Python<'_>, df: &Bound<'_, PyAny>) -> PyResult<
         .extract()?;
 
     let batches = import_batches_from_pyarrow(py, pa_table.bind(py))?;
-    let num_columns = batches[0].num_columns();
-    let num_rows: usize = batches.iter().map(|batch| batch.num_rows()).sum();
+    let num_columns = batches[0].batch.num_columns();
+    let num_rows: usize = batches.iter().map(|b| b.batch.num_rows()).sum();
     for (label, layout) in [
         ("container", &container_markers),
         ("scalar", &scalar_markers),
@@ -610,11 +472,14 @@ fn convert_pandas_to_batches(py: Python<'_>, df: &Bound<'_, PyAny>) -> PyResult<
             }
         }
     }
-    Ok(ImportedDataFrame {
+    Ok(ImportedFrame {
         batches,
         container_markers,
         scalar_markers,
-        native_types: Some(native_types),
+        native_types: native_types
+            .into_iter()
+            .map(|name| name.map(|name| NativeType::new(NativeType::PANDAS, name)))
+            .collect(),
     })
 }
 
@@ -875,98 +740,6 @@ fn import_via_pycapsule(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Impo
         declared_schema,
         row_nulls,
     })
-}
-
-/// Validate an FFI-imported batch, then fold it into the analyzer.
-///
-/// `arrow::ffi::from_ffi` builds its `ArrayData` with `ArrayData::new_unchecked`
-/// and only realigns buffers, so nothing on the import path checks buffer
-/// lengths, offsets, UTF-8 or dictionary keys. Invalid data therefore reaches
-/// the analyzers, where the first accessor to touch it panics: a
-/// `dictionary<int8, utf8>` carrying key 99 against a two-element dictionary
-/// aborts inside arrow's `ArrayFormatter::value()`. pyo3 derives
-/// `PanicException` from `BaseException` precisely so it is *not* caught by
-/// accident, so `except Exception` around `profile()` does not catch it.
-///
-/// `validate_full()` is the check arrow-rs already implements: recursive, and
-/// covering the dictionary-key bounds the FFI import skips. It runs on every
-/// analyzed batch rather than behind a flag, because it is cheap next to the
-/// work it guards. On a 200k-row batch with two wide string columns it costs
-/// about 0.6% of the profiling pass that follows (1.8ms against 317ms), which
-/// is not a price worth a configuration knob.
-///
-/// Validating here, rather than at import, is what keeps `max_rows` bounded.
-/// Import is zero-copy and O(1) per batch, but validation is O(n): running it
-/// on import would scan every value of every batch of a chunked Table even
-/// when a two-row profile was asked for. Sitting immediately before
-/// `process_batch` means exactly the rows that get analyzed get validated, and
-/// no analyzer can be fed unvalidated data. `check_bounds` and the offset
-/// checks honour `ArrayData::offset`, so a batch sliced by the row limit
-/// validates only its slice.
-///
-/// The corollary is deliberate: corruption in rows beyond `max_rows` is not
-/// reported, because those rows are never read.
-fn analyze_imported_batch(
-    analyzer: &mut RecordBatchAnalyzer,
-    batch: &ImportedBatch,
-    container_markers: &[Option<&[bool]>],
-    scalar_markers: &[Option<&[bool]>],
-    initialize_schema: bool,
-) -> PyResult<()> {
-    for column in batch.batch.columns() {
-        validate_imported_array(&column.to_data())?;
-    }
-    // Masked after validation: decoding a run-end encoded column to mask it
-    // reads its run ends.
-    let masked = batch.masked(analyzer)?;
-    if initialize_schema {
-        analyzer
-            // Null rules were validated against the source schema by
-            // `column_indices`; a rule may name a column the projection drops.
-            .initialize_projected_schema(masked.schema().as_ref())
-            .map_err(|e| arrow_error_to_py(e, "Analysis failed: "))?;
-        for field in batch.declared_schema().fields() {
-            analyzer.set_native_type(
-                field.name(),
-                Some(NativeType::new(
-                    NativeType::ARROW,
-                    dataprof_parquet::arrow_type_name(field),
-                )),
-            );
-        }
-    }
-    analyzer
-        .process_batch_with_markers(&masked, container_markers, scalar_markers)
-        .map_err(|e| arrow_error_to_py(e, "Analysis failed: "))
-}
-
-/// One batch's rows of each column's markers.
-fn slice_markers(
-    markers: &[Option<Vec<bool>>],
-    rows: std::ops::Range<usize>,
-) -> Vec<Option<&[bool]>> {
-    markers
-        .iter()
-        .map(|markers| markers.as_ref().map(|markers| &markers[rows.clone()]))
-        .collect()
-}
-
-/// Markers by original column position, reordered to the analyzed columns:
-/// one entry per column, or none when no column has markers.
-fn ordered_markers(
-    mut markers: HashMap<usize, Vec<bool>>,
-    num_columns: usize,
-    indices: &Option<Vec<usize>>,
-) -> Vec<Option<Vec<bool>>> {
-    if markers.is_empty() {
-        return Vec::new();
-    }
-    match indices {
-        Some(indices) => indices.iter().map(|index| markers.remove(index)).collect(),
-        None => (0..num_columns)
-            .map(|index| markers.remove(&index))
-            .collect(),
-    }
 }
 
 /// Reject data that does not satisfy the Arrow columnar spec.

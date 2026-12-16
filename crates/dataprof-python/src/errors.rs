@@ -1,10 +1,5 @@
-//! Mapping profiling errors onto Python exceptions, and the shared semantic-hint
-//! validation used by the in-memory (DataFrame/Arrow) entry points.
-//!
-//! The file-based entry points go through `dataprof::Profiler`, which already
-//! validates hints and returns a typed error; the DataFrame paths build a report
-//! directly, so they call the internal `validate_report_hints` helper to get
-//! the same contract.
+//! Mapping profiling errors onto Python exceptions, and the semantic-hint check
+//! of the Python container route, which builds its report without `Profiler`.
 
 use pyo3::exceptions::{
     PyFileNotFoundError, PyIOError, PyPermissionError, PyRuntimeError, PyValueError,
@@ -32,6 +27,22 @@ use dataprof::{DataProfilerError, ProfileReport, SemanticHints};
 /// being visible only from Rust.
 pub(crate) fn analysis_error_to_py(err: &DataProfilerError) -> PyErr {
     with_cause(analysis_error_to_py_uncaused(err), err)
+}
+
+/// A Python exception the shared batch entry can carry: raised by a producer
+/// as it is, or mapped from a profiling error.
+pub(crate) struct BatchFault(pub(crate) PyErr);
+
+impl From<DataProfilerError> for BatchFault {
+    fn from(error: DataProfilerError) -> Self {
+        Self(analysis_error_to_py(&error))
+    }
+}
+
+impl From<PyErr> for BatchFault {
+    fn from(error: PyErr) -> Self {
+        Self(error)
+    }
 }
 
 // The Arrow import paths have their own context before the original Arrow

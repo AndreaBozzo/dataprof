@@ -9,8 +9,15 @@
 
 mod profiler;
 
+#[cfg(feature = "arrow")]
+#[doc(hidden)]
+pub use profiler::{BatchInput, BatchSource, BatchStage, SourceBatch};
 pub use profiler::{Profiler, ProfilerConfig, quick_quality_check, quick_quality_check_source};
 
+/// The Arrow crates [`Profiler::analyze_batches`] takes batches from. Use this
+/// re-export, or depend on the same major version.
+#[cfg(feature = "arrow")]
+pub use arrow;
 /// The date type [`Profiler::reference_date`] takes, re-exported so a caller
 /// needs no `chrono` dependency of its own.
 pub use chrono::NaiveDate;

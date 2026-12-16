@@ -5,8 +5,9 @@
 //! byte-buffer functions.
 //! This crate's default feature set is empty.
 //!
-//! With this crate's `arrow` feature, import `RecordBatchAnalyzer` directly
-//! to consume caller-owned record batches. `ArrowProfiler` instead uses
+//! To profile record batches into a full report, use the facade's
+//! `Profiler::analyze_batches`. With this crate's `arrow` feature,
+//! `RecordBatchAnalyzer` gives the column profiles alone. `ArrowProfiler` instead uses
 //! Arrow to read a CSV file. See
 //! [#720](https://github.com/AndreaBozzo/dataprof/issues/720) for the facade
 //! tiers.

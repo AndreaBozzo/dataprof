@@ -21,20 +21,20 @@
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::sync::Arc;
 
-use arrow::array::{RecordBatch, StructArray};
-use arrow::buffer::NullBuffer;
+use arrow::array::StructArray;
 use arrow::datatypes::{DataType, Schema, SchemaRef};
 use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema};
-use dataprof::{DataSource, NativeType};
-use dataprof_core::{FileFormat, StreamSourceSystem};
-use dataprof_parquet::record_batch_analyzer::RecordBatchAnalyzer;
-use dataprof_runtime::scan::Scan;
+use dataprof::{
+    BatchInput, BatchSource, BatchStage, DataProfilerError, DataSource, FileFormat, NativeType,
+    SourceBatch,
+};
+use dataprof_core::StreamSourceSystem;
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyCapsule;
 
 use crate::config::PyProfilerConfig;
-use crate::errors::{analysis_error_to_py, arrow_error_to_py};
+use crate::errors::{BatchFault, analysis_error_to_py, arrow_error_to_py};
 use crate::types::PyProfileReport;
 
 /// The C Data Interface `ArrowArrayStream`, as the capsule stores it.
@@ -168,13 +168,8 @@ impl ImportedStream {
     }
 
     /// The next batch, unmasked, with the struct's null mask when it has null
-    /// rows. The caller projects the batch, then applies the mask, so a column
-    /// the selection drops is never masked (#1474).
-    fn next(
-        &mut self,
-        py: Python<'_>,
-        remaining: Option<usize>,
-    ) -> PyResult<Option<(RecordBatch, Option<NullBuffer>)>> {
+    /// rows.
+    fn next(&mut self, py: Python<'_>, remaining: Option<usize>) -> PyResult<Option<SourceBatch>> {
         let mut array = FFI_ArrowArray::empty();
         let get_next = self.stream.get_next.expect("validated stream callback");
         // SAFETY: the stream owns its callbacks and array is a valid output slot.
@@ -211,7 +206,7 @@ impl ImportedStream {
         })?;
         let array = StructArray::from(data);
         dataprof_parquet::struct_array_into_parts(&array)
-            .map(Some)
+            .map(|(batch, row_nulls)| Some(SourceBatch { batch, row_nulls }))
             .map_err(|error| arrow_error_to_py(error, ""))
     }
 }
@@ -289,18 +284,7 @@ pub(crate) fn profile_stream(
             "Arrow streams cannot apply file/transport controls; use max_rows for a row cap",
         ));
     }
-    // decode-audit: no-data — absent configuration selects the default metric packs.
-    let options = config
-        .map(PyProfilerConfig::analysis_options)
-        .unwrap_or_default();
-    let include_quality = options.include_quality();
-    let hints = options.semantic_hints();
-    hints
-        .validate_quality_usage(include_quality)
-        .map_err(|error| analysis_error_to_py(&error))?;
-    let max_rows =
-        max_rows.or_else(|| config.and_then(|config| config.max_rows.map(|n| n as usize)));
-    let mut stream = ImportedStream::new(source)?;
+    let stream = ImportedStream::new(source)?;
     let names: Vec<_> = stream
         .schema
         .fields()
@@ -309,99 +293,77 @@ pub(crate) fn profile_stream(
         .collect();
     dataprof::validate_unique_column_names(&names, "Arrow stream schema")
         .map_err(|error| analysis_error_to_py(&error))?;
-    let indices = options
-        .column_indices(&names)
-        .map_err(|error| analysis_error_to_py(&error))?;
-    let schema = match &indices {
-        Some(indices) => stream
-            .schema
-            .project(indices)
-            .map_err(|error| arrow_error_to_py(error, ""))?,
-        None => stream.schema.as_ref().clone(),
-    };
-    for field in schema.fields() {
-        reject_nested(field.data_type(), field.name())?;
-    }
-    hints
-        .validate_names(
-            &schema
-                .fields()
-                .iter()
-                .map(|field| field.name().as_str())
-                .collect::<Vec<_>>(),
-        )
-        .map_err(|error| analysis_error_to_py(&error))?;
-    let relaxed_schema = Schema::new_with_metadata(
-        schema
-            .fields()
+    let fields = stream.schema.fields();
+    let mut input = BatchInput::new(Arc::new(Schema::new(
+        fields
             .iter()
             .map(|field| Arc::new(dataprof_parquet::relax_field_nullability(field)))
             .collect::<Vec<_>>(),
-        schema.metadata().clone(),
+    )));
+    input.started = start;
+    input.native_types = Some(
+        fields
+            .iter()
+            .map(|field| {
+                Some(NativeType::new(
+                    NativeType::ARROW,
+                    dataprof_parquet::arrow_type_name(field),
+                ))
+            })
+            .collect(),
     );
-    let mut analyzer = RecordBatchAnalyzer::new()
-        .with_analysis_options(&options)
-        .with_scan(Scan::new(max_rows));
-    analyzer
-        // Null rules were validated against the source schema by
-        // `column_indices`; a rule may name a column the projection drops.
-        .initialize_projected_schema(&relaxed_schema)
-        .map_err(|e| arrow_error_to_py(e, "Analysis failed: "))?;
-    for field in schema.fields() {
-        analyzer.set_native_type(
-            field.name(),
-            Some(NativeType::new(
-                NativeType::ARROW,
-                dataprof_parquet::arrow_type_name(field),
-            )),
-        );
+    // decode-audit: no-data — absent configuration selects the default options.
+    let config = config.cloned().unwrap_or_default();
+    config
+        .batch_profiler(max_rows)
+        .analyze_batch_source(input, StreamSource { py, stream }, |_, _| {
+            DataSource::Stream {
+                topic: name,
+                batch_id: "all".to_string(),
+                partition: None,
+                consumer_group: None,
+                source_system: Some(StreamSourceSystem::Custom("arrow_c_stream".to_string())),
+                // The stream's schema lists every column before the first batch,
+                // so a capped read still declares them (#1230).
+                format: Some(FileFormat::Arrow),
+                session_id: None,
+                first_record_at: None,
+                last_record_at: None,
+                csv_metadata: None,
+            }
+        })
+        .map(PyProfileReport::new)
+        .map_err(|fault| fault.0)
+}
+
+struct StreamSource<'py> {
+    py: Python<'py>,
+    stream: ImportedStream,
+}
+
+impl BatchSource for StreamSource<'_> {
+    type Error = BatchFault;
+
+    fn pull(&mut self, remaining: Option<usize>) -> Result<Option<SourceBatch>, BatchFault> {
+        self.py.check_signals()?;
+        Ok(self.stream.next(self.py, remaining)?)
     }
-    while !analyzer.scan().stop_before_record() {
-        let Some((mut batch, row_nulls)) = stream.next(py, analyzer.scan().remaining())? else {
-            break;
+
+    fn check_columns(&self, selected: &[usize]) -> Result<(), BatchFault> {
+        for &index in selected {
+            let field = self.stream.schema.field(index);
+            reject_nested(field.data_type(), field.name())?;
+        }
+        Ok(())
+    }
+
+    fn stage_error(&self, stage: BatchStage, error: DataProfilerError) -> BatchFault {
+        let context = match stage {
+            BatchStage::Analyze => "Analysis failed: ",
+            BatchStage::Project | BatchStage::Mask => "",
         };
-        if let Some(indices) = &indices {
-            batch = batch
-                .project(indices)
-                .map_err(|error| arrow_error_to_py(error, ""))?;
-        }
-        if let Some(row_nulls) = &row_nulls {
-            batch = analyzer
-                .mask_struct_parent_nulls(&batch, row_nulls)
-                .map_err(|error| arrow_error_to_py(error, ""))?;
-        }
-        analyzer
-            .process_batch(&batch)
-            .map_err(|e| arrow_error_to_py(e, "Analysis failed: "))?;
-        py.check_signals()?;
+        arrow_error_to_py(error, context).into()
     }
-    let (scan, finished) = analyzer
-        .finish(include_quality)
-        .map_err(|error| analysis_error_to_py(&error))?;
-    let exec = scan
-        .execution(finished.column_count(), start.elapsed().as_millis())
-        .with_engine("columnar");
-    let report = finished.report(
-        DataSource::Stream {
-            topic: name,
-            batch_id: "all".to_string(),
-            partition: None,
-            consumer_group: None,
-            source_system: Some(StreamSourceSystem::Custom("arrow_c_stream".to_string())),
-            // The stream's schema lists every column before the first batch,
-            // so a capped read still declares them (#1230).
-            format: Some(FileFormat::Arrow),
-            session_id: None,
-            first_record_at: None,
-            last_record_at: None,
-            csv_metadata: None,
-        },
-        exec,
-        &options,
-        None,
-    );
-    crate::errors::validate_report_hints(&report, hints, include_quality)?;
-    Ok(PyProfileReport::new(report))
 }
 
 #[cfg(test)]

@@ -37,13 +37,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | Facade feature | Enables | Pulls in |
 | --- | --- | --- |
 | `default` | Local Parquet and the Arrow-backed CSV engine | `parquet`, which enables `arrow` |
-| `arrow` | Columnar CSV engine and conversion from Arrow errors | Arrow 60.1-compatible crates and the Arrow support in `dataprof-parquet` and `dataprof-core` |
+| `arrow` | Columnar CSV engine, `Profiler::analyze_batches`, the `arrow` re-export and conversion from Arrow errors | Arrow 60.1-compatible crates and the Arrow support in `dataprof-parquet` and `dataprof-core` |
 | `parquet` | Local Parquet files and Parquet buffers | `arrow`, Parquet 60.1-compatible crates, `bytes`, and Parquet support in `dataprof-parquet` |
 
 ## Embed dataprof
 
 Use `Profiler::analyze_reader` for a synchronous CSV, JSON or JSONL reader
 and `Profiler::analyze_bytes` for in-memory file contents. For Arrow batches, use
-`dataprof_parquet::RecordBatchAnalyzer` with that crate's `arrow` feature.
+`Profiler::analyze_batches` (the `arrow` feature, on by default).
 The [Rust guide and API reference](https://docs.rs/dataprof/latest/dataprof/)
 cover feature selection, synchronous readers, and report comparison.
