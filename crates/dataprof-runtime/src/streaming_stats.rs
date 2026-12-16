@@ -946,48 +946,25 @@ impl StreamingColumnCollection {
         let composite_keys = self.composite_keys.summaries()?;
         let row_duplicates = self.row_tracker.summary();
         let row_completeness = self.completeness_tracker.summary();
-        let skip_statistics = !options.include_statistics();
-        let skip_patterns = !options.include_patterns();
-        let locale = options.locale();
-        let semantic_hints = options.semantic_hints();
-
-        let mut profiles = Vec::with_capacity(self.ordered_names.len());
-        let mut samples = HashMap::with_capacity(self.ordered_names.len());
-        let mut lexical_tallies = HashMap::with_capacity(self.ordered_names.len());
-        let mut date_columns = HashMap::with_capacity(self.ordered_names.len());
-
-        for name in self.ordered_names {
-            if let Some(stats) = self.columns.remove(&name) {
-                let finished = stats.into_state().finish_with(
-                    &name,
-                    skip_statistics,
-                    skip_patterns,
-                    locale,
-                    semantic_hints.is_identifier_column(&name),
-                );
-                profiles.push(finished.profile);
-                samples.insert(name.clone(), finished.samples);
-                lexical_tallies.insert(name.clone(), finished.lexical);
-                date_columns.insert(name, finished.dates);
-            }
-        }
-
-        let timeliness_tallies = TimelinessTallies {
-            columns: date_columns,
-            pairs: self.temporal_pairs.finish(),
-            clock_mode: self.timeliness_clock_mode,
-            window: self.timeliness_window,
-        };
-
-        Ok(FinishedStreamingCollection {
-            profiles,
-            samples,
-            lexical_tallies,
-            timeliness_tallies,
+        let states = self.ordered_names.into_iter().filter_map(|name| {
+            self.columns
+                .remove(&name)
+                .map(|stats| (name, stats.into_state()))
+        });
+        Ok(FinishedStreamingCollection::from_states(
+            states,
+            options,
+            true,
+            TimelinessTallies {
+                columns: HashMap::new(),
+                pairs: self.temporal_pairs.finish(),
+                clock_mode: self.timeliness_clock_mode,
+                window: self.timeliness_window,
+            },
             row_duplicates,
             row_completeness,
             composite_keys,
-        })
+        ))
     }
 
     /// Consume this collection to move quality inputs (samples, lexical

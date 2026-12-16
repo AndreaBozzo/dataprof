@@ -13,14 +13,16 @@ use csv::ReaderBuilder;
 use std::io::Read;
 use std::path::Path;
 
+#[cfg(test)]
+use dataprof_core::TruncationReason;
 use dataprof_core::ingested::IngestedCell;
 use dataprof_core::{
     AnalysisOptions, ColumnProfile, CsvSourceMetadata, DataProfilerError, DataSource,
-    DelimiterDetection, ExecutionMetadata, FileFormat, TruncationReason,
-    content_digest::HashingReader,
+    DelimiterDetection, FileFormat, content_digest::HashingReader,
 };
 use dataprof_runtime::{
-    ProfileReport, ReportAssembler, SourceIdentity, StreamingColumnCollection, profile_builder,
+    ProfileReport, StreamingColumnCollection,
+    scan::{FinishedEvidence, Scan, reader_profiles},
 };
 
 mod encoding;
@@ -521,18 +523,12 @@ pub fn analyze_csv_from_reader_with_options<R: Read>(
 > {
     options.null_values().validate()?;
     let scan = scan_csv(reader, config, options)?;
-    let profiles = profile_builder::profiles_from_streaming_with_hints(
-        &scan.column_stats,
-        !options.include_statistics(),
-        !options.include_patterns(),
-        options.locale(),
-        options.semantic_hints(),
-    );
+    let profiles = reader_profiles(&scan.column_stats, options);
 
     Ok((
         profiles,
         scan.column_stats,
-        scan.rows_read,
+        scan.driver.rows(),
         scan.header_names,
     ))
 }
@@ -541,12 +537,10 @@ pub fn analyze_csv_from_reader_with_options<R: Read>(
 struct CsvScan {
     column_stats: StreamingColumnCollection,
     header_names: Vec<String>,
-    rows_read: usize,
+    driver: Scan,
     /// Records whose field count differs from the header's, padded or cut to
     /// the header width before profiling.
     ragged_rows: usize,
-    /// Set when `max_rows` stopped the pass with records left in the input.
-    truncation: Option<TruncationReason>,
     /// Whether the input ended inside a quoted field; `None` when the pass
     /// stopped before the end, where the answer is not known (#1522).
     unterminated_quote: Option<bool>,
@@ -615,17 +609,12 @@ fn scan_csv<R: Read>(
     let mut column_stats = StreamingColumnCollection::from_options(options);
     // A header declares the columns even when no data records follow it.
     column_stats.init_columns(&header_names);
-    let mut rows_read = 0;
+    let mut driver = Scan::new(config.max_rows);
     let mut ragged_rows = 0;
-    let mut truncation = None;
 
     for result in csv_reader.records() {
-        if let Some(max_rows) = config.max_rows
-            && rows_read >= max_rows
-        {
-            // A record past the cap means the cap, not the end of the input,
-            // stopped the pass. That record is neither profiled nor judged.
-            truncation = Some(TruncationReason::MaxRows(max_rows as u64));
+        // Look past the cap without judging the extra result.
+        if driver.stop_before_record() {
             break;
         }
 
@@ -638,18 +627,18 @@ fn scan_csv<R: Read>(
         // Feed parsed fields directly as present text without padding short
         // rows to `""`; `process_ingested_record` marks trailing columns past
         // `record.len()` as structurally absent.
-        column_stats.process_ingested_record(
+        driver.row(
+            &mut column_stats,
             &header_names,
             record
                 .iter()
                 .take(header_len)
                 .map(IngestedCell::present_text),
         );
-        rows_read += 1;
     }
 
     // Only a pass that consumed the whole input has seen its end.
-    let unterminated_quote = if truncation.is_none() {
+    let unterminated_quote = if !driver.truncated() {
         quote_outcome.at_end()
     } else {
         None
@@ -669,9 +658,8 @@ fn scan_csv<R: Read>(
     Ok(CsvScan {
         column_stats,
         header_names,
-        rows_read,
+        driver,
         ragged_rows,
-        truncation,
         unterminated_quote,
         csv_metadata,
     })
@@ -712,7 +700,7 @@ pub fn analyze_csv_file_with_options(
     let buf_reader = std::io::BufReader::new(hashing);
 
     let scan = scan_csv(buf_reader, config, options)?;
-    let finished = scan.column_stats.finish_with_options(options)?;
+    let finished = FinishedEvidence::new(scan.column_stats.finish_with_options(options)?, true);
 
     let file_source = DataSource::File {
         path: file_path.display().to_string(),
@@ -723,36 +711,16 @@ pub fn analyze_csv_file_with_options(
         csv_metadata: Some(scan.csv_metadata.clone()),
     };
 
-    let scan_time_ms = start.elapsed().as_millis();
-    let num_columns = finished.profiles.len();
-
-    let mut execution = ExecutionMetadata::new(scan.rows_read, num_columns, scan_time_ms)
+    let mut execution = scan
+        .driver
+        .execution(finished.column_count(), start.elapsed().as_millis())
         .with_engine("csv")
         .with_ragged_row_count(scan.ragged_rows);
-    if let Some(reason) = scan.truncation {
-        execution = execution.with_truncation(reason);
-    }
     if let Some(ended_inside_quotes) = scan.unterminated_quote {
         execution = execution.with_unterminated_quote(ended_inside_quotes);
     }
 
-    let content_sha256 = execution
-        .source_exhausted
-        .then(|| digest_outcome.at_end())
-        .flatten();
-    let mut assembler = ReportAssembler::new(file_source, execution)
-        .with_analysis_options(options)
-        .columns(finished.profiles)
-        .with_quality_data(finished.samples)
-        .with_lexical_tallies(finished.lexical_tallies)
-        .with_timeliness_tallies(finished.timeliness_tallies)
-        .with_row_duplicates(finished.row_duplicates)
-        .with_composite_keys(finished.composite_keys)
-        .with_row_completeness(finished.row_completeness);
-    if let Some(digest) = content_sha256 {
-        assembler = assembler.with_source_identity(SourceIdentity::with_content_sha256(digest));
-    }
-    Ok(assembler.build())
+    Ok(finished.report(file_source, execution, options, digest_outcome.at_end()))
 }
 
 #[cfg(test)]

@@ -20,8 +20,9 @@ use dataprof_metrics::{
     ColumnPlan, ColumnRetention, ColumnState, RowCompletenessSummary, RowDuplicateSummary,
 };
 use dataprof_runtime::{
-    LexicalTally, ReportAssembler, RowCompletenessTracker, RowSignature, RowUniquenessTracker,
-    TemporalPairTracker, TimelinessTallies, TimelinessWindow,
+    LexicalTally, RowCompletenessTracker, RowSignature, RowUniquenessTracker, TemporalPairTracker,
+    TimelinessTallies, TimelinessWindow, scan::FinishedEvidence,
+    streaming_stats::FinishedStreamingCollection,
 };
 
 use super::config::PyProfilerConfig;
@@ -238,23 +239,17 @@ pub fn profile_columns(
         }
     };
 
-    let mut assembler = ReportAssembler::new(data_source, exec)
-        .columns(column_profiles)
-        .with_row_duplicates(row_duplicates)
-        .with_composite_keys(
-            composite_keys.map_err(|error| PyValueError::new_err(error.to_string()))?,
-        )
-        .with_row_completeness(row_completeness)
-        .with_analysis_options(&options);
-
-    if include_quality {
-        assembler = assembler
-            .with_quality_data(sample_columns)
-            .with_lexical_tallies(lexical_tallies)
-            .with_timeliness_tallies(timeliness_tallies);
-    }
-
-    let report = assembler.build();
+    let evidence = FinishedStreamingCollection::from_parts(
+        column_profiles,
+        sample_columns,
+        lexical_tallies,
+        timeliness_tallies,
+        row_duplicates,
+        row_completeness,
+        composite_keys.map_err(|error| PyValueError::new_err(error.to_string()))?,
+    );
+    let report =
+        FinishedEvidence::new(evidence, include_quality).report(data_source, exec, &options, None);
     super::errors::validate_report_hints(&report, &semantic_hints, include_quality)?;
 
     Ok(PyProfileReport::new(report))

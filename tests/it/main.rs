@@ -129,6 +129,7 @@ mod row_count_change_gate;
 mod row_estimation;
 mod sampled_outlier_fences;
 mod sampled_score_estimate;
+mod scan_driver;
 #[cfg(feature = "arrow")]
 mod scan_packs;
 mod schema_rules;

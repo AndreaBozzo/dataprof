@@ -15,7 +15,7 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![doc = include_str!("../README.md")]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::io::{BufRead, Read};
 use std::path::Path;
 
@@ -25,11 +25,12 @@ pub use dataprof_core::JsonErrorPolicy;
 pub mod record;
 use dataprof_core::ingested::CellTag;
 use dataprof_core::{
-    AnalysisOptions, ColumnProfile, DataProfilerError, DataSource, ExecutionMetadata, FileFormat,
-    TruncationReason, Utf8BomReader, content_digest::HashingReader,
+    AnalysisOptions, ColumnProfile, DataProfilerError, DataSource, FileFormat, Utf8BomReader,
+    content_digest::HashingReader,
 };
 use dataprof_runtime::{
-    ProfileReport, ReportAssembler, SourceIdentity, StreamingColumnCollection, profile_builder,
+    ProfileReport, StreamingColumnCollection,
+    scan::{FinishedEvidence, Scan, reader_profiles},
 };
 use record::{
     JsonRecord, drain_to_end, json_document_error, json_value_cell, json_value_kind,
@@ -128,7 +129,7 @@ impl JsonParserConfig {
     /// A cap is only *truncation* when a record still remained once it was
     /// reached, so a source holding exactly `max_rows` records reads as
     /// complete. [`JsonScanSummary::truncated`] carries that distinction, and
-    /// [`analyze_json_file`] turns it into a [`TruncationReason::MaxRows`] on
+    /// [`analyze_json_file`] turns it into a [`dataprof_core::TruncationReason::MaxRows`] on
     /// the report.
     ///
     /// # Examples
@@ -344,6 +345,23 @@ where
     R: BufRead,
     F: FnMut(&JsonObject),
 {
+    scan_json(
+        reader,
+        config,
+        &mut Scan::new(config.max_rows),
+        |scan, obj| {
+            on_object(obj);
+            scan.advance(1);
+        },
+    )
+}
+
+fn scan_json<R: BufRead>(
+    reader: R,
+    config: &JsonParserConfig,
+    scan: &mut Scan,
+    mut on_object: impl FnMut(&mut Scan, &JsonObject),
+) -> Result<JsonScanSummary, DataProfilerError> {
     let mut reader = Utf8BomReader::new(reader).map_err(DataProfilerError::from)?;
     // The Unicode White_Space before a document is skipped, so detection
     // and the array branch see past it as the object and JSONL readers'
@@ -368,10 +386,8 @@ where
         None => FileFormat::Jsonl,
     };
 
-    let mut rows_read = 0;
     let mut malformed_lines = 0;
     let mut unread_after_fault = false;
-    let mut truncated = false;
 
     match format {
         // JSONL is line-delimited: exactly one record per non-blank physical
@@ -382,31 +398,21 @@ where
         FileFormat::Jsonl => {
             let mut line = String::new();
             let mut line_number = 0;
-            loop {
-                if let Some(max) = config.max_rows
-                    && rows_read >= max
-                {
-                    // Reaching the cap is not truncation unless a record
-                    // actually remains: a file with exactly `max_rows` records
-                    // was read in full. Blank lines are not records.
-                    truncated = next_record_line(&mut reader, &mut line, &mut line_number)?;
-                    break;
-                }
-
-                if !next_record_line(&mut reader, &mut line, &mut line_number)? {
+            // Only a nonblank line is evidence of another record.
+            while next_record_line(&mut reader, &mut line, &mut line_number)? {
+                if scan.stop_before_record() {
                     break;
                 }
 
                 match read_jsonl_line(&line) {
                     JsonRecord::Object(obj) => {
-                        on_object(&obj);
-                        rows_read += 1;
+                        on_object(scan, &obj);
                     }
                     JsonRecord::NonObject(kind) => {
                         if config.error_policy == JsonErrorPolicy::Strict {
                             return Err(non_object_record_error(
                                 kind,
-                                rows_read + malformed_lines + 1,
+                                scan.rows() + malformed_lines + 1,
                             ));
                         }
                         malformed_lines += 1;
@@ -442,11 +448,8 @@ where
                 // The other shape a standard JSON document takes: a single
                 // object, which is one record. It may be pretty-printed across
                 // lines, which is why this is not the JSONL grammar.
-                let (object_rows, object_malformed, object_truncated) =
-                    scan_single_json_object(&mut reader, config, &mut on_object)?;
-                rows_read += object_rows;
-                malformed_lines += object_malformed;
-                truncated |= object_truncated;
+                malformed_lines =
+                    scan_single_json_object(&mut reader, config, scan, &mut on_object)?;
             } else {
                 // The array loop starts after the opening bracket.
                 consume_peeked(&mut reader)?;
@@ -485,12 +488,8 @@ where
                             break;
                         }
 
-                        if let Some(max) = config.max_rows
-                            && rows_read >= max
-                        {
-                            // A value remains unread. Do not validate the unread
-                            // suffix of an intentionally bounded scan.
-                            truncated = true;
+                        // Do not validate a value beyond the cap.
+                        if scan.stop_before_record() {
                             break;
                         }
 
@@ -507,14 +506,13 @@ where
 
                         match read_json_record(&mut reader, next)? {
                             JsonRecord::Object(obj) => {
-                                on_object(&obj);
-                                rows_read += 1;
+                                on_object(scan, &obj);
                             }
                             JsonRecord::NonObject(kind) => {
                                 if config.error_policy == JsonErrorPolicy::Strict {
                                     return Err(non_object_record_error(
                                         kind,
-                                        rows_read + malformed_lines + 1,
+                                        scan.rows() + malformed_lines + 1,
                                     ));
                                 }
                                 // The element was consumed in full, so the array
@@ -534,7 +532,7 @@ where
                                 if config.error_policy == JsonErrorPolicy::Strict {
                                     return Err(wide_integer_record_error(&format!(
                                         "at position {}",
-                                        rows_read + malformed_lines + 1
+                                        scan.rows() + malformed_lines + 1
                                     )));
                                 }
                                 // Read in full: the array grammar is intact.
@@ -588,10 +586,10 @@ where
     }
 
     Ok(JsonScanSummary {
-        rows_read,
+        rows_read: scan.rows(),
         malformed_lines,
         format,
-        truncated,
+        truncated: scan.truncated(),
         unread_after_fault,
     })
 }
@@ -622,60 +620,53 @@ fn next_record_line<R: BufRead>(
 
 /// Read a whole-input single JSON object as one record.
 ///
-/// Returns `(rows_read, malformed, truncated)`. Anything that is not exactly one object
+/// Returns the malformed count. Anything that is not exactly one object
 /// filling the input is an error under [`JsonErrorPolicy::Strict`] and a counted
 /// malformed record otherwise, so a truncated or concatenated document never
 /// profiles as clean.
 fn scan_single_json_object<R, F>(
     reader: &mut R,
     config: &JsonParserConfig,
+    scan: &mut Scan,
     on_object: &mut F,
-) -> Result<(usize, usize, bool), DataProfilerError>
+) -> Result<usize, DataProfilerError>
 where
     R: BufRead,
-    F: FnMut(&JsonObject),
+    F: FnMut(&mut Scan, &JsonObject),
 {
     let mut text = String::new();
     reader
         .read_to_string(&mut text)
         .map_err(DataProfilerError::from)?;
 
-    if text.trim().is_empty() {
-        return Ok((0, 0, false));
-    }
-
-    // A row cap of zero asks for no records, so the document is not read. The
-    // record it holds is left unread, which is a truncation and has to be
-    // reported as one — an unread record and an empty source must not produce
-    // the same report.
-    if config.max_rows == Some(0) {
-        return Ok((0, 0, true));
+    if text.trim().is_empty() || scan.stop_before_record() {
+        return Ok(0);
     }
 
     match serde_json::from_str::<Value>(text.trim()) {
         Ok(Value::Object(obj)) => match object_record(obj, text.as_bytes()) {
             JsonRecord::Object(obj) => {
-                on_object(&obj);
-                Ok((1, 0, false))
+                on_object(scan, &obj);
+                Ok(0)
             }
             _ => {
                 if config.error_policy == JsonErrorPolicy::Strict {
                     return Err(wide_integer_record_error("at position 1"));
                 }
-                Ok((0, 1, false))
+                Ok(1)
             }
         },
         Ok(value) => {
             if config.error_policy == JsonErrorPolicy::Strict {
                 return Err(non_object_record_error(json_value_kind(&value), 1));
             }
-            Ok((0, 1, false))
+            Ok(1)
         }
         Err(err) => {
             if config.error_policy == JsonErrorPolicy::Strict {
                 return Err(json_document_error(err));
             }
-            Ok((0, 1, false))
+            Ok(1)
         }
     }
 }
@@ -734,7 +725,7 @@ fn consume_leading_whitespace<R: BufRead>(reader: &mut R) -> Result<Option<u8>, 
 /// as [`CellTag::Container`] and are tallied directly by `ColumnState`.
 fn feed_json_object(
     obj: &JsonObject,
-    prior_rows: usize,
+    scan: &mut Scan,
     known_columns: &mut Vec<String>,
     known_columns_set: &mut HashSet<String>,
     column_stats: &mut StreamingColumnCollection,
@@ -748,7 +739,7 @@ fn feed_json_object(
     }
     // One registration for every key this object introduces.
     if known_columns.len() > first_new {
-        column_stats.init_columns_with_missing(&known_columns[first_new..], prior_rows);
+        column_stats.init_columns_with_missing(&known_columns[first_new..], scan.rows());
     }
 
     row_buffer.clear();
@@ -761,7 +752,8 @@ fn feed_json_object(
         row_buffer.push(cell);
     }
 
-    column_stats.process_ingested_record(
+    scan.row(
+        column_stats,
         known_columns,
         row_buffer
             .iter()
@@ -842,49 +834,35 @@ pub fn analyze_json_from_reader_with_options<R: BufRead>(
     DataProfilerError,
 > {
     options.null_values().validate()?;
-    let (profiles, stats, rows_read, malformed_lines, format, _truncated, _unread) =
-        analyze_json_from_reader_full(reader, config, options)?;
-    Ok((profiles, stats, rows_read, malformed_lines, format))
+    let (stats, scan, summary) = analyze_json_from_reader_full(reader, config, options)?;
+    Ok((
+        reader_profiles(&stats, options),
+        stats,
+        scan.rows(),
+        summary.malformed_lines,
+        summary.format,
+    ))
 }
 
-/// As [`analyze_json_from_reader`], but with the caller's analysis options, and
-/// also reports whether the scan stopped early at a row cap, and whether it
-/// left input unread after a fault. Kept private so the public tuple stays
-/// stable.
-#[allow(clippy::type_complexity)]
 fn analyze_json_from_reader_full<R: BufRead>(
     reader: R,
     config: &JsonParserConfig,
     options: &AnalysisOptions,
-) -> Result<
-    (
-        Vec<ColumnProfile>,
-        StreamingColumnCollection,
-        usize,
-        usize,
-        FileFormat,
-        bool,
-        bool,
-    ),
-    DataProfilerError,
-> {
-    let semantic_hints = options.semantic_hints();
+) -> Result<(StreamingColumnCollection, Scan, JsonScanSummary), DataProfilerError> {
+    let mut scan = Scan::new(config.max_rows);
     let mut column_stats = StreamingColumnCollection::from_options(options);
     let mut known_columns = Vec::new();
     let mut known_columns_set = HashSet::new();
     let mut row_buffer = Vec::new();
-    let mut rows_seen = 0;
-
-    let summary = scan_json_from_reader(reader, config, |obj| {
+    let summary = scan_json(reader, config, &mut scan, |scan, obj| {
         feed_json_object(
             obj,
-            rows_seen,
+            scan,
             &mut known_columns,
             &mut known_columns_set,
             &mut column_stats,
             &mut row_buffer,
         );
-        rows_seen += 1;
     })?;
 
     if let Some(indices) = options.column_indices(&column_stats.column_names())? {
@@ -896,23 +874,7 @@ fn analyze_json_from_reader_full<R: BufRead>(
         column_stats.retain_columns(&selected);
     }
 
-    let profiles = profile_builder::profiles_from_streaming_with_hints(
-        &column_stats,
-        !options.include_statistics(),
-        !options.include_patterns(),
-        options.locale(),
-        semantic_hints,
-    );
-
-    Ok((
-        profiles,
-        column_stats,
-        summary.rows_read,
-        summary.malformed_lines,
-        summary.format,
-        summary.truncated,
-        summary.unread_after_fault,
-    ))
+    Ok((column_stats, scan, summary))
 }
 
 /// Analyze a JSON or JSONL file, returning a full [`ProfileReport`].
@@ -981,15 +943,14 @@ pub fn analyze_json_file_with_options(
     let digest_outcome = hashing.outcome();
     let buf_reader = std::io::BufReader::new(hashing);
 
-    let (
-        column_profiles,
-        column_stats,
+    let (column_stats, scan, summary) = analyze_json_from_reader_full(buf_reader, config, options)?;
+    let JsonScanSummary {
         rows_read,
         malformed_lines,
         format,
-        truncated,
         unread_after_fault,
-    ) = analyze_json_from_reader_full(buf_reader, config, options)?;
+        ..
+    } = summary;
     let read_as_json_document = format == FileFormat::Json;
 
     let file_source = DataSource::File {
@@ -1001,7 +962,7 @@ pub fn analyze_json_file_with_options(
         csv_metadata: None,
     };
 
-    if rows_read == 0 {
+    let finished = if rows_read == 0 {
         if malformed_lines > 0 {
             // Nothing parsed under the JSON grammar most often means the source
             // is JSONL, so say so here too: under the default skip policy this
@@ -1018,64 +979,20 @@ pub fn analyze_json_file_with_options(
                  (every record was malformed, not a JSON object, or held an integer outside the 64-bit range){hint}"
             )));
         }
-        // A row cap that stopped the scan before the first record still has to
-        // be disclosed. Without this the report reads exactly like a complete
-        // profile of an empty source, which is the one thing a truncated scan
-        // must never be mistaken for.
-        let mut execution =
-            ExecutionMetadata::new(0, 0, start.elapsed().as_millis()).with_engine("json");
-        if truncated && let Some(max) = config.max_rows {
-            execution = execution.with_truncation(TruncationReason::MaxRows(max as u64));
-        }
-        let content_sha256 = execution
-            .source_exhausted
-            .then(|| digest_outcome.at_end())
-            .flatten();
-        let mut assembler = ReportAssembler::new(file_source, execution)
-            .columns(column_profiles)
-            .with_quality_data(HashMap::new())
-            .with_analysis_options(options);
-        if let Some(digest) = content_sha256 {
-            assembler = assembler.with_source_identity(SourceIdentity::with_content_sha256(digest));
-        }
-        return Ok(assembler.build());
-    }
-
-    let quality_parts = column_stats.into_quality_parts()?;
-    let scan_time_ms = start.elapsed().as_millis();
-    let num_columns = column_profiles.len();
-
-    let mut execution = ExecutionMetadata::new(rows_read, num_columns, scan_time_ms)
-        .with_engine("json")
-        // Tolerant scans surface skipped malformed records here so callers can
-        // tell a partial profile from a clean one.
-        .with_error_count(malformed_lines);
-    // `truncated` is set only when a record still remained at the cap, so a source
-    // holding exactly `max_rows` records is reported as fully read, not cut short.
-    if truncated && let Some(max) = config.max_rows {
-        execution = execution.with_truncation(TruncationReason::MaxRows(max as u64));
+        FinishedEvidence::empty()
+    } else {
+        FinishedEvidence::new(column_stats.finish_with_options(options)?, true)
+    };
+    let mut execution = scan
+        .execution(finished.column_count(), start.elapsed().as_millis())
+        .with_engine("json");
+    if rows_read > 0 {
+        execution = execution.with_error_count(malformed_lines);
     }
     if unread_after_fault {
         execution = execution.with_source_exhausted(false);
     }
-
-    let content_sha256 = execution
-        .source_exhausted
-        .then(|| digest_outcome.at_end())
-        .flatten();
-    let mut assembler = ReportAssembler::new(file_source, execution)
-        .columns(column_profiles)
-        .with_quality_data(quality_parts.samples)
-        .with_lexical_tallies(quality_parts.lexical_tallies)
-        .with_timeliness_tallies(quality_parts.timeliness_tallies)
-        .with_row_duplicates(quality_parts.row_duplicates)
-        .with_composite_keys(quality_parts.composite_keys)
-        .with_row_completeness(quality_parts.row_completeness)
-        .with_analysis_options(options);
-    if let Some(digest) = content_sha256 {
-        assembler = assembler.with_source_identity(SourceIdentity::with_content_sha256(digest));
-    }
-    Ok(assembler.build())
+    Ok(finished.report(file_source, execution, options, digest_outcome.at_end()))
 }
 
 /// The grammar a file name advertises, if it advertises one.

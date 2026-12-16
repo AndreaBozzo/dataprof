@@ -25,10 +25,10 @@ use arrow::array::{RecordBatch, StructArray};
 use arrow::buffer::NullBuffer;
 use arrow::datatypes::{DataType, Schema, SchemaRef};
 use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema};
-use dataprof::{DataSource, ExecutionMetadata, MetricPack, NativeType, TruncationReason};
+use dataprof::{DataSource, NativeType};
 use dataprof_core::{FileFormat, StreamSourceSystem};
 use dataprof_parquet::record_batch_analyzer::RecordBatchAnalyzer;
-use dataprof_runtime::ReportAssembler;
+use dataprof_runtime::scan::Scan;
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyCapsule;
@@ -293,8 +293,7 @@ pub(crate) fn profile_stream(
     let options = config
         .map(PyProfilerConfig::analysis_options)
         .unwrap_or_default();
-    let packs = options.effective_metric_packs();
-    let include_quality = MetricPack::include_quality(packs.as_deref());
+    let include_quality = options.include_quality();
     let hints = options.semantic_hints();
     hints
         .validate_quality_usage(include_quality)
@@ -340,7 +339,9 @@ pub(crate) fn profile_stream(
             .collect::<Vec<_>>(),
         schema.metadata().clone(),
     );
-    let mut analyzer = RecordBatchAnalyzer::new().with_analysis_options(&options);
+    let mut analyzer = RecordBatchAnalyzer::new()
+        .with_analysis_options(&options)
+        .with_scan(Scan::new(max_rows));
     analyzer
         // Null rules were validated against the source schema by
         // `column_indices`; a rule may name a column the projection drops.
@@ -355,15 +356,8 @@ pub(crate) fn profile_stream(
             )),
         );
     }
-    let mut rows = 0usize;
-    let mut capped = false;
-    loop {
-        if max_rows.is_some_and(|limit| rows >= limit) {
-            capped = true;
-            break;
-        }
-        let Some((mut batch, row_nulls)) = stream.next(py, max_rows.map(|limit| limit - rows))?
-        else {
+    while !analyzer.scan().stop_before_record() {
+        let Some((mut batch, row_nulls)) = stream.next(py, analyzer.scan().remaining())? else {
             break;
         };
         if let Some(indices) = &indices {
@@ -376,27 +370,18 @@ pub(crate) fn profile_stream(
                 .mask_struct_parent_nulls(&batch, row_nulls)
                 .map_err(|error| arrow_error_to_py(error, ""))?;
         }
-        rows += batch.num_rows();
         analyzer
             .process_batch(&batch)
             .map_err(|e| arrow_error_to_py(e, "Analysis failed: "))?;
         py.check_signals()?;
     }
-    let mut execution =
-        ExecutionMetadata::new(rows, schema.fields().len(), start.elapsed().as_millis())
-            .with_engine("columnar");
-    if capped {
-        execution = execution.with_truncation(TruncationReason::MaxRows(
-            max_rows.expect("cap was reached") as u64,
-        ));
-    }
-    let columns = analyzer.to_profiles_with_hints(
-        !MetricPack::include_statistics(packs.as_deref()),
-        !MetricPack::include_patterns(packs.as_deref()),
-        options.locale(),
-        hints,
-    );
-    let mut assembler = ReportAssembler::new(
+    let (scan, finished) = analyzer
+        .finish(include_quality)
+        .map_err(|error| analysis_error_to_py(&error))?;
+    let exec = scan
+        .execution(finished.column_count(), start.elapsed().as_millis())
+        .with_engine("columnar");
+    let report = finished.report(
         DataSource::Stream {
             topic: name,
             batch_id: "all".to_string(),
@@ -411,25 +396,10 @@ pub(crate) fn profile_stream(
             last_record_at: None,
             csv_metadata: None,
         },
-        execution,
-    )
-    .columns(columns)
-    .with_row_duplicates(analyzer.row_duplicate_summary())
-    .with_composite_keys(
-        analyzer
-            .composite_key_summaries()
-            .map_err(|error| analysis_error_to_py(&error))?,
-    )
-    .with_row_completeness(analyzer.row_completeness_summary())
-    .with_analysis_options(&options);
-    if include_quality {
-        assembler = assembler
-            .with_quality_data(analyzer.create_sample_columns())
-            .with_lexical_tallies(analyzer.lexical_tallies())
-            .with_timeliness_tallies(analyzer.timeliness_tallies());
-    }
-    let mut report = assembler.build();
-    report.struct_parent_null_columns = analyzer.into_struct_parent_null_columns();
+        exec,
+        &options,
+        None,
+    );
     crate::errors::validate_report_hints(&report, hints, include_quality)?;
     Ok(PyProfileReport::new(report))
 }

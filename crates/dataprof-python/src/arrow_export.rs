@@ -29,11 +29,9 @@ use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyCapsule, PyDict, PyType};
 
-use dataprof::{
-    DataFrameLibrary, DataSource, ExecutionMetadata, MetricPack, NativeType, TruncationReason,
-};
+use dataprof::{DataFrameLibrary, DataSource, NativeType};
 use dataprof_parquet::record_batch_analyzer::RecordBatchAnalyzer;
-use dataprof_runtime::ReportAssembler;
+use dataprof_runtime::scan::Scan;
 
 use super::config::PyProfilerConfig;
 use super::errors::{analysis_error_to_py, arrow_error_to_py};
@@ -72,11 +70,7 @@ pub fn profile_dataframe(
     let start = std::time::Instant::now();
 
     let options = config.analysis_options();
-    let resolved_packs = options.effective_metric_packs();
-    let packs = resolved_packs.as_deref();
-    let skip_statistics = !MetricPack::include_statistics(packs);
-    let skip_patterns = !MetricPack::include_patterns(packs);
-    let include_quality = MetricPack::include_quality(packs);
+    let include_quality = options.include_quality();
 
     // max_rows from direct param or config
     let effective_max_rows = max_rows.or_else(|| config.max_rows.map(|v| v as usize));
@@ -96,7 +90,8 @@ pub fn profile_dataframe(
     } = convert_dataframe_to_batches(py, &df, &source_library)?;
 
     // Optionally limit rows before analysis
-    let (batches, truncated) = limit_batches(batches, effective_max_rows);
+    let mut scan = Scan::new(effective_max_rows);
+    let batches = limit_batches(batches, &mut scan);
     let available_columns = batches[0]
         .schema()
         .fields()
@@ -120,17 +115,16 @@ pub fn profile_dataframe(
         None => batches,
     };
 
-    let num_rows: usize = batches.iter().map(|batch| batch.num_rows()).sum();
     // convert_dataframe_to_batches never yields an empty sequence, and
     // limit_batches always keeps one batch for its schema.
     let num_cols = batches[0].num_columns();
-    // decode-audit: no-data — absent config simply means no semantic hints.
-    let semantic_hints = options.semantic_hints().clone();
 
     // Process using existing RecordBatchAnalyzer
-    let mut analyzer = RecordBatchAnalyzer::new().with_analysis_options(&options);
-    let mut row_offset = 0;
+    let mut analyzer = RecordBatchAnalyzer::new()
+        .with_analysis_options(&options)
+        .with_scan(scan);
     for (index, batch) in batches.iter().enumerate() {
+        let row_offset = analyzer.total_rows();
         let end = row_offset + batch.num_rows();
         let batch_markers = slice_markers(&column_markers, row_offset..end);
         let batch_scalars = slice_markers(&column_scalars, row_offset..end);
@@ -141,7 +135,6 @@ pub fn profile_dataframe(
             &batch_scalars,
             index == 0,
         )?;
-        row_offset = end;
     }
     // Matched by the names the frame had before the column selection; a
     // column the selection dropped is not in the analyzer and is skipped.
@@ -154,61 +147,30 @@ pub fn profile_dataframe(
         }
     }
 
-    let locale = options.locale();
-    let column_profiles =
-        analyzer.to_profiles_with_hints(skip_statistics, skip_patterns, locale, &semantic_hints);
-    let sample_columns = if include_quality {
-        analyzer.create_sample_columns()
-    } else {
-        HashMap::new()
-    };
-
-    let scan_time_ms = start.elapsed().as_millis();
+    let (scan, finished) = analyzer
+        .finish(include_quality)
+        .map_err(|error| analysis_error_to_py(&error))?;
+    let exec = scan
+        .execution(finished.column_count(), start.elapsed().as_millis())
+        .with_engine("columnar");
 
     // Estimate memory usage before consuming the source library value
     let memory_bytes = estimate_memory_bytes(py, &df, &source_library);
 
-    // Build execution metadata, marking truncation if max_rows was applied
-    let mut exec = ExecutionMetadata::new(num_rows, num_cols, scan_time_ms).with_engine("columnar");
-    if truncated {
-        // decode-audit: impossible — truncation only happens when max_rows was set.
-        exec = exec.with_truncation(TruncationReason::MaxRows(
-            effective_max_rows.expect("truncation requires a maximum row limit") as u64,
-        ));
-    }
-
-    // Create report with DataFrame data source
-    let mut assembler = ReportAssembler::new(
+    let report = finished.report(
         DataSource::DataFrame {
             name,
             source_library,
-            row_count: num_rows,
+            row_count: scan.rows(),
             column_count: num_cols,
             memory_bytes,
             columns_declared: Some(true),
         },
         exec,
-    )
-    .columns(column_profiles)
-    .with_row_duplicates(analyzer.row_duplicate_summary())
-    .with_composite_keys(
-        analyzer
-            .composite_key_summaries()
-            .map_err(|error| analysis_error_to_py(&error))?,
-    )
-    .with_row_completeness(analyzer.row_completeness_summary())
-    .with_analysis_options(&options);
-
-    if include_quality {
-        assembler = assembler
-            .with_quality_data(sample_columns)
-            .with_lexical_tallies(analyzer.lexical_tallies())
-            .with_timeliness_tallies(analyzer.timeliness_tallies());
-    }
-
-    let mut report = assembler.build();
-    report.struct_parent_null_columns = analyzer.into_struct_parent_null_columns();
-    super::errors::validate_report_hints(&report, &semantic_hints, include_quality)?;
+        &options,
+        None,
+    );
+    super::errors::validate_report_hints(&report, options.semantic_hints(), include_quality)?;
 
     Ok(super::types::PyProfileReport::new(report))
 }
@@ -248,11 +210,7 @@ pub fn profile_arrow(
     let start = std::time::Instant::now();
 
     let options = config.analysis_options();
-    let resolved_packs = options.effective_metric_packs();
-    let packs = resolved_packs.as_deref();
-    let skip_statistics = !MetricPack::include_statistics(packs);
-    let skip_patterns = !MetricPack::include_patterns(packs);
-    let include_quality = MetricPack::include_quality(packs);
+    let include_quality = options.include_quality();
 
     // max_rows from direct param or config
     let effective_max_rows = max_rows.or_else(|| config.max_rows.map(|v| v as usize));
@@ -266,7 +224,8 @@ pub fn profile_arrow(
     let batches = import_batches_from_pyarrow(py, bound)?;
 
     // Optionally limit rows before analysis
-    let (batches, truncated) = limit_batches(batches, effective_max_rows);
+    let mut scan = Scan::new(effective_max_rows);
+    let batches = limit_batches(batches, &mut scan);
     let available_columns = batches[0]
         .schema()
         .fields()
@@ -288,12 +247,9 @@ pub fn profile_arrow(
         None => batches,
     };
 
-    let num_rows: usize = batches.iter().map(|b| b.num_rows()).sum();
     // import_batches_from_pyarrow never yields an empty sequence, and
     // limit_batches always keeps one batch for its schema.
     let num_cols = batches[0].num_columns();
-    // decode-audit: no-data — absent config simply means no semantic hints.
-    let semantic_hints = options.semantic_hints().clone();
 
     // Estimate memory from pyarrow's nbytes
     // decode-audit: no-data — memory estimate is best-effort metadata; failure
@@ -304,58 +260,33 @@ pub fn profile_arrow(
         .ok();
 
     // Process using existing RecordBatchAnalyzer
-    let mut analyzer = RecordBatchAnalyzer::new().with_analysis_options(&options);
+    let mut analyzer = RecordBatchAnalyzer::new()
+        .with_analysis_options(&options)
+        .with_scan(scan);
     for (index, batch) in batches.iter().enumerate() {
         analyze_imported_batch(&mut analyzer, batch, &[], &[], index == 0)?;
     }
 
-    let locale = options.locale();
-    let column_profiles =
-        analyzer.to_profiles_with_hints(skip_statistics, skip_patterns, locale, &semantic_hints);
-    let sample_columns = analyzer.create_sample_columns();
-
-    let scan_time_ms = start.elapsed().as_millis();
-
-    // Build execution metadata, marking truncation if max_rows was applied
-    let mut exec = ExecutionMetadata::new(num_rows, num_cols, scan_time_ms).with_engine("columnar");
-    if truncated {
-        // decode-audit: impossible — truncation only happens when max_rows was set.
-        exec = exec.with_truncation(TruncationReason::MaxRows(
-            effective_max_rows.expect("truncation requires a maximum row limit") as u64,
-        ));
-    }
-
-    let mut assembler = ReportAssembler::new(
+    let (scan, finished) = analyzer
+        .finish(include_quality)
+        .map_err(|error| analysis_error_to_py(&error))?;
+    let exec = scan
+        .execution(finished.column_count(), start.elapsed().as_millis())
+        .with_engine("columnar");
+    let report = finished.report(
         DataSource::DataFrame {
             name,
             source_library: DataFrameLibrary::PyArrow,
-            row_count: num_rows,
+            row_count: scan.rows(),
             column_count: num_cols,
             memory_bytes,
             columns_declared: Some(true),
         },
         exec,
-    )
-    .columns(column_profiles)
-    .with_row_duplicates(analyzer.row_duplicate_summary())
-    .with_composite_keys(
-        analyzer
-            .composite_key_summaries()
-            .map_err(|error| analysis_error_to_py(&error))?,
-    )
-    .with_row_completeness(analyzer.row_completeness_summary())
-    .with_analysis_options(&options);
-
-    if include_quality {
-        assembler = assembler
-            .with_quality_data(sample_columns)
-            .with_lexical_tallies(analyzer.lexical_tallies())
-            .with_timeliness_tallies(analyzer.timeliness_tallies());
-    }
-
-    let mut report = assembler.build();
-    report.struct_parent_null_columns = analyzer.into_struct_parent_null_columns();
-    super::errors::validate_report_hints(&report, &semantic_hints, include_quality)?;
+        &options,
+        None,
+    );
+    super::errors::validate_report_hints(&report, options.semantic_hints(), include_quality)?;
 
     Ok(super::types::PyProfileReport::new(report))
 }
@@ -476,42 +407,30 @@ fn estimate_memory_bytes(
     }
 }
 
-/// Apply a row limit across a batch sequence, reporting whether anything was cut.
+/// Apply the scan's row limit across a batch sequence, recording on the scan
+/// whether anything was cut.
 ///
-/// Stops before importing rows it would only discard, so a bounded profile of a
-/// large chunked Table stays bounded. The truncation flag has to be decided here
-/// rather than by comparing a final row count against the limit: stopping at
-/// exactly `limit` rows with batches still unread is truncation, and a row count
-/// alone cannot see that.
-fn limit_batches(
-    batches: Vec<ImportedBatch>,
-    max_rows: Option<usize>,
-) -> (Vec<ImportedBatch>, bool) {
-    let limit = match max_rows {
-        Some(limit) => limit,
-        None => return (batches, false),
-    };
+/// The first batch is kept even when its slice is empty, so the schema still
+/// reaches the report.
+fn limit_batches(batches: Vec<ImportedBatch>, scan: &mut Scan) -> Vec<ImportedBatch> {
+    if scan.limit().is_none() {
+        return batches;
+    }
 
     let mut kept: Vec<ImportedBatch> = Vec::with_capacity(batches.len());
     let mut taken = 0usize;
     for batch in batches {
-        if taken >= limit {
-            // Keep an empty slice when the limit is zero, so the schema, and
-            // therefore the column count, still reaches the report.
-            if kept.is_empty() {
-                kept.push(batch.slice(0, 0));
+        let len = scan.batch_prefix(taken, batch.num_rows());
+        if scan.truncated() {
+            if len > 0 || kept.is_empty() {
+                kept.push(batch.slice(0, len));
             }
-            return (kept, true);
+            break;
         }
-        let remaining = limit - taken;
-        if batch.num_rows() > remaining {
-            kept.push(batch.slice(0, remaining));
-            return (kept, true);
-        }
-        taken += batch.num_rows();
+        taken += len;
         kept.push(batch);
     }
-    (kept, false)
+    kept
 }
 
 /// An imported batch, with the null mask of the struct array it came from when

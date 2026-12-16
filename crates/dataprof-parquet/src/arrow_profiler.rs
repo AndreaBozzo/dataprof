@@ -1,24 +1,18 @@
-use crate::record_batch_analyzer::BatchRowTracker;
-use crate::record_batch_analyzer::classify_batch;
-use arrow::array::{Array, ArrayRef, BooleanBufferBuilder, StringArray, make_array};
+use crate::RecordBatchAnalyzer;
+use arrow::array::{Array, ArrayRef, BooleanBufferBuilder, make_array};
 use arrow::buffer::NullBuffer;
 use arrow::csv::ReaderBuilder;
 use arrow::datatypes::{Field, Schema};
 use arrow::record_batch::RecordBatch;
 use dataprof_core::{
-    AnalysisOptions, DataProfilerError, DataSource, ExecutionMetadata, FileFormat,
-    IsoQualityConfig, Locale, MetricPack, PeakMemorySampler, ProgressSink, ProgressTracker,
-    QualityDimension, SemanticHints, StopCondition, StopEvaluator, TruncationReason,
+    AnalysisOptions, DataProfilerError, DataSource, FileFormat, Locale, MetricPack,
+    PeakMemorySampler, ProgressSink, QualityDimension, SemanticHints, StopCondition,
     content_digest::HashingReader,
 };
 use dataprof_csv::{
     CsvEncoding, CsvParserConfig, CsvTextReader, raw_csv_byte_offset, validate_csv_syntax,
 };
-use dataprof_metrics::{
-    ColumnPlan, ColumnState, FinishedColumn, TemporalPairTracker, TimelinessClockMode,
-    TimelinessTallies, TimelinessWindow,
-};
-use dataprof_runtime::{ProfileReport, ReportAssembler, SourceIdentity};
+use dataprof_runtime::{ProfileReport, scan::Scan};
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
@@ -179,18 +173,6 @@ fn decoded_legacy_prefix_len(
     decoded
 }
 
-/// Whether `condition` has a `MaxBytes` leaf, so that bytes read, and not
-/// only the row cap the decoder already enforces, decide when to stop.
-fn has_byte_limit(condition: &StopCondition) -> bool {
-    match condition {
-        StopCondition::MaxBytes(_) => true,
-        StopCondition::Any(conditions) | StopCondition::All(conditions) => {
-            conditions.iter().any(has_byte_limit)
-        }
-        _ => false,
-    }
-}
-
 /// Whether input is left that holds a record: anything past line ends, which
 /// `arrow-csv` skips. Reads at most the blank run and one buffer, and decodes
 /// nothing.
@@ -206,17 +188,6 @@ fn has_unread_record(reader: &mut impl std::io::BufRead) -> std::io::Result<bool
         let blank = buffer.len();
         reader.consume(blank);
     }
-}
-
-/// Rows the whole file is expected to hold, extrapolated from how many bytes
-/// the rows read so far took. Counting the records of the whole file first
-/// would be a full extra pass; this keeps a progress percentage without one.
-fn estimated_total_rows(rows: usize, bytes_read: u64, file_size_bytes: u64) -> Option<usize> {
-    if bytes_read == 0 {
-        return None;
-    }
-    let estimate = u128::from(rows as u64) * u128::from(file_size_bytes) / u128::from(bytes_read);
-    Some(usize::try_from(estimate).unwrap_or(usize::MAX).max(rows))
 }
 
 /// What a pass with the `csv` crate learns about a file that Arrow cannot
@@ -373,13 +344,6 @@ fn null_padded_fields(
 
 /// Everything one Arrow decode of the file accumulated.
 struct CsvDecodeOutcome {
-    column_states: Vec<ColumnState>,
-    row_tracker: BatchRowTracker,
-    key_tracker: dataprof_runtime::CompositeKeyTracker,
-    temporal_pairs: TemporalPairTracker,
-    timeliness_window: TimelinessWindow,
-    timeliness_clock_mode: TimelinessClockMode,
-    total_rows: usize,
     /// Rows `arrow-csv` padded to the schema width, cumulative over the decode.
     /// This is the ragged-row count only when no record is *wider* than the
     /// schema, because Arrow aborts on those instead of counting them.
@@ -393,10 +357,6 @@ struct CsvDecodeOutcome {
     content_sha256: Option<String>,
     /// Bytes pulled from the file when the decode ended.
     bytes_read: u64,
-    /// The reason a stop condition with a byte limit fired after a batch, with
-    /// whether a record remained unread when it did. The decode ends at either
-    /// way; only a remaining record makes the profile truncated.
-    byte_stop: Option<(TruncationReason, bool)>,
 }
 
 /// Why an Arrow decode stopped short.
@@ -748,8 +708,7 @@ impl ArrowProfiler {
     ///
     /// Restartable on purpose: a record wider than `max_fields` aborts the scan
     /// with [`CsvDecodeFailure::FieldCount`], and the caller retries at the
-    /// width a `csv`-crate pass found. Every accumulator is built here so a
-    /// retry starts from nothing rather than from half a file.
+    /// width a pre-scan found, with a fresh analyzer.
     #[allow(clippy::too_many_arguments)]
     fn decode_csv(
         &self,
@@ -758,12 +717,8 @@ impl ArrowProfiler {
         header_names: &[String],
         max_fields: usize,
         projection: &[usize],
-        projected_header_names: &[String],
         has_header: bool,
-        max_rows: Option<usize>,
-        track_rows: bool,
-        progress: &mut ProgressTracker,
-        file_size_bytes: u64,
+        analyzer: &mut RecordBatchAnalyzer,
         keeps_blanks: bool,
     ) -> Result<CsvDecodeOutcome, CsvDecodeFailure> {
         let header_width = header_names.len();
@@ -800,10 +755,7 @@ impl ArrowProfiler {
         // count and fails on the first byte it reads, blank or not (#964).
         // There is nothing to decode, so the source is only read through for
         // its quote state.
-        let (timeliness_window, timeliness_clock_mode) = TimelinessWindow::from_config(
-            &IsoQualityConfig::default(),
-            self.options.reference_date(),
-        );
+        let max_rows = analyzer.scan.limit();
         if schema.fields().is_empty() {
             let mut source = self.quote_tracked(text);
             let quote_outcome = source.outcome();
@@ -812,23 +764,11 @@ impl ArrowProfiler {
             let mut memory_sampler = PeakMemorySampler::new();
             memory_sampler.sample_now();
             return Ok(CsvDecodeOutcome {
-                column_states: Vec::new(),
-                row_tracker: BatchRowTracker::with_exact_limit(
-                    self.options.duplicate_rows_exact_limit(),
-                ),
-                key_tracker: dataprof_runtime::CompositeKeyTracker::new(&self.options),
-                temporal_pairs: TemporalPairTracker::new(
-                    &self.options.semantic_hints().temporal_pairs,
-                ),
-                timeliness_window,
-                timeliness_clock_mode,
-                total_rows: 0,
                 padded_rows: 0,
                 peak_memory_mb: memory_sampler.peak_mb(),
                 unterminated_quote: quote_outcome.at_end(),
                 content_sha256: digest_outcome.at_end(),
                 bytes_read: bytes_counter.load(Ordering::Relaxed),
-                byte_stop: None,
             });
         }
         let mut arrow_builder = ReaderBuilder::new(schema)
@@ -872,40 +812,7 @@ impl ArrowProfiler {
             .build_buffered(&mut buffered)
             .map_err(|error| classify_arrow_csv_error(file_path, error))?;
 
-        let mut column_states: Vec<ColumnState> = projected_header_names
-            .iter()
-            .map(|name| {
-                ColumnState::bind(ColumnPlan::from_options(
-                    name,
-                    &self.options,
-                    Some(timeliness_window),
-                ))
-            })
-            .collect();
-
-        // `with_bounds` already stops at the cap, so nothing here re-applies it.
-        let mut total_rows = 0;
-        // Full-stream duplicate-row tracking: without it, files whose sample
-        // reservoirs are misaligned (any column with nulls) would silently
-        // skip the duplicate component of the uniqueness dimension.
-        let mut row_tracker =
-            BatchRowTracker::with_exact_limit(self.options.duplicate_rows_exact_limit());
-        let mut key_tracker = dataprof_runtime::CompositeKeyTracker::new(&self.options);
-        let mut temporal_pairs =
-            TemporalPairTracker::new(&self.options.semantic_hints().temporal_pairs);
-        temporal_pairs.register_columns(projected_header_names);
-
         let mut memory_sampler = PeakMemorySampler::new();
-        // The share of the memory limit the exact distinct sets may hold.
-        let exact_sets_budget = self.memory_limit_mb.saturating_mul(1024 * 1024) / 100 * 80;
-
-        // A byte limit is checked after each batch, against what the file has
-        // handed over; the row cap is already bounded in the decoder.
-        let mut stop_evaluator = has_byte_limit(&self.stop_condition)
-            .then(|| StopEvaluator::new(self.stop_condition.clone()));
-        let mut bytes_reported = 0u64;
-        let mut fired = None;
-
         for batch_result in csv_reader.by_ref() {
             let mut batch =
                 batch_result.map_err(|error| classify_arrow_csv_error(file_path, error))?;
@@ -916,8 +823,7 @@ impl ArrowProfiler {
                 CsvDecodeFailure::Other(DataProfilerError::arrow_error_from(error))
             })?;
 
-            let first_row = total_rows as u64;
-            total_rows += batch.num_rows();
+            let first_row = analyzer.total_rows() as u64;
             if let Some(tracker) = short_rows.as_mut() {
                 let short = tracker
                     .until(first_row + batch.num_rows() as u64)
@@ -925,83 +831,9 @@ impl ArrowProfiler {
                 batch = null_padded_fields(batch, first_row, projection, &short)
                     .map_err(CsvDecodeFailure::Other)?;
             }
-            let (classified, missing) =
-                classify_batch(&batch, self.options.null_values(), &[], &[])
-                    .map_err(CsvDecodeFailure::Other)?;
-            if track_rows {
-                row_tracker.observe_batch(&batch, &classified, &[]);
-            }
-            if key_tracker.is_enabled() {
-                let schema = batch.schema();
-                let key_fields: Vec<_> = schema
-                    .fields()
-                    .iter()
-                    .zip(&classified)
-                    .filter(|(field, _)| key_tracker.contains(field.name()))
-                    .map(|(field, array)| {
-                        let strings = array
-                            .as_any()
-                            .downcast_ref::<StringArray>()
-                            .expect("the CSV decoder emits UTF-8 arrays");
-                        (field.name(), strings)
-                    })
-                    .collect();
-                for row in 0..batch.num_rows() {
-                    for (name, array) in &key_fields {
-                        let value = (!array.is_null(row)).then(|| array.value(row));
-                        key_tracker.present_text_field(name, value, false);
-                    }
-                    key_tracker.finish_row();
-                }
-            }
-
-            if temporal_pairs.is_enabled() {
-                let schema = batch.schema();
-                let pair_fields: Vec<_> = schema
-                    .fields()
-                    .iter()
-                    .zip(&classified)
-                    .filter(|(field, _)| temporal_pairs.tracks_column(field.name()))
-                    .map(|(field, array)| {
-                        let strings = array
-                            .as_any()
-                            .downcast_ref::<StringArray>()
-                            .expect("the CSV decoder emits UTF-8 arrays");
-                        (field.name(), strings)
-                    })
-                    .collect();
-                for row in 0..batch.num_rows() {
-                    for (name, array) in &pair_fields {
-                        let value = (!array.is_null(row)).then(|| array.value(row));
-                        temporal_pairs.record_present_text(name, value);
-                    }
-                    temporal_pairs.finish_row();
-                }
-            }
-
-            for (col_idx, (column, &col_missing)) in classified.iter().zip(&missing).enumerate() {
-                debug_assert_eq!(
-                    batch.schema().field(col_idx).name(),
-                    &column_states[col_idx].plan().name
-                );
-                observe_utf8_array(&mut column_states[col_idx], column.as_ref(), col_missing)
-                    .map_err(CsvDecodeFailure::Other)?;
-            }
-
-            // The exact distinct sets are what grows with the data; keep them
-            // within the memory limit.
-            let held: usize = column_states
-                .iter()
-                .map(ColumnState::budgeted_exact_bytes)
-                .sum::<usize>()
-                + row_tracker.exact_bytes();
-            if held > exact_sets_budget {
-                let mut columns: Vec<_> = column_states
-                    .iter_mut()
-                    .filter_map(ColumnState::budgeted_distinct_mut)
-                    .collect();
-                row_tracker.bound_exact_sets(&mut columns, exact_sets_budget);
-            }
+            analyzer
+                .process_batch(&batch)
+                .map_err(CsvDecodeFailure::Other)?;
 
             // Sample after processing, while the batch and the analyzer state
             // it grew are both resident, so per-batch allocation spikes count
@@ -1009,17 +841,7 @@ impl ArrowProfiler {
             memory_sampler.sample();
 
             let bytes_read = bytes_counter.load(Ordering::Relaxed);
-            let bytes_in_batch = bytes_read - bytes_reported;
-            bytes_reported = bytes_read;
-            progress.emit_chunk(
-                batch.num_rows(),
-                bytes_in_batch,
-                estimated_total_rows(total_rows, bytes_read, file_size_bytes),
-            );
-            if let Some(ref mut evaluator) = stop_evaluator
-                && evaluator.update(batch.num_rows() as u64, bytes_in_batch)
-            {
-                fired = evaluator.truncation_reason();
+            if analyzer.scan.checkpoint(batch.num_rows(), bytes_read) {
                 break;
             }
         }
@@ -1027,33 +849,15 @@ impl ArrowProfiler {
         // Padded rows are those of the batches decoded; the look past the stop
         // below reads input but decodes none.
         let padded_rows = csv_reader.truncated_row_count();
-        let byte_stop = match fired {
-            Some(reason) => {
-                // The stop fires on the batch that reaches it, which may be the
-                // last one. Only a record still unread makes the profile
-                // partial, and the input left over says so without decoding
-                // another batch. A row cap that was reached leaves nothing to
-                // read by definition; the pre-scan answers for it.
-                let capped = max_rows.is_some_and(|max| total_rows >= max);
-                let more = !capped
-                    && has_unread_record(&mut buffered)
-                        .map_err(|error| classify_arrow_csv_error(file_path, error.into()))?;
-                Some((reason, more))
-            }
-            None => None,
-        };
+        analyzer.scan.check_remainder(|| {
+            has_unread_record(&mut buffered)
+                .map_err(|error| classify_arrow_csv_error(file_path, error.into()))
+        })?;
         // Every byte the decode pulled from the file, the look included.
         let bytes_read = bytes_counter.load(Ordering::Relaxed);
 
         memory_sampler.sample_now();
         Ok(CsvDecodeOutcome {
-            column_states,
-            row_tracker,
-            key_tracker,
-            temporal_pairs,
-            timeliness_window,
-            timeliness_clock_mode,
-            total_rows,
             // Read after the final flush: the counter is cumulative across
             // flushes, so this is the whole decode's total.
             padded_rows,
@@ -1061,7 +865,6 @@ impl ArrowProfiler {
             unterminated_quote: quote_outcome.at_end(),
             content_sha256: digest_outcome.at_end(),
             bytes_read,
-            byte_stop,
         })
     }
 
@@ -1142,26 +945,15 @@ impl ArrowProfiler {
         let keeps_blanks = projected_header_names
             .iter()
             .any(|name| !options.null_values().for_column(name).is_text_null(""));
-        // The row cap is the smaller of the CSV config's and the stop
-        // condition's: the decoder and the pre-scan bound on it, so a
-        // `MaxRows` in the stop condition stops the read at that row too.
-        let max_rows = [
+        let mut driver = Scan::file(
             self.csv_config.as_ref().and_then(|config| config.max_rows),
-            self.stop_condition
-                .max_rows()
-                .map(|max| usize::try_from(max).unwrap_or(usize::MAX)),
-        ]
-        .into_iter()
-        .flatten()
-        .min();
-
-        let mut progress = ProgressTracker::new(self.progress_sink.clone(), self.progress_interval);
-        // The row total comes from the batches, so the start carries none; the
-        // chunk events estimate it from the bytes read.
-        progress.emit_started(None, Some(file_size_bytes));
-        if !header_names.is_empty() {
-            progress.emit_schema(&header_names);
-        }
+            &self.stop_condition,
+            file_size_bytes,
+            self.progress_sink.clone(),
+            self.progress_interval,
+            &header_names,
+        );
+        let max_rows = driver.limit();
 
         // A row cap makes the decoder's cumulative counter unusable on its own:
         // rows the decoder pads are counted whether or not the cap keeps them.
@@ -1174,9 +966,7 @@ impl ArrowProfiler {
         // the whole capped range to the strict field count, rows the decode
         // never reads, and fail a profile the same limit alone returns.
         let mut scan = match max_rows {
-            Some(_) if !has_byte_limit(&self.stop_condition) => {
-                Some(self.pre_scan(&file, max_rows, None)?)
-            }
+            Some(_) if !driver.checks_bytes() => Some(self.pre_scan(&file, max_rows, None)?),
             _ => None,
         };
 
@@ -1185,8 +975,13 @@ impl ArrowProfiler {
         // the schema, the one shape Arrow refuses rather than counts. That
         // refusal is what buys the pre-scan, so a file that needs no repair
         // never pays for one.
-        let track_rows = options.include_quality();
-        let outcome = loop {
+        let (outcome, mut analyzer) = loop {
+            let mut analyzer = RecordBatchAnalyzer::csv(
+                driver,
+                options,
+                &projected_header_names,
+                self.memory_limit_mb,
+            );
             let max_fields = scan.as_ref().map_or(header_width, |scan| scan.max_fields);
             match self.decode_csv(
                 &file,
@@ -1194,15 +989,11 @@ impl ArrowProfiler {
                 &header_names,
                 max_fields,
                 &projection,
-                &projected_header_names,
                 has_header,
-                max_rows,
-                track_rows,
-                &mut progress,
-                file_size_bytes,
+                &mut analyzer,
                 keeps_blanks,
             ) {
-                Ok(outcome) => break outcome,
+                Ok(outcome) => break (outcome, analyzer),
                 Err(CsvDecodeFailure::Other(error)) => return Err(error),
                 Err(CsvDecodeFailure::FieldCount(error)) => {
                     if scan.is_some() {
@@ -1215,51 +1006,29 @@ impl ArrowProfiler {
                     // counts named. Flexible parsing gets the width to retry at.
                     // A byte-limited decode never reaches past the batch that
                     // crosses the limit, so the width is found over that prefix.
-                    let rescan = self.pre_scan(&file, max_rows, self.stop_condition.max_bytes())?;
+                    let rescan = self.pre_scan(&file, max_rows, analyzer.scan.byte_limit())?;
                     if rescan.max_fields <= header_width {
                         return Err(map_arrow_csv_error(file_path, error));
                     }
                     scan = Some(rescan);
-                    // The decode starts over, and so do the rows and bytes the
-                    // `Finished` event totals.
-                    progress.reset_totals();
+                    driver = analyzer.scan.retry();
                 }
             }
         };
 
         let CsvDecodeOutcome {
-            column_states,
-            row_tracker,
-            key_tracker,
-            temporal_pairs,
-            timeliness_window,
-            timeliness_clock_mode,
-            total_rows,
             padded_rows,
             peak_memory_mb,
             unterminated_quote,
             content_sha256,
             bytes_read,
-            byte_stop,
         } = outcome;
-        let byte_truncation = byte_stop
-            .as_ref()
-            .filter(|(_, more_rows)| *more_rows)
-            .map(|(reason, _)| reason.clone());
-        // A scan that stopped on bytes describes the rows it decoded, not the
-        // cap or the whole file the pre-scan counted over: count them again,
-        // up to the rows read.
-        if byte_truncation.is_some() && (scan.is_some() || max_rows.is_some()) {
-            scan = Some(self.pre_scan(&file, Some(total_rows), None)?);
-        } else if scan.is_none() && max_rows.is_some() {
-            // The pass a byte limit deferred: the capped rows, and the record
-            // past them that says whether the cap cut the profile short.
-            scan = Some(self.pre_scan(&file, max_rows, None)?);
+        if let Some(limit) = analyzer.scan.rescan_limit(scan.is_some()) {
+            scan = Some(self.pre_scan(&file, Some(limit), None)?);
         }
-        // The row cap, which the pre-scan answers, and a byte limit, which the
-        // decode does: either leaves a record unread.
-        let truncated =
-            byte_truncation.is_some() || scan.as_ref().is_some_and(|scan| scan.has_more_rows);
+        analyzer
+            .scan
+            .confirm_bound(scan.as_ref().is_some_and(|s| s.has_more_rows));
         // Either pass that reached the end of the file answers; they read it
         // with the same quote rules. A capped decode can stop short of the end,
         // and the pre-scan that runs under every cap reads one record past it.
@@ -1267,7 +1036,7 @@ impl ArrowProfiler {
         // record an unclosed quote swallows.
         let unterminated_quote = unterminated_quote
             .or_else(|| scan.as_ref().and_then(|scan| scan.unterminated_quote))
-            .filter(|_| !truncated);
+            .filter(|_| !analyzer.scan.truncated());
         let flexible = self
             .csv_config
             .as_ref()
@@ -1281,49 +1050,11 @@ impl ArrowProfiler {
         // row is a row Arrow padded.
         let ragged_row_count = scan.map_or(padded_rows, |scan| scan.ragged_row_count);
 
-        // Finish column states in header order and move quality parts out.
-        let include_quality = options.include_quality();
-
-        let mut column_profiles = Vec::with_capacity(column_states.len());
-        let mut sample_columns = std::collections::HashMap::new();
-        let mut lexical_tallies = std::collections::HashMap::new();
-        let mut date_accumulators = std::collections::HashMap::new();
-
-        for state in column_states {
-            let FinishedColumn {
-                profile,
-                samples,
-                lexical,
-                dates,
-                ..
-            } = state.finish();
-            if include_quality {
-                sample_columns.insert(profile.name.clone(), samples);
-                lexical_tallies.insert(profile.name.clone(), lexical);
-                date_accumulators.insert(profile.name.clone(), dates);
-            }
-            column_profiles.push(profile);
-        }
-        let timeliness_tallies = TimelinessTallies {
-            columns: date_accumulators,
-            pairs: temporal_pairs.finish(),
-            clock_mode: timeliness_clock_mode,
-            window: timeliness_window,
-        };
-
-        let scan_time_ms = start.elapsed().as_millis();
-        let num_columns = column_profiles.len();
-
-        // A complete scan read the whole file; a bounded one read what the
-        // counter says.
-        let bytes_consumed = if truncated {
-            bytes_read
-        } else {
-            file_size_bytes
-        };
-        let mut execution = ExecutionMetadata::new(total_rows, num_columns, scan_time_ms)
+        let (mut driver, finished) = analyzer.finish(options.include_quality())?;
+        let mut execution = driver
+            .execution(finished.column_count(), start.elapsed().as_millis())
             .with_engine("columnar")
-            .with_bytes_consumed(bytes_consumed)
+            .with_bytes_consumed(driver.finish_file(bytes_read))
             .with_ragged_row_count(ragged_row_count);
         if let Some(ended_inside_quotes) = unterminated_quote {
             execution = execution.with_unterminated_quote(ended_inside_quotes);
@@ -1331,23 +1062,7 @@ impl ArrowProfiler {
         if let Some(peak_mb) = peak_memory_mb {
             execution = execution.with_memory_peak_mb(peak_mb);
         }
-        if truncated {
-            // The stop condition's own reason when a byte limit fired; the row
-            // cap otherwise.
-            if let Some(reason) = byte_truncation {
-                execution = execution.with_truncation(reason);
-            } else if let Some(max) = max_rows {
-                execution = execution.with_truncation(TruncationReason::MaxRows(max as u64));
-            }
-        }
-
-        // Settle the byte total on what the report records, then finish. Bytes
-        // read without a batch to carry them (the look past a byte stop,
-        // trailing blank lines) are no chunk: no rows were decoded.
-        progress.settle_total_bytes(bytes_consumed);
-        progress.emit_finished(truncated);
-
-        let mut assembler = ReportAssembler::new(
+        Ok(finished.report(
             DataSource::File {
                 path: file_path.display().to_string(),
                 format: FileFormat::Csv,
@@ -1357,28 +1072,9 @@ impl ArrowProfiler {
                 csv_metadata: None,
             },
             execution,
-        )
-        .columns(column_profiles)
-        .with_row_duplicates(row_tracker.summary())
-        .with_composite_keys(key_tracker.summaries()?)
-        .with_row_completeness(row_tracker.completeness_summary());
-
-        if !include_quality {
-            // The structural hints bind without a quality sample, so they are
-            // applied here as on every other route (#1594).
-            assembler = assembler.with_analysis_options(options);
-        } else {
-            assembler = assembler
-                .with_quality_data(sample_columns)
-                .with_lexical_tallies(lexical_tallies)
-                .with_timeliness_tallies(timeliness_tallies)
-                .with_analysis_options(options);
-        }
-        if !truncated && let Some(digest) = content_sha256 {
-            assembler = assembler.with_source_identity(SourceIdentity::with_content_sha256(digest));
-        }
-
-        Ok(assembler.build())
+            options,
+            content_sha256,
+        ))
     }
 }
 
@@ -1435,40 +1131,13 @@ impl Default for ArrowProfiler {
     }
 }
 
-/// Feed one classified UTF-8 array produced by `ArrowProfiler::analyze_csv_file`
-/// into `state`, forwarding the original source-missing count separately from
-/// effective nulls (`null_count >= missing`).
-///
-/// Typed Arrow inputs are handled separately by `record_batch_analyzer`.
-fn observe_utf8_array(
-    state: &mut ColumnState,
-    array: &dyn Array,
-    missing: usize,
-) -> Result<(), DataProfilerError> {
-    // The CSV reader has an explicit Utf8 schema; reject a violated
-    // invariant instead of casting values and losing their original text.
-    let strings = array
-        .as_any()
-        .downcast_ref::<StringArray>()
-        .ok_or_else(|| DataProfilerError::MetricsCalculationError {
-            message: format!(
-                "Internal error: Arrow CSV profiler expected a Utf8 array, got {}",
-                array.data_type()
-            ),
-        })?;
-    state.record_preclassified_nulls(strings.null_count(), missing);
-    for i in 0..strings.len() {
-        if !strings.is_null(i) {
-            state.observe_preclassified_present(strings.value(i));
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dataprof_core::{ColumnStats, DataType};
+    use crate::record_batch_analyzer::observe_utf8_array;
+    use arrow::array::StringArray;
+    use dataprof_core::{ColumnStats, DataType, IsoQualityConfig, TruncationReason};
+    use dataprof_metrics::{ColumnPlan, ColumnState, TimelinessWindow};
     use std::io::Write;
     use tempfile::NamedTempFile;
 
@@ -1514,20 +1183,29 @@ mod tests {
         let opened = File::open(file.path())?;
         let header_names = vec!["a".to_string(), "b".to_string()];
         let projection = vec![0, 1];
-        let mut progress = ProgressTracker::new(ProgressSink::None, Duration::from_secs(1));
-        let outcome = profiler
+        let driver = Scan::file(
+            None,
+            &profiler.stop_condition,
+            opened.metadata()?.len(),
+            ProgressSink::None,
+            Duration::from_secs(1),
+            &header_names,
+        );
+        let mut analyzer = RecordBatchAnalyzer::csv(
+            driver,
+            &profiler.options,
+            &header_names,
+            profiler.memory_limit_mb,
+        );
+        profiler
             .decode_csv(
                 &opened,
                 file.path(),
                 &header_names,
                 2,
                 &projection,
-                &header_names,
                 true,
-                None,
-                false,
-                &mut progress,
-                opened.metadata()?.len(),
+                &mut analyzer,
                 true,
             )
             .map_err(|failure| match failure {
@@ -1535,7 +1213,7 @@ mod tests {
                 CsvDecodeFailure::FieldCount(err) => DataProfilerError::arrow_error_from(err),
             })?;
 
-        let b = &outcome.column_states[1];
+        let b = analyzer.column_state("b");
         assert_eq!(b.total_count(), 4);
         assert_eq!(b.missing_count(), 1, "only the short-row cell is missing");
         assert_eq!(b.null_count(), 2, "short-row missing + NA token");
