@@ -1,4 +1,4 @@
-//! Guards for step 1c (#1564): single-pass numeric token handoff from
+//! Guards for the single-pass (#1564) numeric token handoff from
 //! `LexicalTally` into `ParsedNumber`, `ColumnFingerprint`, `ColumnState`,
 //! and the Arrow text arms (`Utf8` and `LargeUtf8`).
 

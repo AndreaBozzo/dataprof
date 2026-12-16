@@ -251,7 +251,7 @@ nested JSON/Arrow representation mismatch (#637) is one such defect.
 
 Text frequencies are unassessed in newly computed profiles (#709):
 `most_frequent` and `least_frequent` are `None` and omitted by Rust Serde on
-every path, including `analyze_column` and the database connectors. Python
+every path, including the `analyze_column` helpers. Python
 exports already omit these fields. This keeps absence consistent without
 presenting retained-sample frequencies as full-column measurements. The fields
 remain optional in schema v1; Rust deserialization and reserialization preserve

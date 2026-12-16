@@ -493,24 +493,6 @@ impl DateTimeAccumulator {
         self.update_returning_date(value);
     }
 
-    /// Offer one ingested cell, ignoring source-missing cells before checking
-    /// the default text null vocabulary.
-    #[doc(hidden)]
-    pub fn update_cell(&mut self, cell: dataprof_core::ingested::IngestedCell<'_>) {
-        self.update_cell_returning_date(cell);
-    }
-
-    /// Like [`Self::update_cell`], returning parsed `(day_first, month_first)`
-    /// dates for row-level pair comparison without reparsing.
-    #[doc(hidden)]
-    pub fn update_cell_returning_date(
-        &mut self,
-        cell: dataprof_core::ingested::IngestedCell<'_>,
-    ) -> Option<DualDate> {
-        let value = cell.as_present()?;
-        self.update_returning_date(value)
-    }
-
     /// Offer one already-present value (after null classification).
     #[doc(hidden)]
     pub fn update_present(&mut self, value: &str) {
@@ -555,8 +537,7 @@ impl DateTimeAccumulator {
     /// classified `value`. Numeric and boolean tokens cannot parse as dates,
     /// so they increment `checked` without running the date prefilter or
     /// parsers (#1564).
-    #[doc(hidden)]
-    pub fn update_present_classified_returning_date(
+    pub(crate) fn update_present_classified_returning_date(
         &mut self,
         value: &str,
         class: dataprof_core::LexicalClass,

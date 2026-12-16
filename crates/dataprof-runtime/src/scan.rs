@@ -2,8 +2,8 @@
 //! their own grammar boundary, before validating or consuming its value.
 
 use crate::{
-    CompositeKeySummary, FinishedColumn, ProfileReport, ReportAssembler, SourceIdentity,
-    StreamingColumnCollection, TimelinessTallies, profiles_from_streaming_with_hints,
+    CompositeKeySummary, ProfileReport, ReportAssembler, SourceIdentity, StreamingColumnCollection,
+    TimelinessTallies, profiles_from_streaming_with_hints,
     streaming_stats::FinishedStreamingCollection,
 };
 use dataprof_core::{
@@ -249,7 +249,7 @@ pub fn reader_profiles(
 impl FinishedStreamingCollection {
     #[doc(hidden)]
     pub fn from_states(
-        states: impl Iterator<Item = (String, crate::ColumnState)>,
+        states: impl Iterator<Item = (String, dataprof_metrics::ColumnState)>,
         options: &AnalysisOptions,
         retain_quality: bool,
         mut timeliness: TimelinessTallies,
@@ -268,7 +268,7 @@ impl FinishedStreamingCollection {
         let mut tallies = HashMap::with_capacity(capacity);
         timeliness.columns.reserve(capacity);
         for (name, state) in states {
-            let FinishedColumn {
+            let dataprof_metrics::FinishedColumn {
                 profile,
                 samples: values,
                 lexical,

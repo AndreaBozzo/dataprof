@@ -492,21 +492,6 @@ impl LexicalTally {
         tally
     }
 
-    /// The tally of every cell in `column` surviving `matcher`.
-    #[doc(hidden)]
-    pub fn from_ingested_column_with_matcher(
-        column: dataprof_core::ingested::IngestedColumn<'_>,
-        matcher: &dataprof_core::ColumnNullMatcher,
-    ) -> Self {
-        let mut tally = Self::new();
-        for cell in column.iter() {
-            if let Some(value) = matcher.as_present(cell) {
-                tally.record_present(value);
-            }
-        }
-        tally
-    }
-
     /// Count one value. Surrounding whitespace is ignored, and a null-like
     /// value is not counted: it is absence, not a lexical form.
     ///
@@ -535,24 +520,10 @@ impl LexicalTally {
         self.record_present_for_packs_classified(value, true, true)
     }
 
-    /// Keep type and date statistics independent of the optional packs.
+    /// Classify a present value for the selected packs and return its parsed
+    /// numeric token, so no accumulator parses the same text again (#1564).
     /// The caller must use the same selection throughout a scan.
-    #[doc(hidden)]
-    pub fn record_present_for_packs(
-        &mut self,
-        value: &str,
-        patterns: bool,
-        quality: bool,
-    ) -> LexicalClass {
-        self.record_present_for_packs_classified(value, patterns, quality)
-            .class
-    }
-
-    /// Like [`Self::record_present_for_packs`], returning the parsed numeric
-    /// token alongside the class so downstream accumulators do not parse the
-    /// same cell text again (#1564).
-    #[doc(hidden)]
-    pub fn record_present_for_packs_classified<'a>(
+    pub(crate) fn record_present_for_packs_classified<'a>(
         &mut self,
         value: &'a str,
         patterns: bool,

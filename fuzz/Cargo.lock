@@ -509,7 +509,6 @@ dependencies = [
  "dataprof-core",
  "dataprof-metrics",
  "log",
- "rand",
  "schemars",
  "serde",
  "serde_json",

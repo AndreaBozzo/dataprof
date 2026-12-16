@@ -37,12 +37,6 @@ use std::fmt::Write as _;
 /// block through one writer and `string` with a length block through another —
 /// the output contract failing on a file dataprof reads today.
 ///
-/// Every column is normalized through here once, so the dispatch in
-/// [`ColumnAnalyzer::process_array`], the type in
-/// `ColumnAnalyzer::infer_data_type` and the date tracking in
-/// `ColumnAnalyzer::renders_values_as_encoded_bytes` all see one type. They used to
-/// hold three lists that had drifted apart.
-///
 /// Only encodings are stripped. A type that needs a decision of its own —
 /// nested types (#637), binary (#645) — keeps its identity and is decided
 /// there.
@@ -347,7 +341,7 @@ pub fn sampling_can_decide_type(arrow_type: &arrow::datatypes::DataType) -> bool
 /// admitting the metric was skipped; and the profile as a whole must not
 /// fail over an auxiliary metric.
 #[derive(Default)]
-pub(crate) struct BatchRowTracker {
+struct BatchRowTracker {
     tracker: RowUniquenessTracker,
     completeness: RowCompletenessTracker,
     /// Rows with no Arrow/struct/NaN typed null (before text null-token matching).
@@ -439,19 +433,18 @@ impl BatchRowTracker {
 
 /// Each budgeted column's distinct-count estimator, in column order rather than
 /// the map's hash order, so a tie between equal sets always spills the same one.
-fn in_column_order<'a, A>(
-    analyzers: &'a mut HashMap<String, A>,
+fn in_column_order<'a>(
+    analyzers: &'a mut HashMap<String, ColumnAnalyzer>,
     order: &[String],
-    estimator: impl Fn(&mut A) -> Option<&mut CardinalityEstimator>,
 ) -> Vec<&'a mut CardinalityEstimator> {
-    let mut by_name: HashMap<&str, &'a mut A> = analyzers
+    let mut by_name: HashMap<&str, &'a mut ColumnAnalyzer> = analyzers
         .iter_mut()
         .map(|(name, analyzer)| (name.as_str(), analyzer))
         .collect();
     order
         .iter()
         .filter_map(|name| by_name.remove(name.as_str()))
-        .filter_map(estimator)
+        .filter_map(|a| a.state.budgeted_distinct_mut())
         .collect()
 }
 
@@ -834,7 +827,7 @@ pub struct RecordBatchAnalyzer {
 /// distinct column holds up to ~19 MB of fingerprints before it spills on its
 /// own, so without a budget a wide table of such columns grows by that much
 /// per column.
-pub(crate) const DEFAULT_EXACT_SETS_BUDGET: usize = 512 * 1024 * 1024 * 80 / 100;
+const DEFAULT_EXACT_SETS_BUDGET: usize = 512 * 1024 * 1024 * 80 / 100;
 
 /// A validity change alone does not move the profiler's null count if every
 /// newly masked value is already counted as null (a text marker or NaN).
@@ -1239,10 +1232,7 @@ impl RecordBatchAnalyzer {
             .sum::<usize>()
             + self.row_tracker.exact_bytes();
         if held > self.exact_sets_budget {
-            let mut columns =
-                in_column_order(&mut self.column_analyzers, &self.column_order, |analyzer| {
-                    analyzer.state.budgeted_distinct_mut()
-                });
+            let mut columns = in_column_order(&mut self.column_analyzers, &self.column_order);
             self.row_tracker
                 .bound_exact_sets(&mut columns, self.exact_sets_budget);
         }
@@ -1610,6 +1600,8 @@ impl ColumnAnalyzer {
         // The physical encoding is stripped once, here, so nothing
         // downstream has to know about dictionaries or view layouts.
         let data_type = logical_arrow_type(data_type);
+        // `for_text` feeds every pack into the lexical tally; callers pass skip
+        // flags at finish time via `to_column_profile`.
         let plan = ColumnPlan::for_text(name)
             .with_declared_type(data_type_from_arrow_type(&data_type))
             .with_native_type(native_type)
@@ -1617,9 +1609,6 @@ impl ColumnAnalyzer {
             .with_decimal_values(is_decimal_arrow_type(&data_type))
             .with_encoded_bytes(renders_values_as_encoded_bytes(&data_type))
             .with_matcher(matcher)
-            // Every pack is fed into the lexical tally on this route; callers
-            // pass skip flags at finish time via `to_column_profile`.
-            .with_packs(true, true, true)
             .with_timeliness_window(Some(timeliness_window))
             .with_retention(ColumnRetention::bounded(exact_limit));
         let mut state = ColumnState::bind(plan);

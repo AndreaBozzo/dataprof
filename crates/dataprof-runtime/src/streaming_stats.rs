@@ -7,10 +7,10 @@ use dataprof_core::{
     AnalysisOptions, ColumnProfile, DataProfilerError, IsoQualityConfig, Locale, SemanticHints,
 };
 use dataprof_metrics::{
-    CardinalityEstimator, CellObservation, ColumnCounters, ColumnPlan, ColumnRetention,
-    ColumnState, ColumnStateMergeError, DateTimeAccumulator, DualDate, EXACT_CARDINALITY_THRESHOLD,
-    ExactNumericAggregates, LexicalTally, RowCompletenessSummary, RowDuplicateSummary,
-    TemporalPairTracker, TimelinessClockMode, TimelinessTallies, TimelinessWindow,
+    CardinalityEstimator, ColumnCounters, ColumnPlan, ColumnRetention, ColumnState,
+    DateTimeAccumulator, DualDate, EXACT_CARDINALITY_THRESHOLD, ExactNumericAggregates,
+    LexicalTally, RowCompletenessSummary, RowDuplicateSummary, TemporalPairTracker,
+    TimelinessClockMode, TimelinessTallies, TimelinessWindow,
 };
 
 pub use dataprof_metrics::{COLUMN_SAMPLE_CAPACITY, StreamReservoirSampler, TextLengthStats};
@@ -43,11 +43,11 @@ impl StreamingStatistics {
         Self { state }
     }
 
-    pub fn as_state(&self) -> &ColumnState {
+    pub(crate) fn as_state(&self) -> &ColumnState {
         &self.state
     }
 
-    pub fn into_state(self) -> ColumnState {
+    fn into_state(self) -> ColumnState {
         self.state
     }
 
@@ -65,22 +65,6 @@ impl StreamingStatistics {
         self.state.observe_value(value);
     }
 
-    /// Update statistics from an [`IngestedCell`], keeping source-missing cells
-    /// distinct from present text null markers.
-    #[doc(hidden)]
-    pub fn update_cell(&mut self, cell: IngestedCell<'_>) {
-        self.state.observe_cell(cell);
-    }
-
-    #[inline]
-    pub(crate) fn observe_cell<'a>(&mut self, cell: IngestedCell<'a>) -> CellObservation<'a> {
-        self.state.observe_cell(cell)
-    }
-
-    pub(crate) fn pad_missing(&mut self, rows: usize) {
-        self.state.pad_missing(rows);
-    }
-
     /// Cells that arrived missing at ingestion (source-declared null, absent
     /// field, or float NaN), before text null-vocabulary matching.
     #[doc(hidden)]
@@ -93,10 +77,6 @@ impl StreamingStatistics {
     #[doc(hidden)]
     pub fn present_count(&self) -> usize {
         self.state.present_count()
-    }
-
-    pub fn try_merge(&mut self, other: &StreamingStatistics) -> Result<(), ColumnStateMergeError> {
-        self.state.try_merge(&other.state)
     }
 
     pub fn merge(&mut self, other: &StreamingStatistics) {
@@ -156,11 +136,6 @@ impl StreamingStatistics {
         self.state.lexical_tally()
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn fingerprint(&self) -> Option<String> {
-        self.state.fingerprint()
-    }
-
     /// Exact aggregates over every numeric value this column has streamed,
     /// or `None` when no value parsed as a finite number.
     pub fn exact_numeric_aggregates(&self) -> Option<ExactNumericAggregates> {
@@ -198,8 +173,8 @@ fn column_fingerprint_merges_full_stream_and_null_counts() {
     right.update("1.50");
     left.merge(&right);
     let expected = Some("b145fdfd90a4bc5933a166681c5adb88");
-    assert_eq!(whole.fingerprint().as_deref(), expected);
-    assert_eq!(left.fingerprint().as_deref(), expected);
+    assert_eq!(whole.state.fingerprint().as_deref(), expected);
+    assert_eq!(left.state.fingerprint().as_deref(), expected);
 }
 
 /// Canonical encoding of one row, for duplicate detection.
@@ -496,19 +471,6 @@ impl RowCompletenessTracker {
     }
 }
 
-/// Quality inputs moved out of a consumed [`StreamingColumnCollection`] when
-/// profiles were already built.
-#[derive(Debug)]
-#[non_exhaustive]
-pub struct StreamingQualityParts {
-    pub samples: HashMap<String, Vec<String>>,
-    pub lexical_tallies: HashMap<String, LexicalTally>,
-    pub timeliness_tallies: TimelinessTallies,
-    pub row_duplicates: Option<RowDuplicateSummary>,
-    pub row_completeness: Option<RowCompletenessSummary>,
-    pub composite_keys: Vec<crate::CompositeKeySummary>,
-}
-
 /// Outputs moved out of a consumed [`StreamingColumnCollection`], avoiding
 /// per-column clones of retained samples, lexical tallies, and date
 /// accumulators when assembling a file report.
@@ -604,12 +566,12 @@ impl StreamingColumnCollection {
         self
     }
 
-    pub fn with_locale(mut self, locale: Option<Locale>) -> Self {
+    fn with_locale(mut self, locale: Option<Locale>) -> Self {
         self.locale = locale;
         self
     }
 
-    pub fn with_semantic_hints(mut self, hints: SemanticHints) -> Self {
+    fn with_semantic_hints(mut self, hints: SemanticHints) -> Self {
         self.semantic_hints = hints;
         self
     }
@@ -835,7 +797,7 @@ impl StreamingColumnCollection {
             let stats = self.new_column(header);
             self.columns.entry(header.clone()).or_insert(stats)
         };
-        let observation = stats.observe_cell(cell);
+        let observation = stats.state.observe_cell(cell);
         let present = observation.present;
         if let Some(signature) = &mut self.row_signature {
             *row_has_missing |= cell.is_missing();
@@ -931,6 +893,7 @@ impl StreamingColumnCollection {
         self.columns.get(column_name)
     }
 
+    #[doc(hidden)]
     pub fn get_column_state(&self, column_name: &str) -> Option<&ColumnState> {
         self.columns
             .get(column_name)
@@ -965,41 +928,6 @@ impl StreamingColumnCollection {
             row_completeness,
             composite_keys,
         ))
-    }
-
-    /// Consume this collection to move quality inputs (samples, lexical
-    /// tallies, timeliness tallies and row summaries) into `ReportAssembler`
-    /// without cloning, when column profiles have already been built.
-    pub fn into_quality_parts(self) -> Result<StreamingQualityParts, DataProfilerError> {
-        let composite_keys = self.composite_keys.summaries()?;
-        let row_duplicates = self.row_tracker.summary();
-        let row_completeness = self.completeness_tracker.summary();
-        let mut samples = HashMap::with_capacity(self.columns.len());
-        let mut lexical_tallies = HashMap::with_capacity(self.columns.len());
-        let mut date_columns = HashMap::with_capacity(self.columns.len());
-
-        for (name, stats) in self.columns {
-            let (col_samples, lexical, dates) = stats.into_state().into_quality_parts();
-            samples.insert(name.clone(), col_samples);
-            lexical_tallies.insert(name.clone(), lexical);
-            date_columns.insert(name, dates);
-        }
-
-        let timeliness_tallies = TimelinessTallies {
-            columns: date_columns,
-            pairs: self.temporal_pairs.finish(),
-            clock_mode: self.timeliness_clock_mode,
-            window: self.timeliness_window,
-        };
-
-        Ok(StreamingQualityParts {
-            samples,
-            lexical_tallies,
-            timeliness_tallies,
-            row_duplicates,
-            row_completeness,
-            composite_keys,
-        })
     }
 
     pub fn column_names(&self) -> Vec<String> {
@@ -1098,7 +1026,7 @@ impl StreamingColumnCollection {
                 continue;
             }
             other_lacks_columns = true;
-            stats.pad_missing(other_rows);
+            stats.state.pad_missing(other_rows);
         }
 
         // Columns the other side introduces keep its discovery order, appended
@@ -1118,7 +1046,7 @@ impl StreamingColumnCollection {
                 None => {
                     let mut stats = other_stats;
                     // Records this side already read had no such field.
-                    stats.pad_missing(self_rows);
+                    stats.state.pad_missing(self_rows);
                     self.columns.insert(column_name, stats);
                 }
             }
@@ -1693,50 +1621,6 @@ mod tests {
     }
 
     #[test]
-    fn test_reservoir_merge_weights_sides_by_population() {
-        let mut large = StreamReservoirSampler::new(100);
-        for index in 0..10_000 {
-            large.offer(&format!("large-{index}"));
-        }
-        let mut small = StreamReservoirSampler::new(100);
-        for index in 0..100 {
-            small.offer(&format!("small-{index}"));
-        }
-
-        large.merge(&small);
-
-        assert_eq!(large.samples().len(), 100);
-        let from_small = large
-            .samples()
-            .iter()
-            .filter(|value| value.starts_with("small-"))
-            .count();
-        // The small side is 100 rows of 10,100, so it earns about one slot.
-        // Pooling both reservoirs and subsampling uniformly would hand it
-        // roughly half of them, making the sample depend on the partitioning.
-        assert!(
-            from_small <= 10,
-            "small partition took {from_small} of 100 slots"
-        );
-    }
-
-    #[test]
-    fn test_reservoir_merge_keeps_every_value_when_capacity_allows() {
-        let mut left = StreamReservoirSampler::new(100);
-        left.offer("a");
-        left.offer("b");
-        let mut right = StreamReservoirSampler::new(100);
-        right.offer("c");
-
-        left.merge(&right);
-
-        let mut samples: Vec<String> = left.samples().to_vec();
-        samples.sort();
-        assert_eq!(samples, vec!["a", "b", "c"]);
-        assert_eq!(left.count(), 3);
-    }
-
-    #[test]
     fn test_column_collection() {
         let mut collection = StreamingColumnCollection::new();
         let headers = vec!["name".to_string(), "age".to_string()];
@@ -1764,26 +1648,6 @@ mod tests {
         stats.state.force_spill_distinct();
         assert!(stats.unique_count_is_approximate());
         assert_eq!(stats.unique_count(), 3);
-    }
-
-    #[test]
-    fn test_default_reservoir_sampling_is_deterministic() {
-        let mut left = StreamReservoirSampler::new(10);
-        let mut right = StreamReservoirSampler::new(10);
-        for value in 0..1_000 {
-            left.offer(&value.to_string());
-            right.offer(&value.to_string());
-        }
-
-        assert_eq!(left.samples(), right.samples());
-    }
-
-    #[test]
-    fn test_reservoir_zero_capacity_still_retains_a_sample() {
-        let mut sampler = StreamReservoirSampler::new(0);
-        sampler.offer("value");
-
-        assert_eq!(sampler.samples(), ["value"]);
     }
 
     #[test]
@@ -1840,35 +1704,6 @@ mod tests {
         let estimate = counter.count();
         let error = (estimate as f64 - total as f64).abs() / total as f64;
         assert!(error < 0.05);
-    }
-
-    #[test]
-    fn test_reservoir_uniformity() {
-        let mut sampler = StreamReservoirSampler::seed(1000, 42);
-        let total = 100_000;
-        for index in 0..total {
-            sampler.offer(&index.to_string());
-        }
-
-        assert_eq!(sampler.samples().len(), 1000);
-        let values: Vec<usize> = sampler
-            .samples()
-            .iter()
-            .map(|value| value.parse().unwrap())
-            .collect();
-        let max_value = *values.iter().max().unwrap();
-        assert!(max_value > total / 2);
-    }
-
-    #[test]
-    fn test_text_length_stats_streaming() {
-        let mut stats = TextLengthStats::new();
-        for &length in &[3, 5, 10, 1, 7] {
-            stats.update(length);
-        }
-        assert_eq!(stats.min_length, 1);
-        assert_eq!(stats.max_length, 10);
-        assert!((stats.avg_length - 5.2).abs() < 1e-10);
     }
 
     #[test]

@@ -932,7 +932,7 @@ fn analyze_json_from_reader_full<R: BufRead>(
     let mut known_columns_set = HashSet::new();
     let mut row_buffer = Vec::new();
     let mut root = JsonObject::new();
-    let mut summary = scan_json(
+    let summary = scan_json(
         reader,
         config,
         &mut scan,
@@ -976,8 +976,6 @@ fn analyze_json_from_reader_full<R: BufRead>(
                     .map(|(text, tag)| tag.cell(text.as_deref().unwrap_or(""))),
             );
         }
-        summary.rows_read = scan.rows();
-        summary.truncated = scan.truncated();
     }
 
     if let Some(indices) = options.column_indices(&column_stats.column_names())? {
@@ -1088,7 +1086,6 @@ pub fn report_from_reader(
     // Bytes buffered past a row cap were read ahead, not consumed.
     let buffered = buf_reader.buffer().len();
     let JsonScanSummary {
-        rows_read,
         malformed_lines,
         format,
         unread_after_fault,
@@ -1098,7 +1095,7 @@ pub fn report_from_reader(
     let read_ahead = (buffered + scanner_ahead) as u64;
     let read_as_json_document = format == FileFormat::Json;
     let file_source = source(format);
-    let finished = if rows_read == 0 && column_stats.column_names().is_empty() {
+    let finished = if scan.rows() == 0 && column_stats.column_names().is_empty() {
         if malformed_lines > 0 {
             // Nothing parsed under the JSON grammar most often means the source
             // is JSONL, so say so here too: under the default skip policy this
@@ -1123,7 +1120,7 @@ pub fn report_from_reader(
         .execution(finished.column_count(), start.elapsed().as_millis())
         .with_engine("json")
         .with_bytes_consumed(hashing.bytes_read() - read_ahead);
-    if rows_read > 0 {
+    if scan.rows() > 0 {
         execution = execution.with_error_count(malformed_lines);
     }
     if unread_after_fault {

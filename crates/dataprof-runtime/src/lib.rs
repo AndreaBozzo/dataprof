@@ -24,9 +24,8 @@ pub use dataprof_metrics::stats::composite_keys::{
     CompositeKeySummary, CompositeKeyTracker, UniqueKeySettings,
 };
 pub use dataprof_metrics::{
-    CellObservation, ColumnCounters, ColumnPlan, ColumnRetention, ColumnState,
-    ColumnStateMergeError, DualDate, FinishedColumn, LexicalTally, PairOrderCounts,
-    TemporalPairTracker, TimelinessClockMode, TimelinessTallies, TimelinessWindow, parse_dual_date,
+    DualDate, LexicalTally, PairOrderCounts, TemporalPairTracker, TimelinessClockMode,
+    TimelinessTallies, TimelinessWindow, parse_dual_date,
 };
 pub use findings::{
     DEFAULT_MIXED_TYPES_PERCENTAGE, DEFAULT_NULL_HEAVY_PERCENTAGE, EvidenceValue, Finding,
@@ -34,8 +33,8 @@ pub use findings::{
     NotEvaluatedReason, Severity, UnevaluatedRule,
 };
 pub use profile_builder::{
-    ColumnProfileInput, ColumnProfileView, ExactNumericAggregates, TextLengths,
-    build_column_profile, infer_data_type_streaming, mark_container_columns, nested_column_profile,
+    ColumnProfileInput, ExactNumericAggregates, TextLengths, build_column_profile,
+    infer_data_type_streaming, mark_container_columns, nested_column_profile,
     profile_from_stats_with_hints, profiles_from_streaming_with_hints, quality_check_samples,
 };
 #[doc(hidden)]
