@@ -444,18 +444,14 @@ fn in_column_order<'a, A>(
     order: &[String],
     estimator: impl Fn(&mut A) -> Option<&mut CardinalityEstimator>,
 ) -> Vec<&'a mut CardinalityEstimator> {
-    let mut columns: Vec<(Option<usize>, &mut CardinalityEstimator)> = analyzers
+    let mut by_name: HashMap<&str, &'a mut A> = analyzers
         .iter_mut()
-        .filter_map(|(name, analyzer)| {
-            let distinct = estimator(analyzer)?;
-            let position = order.iter().position(|column| column == name);
-            Some((position, distinct))
-        })
+        .map(|(name, analyzer)| (name.as_str(), analyzer))
         .collect();
-    columns.sort_by_key(|(position, _)| *position);
-    columns
-        .into_iter()
-        .map(|(_, estimator)| estimator)
+    order
+        .iter()
+        .filter_map(|name| by_name.remove(name.as_str()))
+        .filter_map(estimator)
         .collect()
 }
 
