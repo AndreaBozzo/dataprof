@@ -147,6 +147,6 @@ def test_column_document():
 def test_strict_json_names_the_place_in_the_document(tmp_path, data, line, column):
     path = tmp_path / "input.json"
     path.write_bytes(data)
-    for source, options in ((path, {}), (data, {"format": "json"})):
+    for source, fmt in ((path, None), (data, "json")):
         with pytest.raises(ValueError, match=f"at line {line} column {column}\\b"):
-            dp.profile(source, jsonl_on_error="strict", **options)
+            dp.profile(source, format=fmt, jsonl_on_error="strict")

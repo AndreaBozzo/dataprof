@@ -14,7 +14,7 @@ use dataprof_csv::{
 };
 use dataprof_runtime::{ProfileReport, scan::Scan};
 use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -303,7 +303,7 @@ impl Read for PositionalReader {
         let read = {
             let cursor = (&self.file).stream_position()?;
             let read = std::os::windows::fs::FileExt::seek_read(&self.file, buf, self.position)?;
-            (&self.file).seek(SeekFrom::Start(cursor))?;
+            (&self.file).seek(std::io::SeekFrom::Start(cursor))?;
             read
         };
         #[cfg(unix)]
