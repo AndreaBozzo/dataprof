@@ -387,9 +387,11 @@ fn scan_json<R: BufRead>(
     // decode-audit: no-data — an explicit JSONL source skips nothing, so no
     // character was held back to chain in front of the reader.
     let pending = leading.map(|leading| leading.pending).unwrap_or_default();
-    // The character held back was counted when it was read, and is read again.
     let mut start = position.get();
-    start.column -= Position::START.advance(&pending).column;
+    if reader.at.is_some() {
+        // The character held back was counted when it was read, and is read again.
+        start.column -= Position::START.advance(&pending).column;
+    }
     let mut reader = std::io::Cursor::new(pending).chain(reader);
     let format = match config.format {
         Some(JsonFormat::Json) => FileFormat::Json,
