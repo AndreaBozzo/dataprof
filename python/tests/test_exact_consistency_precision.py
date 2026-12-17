@@ -47,9 +47,9 @@ def _columns() -> dict[str, list[str]]:
     for i in range(39_800, ROWS):
         note[i] = "Caf\u00c3\u00a9"
 
-    sep = [f"v{i % 100}.5" for i in range(ROWS)]
+    sep = [f"{1 + i % 100}'234.5" for i in range(ROWS)]
     for i in range(39_800, 39_900):
-        sep[i] = "v1,5"
+        sep[i] = "1,5"
     for i in range(39_900, ROWS):
         sep[i] = "1,234.56"
 

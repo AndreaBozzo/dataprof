@@ -5,13 +5,13 @@ use pyo3::types::{PyDict, PyList};
 use dataprof::{
     AccuracyComparison, AccuracyScoring, ColumnProfile, ColumnStats, CompletenessScoring,
     ContributionCoverage, ContributionRuleValue, DataSource, DateForms, DateGap, DateStatistics,
-    DistinctRatioUnits, JsonNumberReading, KeyColumnSource, KeyUniquenessUnits, NullTokenSet,
-    OutlierSpread, OutlierUnits, Pattern, PatternMatchCount, PrecisionScoring, ProfileReport,
-    QualityAnalysisStatus, QualityAssessment, QualityContribution, QualityDimension,
-    QualityMetrics, QualityScores, RangeRuleCount, SampledScoreEstimator, ScoreInterval,
-    SemanticHintKind, ShapeMomentEstimator, SlashDateConsistency, SlashDateOrder, SourceIdentity,
-    StatisticRounding, StructParentNulls, TemporalPairOrder, TextLengthUnit, TimelinessStaleness,
-    TruncationReason, ValueFacts,
+    DecimalSeparatorValues, DistinctRatioUnits, JsonNumberReading, KeyColumnSource,
+    KeyUniquenessUnits, NullTokenSet, OutlierSpread, OutlierUnits, Pattern, PatternMatchCount,
+    PrecisionScoring, ProfileReport, QualityAnalysisStatus, QualityAssessment, QualityContribution,
+    QualityDimension, QualityMetrics, QualityScores, RangeRuleCount, SampledScoreEstimator,
+    ScoreInterval, SemanticHintKind, ShapeMomentEstimator, SlashDateConsistency, SlashDateOrder,
+    SourceIdentity, StatisticRounding, StructParentNulls, TemporalPairOrder, TextLengthUnit,
+    TimelinessStaleness, TruncationReason, ValueFacts,
 };
 
 use crate::policy::PyQualityPolicy;
@@ -1781,6 +1781,14 @@ impl PyProfileReport {
                 "temporal_pair_order",
                 match pair_order {
                     TemporalPairOrder::Timestamp => "timestamp",
+                },
+            )?;
+        }
+        if let Some(values) = semantics.decimal_separator_values {
+            dict.set_item(
+                "decimal_separator_values",
+                match values {
+                    DecimalSeparatorValues::Numbers => "numbers",
                 },
             )?;
         }

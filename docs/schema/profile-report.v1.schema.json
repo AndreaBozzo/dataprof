@@ -1192,6 +1192,16 @@
       ],
       "type": "object"
     },
+    "DecimalSeparatorValues": {
+      "description": "Which values consistency checks for mixed decimal separators, as recorded\nin a report's metric semantics.\n\nThrough 0.15 every value was checked, so a sentence holding both `.` and\n`,` failed. Reports from earlier releases omit this definition.",
+      "oneOf": [
+        {
+          "const": "numbers",
+          "description": "Numbers only, those written with a decimal comma or digit-group\nseparators included (#1552).",
+          "type": "string"
+        }
+      ]
+    },
     "DelimiterDetection": {
       "description": "What delimiter detection saw when it chose a delimiter.\n\nDetection scores comma, semicolon, tab and pipe over the first records of\nthe source. Some sources read equally well with two of them, and some with\nnone: the record says so, and `findings()` warns about both.",
       "properties": {
@@ -1652,6 +1662,10 @@
         "date_statistics": {
           "$ref": "#/$defs/DateStatistics",
           "description": "Which values a date column's `min_datetime`, `max_datetime`,\n`duration_days`, distributions, `slash_date_order` and `largest_gap`\nare computed over.\n\nAbsent means not recorded: through 0.13 an engine that retained a\nbounded sample computed them from it, so on a source larger than the\nsample a date outside it was missing."
+        },
+        "decimal_separator_values": {
+          "$ref": "#/$defs/DecimalSeparatorValues",
+          "description": "Which values consistency checks for mixed decimal separators. Absent\nin older reports, which checked every value, sentences included."
         },
         "distinct_ratio_units": {
           "$ref": "#/$defs/DistinctRatioUnits",

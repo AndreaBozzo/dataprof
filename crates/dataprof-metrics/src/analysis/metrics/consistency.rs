@@ -7,8 +7,8 @@ use super::utils::{
     DATE_FORMAT_NAMES, DATE_FORMAT_REGEXES, MONTH_NAME_FORMAT, is_likely_date_column,
 };
 use crate::analysis::inference::{
-    LexicalTally, SlashOrderCounts, classify_lexical_forms, holds_digit_codes, is_date_token,
-    is_integer_token, is_null_like_token, lexical_class, parse_strict_boolean_token,
+    LexicalTally, SeparatorCounts, SlashOrderCounts, classify_lexical_forms, holds_digit_codes,
+    is_date_token, is_integer_token, is_null_like_token, lexical_class, parse_strict_boolean_token,
 };
 use crate::core::errors::DataProfilerError;
 use crate::quality::{ContributionCoverage, ContributionRuleValue, QualityContribution};
@@ -158,21 +158,16 @@ fn push_date_format_contribution(
 fn push_decimal_separator_contribution(
     contributions: &mut Vec<QualityContribution>,
     column: &str,
-    both_separators: usize,
-    single_dot: usize,
-    single_comma: usize,
+    separators: SeparatorCounts,
     sampled_window: Option<(usize, usize)>,
 ) {
-    let checked = both_separators + single_dot + single_comma;
-    if checked == 0 {
-        return;
-    }
-    let mixed = if single_dot > 0 && single_comma > 0 {
-        single_dot.min(single_comma)
-    } else {
-        0
-    };
-    let failing = both_separators + mixed;
+    let SeparatorCounts {
+        both,
+        single_dot,
+        single_comma,
+    } = separators;
+    let checked = both + single_dot + single_comma;
+    let failing = separators.failing();
     if failing == 0 {
         return;
     }
@@ -469,13 +464,11 @@ impl ConsistencyCalculator {
                 None,
             );
 
-            let (both_sep, single_dot, single_comma) = tally.decimal_separator_counts();
+            let separators = tally.decimal_separator_counts();
             push_decimal_separator_contribution(
                 &mut contributions,
                 &profile.name,
-                both_sep,
-                single_dot,
-                single_comma,
+                separators,
                 None,
             );
 
@@ -643,13 +636,11 @@ impl ConsistencyCalculator {
                 sampled_window,
             );
 
-            let (both_sep, single_dot, single_comma) = Self::separator_counts(column_data);
+            let separators = Self::separator_counts(column_data);
             push_decimal_separator_contribution(
                 &mut contributions,
                 &profile.name,
-                both_sep,
-                single_dot,
-                single_comma,
+                separators,
                 sampled_window,
             );
 
@@ -684,13 +675,11 @@ impl ConsistencyCalculator {
                 slash_counts,
                 sampled_window,
             );
-            let (both_sep, single_dot, single_comma) = Self::separator_counts(column_data);
+            let separators = Self::separator_counts(column_data);
             push_decimal_separator_contribution(
                 &mut contributions,
                 name,
-                both_sep,
-                single_dot,
-                single_comma,
+                separators,
                 sampled_window,
             );
             let enc_issues = Self::detect_encoding_issues(std::iter::once((name, column_data)))?;
@@ -754,29 +743,12 @@ impl ConsistencyCalculator {
         sum.saturating_sub(max) + contradicting_other
     }
 
-    fn separator_counts(values: &[String]) -> (usize, usize, usize) {
-        let mut both_separators = 0usize;
-        let mut single_dot = 0usize;
-        let mut single_comma = 0usize;
-
+    fn separator_counts(values: &[String]) -> SeparatorCounts {
+        let mut counts = SeparatorCounts::default();
         for value in values {
-            if value.is_empty() || is_month_name_date(value.trim()) {
-                continue;
-            }
-            if value.contains('.') && value.contains(',') {
-                both_separators += 1;
-                continue;
-            }
-            if value.contains('.') {
-                if value.chars().filter(|&c| c == '.').count() == 1 {
-                    single_dot += 1;
-                }
-            } else if value.contains(',') && value.chars().filter(|&c| c == ',').count() == 1 {
-                single_comma += 1;
-            }
+            counts.record(value.trim());
         }
-
-        (both_separators, single_dot, single_comma)
+        counts
     }
 
     /// Detect UTF-8 encoding issues.

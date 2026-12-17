@@ -34,6 +34,7 @@ CURRENT = {
     "column_fingerprint": "xxh3_128_sum_v1",
     "slash_date_consistency": "majority_order",
     "temporal_pair_order": "timestamp",
+    "decimal_separator_values": "numbers",
 }
 # The same values the 0.11.0 fixture was profiled from, with the published wheel.
 CITIES = {"city": ["東京", "Zürich", "Oslo", None]}

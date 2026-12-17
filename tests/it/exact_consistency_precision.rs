@@ -56,10 +56,12 @@ fn fixture_columns() -> FixtureColumns {
         *slot = "Caf\u{00c3}\u{00a9}".to_string();
     }
 
-    // 5. Text column with 39,800 single-dot, 100 single-comma, 100 both-separators.
-    let mut sep: Vec<String> = (0..ROWS).map(|i| format!("v{}.5", i % 100)).collect();
+    // 5. Text column of written numbers with 39,800 single-dot, 100 single-comma, 100 both-separators.
+    let mut sep: Vec<String> = (0..ROWS)
+        .map(|i| format!("{}'234.5", 1 + i % 100))
+        .collect();
     for slot in &mut sep[39_800..39_900] {
-        *slot = "v1,5".to_string();
+        *slot = "1,5".to_string();
     }
     for slot in &mut sep[39_900..40_000] {
         *slot = "1,234.56".to_string();

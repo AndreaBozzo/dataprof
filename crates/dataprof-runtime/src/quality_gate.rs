@@ -6327,6 +6327,8 @@ enum Definition {
     SlashDateConsistency,
     /// What timeliness compares in a start/end pair (#1471).
     TemporalPairOrder,
+    /// Which values consistency checks for mixed decimal separators (#1552).
+    DecimalSeparatorValues,
 }
 
 impl Definition {
@@ -6348,6 +6350,7 @@ impl Definition {
             Self::CompletenessScoring => "completeness_scoring",
             Self::SlashDateConsistency => "slash_date_consistency",
             Self::TemporalPairOrder => "temporal_pair_order",
+            Self::DecimalSeparatorValues => "decimal_separator_values",
         }
     }
 
@@ -6360,6 +6363,7 @@ impl Definition {
             Self::SampledScoreEstimator => facts.part_of_source,
             Self::JsonNumberReading => facts.json_numbers,
             Self::DateForms => facts.changed_datetimes,
+            Self::DecimalSeparatorValues => facts.separators_in_text,
             Self::ValueFacts => {
                 facts.retyped_columns
                     || facts.sampled_consistency_precision
@@ -6408,6 +6412,9 @@ impl Definition {
                 agree(&a.slash_date_consistency, &b.slash_date_consistency)
             }
             Self::TemporalPairOrder => agree(&a.temporal_pair_order, &b.temporal_pair_order),
+            Self::DecimalSeparatorValues => {
+                agree(&a.decimal_separator_values, &b.decimal_separator_values)
+            }
         }
     }
 }
@@ -6425,6 +6432,9 @@ struct RunFacts {
     /// A scored column may hold a datetime that one side's `date_forms`
     /// reads as a date and the other's as text.
     changed_datetimes: bool,
+    /// A side that checked every value for mixed decimal separators counted
+    /// a failure, which may be punctuation.
+    separators_in_text: bool,
     /// A column may have been typed otherwise than `value_facts` types it:
     /// from a sample of its values, or as digit codes for one zero-padded
     /// value.
@@ -6453,6 +6463,8 @@ impl RunFacts {
                 sides.a.may_hold_changed_datetimes(change)
                     || sides.b.may_hold_changed_datetimes(change)
             },
+            separators_in_text: sides.a.may_count_separators_in_text()
+                || sides.b.may_count_separators_in_text(),
             retyped_columns: sides.a.may_type_columns_otherwise()
                 || sides.b.may_type_columns_otherwise(),
             sampled_consistency_precision: sides.a.may_sample_consistency_or_precision(dimension)
@@ -6488,6 +6500,7 @@ fn score_definitions(dimension: Option<QualityDimension>) -> &'static [Definitio
             Definition::CompletenessScoring,
             Definition::SlashDateConsistency,
             Definition::TemporalPairOrder,
+            Definition::DecimalSeparatorValues,
         ],
         Some(QualityDimension::Validity) => &[
             Definition::NullTokens,
@@ -6518,6 +6531,7 @@ fn score_definitions(dimension: Option<QualityDimension>) -> &'static [Definitio
             Definition::ValueFacts,
             Definition::TimelinessStaleness,
             Definition::SlashDateConsistency,
+            Definition::DecimalSeparatorValues,
         ],
         Some(QualityDimension::Precision) => &[
             Definition::NullTokens,

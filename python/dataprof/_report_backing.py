@@ -646,6 +646,7 @@ _METRIC_SEMANTICS: dict[str, tuple[str, ...] | None] = {
     "column_fingerprint": ("xxh3_128_sum_v1",),
     "slash_date_consistency": ("majority_order",),
     "temporal_pair_order": ("timestamp",),
+    "decimal_separator_values": ("numbers",),
 }
 
 

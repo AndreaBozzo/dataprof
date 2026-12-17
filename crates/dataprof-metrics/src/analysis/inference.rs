@@ -354,12 +354,8 @@ struct ValueQualityCounters {
     /// Other slash readings that also matched the lexical date grammar.
     /// The fixed slash evidence is already lexical and calendar-valid.
     valid_other_slash_order: SlashOrderCounts,
-    /// Values containing both `.` and `,`.
-    both_separators: usize,
-    /// Values containing exactly one `.` and no `,`.
-    single_dot: usize,
-    /// Values containing exactly one `,` and no `.`.
-    single_comma: usize,
+    /// The separators of the values that are numbers (#1552).
+    separators: SeparatorCounts,
     /// Values containing U+FFFD or a mojibake artifact.
     encoding_issues: usize,
     /// Effective decimal scales of finite numeric tokens.
@@ -374,27 +370,54 @@ struct ValueQualityCounters {
     temporal_hint_matches: usize,
 }
 
+/// The decimal separators of a column's numbers, behind the
+/// `mixed_decimal_separators` check.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SeparatorCounts {
+    /// Numbers holding both `.` and `,`.
+    pub both: usize,
+    /// Numbers holding exactly one `.` and no `,`.
+    pub single_dot: usize,
+    /// Numbers holding exactly one `,` and no `.`.
+    pub single_comma: usize,
+}
+
+impl SeparatorCounts {
+    /// Count a trimmed value when it is a number: one `f64` reads, or one
+    /// [`is_locale_number_token`] accepts. Any other text, such as a sentence,
+    /// has punctuation and no decimal separator.
+    pub fn record(&mut self, value: &str) {
+        if value.parse::<f64>().is_ok() || is_locale_number_token(value) {
+            self.record_number(value);
+        }
+    }
+
+    /// Count a value already known to be a number.
+    fn record_number(&mut self, number: &str) {
+        let count = |separator| number.bytes().filter(|&byte| byte == separator).count();
+        match (count(b'.'), count(b',')) {
+            (1.., 1..) => self.both += 1,
+            (1, 0) => self.single_dot += 1,
+            (0, 1) => self.single_comma += 1,
+            _ => {}
+        }
+    }
+
+    /// Numbers that hold both separators, or the column's minority one.
+    pub fn failing(&self) -> usize {
+        self.both + self.single_dot.min(self.single_comma)
+    }
+
+    fn merge(&mut self, other: &Self) {
+        self.both += other.both;
+        self.single_dot += other.single_dot;
+        self.single_comma += other.single_comma;
+    }
+}
+
 impl ValueQualityCounters {
-    fn record_separators_and_encoding(&mut self, value: &str) {
-        let mut dots = 0usize;
-        let mut commas = 0usize;
-        let mut non_ascii = false;
-        for &byte in value.as_bytes() {
-            match byte {
-                b'.' => dots += 1,
-                b',' => commas += 1,
-                0x80.. => non_ascii = true,
-                _ => {}
-            }
-        }
-        if dots > 0 && commas > 0 {
-            self.both_separators += 1;
-        } else if dots == 1 {
-            self.single_dot += 1;
-        } else if commas == 1 {
-            self.single_comma += 1;
-        }
-        if non_ascii && has_encoding_issue(value) {
+    fn record_encoding(&mut self, value: &str) {
+        if !value.is_ascii() && has_encoding_issue(value) {
             self.encoding_issues += 1;
         }
     }
@@ -414,9 +437,7 @@ impl ValueQualityCounters {
         self.slash_order.merge(&other.slash_order);
         self.valid_other_slash_order
             .merge(&other.valid_other_slash_order);
-        self.both_separators += other.both_separators;
-        self.single_dot += other.single_dot;
-        self.single_comma += other.single_comma;
+        self.separators.merge(&other.separators);
         self.encoding_issues += other.encoding_issues;
         self.decimal_scales.merge(&other.decimal_scales);
         for (dst, src) in self.rule_regions.iter_mut().zip(other.rule_regions.iter()) {
@@ -434,13 +455,7 @@ impl ValueQualityCounters {
         let date_max = effective.iter().copied().max().unwrap_or(0);
         let mixed_dates = date_sum.saturating_sub(date_max) + contradicting_other;
 
-        let mixed_separators = if self.single_dot > 0 && self.single_comma > 0 {
-            self.single_dot.min(self.single_comma)
-        } else {
-            0
-        };
-
-        mixed_dates + self.both_separators + mixed_separators
+        mixed_dates + self.separators.failing()
     }
 
     fn heap_bytes(&self) -> usize {
@@ -577,11 +592,7 @@ impl LexicalTally {
                         self.quality.rule_regions[classify_rule_region_u64()] += 1;
                     }
                     NumericToken::Float(number) => {
-                        // Valid `f64` tokens are strictly ASCII with at most one `.`
-                        // and never `,`.
-                        if trimmed.as_bytes().contains(&b'.') {
-                            self.quality.single_dot += 1;
-                        }
+                        self.quality.separators.record_number(trimmed);
                         if number.is_finite()
                             && let Some(scale) = decimal_scale(trimmed)
                         {
@@ -616,10 +627,8 @@ impl LexicalTally {
                     if index == 1 {
                         self.quality.slash_order.record_fixed(trimmed);
                     }
-                    // ASCII `YYYY-MM-DD`, `DD/MM/YYYY`, `DD-MM-YYYY`, `YYYY/MM/DD`
-                    // contain only digits, `-`, and `/`.
-                    if index != MONTH_NAME_FORMAT && !trimmed.is_ascii() {
-                        self.quality.record_separators_and_encoding(trimmed);
+                    if index != MONTH_NAME_FORMAT {
+                        self.quality.record_encoding(trimmed);
                     }
                 } else {
                     let reading = self.quality.slash_order.record_other(trimmed);
@@ -628,7 +637,7 @@ impl LexicalTally {
                             .valid_other_slash_order
                             .record_other_reading(reading);
                     }
-                    self.quality.record_separators_and_encoding(trimmed);
+                    self.quality.record_encoding(trimmed);
                 }
             }
             // Strict booleans (`true`/`false`) are ASCII letters with no
@@ -639,10 +648,13 @@ impl LexicalTally {
             LexicalClass::Text => {
                 if may_be_locale_number(trimmed) && LOCALE_NUMBER_REGEX.is_match(trimmed) {
                     self.locale_numbers += 1;
+                    if quality {
+                        self.quality.separators.record_number(trimmed);
+                    }
                 }
                 if quality {
                     self.quality.slash_order.record_other(trimmed);
-                    self.quality.record_separators_and_encoding(trimmed);
+                    self.quality.record_encoding(trimmed);
                 }
                 if extract_year(value).is_some() {
                     self.quality.temporal_hint_matches += 1;
@@ -754,13 +766,9 @@ impl LexicalTally {
         (formats, slash)
     }
 
-    /// `(both_separators, single_dot, single_comma)` counts over every recorded value.
-    pub(crate) fn decimal_separator_counts(&self) -> (usize, usize, usize) {
-        (
-            self.quality.both_separators,
-            self.quality.single_dot,
-            self.quality.single_comma,
-        )
+    /// Separator counts over every recorded value that is a number.
+    pub(crate) fn decimal_separator_counts(&self) -> SeparatorCounts {
+        self.quality.separators
     }
 
     /// Values with U+FFFD or mojibake artifacts counted over every recorded

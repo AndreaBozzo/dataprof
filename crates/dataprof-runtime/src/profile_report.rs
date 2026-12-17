@@ -3,12 +3,12 @@ use std::sync::OnceLock;
 
 use dataprof_core::{
     AccuracyComparison, AccuracyScoring, AnalysisOptions, ColumnProfile, CompletenessScoring,
-    CsvSourceMetadata, DataSource, DateForms, DateStatistics, DistinctRatioUnits,
-    ExecutionMetadata, FileFormat, JsonNumberReading, KeyColumnSource, KeyUniquenessUnits, Locale,
-    MetricPack, NullTokenSet, NullTokensComparison, OutlierSpread, OutlierUnits, PatternMatchCount,
-    PrecisionScoring, QualityScoreWeights, RangeRuleCount, SampledScoreEstimator,
-    SemanticHintBinding, ShapeMomentEstimator, SlashDateConsistency, StatisticRounding,
-    TemporalPairOrder, TextLengthUnit, TimelinessStaleness, ValueFacts,
+    CsvSourceMetadata, DataSource, DateForms, DateStatistics, DecimalSeparatorValues,
+    DistinctRatioUnits, ExecutionMetadata, FileFormat, JsonNumberReading, KeyColumnSource,
+    KeyUniquenessUnits, Locale, MetricPack, NullTokenSet, NullTokensComparison, OutlierSpread,
+    OutlierUnits, PatternMatchCount, PrecisionScoring, QualityScoreWeights, RangeRuleCount,
+    SampledScoreEstimator, SemanticHintBinding, ShapeMomentEstimator, SlashDateConsistency,
+    StatisticRounding, TemporalPairOrder, TextLengthUnit, TimelinessStaleness, ValueFacts,
 };
 use dataprof_metrics::{
     AccuracyMetrics, CompletenessMetrics, ConsistencyMetrics, MetricConfidence, PrecisionMetrics,
@@ -378,6 +378,15 @@ pub struct MetricSemantics {
     )]
     #[schemars(with = "TemporalPairOrder")]
     pub temporal_pair_order: Option<TemporalPairOrder>,
+    /// Which values consistency checks for mixed decimal separators. Absent
+    /// in older reports, which checked every value, sentences included.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    #[schemars(with = "DecimalSeparatorValues")]
+    pub decimal_separator_values: Option<DecimalSeparatorValues>,
 }
 
 /// Decode a field that may be absent (serde's `default` covers that) but,
@@ -419,6 +428,7 @@ impl MetricSemantics {
             column_fingerprint: Some(ColumnFingerprintAlgorithm::Xxh3_128SumV1),
             slash_date_consistency: Some(SlashDateConsistency::MajorityOrder),
             temporal_pair_order: Some(TemporalPairOrder::Timestamp),
+            decimal_separator_values: Some(DecimalSeparatorValues::Numbers),
         }
     }
 
@@ -473,6 +483,7 @@ impl MetricSemantics {
             column_fingerprint,
             slash_date_consistency,
             temporal_pair_order,
+            decimal_separator_values,
         } = self;
         if !check(text_length_unit, &other.text_length_unit, &mut all_recorded)
             || !check(null_tokens, &other.null_tokens, &mut all_recorded)
@@ -557,6 +568,11 @@ impl MetricSemantics {
             || !check(
                 temporal_pair_order,
                 &other.temporal_pair_order,
+                &mut all_recorded,
+            )
+            || !check(
+                decimal_separator_values,
+                &other.decimal_separator_values,
                 &mut all_recorded,
             )
         {
@@ -2528,6 +2544,7 @@ mod tests {
             "column_fingerprint": "xxh3_128_sum_v1",
             "slash_date_consistency": "majority_order",
             "temporal_pair_order": "timestamp",
+            "decimal_separator_values": "numbers",
         });
         assert_eq!(document["metric_semantics"], recorded);
         assert_eq!(summary_value(&report)["metric_semantics"], recorded);
