@@ -466,31 +466,35 @@ fn date_lag_days_is_optional_additive_and_rejects_null_or_non_integers() {
 fn schema_and_reader_agree_on_a_missing_violation_count() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("amounts.csv");
-    std::fs::write(&path, "amount\n1\n2\n").unwrap();
-    let report = Profiler::new()
-        .positive_columns(vec!["amount".to_string()])
-        .analyze_file(&path)
-        .unwrap();
-    let mut document = serde_json::to_value(&report).unwrap();
+    // Enough values for the outlier check, so accuracy is assessed either way.
+    let rows: String = (1..=60).map(|n| format!("{n}\n")).collect();
+    std::fs::write(&path, format!("amount\n{rows}")).unwrap();
     let validator = validator(&committed_schema());
-    for (checked, accepted) in [(2, false), (0, true)] {
+    // The sign rule checks every value; without it no rule checks any.
+    for (ruled, checked) in [(vec!["amount".to_string()], 60), (Vec::new(), 0)] {
+        let report = Profiler::new()
+            .positive_columns(ruled)
+            .analyze_file(&path)
+            .unwrap();
+        let mut document = serde_json::to_value(&report).unwrap();
         let accuracy = &mut document["quality"]["metrics"]["accuracy"];
-        assert!(accuracy["rule_values_checked"].is_u64());
+        assert_eq!(accuracy["rule_values_checked"], checked);
         accuracy
             .as_object_mut()
             .unwrap()
             .remove("rule_violating_values");
-        accuracy["rule_values_checked"] = json!(checked);
-        let refused =
-            serde_json::from_value::<ProfileReport>(document.clone()).is_err_and(|error| {
-                error
-                    .to_string()
-                    .contains("missing `rule_violating_values`")
-            });
-        assert_eq!(
-            (validator.is_valid(&document), !refused),
-            (accepted, accepted),
-            "rule_values_checked {checked}"
-        );
+        let read = serde_json::from_value::<ProfileReport>(document.clone());
+        assert_eq!(validator.is_valid(&document), checked == 0);
+        match read {
+            Ok(_) => assert_eq!(checked, 0),
+            Err(error) => {
+                assert!(checked > 0, "{error}");
+                assert!(
+                    error
+                        .to_string()
+                        .contains("missing `rule_violating_values`")
+                );
+            }
+        }
     }
 }

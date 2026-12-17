@@ -1783,6 +1783,13 @@ fn decode_quartiles(raw: &RawValue, path: &str) -> Result<FlatQuartiles, FlatSum
     })
 }
 
+/// Whether `text` spells a finite decimal, as `stats.exact` records one.
+fn is_decimal(text: &str) -> bool {
+    let unsigned = text.strip_prefix(['-', '+']).unwrap_or(text);
+    unsigned.starts_with(|c: char| c.is_ascii_digit() || c == '.')
+        && unsigned.parse::<f64>().is_ok()
+}
+
 fn decode_exact(
     raw: &RawValue,
     path: &str,
@@ -1805,11 +1812,11 @@ fn decode_exact(
         };
         let value = match v {
             RawValue::Null => None,
-            RawValue::Str(s) => Some(s.clone()),
+            RawValue::Str(s) if is_decimal(s) => Some(s.clone()),
             other => {
                 return Err(FlatSummaryError::Field {
                     path: format!("{path}.{key}"),
-                    expected: "a string or null".to_string(),
+                    expected: "a decimal string or null".to_string(),
                     got: other.to_string(),
                 });
             }

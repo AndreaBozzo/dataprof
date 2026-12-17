@@ -1836,6 +1836,10 @@ pub(crate) fn score_bounds_py<'py>(
     dict.set_item("confidence_level", bounds.confidence_level)?;
     dict.set_item("overall_score", interval(bounds.overall_score)?)?;
     dict.set_item("dimension_scores", dimensions)?;
+    // Absent when the sample settled every dimension, as the document has it.
+    if !bounds.open_dimensions.is_empty() {
+        dict.set_item("open_dimensions", &bounds.open_dimensions)?;
+    }
     Ok(dict)
 }
 

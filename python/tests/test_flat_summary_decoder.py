@@ -186,18 +186,24 @@ def test_from_dict_findings_compare_and_check_agree_across_shapes(
                 doc = copy.deepcopy(base)
                 if not _mutate_at(doc, field, op):
                     continue
+                # Rust's reader of the JSON form must give the same answer.
+                try:
+                    _dataprof.report_delta_json(json.dumps(doc), rich_report._delta_input())
+                    raw_error = None
+                except ValueError as exc:
+                    raw_error = exc
                 try:
                     loaded = dp.ProfileReport.from_dict(doc)
                 except ValueError:
-                    # Also verify Rust's raw summary delta reader refuses the JSON form.
-                    try:
-                        _dataprof.report_delta_json(json.dumps(doc), rich_report._delta_input())
+                    if raw_error is None:
                         disagreements.append(
                             f"{shape_name} {field} ({op}): from_dict refused, delta accepted"
                         )
-                    except ValueError:
-                        pass
                     continue
+                if raw_error is not None:
+                    disagreements.append(
+                        f"{shape_name} {field} ({op}): from_dict accepted, delta raised {raw_error}"
+                    )
 
                 # Once from_dict() succeeds, findings(), compare(), and baseline check()
                 # must all succeed without raising.
@@ -598,7 +604,11 @@ class _Unprintable:
         raise RuntimeError("no repr")
 
 
-@pytest.mark.parametrize("value", [_Unprintable(), chr(0xD800), {chr(0xD800): 1}])
+@pytest.mark.parametrize(
+    "value",
+    [_Unprintable(), chr(0xD800), {chr(0xD800): 1}, 10**5000],
+    ids=["no_repr", "surrogate", "surrogate_key", "integer_past_the_digit_limit"],
+)
 def test_a_value_rust_cannot_hold_is_refused_only_where_it_is_read(
     rich_report: dp.ProfileReport, value: Any
 ) -> None:
@@ -610,4 +620,37 @@ def test_a_value_rust_cannot_hold_is_refused_only_where_it_is_read(
     document = copy.deepcopy(base)
     document["columns"][0]["name"] = value
     with pytest.raises(ValueError, match=r"columns\[0\]\.name"):
+        dp.ProfileReport.from_dict(document)
+
+
+def test_open_dimensions_survive_an_export(rich_report: dp.ProfileReport) -> None:
+    """A dimension the sample left open keeps the overall score open (#1304)."""
+    bounds = {
+        "confidence_level": 0.95,
+        "overall_score": None,
+        "dimension_scores": {},
+        "open_dimensions": ["validity"],
+    }
+    flat = rich_report.to_dict()
+    flat["quality"]["score_bounds"] = bounds
+    native = json.loads(rich_report.to_json())
+    native["quality"]["score_bounds"] = bounds
+    for document in (flat, native):
+        loaded = dp.ProfileReport.from_dict(document)
+        exported = loaded.to_dict()
+        assert exported["quality"]["score_bounds"] == bounds
+        again = dp.ProfileReport.from_dict(exported)
+        before, after = (r.compare(rich_report)["quality_score"] for r in (loaded, again))
+        assert after == before
+
+
+@pytest.mark.parametrize("text", ["bad-decimal", "", "nan", "inf", "1_0", "1.5.2"])
+def test_an_exact_statistic_that_is_not_a_decimal_is_refused(text: str) -> None:
+    document = dp.profile({"a": list(range(50))}).to_dict()
+    stats = _numeric_column(document)["stats"]
+    for accepted in ("2.5", "-3", "1e5"):
+        stats["exact"] = {"max": accepted}
+        dp.ProfileReport.from_dict(document).to_dict()
+    stats["exact"] = {"max": text}
+    with pytest.raises(ValueError, match=r"columns\[0\]\.stats\.exact\.max"):
         dp.ProfileReport.from_dict(document)

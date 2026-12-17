@@ -819,6 +819,11 @@ remain valid.
 | `rule_values_checked` | numeric values, a literal past the `f64` range included, of the columns a range rule (`age`, percentage, `count`, `year` names) or the sign rule (`positive_columns`) applies to |
 | `rule_violating_values` | of those, the values breaking at least one rule, each counted once |
 
+A document that records a nonzero `rule_values_checked` without
+`rule_violating_values` is refused by the reader and the schema: reading it as
+0 violations would state a result it does not hold. Every release that writes
+the first field writes both.
+
 The accuracy score subtracts `100 * rule_violating_values / rule_values_checked`
 from `100 - outlier_ratio` (9 violating values of 20 take off 45 points);
 columns under no rule add nothing to either side,

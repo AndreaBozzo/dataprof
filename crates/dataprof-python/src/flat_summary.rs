@@ -236,8 +236,11 @@ fn py_to_raw(
         if let Ok(n) = value.extract::<u128>() {
             return Ok(RawValue::UInt(n));
         }
-        let digits: String = value.str()?.extract()?;
-        return Ok(RawValue::BigInt(digits));
+        // Python refuses to spell an integer past its digit limit.
+        return Ok(match value.str() {
+            Ok(digits) => RawValue::BigInt(digits.to_string_lossy().into_owned()),
+            Err(_) => RawValue::Other(py_repr(value)),
+        });
     }
     if let Ok(float) = value.cast::<PyFloat>() {
         return Ok(RawValue::Float(float.value()));
