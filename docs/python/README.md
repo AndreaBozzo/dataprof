@@ -1121,6 +1121,7 @@ if not result.passed:
 | `forbid_value_changes` | `list[str]` | Columns whose canonical values must match the baseline |
 | `forbid_date_regression` | `list[str]` | Date columns whose newest date (`max_datetime`) must not move earlier than the baseline's (0.15.1) |
 | `max_date_lag_increase` | `dict[str, int]` | How many calendar days a date column's lag (`reference_date - max_datetime`) may exceed the baseline's carried lag; no `"*"` form |
+| `max_unchanged_days` | `int` | How many calendar days the whole content may stay the same, counted from when the baseline first saw it. Needs no date column |
 | `max_distinct_drop` | `dict[str, float] \| float` | How far a column's distinct count may fall, in percent (0--100) of the baseline's count; fails only when its distinct share of non-null values fell as far (0.14+). Same shape as `max_null_percentage_increase` |
 | `max_row_count_drop` | `float` | How far the row count may fall, in percent (0--100) of the baseline's `rows_processed` (0.14+) |
 | `max_row_count_growth` | `float` | How far the row count may grow, in percent of the baseline's, 0 or more (0.14+) |
@@ -1714,6 +1715,38 @@ result = report.check(
 )
 ```
 
+**Content that stopped changing (0.16+).** A reference list or an export with no
+date column gives the date rules nothing to read. `max_unchanged_days` fails when
+the content itself has stayed the same for longer than the source's refresh
+interval:
+
+```python
+baseline = dp.ProfileReport.load("accepted.json")
+report = dp.profile("reference_list.csv")
+result = report.check(baseline=baseline, max_unchanged_days=35)  # monthly, plus slack
+if result.passed:
+    report.for_promotion(baseline).save("accepted.json")
+```
+
+The content is the same when both reports record the same `content_sha256`, or
+the same row count, the same columns and the same fingerprint on every column.
+Row order does not count as a change, and neither does rewriting the same rows
+as different bytes. Every saved report records `content_seen`, with the `first`
+and `last` day its content was seen. `for_promotion()`, and `--promote` on the
+command line, keep `first` while the content stays the same. Days follow
+`reference_date` when the run sets it, and the UTC date otherwise.
+
+Schedule the check on its own, reading the published file, since a refresh job
+that fails before it publishes never runs a check of its own. There is no
+default limit: it depends on how often the source refreshes.
+
+The check is not evaluated, under either `scope`, when nothing differs and
+something could not be compared: a partial or sampled read, a `columns=`
+selection, or a column without a fingerprint such as a nested one. Equal
+`content_sha256` values decide it in all three cases. Unchanged content against a
+baseline saved before 0.16, or against a flat `to_dict()` summary, is
+`not_in_baseline`; the next change of content passes and starts the count.
+
 **Rules about the column set (0.13+).** `require_columns` names columns the
 report must have, and needs no baseline. With a baseline,
 `forbid_removed_columns=True` requires every baseline column and
@@ -2103,7 +2136,7 @@ removals). On a separate held-out corpus split of 10 negative cases it produced
 
 What the starter policy does not cover:
 
-- **Frozen feeds** that republish unchanged data (add `max_date_age` sized to the source's cadence plus lag).
+- **Frozen feeds** that republish unchanged data (add `max_date_age` sized to the source's cadence plus lag, or `max_unchanged_days` for a source with no date column).
 - **Live-snapshot tables** whose row count shrinks normally as items expire (raise or remove `max_row_count_drop`).
 - **Domain value bounds and sentinels** such as `-999.99` (add `min_value` and `max_value`).
 - **Null spikes in non-key columns** (add `max_null_percentage_increase` or `max_null_count_increase` in a saved policy file).
@@ -2224,6 +2257,7 @@ skipped).
 | `--forbid-value-change COLUMN` (repeatable) | `forbid_value_changes` |
 | `--forbid-date-regression COLUMN` (repeatable, 0.15.1) | `forbid_date_regression` |
 | `--max-date-lag-increase COLUMN=DAYS` (repeatable) | `max_date_lag_increase` |
+| `--max-unchanged-days DAYS` | `max_unchanged_days` |
 | `--timeliness-clock fixed\|rolling` | `timeliness_clock` |
 
 A rule about change without `--baseline` is a policy error (exit `3`). The

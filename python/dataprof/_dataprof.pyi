@@ -408,6 +408,7 @@ class ProfileReport:
         forbid_value_changes: list[str] = ...,
         forbid_date_regression: list[str] = ...,
         max_date_lag_increase: list[tuple[str, int]] = ...,
+        max_unchanged_days: int | None = ...,
         max_distinct_drop: list[tuple[str, float]] = ...,
         max_distinct_drop_any: float | None = ...,
         max_row_count_drop: float | None = ...,

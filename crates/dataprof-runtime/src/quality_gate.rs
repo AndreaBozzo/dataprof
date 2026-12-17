@@ -96,6 +96,9 @@
 //! changes in multiplicity or null counts. A producer can craft rows to
 //! evade this check. Missing or incomparable fingerprints leave it unevaluated.
 //!
+//! [`QualityPolicy::max_unchanged_days`] is the opposite rule, over the whole
+//! content: it fails a source expected to refresh that has not.
+//!
 //! Rules about the column set decide on whether a column is there.
 //! [`QualityPolicy::require_columns`] names columns the report must have;
 //! [`QualityPolicy::forbid_removed_columns`] requires every baseline column,
@@ -659,6 +662,9 @@ pub enum CheckCode {
     /// A date column's lag behind the timeliness reference date may exceed the
     /// baseline's carried lag by at most the threshold's number of days.
     MaxDateLagIncrease,
+    /// The source's content may stay the same for at most the threshold's
+    /// number of days since it was first seen.
+    MaxUnchangedDays,
     /// A column's distinct count may fall at most the threshold's percentage
     /// of the baseline's, unless its distinct share of non-null values held.
     MaxDistinctDrop,
@@ -700,6 +706,7 @@ impl fmt::Display for CheckCode {
             Self::ForbidValueChanges => write!(f, "forbid_value_changes"),
             Self::ForbidDateRegression => write!(f, "forbid_date_regression"),
             Self::MaxDateLagIncrease => write!(f, "max_date_lag_increase"),
+            Self::MaxUnchangedDays => write!(f, "max_unchanged_days"),
             Self::MaxDistinctDrop => write!(f, "max_distinct_drop"),
             Self::RequireColumn => write!(f, "require_column"),
             Self::ForbidRemovedColumn => write!(f, "forbid_removed_column"),
@@ -1059,7 +1066,8 @@ impl Check {
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, schemars::JsonSchema)]
 #[non_exhaustive]
 pub struct BaselineReading {
-    /// The baseline's value, or `None` when it carries none.
+    /// The baseline's value, or `None` when it carries none. For
+    /// `max_unchanged_days`, the date the baseline's content was first seen.
     pub observed: Option<MetricValue>,
     /// Whether the data behind the baseline's value covers its whole source.
     pub evidence: Evidence,
@@ -1068,7 +1076,7 @@ pub struct BaselineReading {
     /// such as `max_distinct_drop` and the row count rules, in percent of the
     /// baseline's value, or, for `max_null_count_increase`, in nulls, or,
     /// for `forbid_date_regression` and `max_date_lag_increase`, in days.
-    /// `None` when either side has no value or the struct parent-null change
+    /// `None` for `max_unchanged_days`, and when either side has no value or the struct parent-null change
     /// makes the values incomparable.
     pub change: Option<MetricValue>,
     /// Where the baseline's whole-source score lies, when its score came
@@ -1405,6 +1413,7 @@ pub struct QualityPolicy {
     forbid_value_changes: BTreeSet<String>,
     forbid_date_regression: BTreeSet<String>,
     max_date_lag_increase: BTreeMap<String, u32>,
+    max_unchanged_days: Option<u32>,
     max_distinct_drop: BTreeMap<String, f64>,
     max_distinct_drop_any: Option<f64>,
     max_row_count_drop: Option<f64>,
@@ -1915,6 +1924,28 @@ impl QualityPolicy {
         self
     }
 
+    /// Fail when the source's content has stayed the same for more than
+    /// `max_days` calendar days (#1546), as a published file does when the job
+    /// that refreshes it stops. It needs no date column. Needs
+    /// [`evaluate_against`](Self::evaluate_against).
+    ///
+    /// The content is the same when both reports record the same
+    /// `content_sha256`, or the same row count, columns and column
+    /// fingerprints, whatever the row order. The days run from
+    /// [`ContentSeen::first`](crate::ContentSeen::first), which
+    /// [`ProfileReport::for_promotion`] carries while the content stays the
+    /// same, to the date of the report checked.
+    ///
+    /// Content that cannot be compared, such as a partial read or a nested
+    /// column behind different bytes, leaves the check unevaluated rather than
+    /// passed. So does unchanged content against a baseline written before
+    /// 0.16, which is [`NotEvaluated::NotInBaseline`]. Both hold under either
+    /// [`PolicyScope`].
+    pub fn max_unchanged_days(mut self, max_days: u32) -> Self {
+        self.max_unchanged_days = Some(max_days);
+        self
+    }
+
     /// Require every column the report profiled to be one the baseline
     /// profiled: a closed schema. Under [`PolicyScope::FullSource`], a report
     /// whose profiled columns may not be all of its source's also gets one
@@ -2110,6 +2141,7 @@ impl QualityPolicy {
             || !self.forbid_value_changes.is_empty()
             || !self.forbid_date_regression.is_empty()
             || !self.max_date_lag_increase.is_empty()
+            || self.max_unchanged_days.is_some()
             || !self.max_distinct_drop.is_empty()
             || self.max_distinct_drop_any.is_some()
             || self.max_row_count_drop.is_some()
@@ -2276,6 +2308,14 @@ impl QualityPolicy {
                 date_lag_increase_expectation(*days),
             );
         }
+        if let Some(days) = self.max_unchanged_days {
+            record(
+                CheckCode::MaxUnchangedDays,
+                None,
+                None,
+                unchanged_days_expectation(days),
+            );
+        }
         for (column, percent) in &self.max_distinct_drop {
             record(
                 CheckCode::MaxDistinctDrop,
@@ -2365,6 +2405,9 @@ impl QualityPolicy {
         checks.extend(self.fingerprint_checks(&delta, &sides));
         checks.extend(self.date_regression_checks(&delta, &sides));
         checks.extend(self.date_lag_increase_checks(report, &delta, &sides));
+        if let Some(days) = self.max_unchanged_days {
+            checks.push(self.unchanged_days_check(&delta, &sides, days));
+        }
         checks.extend(self.distinct_drop_checks(&delta, baseline, &current));
         // Collected once, so a rule over every column does not rescan the
         // other side's columns for each one.
@@ -2447,21 +2490,6 @@ impl QualityPolicy {
             .iter()
             .map(|column| (column.name.as_str(), column.fingerprint_changed))
             .collect();
-        let definition_a = fingerprint_definition(delta.metric_semantics.a.as_ref());
-        let definition_b = fingerprint_definition(delta.metric_semantics.b.as_ref());
-        // The canonical encoding reads a value by its lexical class, so the
-        // date grammar is part of the fingerprint's definition (#815). An
-        // unrecorded grammar is unknown, as in `ReportDelta`, also when a
-        // stored report is the current side.
-        let definition_gap = if definition_a.zip(definition_b).is_some_and(|(a, b)| a != b) {
-            Some("column_fingerprint")
-        } else if definition_a.is_some()
-            && (sides.a.date_forms().is_none() || sides.a.date_forms() != sides.b.date_forms())
-        {
-            Some("date_forms")
-        } else {
-            None
-        };
         self.forbid_value_changes
             .iter()
             .map(|column| {
@@ -2491,26 +2519,7 @@ impl QualityPolicy {
                     (_, None) => NotEvaluated::ColumnNotProfiled,
                     (None, Some(_)) => NotEvaluated::NotInBaseline,
                     (Some(a), Some(b)) => {
-                        if delta.incomparable_struct_null_columns.contains(name) {
-                            struct_parent_nulls_gap()
-                        } else if !delta.column_null_tokens_comparable(name) {
-                            null_tokens_gap()
-                        } else if let Some(definition) = definition_gap {
-                            NotEvaluated::DefinitionNotComparable {
-                                definition: definition.to_string(),
-                            }
-                        } else if a.fingerprint.is_none() || b.fingerprint.is_none() {
-                            NotEvaluated::FingerprintUnavailable {
-                                baseline_cause: a
-                                    .fingerprint
-                                    .is_none()
-                                    .then(|| sides.a.fingerprint_absence(a)),
-                                current_cause: b
-                                    .fingerprint
-                                    .is_none()
-                                    .then(|| sides.b.fingerprint_absence(b)),
-                            }
-                        } else if let Some(Some(changed)) = changes.get(name) {
+                        if let Some(Some(changed)) = changes.get(name) {
                             if *changed {
                                 check.status = CheckStatus::Failed;
                                 check.message =
@@ -2520,13 +2529,8 @@ impl QualityPolicy {
                                     "this column's fingerprint matches the baseline".into();
                             }
                             return check;
-                        } else {
-                            NotEvaluated::DefinitionNotComparable {
-                                definition: definition_gap
-                                    .unwrap_or("column_fingerprint")
-                                    .to_string(),
-                            }
                         }
+                        fingerprint_gap(delta, sides, name, a, b)
                     }
                 };
                 not_evaluated_change(check, reason, "this column's fingerprint")
@@ -6156,6 +6160,50 @@ fn baseline_reading(
     }
 }
 
+/// Why a column both sides profiled has no comparable fingerprints, when
+/// `ReportDelta` left `fingerprint_changed` unset.
+fn fingerprint_gap(
+    delta: &ReportDelta,
+    sides: &Sides<&ReportSide>,
+    name: &str,
+    a: &ColumnSide,
+    b: &ColumnSide,
+) -> NotEvaluated {
+    let definition_a = fingerprint_definition(delta.metric_semantics.a.as_ref());
+    let definition_b = fingerprint_definition(delta.metric_semantics.b.as_ref());
+    let not_comparable = |definition: &str| NotEvaluated::DefinitionNotComparable {
+        definition: definition.to_string(),
+    };
+    if delta.incomparable_struct_null_columns.contains(name) {
+        struct_parent_nulls_gap()
+    } else if !delta.column_null_tokens_comparable(name) {
+        null_tokens_gap()
+    } else if definition_a.zip(definition_b).is_some_and(|(a, b)| a != b) {
+        not_comparable("column_fingerprint")
+    } else if definition_a.is_some()
+        && (sides.a.date_forms().is_none() || sides.a.date_forms() != sides.b.date_forms())
+    {
+        // The canonical encoding reads a value by its lexical class, so the
+        // date grammar is part of the fingerprint's definition (#815). An
+        // unrecorded grammar is unknown, as in `ReportDelta`, also when a
+        // stored report is the current side.
+        not_comparable("date_forms")
+    } else if a.fingerprint.is_none() || b.fingerprint.is_none() {
+        NotEvaluated::FingerprintUnavailable {
+            baseline_cause: a
+                .fingerprint
+                .is_none()
+                .then(|| sides.a.fingerprint_absence(a)),
+            current_cause: b
+                .fingerprint
+                .is_none()
+                .then(|| sides.b.fingerprint_absence(b)),
+        }
+    } else {
+        not_comparable("column_fingerprint")
+    }
+}
+
 fn struct_parent_nulls_gap() -> NotEvaluated {
     NotEvaluated::DefinitionNotComparable {
         definition: "struct_parent_nulls".to_string(),
@@ -7771,6 +7819,9 @@ fn no_invalid_count_message(data_type: &DataType) -> &'static str {
         }
     }
 }
+
+pub(crate) mod unchanged_content;
+use unchanged_content::unchanged_days_expectation;
 
 #[cfg(test)]
 mod tests;

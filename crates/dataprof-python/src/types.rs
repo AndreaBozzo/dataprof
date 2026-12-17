@@ -2071,6 +2071,7 @@ impl PyProfileReport {
         forbid_value_changes = Vec::new(),
         forbid_date_regression = Vec::new(),
         max_date_lag_increase = Vec::new(),
+        max_unchanged_days = None,
         max_distinct_drop = Vec::new(),
         max_distinct_drop_any = None,
         max_row_count_drop = None,
@@ -2115,6 +2116,7 @@ impl PyProfileReport {
         forbid_value_changes: Vec<String>,
         forbid_date_regression: Vec<String>,
         max_date_lag_increase: Vec<(String, u32)>,
+        max_unchanged_days: Option<u32>,
         max_distinct_drop: Vec<(String, f64)>,
         max_distinct_drop_any: Option<f64>,
         max_row_count_drop: Option<f64>,
@@ -2214,6 +2216,9 @@ impl PyProfileReport {
         for (column, days) in max_date_lag_increase {
             policy = policy.max_date_lag_increase(column, days);
         }
+        if let Some(days) = max_unchanged_days {
+            policy = policy.max_unchanged_days(days);
+        }
         for (column, percent) in max_distinct_drop {
             policy = policy.max_distinct_drop(column, percent);
         }
@@ -2256,7 +2261,7 @@ impl PyProfileReport {
     }
 
     /// Return a copy of this report prepared for promotion as the next baseline
-    /// after passing against `baseline` (#1533).
+    /// after passing against `baseline` (#1533, #1546).
     fn for_promotion(&self, baseline: DeltaInput) -> PyResult<Self> {
         let side = baseline.side("for_promotion()")?;
         Ok(Self::new(self.inner.for_promotion(&side)))

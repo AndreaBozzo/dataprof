@@ -67,6 +67,7 @@ _POLICY_DEFAULTS: dict[str, Any] = {
     "forbid_value_changes": None,
     "forbid_date_regression": None,
     "max_date_lag_increase": None,
+    "max_unchanged_days": None,
     "max_distinct_drop": None,
     "max_row_count_drop": None,
     "max_row_count_growth": None,
@@ -750,6 +751,14 @@ def _parser(argv: list[str] | None = None) -> _CheckArgumentParser:
         "baseline's carried lag; repeatable",
     )
     parser.add_argument(
+        "--max-unchanged-days",
+        dest="max_unchanged_days",
+        type=int,
+        metavar="DAYS",
+        help="how many days the whole content may stay the same, counted from when the "
+        "promoted baselines first saw it",
+    )
+    parser.add_argument(
         "--forbid-removed-columns",
         action="store_const",
         const=True,
@@ -1290,7 +1299,7 @@ def _run_single(
 
     # Save the unconditional report first. A failure there must leave the
     # promotion target untouched. save() stages next to the target and replaces it.
-    # Only a promotion pays for the copy that carries the date lags forward.
+    # Only a promotion pays for the copy that carries the freshness state forward.
     promoting = promote is not None and result.passed
     promoted_report = (
         report.for_promotion(baseline) if promoting and baseline is not None else report

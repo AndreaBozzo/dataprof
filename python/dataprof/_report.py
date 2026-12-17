@@ -1068,6 +1068,10 @@ class ProfileReport:
         For each date column whose newest date did not advance past ``baseline``'s,
         the promoted report carries the smaller of ``baseline``'s carried lag and
         this report's lag so a stalled feed cannot creep across repeated promotions.
+
+        While the content is the same as ``baseline``'s, the promoted report also
+        keeps the day it was first seen (``content_seen`` in the saved JSON), which
+        ``check(max_unchanged_days=...)`` counts from.
         """
         if not isinstance(baseline, ProfileReport):
             raise TypeError(
@@ -1109,6 +1113,7 @@ class ProfileReport:
         forbid_value_changes: _Sequence[str] | None = None,
         forbid_date_regression: _Sequence[str] | None = None,
         max_date_lag_increase: _Mapping[str, int] | None = None,
+        max_unchanged_days: int | None = None,
         max_distinct_drop: _Mapping[str, float] | float | None = None,
         max_row_count_drop: float | None = None,
         max_row_count_growth: float | None = None,
@@ -1369,6 +1374,16 @@ class ProfileReport:
                 promoted runs fail once cumulative staleness exceeds the limit.
                 A baseline from before 0.16 without ``date_lag_days`` is
                 ``not_in_baseline``.
+            max_unchanged_days: Days the whole content may stay the same, for
+                a source expected to refresh: ``35`` for a monthly file. It
+                needs no date column. The content is the same when both
+                reports record the same ``content_sha256``, or the same row
+                count, columns and column fingerprints, whatever the row
+                order. The days run from when the content was first seen,
+                which :meth:`for_promotion` (or ``--promote``) carries while
+                it stays the same. Content that cannot be compared, such as a
+                partial read, is not evaluated, and unchanged content against
+                a baseline from before 0.16 is ``not_in_baseline``.
             require_columns: Columns this report must have; needs no baseline.
                 One check per name, in name order.
             forbid_removed_columns: Require every column the baseline profiled
@@ -1477,6 +1492,7 @@ class ProfileReport:
                 forbid_value_changes=forbid_value_changes,
                 forbid_date_regression=forbid_date_regression,
                 max_date_lag_increase=max_date_lag_increase,
+                max_unchanged_days=max_unchanged_days,
                 max_distinct_drop=max_distinct_drop,
                 max_row_count_drop=max_row_count_drop,
                 max_row_count_growth=max_row_count_growth,

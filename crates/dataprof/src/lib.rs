@@ -65,7 +65,7 @@ pub use dataprof_parquet::{
 };
 pub use dataprof_runtime::{
     AnalysisSettings, BaselineComparison, BaselineReading, COLUMN_SAMPLE_CAPACITY, Check,
-    CheckBounds, CheckCode, CheckStatus, ColumnFingerprintAlgorithm, ColumnSelection,
+    CheckBounds, CheckCode, CheckStatus, ColumnFingerprintAlgorithm, ColumnSelection, ContentSeen,
     DEFAULT_MIXED_TYPES_PERCENTAGE, DEFAULT_NULL_HEAVY_PERCENTAGE, Diagnostic, DiagnosticCode,
     Evidence, EvidenceGap, EvidenceValue, Expectation, Finding, FindingCode, FindingPolicy,
     FindingPolicyError, FindingsInput, FindingsResult, GATE_RESULT_SCHEMA_VERSION, GateResult,

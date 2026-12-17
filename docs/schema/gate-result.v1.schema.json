@@ -47,7 +47,7 @@
               "type": "null"
             }
           ],
-          "description": "The check's `observed` minus the baseline's, at the report's\nserialized precision: in points, or, for a rule on a relative change\nsuch as `max_distinct_drop` and the row count rules, in percent of the\nbaseline's value, or, for `max_null_count_increase`, in nulls, or,\nfor `forbid_date_regression` and `max_date_lag_increase`, in days.\n`None` when either side has no value or the struct parent-null change\nmakes the values incomparable."
+          "description": "The check's `observed` minus the baseline's, at the report's\nserialized precision: in points, or, for a rule on a relative change\nsuch as `max_distinct_drop` and the row count rules, in percent of the\nbaseline's value, or, for `max_null_count_increase`, in nulls, or,\nfor `forbid_date_regression` and `max_date_lag_increase`, in days.\n`None` for `max_unchanged_days`, and when either side has no value or the struct parent-null change\nmakes the values incomparable."
         },
         "evidence": {
           "$ref": "#/$defs/Evidence",
@@ -62,7 +62,7 @@
               "type": "null"
             }
           ],
-          "description": "The baseline's value, or `None` when it carries none."
+          "description": "The baseline's value, or `None` when it carries none. For\n`max_unchanged_days`, the date the baseline's content was first seen."
         }
       },
       "required": [
@@ -347,6 +347,11 @@
         {
           "const": "max_date_lag_increase",
           "description": "A date column's lag behind the timeliness reference date may exceed the\nbaseline's carried lag by at most the threshold's number of days.",
+          "type": "string"
+        },
+        {
+          "const": "max_unchanged_days",
+          "description": "The source's content may stay the same for at most the threshold's\nnumber of days since it was first seen.",
           "type": "string"
         },
         {

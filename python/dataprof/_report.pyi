@@ -193,6 +193,7 @@ class ProfileReport:
         forbid_value_changes: Sequence[str] | None = ...,
         forbid_date_regression: Sequence[str] | None = ...,
         max_date_lag_increase: Mapping[str, int] | None = ...,
+        max_unchanged_days: int | None = ...,
         max_distinct_drop: Mapping[str, float] | float | None = ...,
         max_row_count_drop: float | None = ...,
         max_row_count_growth: float | None = ...,
