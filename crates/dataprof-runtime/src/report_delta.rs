@@ -2295,13 +2295,18 @@ impl ReportSide {
                     .is_none_or(format_may_hold_json_numbers),
                 Some(SummarySourceType::Query | SummarySourceType::Other) | None => true,
             },
-            separator_failures: quality
-                .and_then(|quality| quality.consistency.as_ref())
-                .is_some_and(|consistency| {
+            separator_failures: quality.is_some_and(|quality| match &quality.consistency {
+                Some(consistency) => {
                     holds_separator_failures(consistency.contributions.as_deref(), |entry| {
                         &entry.component
                     })
-                }),
+                }
+                // A score with no block behind it does not say what it counted.
+                None => {
+                    let dimension = QualityDimension::Consistency.to_string();
+                    matches!(quality.dimension_scores.get(&dimension), Some(Some(_)))
+                }
+            }),
             unlisted_components: unlisted.clone(),
         })
     }

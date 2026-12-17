@@ -101,6 +101,18 @@ def _legacy(report: Any, flat: bool, drop_contributions: bool = False) -> Any:
     return dp.ProfileReport.from_json(json.dumps(document))
 
 
+def test_a_summary_with_a_score_and_no_consistency_block_is_not_comparable() -> None:
+    report = dp.profile({"v": TEXT})
+    document = report.to_dict()
+    del document["metric_semantics"]["decimal_separator_values"]
+    del document["quality"]["consistency"]
+    baseline = dp.ProfileReport.from_dict(document)
+    result = report.check(baseline=baseline, max_dimension_score_drops={"consistency": 0.0})
+    (check,) = result.checks
+    reason = {"reason": "definition_not_comparable", "definition": "decimal_separator_values"}
+    assert (check.status, check.reason) == ("not_evaluated", reason)
+
+
 @pytest.mark.parametrize("flat", [False, True], ids=["native", "flat"])
 @pytest.mark.parametrize(
     ("values", "drop_contributions", "undecided"),
