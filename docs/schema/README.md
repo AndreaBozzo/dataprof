@@ -1862,7 +1862,9 @@ identifiers can differ in type.
 
 Quality scores do not move: consistency counts the same values either way, and
 a mostly numeric text column is not scored against dates for its name. Against
-an older baseline such a column can report a type change. The field is additive
+an older baseline such a column can report a type change. The starter policy
+derived from an older baseline has no `column_types` rule for it; a policy file
+that asks for `float` fails until it is edited. The field is additive
 and not `required`; an explicit `null` is malformed.
 
 ## v1 additive value: `metric_semantics.date_forms` `"minute_datetimes"`

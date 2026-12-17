@@ -512,6 +512,7 @@ def _derive_starter_policy(baseline: _Any) -> dict[str, _Any]:
     # the rule not evaluated even against an unchanged source.
     null_tokens_recorded = metric_semantics.get("null_tokens") is not None
     date_forms_recorded = metric_semantics.get("date_forms") is not None
+    declared_text_recorded = metric_semantics.get("declared_text_typing") is not None
 
     for name in baseline:
         # "*" means every column in the null rules and is refused by the
@@ -522,7 +523,17 @@ def _derive_starter_policy(baseline: _Any) -> dict[str, _Any]:
         non_null = col.total_count - col.null_count
         dtype = col.data_type
 
-        if non_null > 0 and dtype in _DATA_TYPES:
+        # Before declared_text_typing was recorded, a declared text column was
+        # numeric with text among its values. It is string now, so the old type
+        # would fail an unchanged source, and a failing run promotes no new
+        # baseline. No other declared type leaves invalid values in a float.
+        retyped_text = (
+            not declared_text_recorded
+            and dtype == "float"
+            and col.native_type is not None
+            and col.invalid_count != 0
+        )
+        if non_null > 0 and dtype in _DATA_TYPES and not retyped_text:
             column_types[name] = dtype
 
         if (

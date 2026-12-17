@@ -2123,7 +2123,7 @@ evaluate under `scope="full_source"`:
 
 - `min_rows: 1` (when the baseline has at least one row; also the bootstrap rule when `--allow-missing-baseline` runs before a baseline exists)
 - `forbid_removed_columns: true` (when the baseline has at least one column)
-- `column_types` for each column with at least one non-null value
+- `column_types` for each column with at least one non-null value, except a `float` column with a declared source type and invalid values in a baseline written before 0.16, which may be typed `string` now
 - On a full (unsampled, untruncated) baseline read:
   - `max_row_count_drop: 5.0`
   - `unique_columns` for non-null, exact-distinct columns with at least 50 rows, excluding `float`, `boolean`, and `nested` columns, and `max_null_count_increase: 0` for the same columns when the baseline records its null-token definition
