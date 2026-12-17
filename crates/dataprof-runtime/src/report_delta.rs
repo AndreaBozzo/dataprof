@@ -86,17 +86,16 @@ use dataprof_core::{
     TypeHomogeneity, ValueFacts,
 };
 use dataprof_metrics::{
-    AccuracyMetrics, CompletenessMetrics, ConsistencyMetrics, ExactDecimal, PrecisionMetrics,
-    QualityAssessment, QualityMetrics, ScoreBounds, TimelinessClock, TimelinessMetrics,
-    UniquenessMetrics, ValidityMetrics,
+    ExactDecimal, QualityAssessment, QualityContribution, ScoreBounds, TimelinessClock,
 };
 use serde::ser::{SerializeMap, Serializer};
 
 use dataprof_metrics::analysis::metrics::is_likely_date_column;
 
+use crate::flat_summary::{FlatColumnStats, FlatQuality, FlatSummary};
 use crate::profile_report::{
-    AnalysisSettings, ColumnFingerprintAlgorithm, ColumnSelection, ContentSeen, MetricSemantics,
-    PatternLocale, ProfileReport, ReportGenerator, SourceIdentity, TemporalPair,
+    ColumnFingerprintAlgorithm, ColumnSelection, ContentSeen, MetricSemantics, PatternLocale,
+    ProfileReport, ReportGenerator, SourceIdentity, TemporalPair,
 };
 use crate::quality_gate::{
     Evidence, EvidenceGap, NewestDate, NormalizedDecimal, Provenance, count_change,
@@ -1336,14 +1335,11 @@ impl ColumnSide {
 /// Whether the contributions behind a consistency score hold a
 /// mixed-separator failure, which is written only when there is one.
 /// Unrecorded contributions may.
-fn holds_separator_failures<T>(
-    contributions: Option<&[T]>,
-    component: impl Fn(&T) -> &str,
-) -> bool {
+fn holds_separator_failures(contributions: Option<&[QualityContribution]>) -> bool {
     contributions.is_none_or(|entries| {
         entries
             .iter()
-            .any(|entry| component(entry) == "mixed_decimal_separators")
+            .any(|entry| entry.component == "mixed_decimal_separators")
     })
 }
 
@@ -1777,9 +1773,7 @@ impl ReportSide {
             separator_failures: quality
                 .and_then(|assessment| assessment.metrics.consistency.as_ref())
                 .is_some_and(|consistency| {
-                    holds_separator_failures(consistency.contributions.as_deref(), |entry| {
-                        &entry.component
-                    })
+                    holds_separator_failures(consistency.contributions.as_deref())
                 }),
             unlisted_components: unlisted,
         }
@@ -1798,7 +1792,7 @@ impl ReportSide {
     /// as findings over a loaded one. Fails when the object holds a field of
     /// the wrong type.
     pub fn summary_quality_unlisted_components(quality: &str) -> serde_json::Result<Vec<String>> {
-        let quality: SummaryQuality = serde_json::from_str(quality)?;
+        let quality = FlatQuality::from_json(quality).map_err(serde::de::Error::custom)?;
         Ok(quality.unlisted_components())
     }
 
@@ -2054,7 +2048,13 @@ impl ReportSide {
     /// Fails when the document lacks `source` or `columns`, or holds a
     /// field of the wrong type.
     pub fn from_summary_json(text: &str) -> serde_json::Result<Self> {
-        let summary: Summary = serde_json::from_str(text)?;
+        let summary = FlatSummary::from_json(text).map_err(serde::de::Error::custom)?;
+        Ok(Self::from_flat_summary(&summary))
+    }
+
+    /// Build a comparison side from an already-decoded [`FlatSummary`].
+    #[doc(hidden)]
+    pub fn from_flat_summary(summary: &FlatSummary) -> Self {
         let execution = &summary.execution;
         let known_gap = scan_coverage(
             execution.source_exhausted == Some(false) || execution.truncation_reason.is_some(),
@@ -2078,29 +2078,25 @@ impl ReportSide {
         // recorded: a missing list reads as empty here, as it does in the
         // Python loader.
         let assessed: Option<Vec<QualityDimension>> = quality.and_then(|quality| {
-            let parsed: Vec<QualityDimension> = quality
-                .assessed_dimensions
-                .iter()
-                // A dimension a later release added is dropped here: when it
-                // was sampled, its component label is unknown and
-                // `sampled_component_evidence` leaves the overall score
-                // unrecorded; when it was exact it changes no coverage.
-                .filter_map(|name| name.parse().ok())
-                .collect();
+            let parsed = quality.assessed_dimensions.clone();
             (!(parsed.is_empty() && quality.overall_score.is_some())).then_some(parsed)
         });
         let unlisted = quality
-            .map(SummaryQuality::unlisted_components)
+            .map(FlatQuality::unlisted_components)
             .unwrap_or_default();
         let sample_evidence = |provenance| {
             let Some(quality) = quality else {
                 return Evidence::Complete;
             };
+            let diagnostic = quality
+                .diagnostic_sampled_dimensions
+                .as_deref()
+                .unwrap_or(&[]);
             let score_sampled: Option<Vec<String>> =
                 quality.sampled_dimensions.as_ref().map(|sampled| {
                     sampled
                         .iter()
-                        .filter(|label| !quality.diagnostic_sampled_dimensions.contains(label))
+                        .filter(|label| !diagnostic.contains(label))
                         .cloned()
                         .collect()
                 });
@@ -2122,12 +2118,7 @@ impl ReportSide {
                     assessed.as_deref().unwrap_or_default(),
                     overall_left_open(
                         quality.score_bounds.as_ref(),
-                        |dimension| {
-                            quality
-                                .dimension_scores
-                                .get(&dimension.to_string())
-                                .is_none_or(Option::is_none)
-                        },
+                        |dimension| quality.dimension_score(dimension).is_none(),
                         quality.score_weights.as_ref(),
                     ),
                     provenance,
@@ -2139,65 +2130,61 @@ impl ReportSide {
             .into_iter()
             .map(|dimension| DimensionSide {
                 dimension,
-                score: at_precision(
-                    quality
-                        .and_then(|quality| quality.dimension_scores.get(&dimension.to_string()))
-                        .copied()
-                        .flatten(),
-                ),
+                score: at_precision(quality.and_then(|quality| quality.dimension_score(dimension))),
                 evidence: evidence(Provenance::Dimension(dimension)),
                 sample_evidence: sample_evidence(Provenance::Dimension(dimension)),
             })
             .collect();
-        let columns = summary
+        let columns: Vec<ColumnSide> = summary
             .columns
-            .into_iter()
+            .iter()
             .map(|column| {
                 let counts = column.total_count.zip(column.null_count);
                 let populated = counts.is_none_or(|(total, nulls)| nulls < total);
-                let forms = column.type_homogeneity.as_ref().and_then(summary_forms);
-                let date_stats = column
-                    .stats
-                    .as_ref()
-                    .map(|stats| {
-                        summary_date_stats(stats, summary.metric_semantics.as_ref(), counts, forms)
-                    })
-                    .transpose()?
-                    .flatten();
+                let forms = column.type_homogeneity.filter(|f| {
+                    f.numeric
+                        .checked_add(f.date)
+                        .and_then(|sum| sum.checked_add(f.boolean))
+                        .and_then(|sum| sum.checked_add(f.text))
+                        .is_some()
+                });
+                let date_stats = column.stats.as_ref().and_then(|stats| {
+                    flat_date_stats(stats, summary.metric_semantics.as_ref(), counts, forms)
+                });
                 let mixed_slash_order = date_stats
                     .as_ref()
                     .is_some_and(|stats| stats.slash_date_order == Some(SlashDateOrder::Mixed));
-                Ok(ColumnSide {
-                    name: column.name,
+                ColumnSide {
+                    name: column.name.clone(),
                     null_pct: at_precision(column.null_percentage),
                     // A name this build does not know comes from a later release and
                     // reads as unrecorded, since this build has no type to name it with.
                     data_type: column.data_type.as_deref().and_then(DataType::from_name),
                     counts,
-                    native_type: column.native_type,
-                    fingerprint: column.fingerprint,
+                    native_type: column.native_type.clone(),
+                    fingerprint: column.fingerprint.clone(),
                     mixed_slash_order,
                     unique_count: column.unique_count,
                     unique_count_is_approximate: column.unique_count_is_approximate,
                     numeric_stats: populated
-                        .then(|| column.stats.as_ref().and_then(summary_numeric_stats))
+                        .then(|| column.stats.as_ref().and_then(flat_numeric_stats))
                         .flatten(),
                     date_stats,
-                    quartiles_differ: column.stats.as_ref().is_some_and(summary_quartiles_differ),
-                    max_text_length: column.stats.as_ref().and_then(summary_max_text_length),
+                    quartiles_differ: column.stats.as_ref().is_some_and(flat_quartiles_differ),
+                    max_text_length: column.stats.as_ref().and_then(|stats| stats.max_length),
                     forms,
-                })
+                }
             })
-            .collect::<serde_json::Result<Vec<_>>>()?;
-        Ok(Self {
+            .collect();
+        Self {
             reference: ReportReference {
                 id: None,
                 timestamp: None,
-                source: summary.source,
+                source: summary.source.clone(),
                 rows_processed: execution.rows_processed,
                 evidence: scan,
-                generator: summary.generator,
-                source_identity: summary.source_identity,
+                generator: summary.generator.clone(),
+                source_identity: summary.source_identity.clone(),
             },
             content_seen: None,
             quality_score: at_precision(quality.and_then(|quality| quality.overall_score)),
@@ -2225,17 +2212,15 @@ impl ReportSide {
                 .schema_version
                 .is_some_and(|version| version >= 1)
                 .then(|| identifier_order(&summary.semantic_hint_bindings)),
-            metric_semantics: summary.metric_semantics,
-            struct_parent_null_columns: summary.struct_parent_null_columns,
-            may_have_struct_parent_nulls: match summary.source_type {
-                Some(SummarySourceType::Dataframe | SummarySourceType::Other) | None => true,
-                Some(SummarySourceType::Stream) => summary
+            metric_semantics: summary.metric_semantics.clone(),
+            struct_parent_null_columns: summary.struct_parent_null_columns.clone(),
+            may_have_struct_parent_nulls: match summary.source_type.as_deref() {
+                Some("file" | "bytes" | "query") => false,
+                Some("stream") => summary
                     .source_format
                     .as_ref()
                     .is_none_or(|format| *format == FileFormat::Arrow),
-                Some(
-                    SummarySourceType::File | SummarySourceType::Bytes | SummarySourceType::Query,
-                ) => false,
+                _ => true,
             },
             pattern_locale: summary
                 .analysis_settings
@@ -2263,164 +2248,113 @@ impl ReportSide {
                 .analysis_settings
                 .as_ref()
                 .map(|settings| settings.unique_keys.clone().unwrap_or_default()),
-            column_selection: summary.analysis_settings.map(|settings| settings.columns),
+            column_selection: summary
+                .analysis_settings
+                .as_ref()
+                .map(|settings| settings.columns.clone()),
             // The rule the canonical reader applies, over the kind and the
             // format the summary recorded. A summary written before 0.14 has
             // no format, so only a query, which always declares its columns,
             // counts there (#1028).
-            schema_declared: match summary.source_type {
-                Some(SummarySourceType::Query) => true,
+            schema_declared: match summary.source_type.as_deref() {
+                Some("query") => true,
                 // A summary from before 0.15 does not say, and a list of
                 // records was a dataframe there too (#1469).
-                Some(SummarySourceType::Dataframe) => summary.columns_declared == Some(true),
-                Some(SummarySourceType::File | SummarySourceType::Bytes) => summary
+                Some("dataframe") => summary.columns_declared == Some(true),
+                Some("file" | "bytes") => summary
                     .source_format
                     .as_ref()
                     .is_some_and(file_format_declares_schema),
-                Some(SummarySourceType::Stream) => summary
+                Some("stream") => summary
                     .source_format
                     .as_ref()
                     .is_some_and(stream_format_declares_schema),
-                Some(SummarySourceType::Other) | None => false,
+                _ => false,
             },
             // The kind and format the summary recorded. One written before
             // 0.14 has no format, so only a DataFrame settles it there.
-            json_numbers: match summary.source_type {
-                Some(SummarySourceType::Dataframe) => false,
-                Some(
-                    SummarySourceType::File | SummarySourceType::Bytes | SummarySourceType::Stream,
-                ) => summary
+            json_numbers: match summary.source_type.as_deref() {
+                Some("dataframe") => false,
+                Some("file" | "bytes" | "stream") => summary
                     .source_format
                     .as_ref()
                     .is_none_or(format_may_hold_json_numbers),
-                Some(SummarySourceType::Query | SummarySourceType::Other) | None => true,
+                _ => true,
             },
             separator_failures: quality.is_some_and(|quality| match &quality.consistency {
-                Some(consistency) => {
-                    holds_separator_failures(consistency.contributions.as_deref(), |entry| {
-                        &entry.component
-                    })
-                }
+                Some(consistency) => holds_separator_failures(consistency.contributions.as_deref()),
                 // A score with no block behind it does not say what it counted.
-                None => {
-                    let dimension = QualityDimension::Consistency.to_string();
-                    matches!(quality.dimension_scores.get(&dimension), Some(Some(_)))
-                }
+                None => quality
+                    .dimension_score(QualityDimension::Consistency)
+                    .is_some(),
             }),
-            unlisted_components: unlisted.clone(),
-        })
+            unlisted_components: unlisted,
+        }
     }
 }
 
-/// The field's absence represents a legacy summary; JSON null is malformed.
-/// Include its name because serde_json's default type error omits the key.
-fn summary_metric_semantics<'de, D>(deserializer: D) -> Result<Option<MetricSemantics>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    crate::profile_report::present_value(deserializer).map_err(|error| {
-        <D::Error as serde::de::Error>::custom(format!("metric_semantics: {error}"))
+fn flat_numeric_stats(stats: &FlatColumnStats) -> Option<NumericColumnStats> {
+    let min = at_value_precision(stats.min);
+    let max = at_value_precision(stats.max);
+    let mean = at_statistic_precision(stats.mean);
+    let std_dev = at_statistic_precision(stats.std_dev);
+    let exact_field = |name: &str| {
+        stats.exact.as_ref().and_then(|entries| {
+            entries
+                .iter()
+                .rev()
+                .find_map(|(k, v)| (k == name).then(|| v.clone()).flatten())
+        })
+    };
+    let exact_min = min.and_then(|_| exact_field("min"));
+    let exact_max = max.and_then(|_| exact_field("max"));
+    (min.is_some() || max.is_some() || mean.is_some() || std_dev.is_some()).then_some(
+        NumericColumnStats {
+            min,
+            max,
+            mean,
+            std_dev,
+            exact_min,
+            exact_max,
+        },
+    )
+}
+
+fn flat_quartiles_differ(stats: &FlatColumnStats) -> bool {
+    stats.is_approximate == Some(false)
+        && stats
+            .quartiles
+            .as_ref()
+            .and_then(|q| q.q1.zip(q.q3))
+            .is_some_and(|(q1, q3)| q1 != q3)
+}
+
+fn flat_date_stats(
+    stats: &FlatColumnStats,
+    semantics: Option<&MetricSemantics>,
+    counts: Option<(usize, usize)>,
+    forms: Option<TypeHomogeneity>,
+) -> Option<DateColumnStats> {
+    if !stats.has_date_stats() {
+        return None;
+    }
+    let (max_datetime, malformed) = match stats.max_datetime.as_deref() {
+        Some(text) if !text.is_empty() => {
+            match chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d") {
+                Ok(date) => (Some(date), false),
+                Err(_) => (None, true),
+            }
+        }
+        _ => (None, false),
+    };
+    Some(DateColumnStats {
+        max_datetime,
+        malformed,
+        slash_date_order: stats.slash_date_order,
+        statistics_evidence: date_statistics_evidence_from(semantics, counts, forms),
+        // The flat summary does not carry `date_lag_days`.
+        carried_lag_days: None,
     })
-}
-
-fn summary_schema_version<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    crate::profile_report::present_value(deserializer)
-        .map_err(|error| <D::Error as serde::de::Error>::custom(format!("schema_version: {error}")))
-}
-
-/// An absent value belongs to a legacy summary; an explicit null does not.
-fn summary_analysis_settings<'de, D>(deserializer: D) -> Result<Option<AnalysisSettings>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    crate::profile_report::present_value(deserializer).map_err(|error| {
-        <D::Error as serde::de::Error>::custom(format!("analysis_settings: {error}"))
-    })
-}
-
-/// Only an absent key may use the summary version's legacy weight semantics.
-fn summary_score_weights<'de, D>(deserializer: D) -> Result<Option<QualityScoreWeights>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    crate::profile_report::present_value(deserializer).map_err(|error| {
-        <D::Error as serde::de::Error>::custom(format!("quality.score_weights: {error}"))
-    })
-}
-
-/// The fields of a flat summary a comparison reads. Everything else in the
-/// document is ignored.
-#[derive(serde::Deserialize)]
-struct Summary {
-    source: String,
-    /// Absent from a summary that did not record it, which declares nothing.
-    #[serde(default)]
-    source_type: Option<SummarySourceType>,
-    /// Absent before 0.14, and for a source that records no format. A format
-    /// this build does not know reads as `Unknown`, which declares nothing.
-    #[serde(default)]
-    source_format: Option<FileFormat>,
-    /// Absent before 0.15, and for a source that is not a dataframe.
-    #[serde(default)]
-    columns_declared: Option<bool>,
-    execution: SummaryExecution,
-    columns: Vec<SummaryColumn>,
-    quality: Option<SummaryQuality>,
-    #[serde(default, deserialize_with = "summary_metric_semantics")]
-    metric_semantics: Option<MetricSemantics>,
-    #[serde(default)]
-    struct_parent_null_columns: BTreeSet<String>,
-    /// Absent before 0.10, whose summaries did not record hints either.
-    #[serde(default, deserialize_with = "summary_schema_version")]
-    schema_version: Option<u32>,
-    #[serde(default)]
-    semantic_hint_bindings: Vec<SemanticHintBinding>,
-    /// Absent before 0.13. An explicit null is malformed, as in the
-    /// canonical reader and Python's `from_dict()`.
-    #[serde(default, deserialize_with = "summary_analysis_settings")]
-    analysis_settings: Option<AnalysisSettings>,
-    /// Absent before 0.14, or when the build recorded none. An explicit null
-    /// is malformed, as in the canonical reader.
-    #[serde(default, deserialize_with = "summary_generator")]
-    generator: Option<ReportGenerator>,
-    /// Absent when the caller supplied no version. An explicit null is
-    /// malformed, as in the canonical reader.
-    #[serde(default, deserialize_with = "summary_source_identity")]
-    source_identity: Option<SourceIdentity>,
-}
-
-fn summary_generator<'de, D>(deserializer: D) -> Result<Option<ReportGenerator>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    crate::profile_report::present_value(deserializer)
-        .map_err(|error| <D::Error as serde::de::Error>::custom(format!("generator: {error}")))
-}
-
-fn summary_source_identity<'de, D>(deserializer: D) -> Result<Option<SourceIdentity>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    crate::profile_report::present_value(deserializer).map_err(|error| {
-        <D::Error as serde::de::Error>::custom(format!("source_identity: {error}"))
-    })
-}
-
-/// A flat summary's `source_type`. A kind a later release adds declares
-/// nothing this build can rely on.
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum SummarySourceType {
-    File,
-    Bytes,
-    Stream,
-    Dataframe,
-    Query,
-    #[serde(other)]
-    Other,
 }
 
 /// Whether a source declares its columns up front: a CSV header, a Parquet
@@ -2464,360 +2398,6 @@ fn stream_format_declares_schema(format: &FileFormat) -> bool {
         format,
         FileFormat::Csv | FileFormat::Parquet | FileFormat::Arrow
     )
-}
-
-#[derive(serde::Deserialize)]
-struct SummaryExecution {
-    rows_processed: Option<usize>,
-    source_exhausted: Option<bool>,
-    truncation_reason: Option<String>,
-    sampling_applied: Option<bool>,
-    error_count: Option<usize>,
-    unterminated_quote: Option<bool>,
-}
-
-#[derive(serde::Deserialize)]
-struct SummaryColumn {
-    name: String,
-    null_percentage: Option<f64>,
-    #[serde(default)]
-    data_type: Option<String>,
-    #[serde(default)]
-    total_count: Option<usize>,
-    #[serde(default)]
-    null_count: Option<usize>,
-    /// Absent before 0.14, and for a column whose source declared no type.
-    #[serde(default)]
-    native_type: Option<NativeType>,
-    #[serde(
-        default,
-        deserialize_with = "dataprof_core::serde_helpers::deserialize_column_fingerprint"
-    )]
-    fingerprint: Option<String>,
-    #[serde(default)]
-    unique_count: Option<usize>,
-    /// Absent, or null, where the writer did not record whether
-    /// `unique_count` is exact; that reads as unrecorded, never as exact.
-    #[serde(default)]
-    unique_count_is_approximate: Option<bool>,
-    /// Read leniently for numeric statistics ([`summary_numeric_stats`]),
-    /// quartiles ([`summary_quartiles_differ`]) and text lengths
-    /// ([`summary_max_text_length`]): statistics no comparison reads do not
-    /// make a summary unreadable.
-    #[serde(default)]
-    stats: Option<serde_json::Value>,
-    /// Read leniently, through [`summary_forms`]: a classification this build
-    /// cannot read does not make a summary unreadable.
-    #[serde(default)]
-    type_homogeneity: Option<serde_json::Value>,
-}
-
-/// A summary column's `type_homogeneity`, `None` when it does not hold the
-/// four counts this build reads, or they overflow when summed.
-fn summary_forms(forms: &serde_json::Value) -> Option<TypeHomogeneity> {
-    let count = |class: &str| {
-        forms
-            .get(class)?
-            .as_u64()
-            .and_then(|count| usize::try_from(count).ok())
-    };
-    let forms = TypeHomogeneity {
-        numeric: count("numeric")?,
-        date: count("date")?,
-        boolean: count("boolean")?,
-        text: count("text")?,
-    };
-    forms
-        .numeric
-        .checked_add(forms.date)?
-        .checked_add(forms.boolean)?
-        .checked_add(forms.text)?;
-    Some(forms)
-}
-
-/// Numeric statistics (`min`, `max`, `mean`, `std_dev`, plus exact `min` and
-/// `max` strings) from a flat summary column's `stats`. Returns `None` when
-/// the object holds none of those numeric fields.
-fn summary_numeric_stats(stats: &serde_json::Value) -> Option<NumericColumnStats> {
-    let number = |name: &str| stats.get(name).and_then(serde_json::Value::as_f64);
-    let min = at_value_precision(number("min"));
-    let max = at_value_precision(number("max"));
-    let mean = at_statistic_precision(number("mean"));
-    let std_dev = at_statistic_precision(number("std_dev"));
-    let exact = stats.get("exact");
-    let exact_field = |name: &str| {
-        exact
-            .and_then(|exact| exact.get(name))
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned)
-    };
-    let exact_min = min.and_then(|_| exact_field("min"));
-    let exact_max = max.and_then(|_| exact_field("max"));
-    (min.is_some() || max.is_some() || mean.is_some() || std_dev.is_some()).then_some(
-        NumericColumnStats {
-            min,
-            max,
-            mean,
-            std_dev,
-            exact_min,
-            exact_max,
-        },
-    )
-}
-
-/// [`exact_quartiles_differ`] over a summary column's `stats`. A shape this
-/// build cannot read records no quartiles.
-fn summary_quartiles_differ(stats: &serde_json::Value) -> bool {
-    let quartile = |name: &str| stats.get("quartiles")?.get(name)?.as_f64();
-    stats
-        .get("is_approximate")
-        .and_then(serde_json::Value::as_bool)
-        == Some(false)
-        && quartile("q1")
-            .zip(quartile("q3"))
-            .is_some_and(|(q1, q3)| q1 != q3)
-}
-
-/// A summary column's recorded `max_length`, `None` when its `stats` hold no
-/// text lengths this build can read.
-fn summary_max_text_length(stats: &serde_json::Value) -> Option<usize> {
-    stats
-        .get("max_length")?
-        .as_u64()
-        .and_then(|length| usize::try_from(length).ok())
-}
-
-fn parse_summary_date_field<T: serde::de::DeserializeOwned>(
-    object: &serde_json::Map<String, serde_json::Value>,
-    field: &str,
-) -> serde_json::Result<Option<T>> {
-    let Some(value) = object.get(field) else {
-        return Ok(None);
-    };
-    serde_json::from_value(value.clone())
-        .map(Some)
-        .map_err(|error| serde::de::Error::custom(format!("stats.{field}: {error}")))
-}
-
-/// Date statistics from a flat summary column's `stats` (#1526).
-///
-/// Absent keys mean an older summary or non-date column (`Ok(None)`). Present
-/// keys with an explicit JSON `null` or wrong type fail deserialization.
-fn summary_date_stats(
-    stats: &serde_json::Value,
-    semantics: Option<&MetricSemantics>,
-    counts: Option<(usize, usize)>,
-    forms: Option<TypeHomogeneity>,
-) -> serde_json::Result<Option<DateColumnStats>> {
-    let Some(object) = stats.as_object() else {
-        return Ok(None);
-    };
-    let min_datetime: Option<String> = parse_summary_date_field(object, "min_datetime")?;
-    let max_datetime: Option<String> = parse_summary_date_field(object, "max_datetime")?;
-    let duration_days: Option<f64> = parse_summary_date_field(object, "duration_days")?;
-    let year_distribution: Option<BTreeMap<i32, usize>> =
-        parse_summary_date_field(object, "year_distribution")?;
-    let month_distribution: Option<BTreeMap<u32, usize>> =
-        parse_summary_date_field(object, "month_distribution")?;
-    let day_of_week_distribution: Option<BTreeMap<String, usize>> =
-        parse_summary_date_field(object, "day_of_week_distribution")?;
-    let hour_distribution: Option<BTreeMap<u32, usize>> =
-        parse_summary_date_field(object, "hour_distribution")?;
-    let slash_date_order: Option<SlashDateOrder> =
-        parse_summary_date_field(object, "slash_date_order")?;
-    let largest_gap: Option<dataprof_core::DateGap> =
-        parse_summary_date_field(object, "largest_gap")?;
-
-    let has_any = min_datetime.is_some()
-        || max_datetime.is_some()
-        || duration_days.is_some()
-        || year_distribution.is_some()
-        || month_distribution.is_some()
-        || day_of_week_distribution.is_some()
-        || hour_distribution.is_some()
-        || slash_date_order.is_some()
-        || largest_gap.is_some();
-    if !has_any {
-        return Ok(None);
-    }
-
-    let (max_datetime, malformed) = match max_datetime.as_deref() {
-        Some(text) if !text.is_empty() => {
-            match chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d") {
-                Ok(date) => (Some(date), false),
-                Err(_) => (None, true),
-            }
-        }
-        _ => (None, false),
-    };
-    Ok(Some(DateColumnStats {
-        max_datetime,
-        malformed,
-        slash_date_order,
-        statistics_evidence: date_statistics_evidence_from(semantics, counts, forms),
-        // The flat summary does not carry `date_lag_days`.
-        carried_lag_days: None,
-    }))
-}
-
-#[derive(serde::Deserialize)]
-struct SummaryQuality {
-    overall_score: Option<f64>,
-    #[serde(default)]
-    dimension_scores: BTreeMap<String, Option<f64>>,
-    #[serde(default)]
-    assessed_dimensions: Vec<String>,
-    /// Absent in a summary written before 0.14, which reads as before: a
-    /// component not listed as sampled is exact (#1027).
-    #[serde(default)]
-    exact_dimensions: Option<Vec<String>>,
-    /// Absent in a summary written before dataprof recorded it, which reads
-    /// as unrecorded coverage, never as "nothing was sampled".
-    sampled_dimensions: Option<Vec<String>>,
-    /// Sampled labels whose sampling no score reads (exact accuracy rules
-    /// beside sampled outlier fences). Absent when there are none, and in a
-    /// summary written before it existed, where every sampled label of a
-    /// scored dimension reaches its score.
-    #[serde(default)]
-    diagnostic_sampled_dimensions: Vec<String>,
-    // Which dimensions carry signal, read as the full document reads them:
-    // a dimension's block is present, and the uniqueness facts that decide
-    // its two components. The values themselves are not read here.
-    #[serde(default)]
-    completeness: Option<serde::de::IgnoredAny>,
-    #[serde(default)]
-    consistency: Option<SummaryConsistency>,
-    #[serde(default)]
-    uniqueness: Option<SummaryUniqueness>,
-    #[serde(default)]
-    accuracy: Option<serde::de::IgnoredAny>,
-    #[serde(default)]
-    timeliness: Option<SummaryTimeliness>,
-    #[serde(default)]
-    validity: Option<serde::de::IgnoredAny>,
-    #[serde(default)]
-    precision: Option<serde::de::IgnoredAny>,
-    /// Written whatever the weights since 0.13; a 0.12 summary omitted only
-    /// the defaults, and earlier ones did not record them. Explicit null is
-    /// malformed, as in Python's `from_dict()`.
-    #[serde(default, deserialize_with = "summary_score_weights")]
-    score_weights: Option<QualityScoreWeights>,
-    /// Written when a score was computed over a retained sample (0.12+).
-    /// Bounds outside 0..=100, reversed, or at an impossible confidence
-    /// level are malformed, as in the full document's reader.
-    #[serde(default, deserialize_with = "summary_score_bounds")]
-    score_bounds: Option<ScoreBounds>,
-}
-
-/// The consistency facts a comparison reads.
-#[derive(serde::Deserialize)]
-struct SummaryConsistency {
-    /// Absent in a summary written before 0.15.
-    #[serde(default)]
-    contributions: Option<Vec<SummaryContribution>>,
-}
-
-#[derive(serde::Deserialize)]
-struct SummaryContribution {
-    component: String,
-}
-
-/// Recorded score bounds, refused when they are not valid bounds.
-fn summary_score_bounds<'de, D>(deserializer: D) -> Result<Option<ScoreBounds>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let bounds: Option<ScoreBounds> = serde::Deserialize::deserialize(deserializer)?;
-    if bounds.as_ref().is_some_and(|bounds| !bounds.is_valid()) {
-        return Err(<D::Error as serde::de::Error>::custom(
-            "quality.score_bounds: intervals must lie in 0..=100 with lower <= upper, at a \
-             confidence level between 0 and 1",
-        ));
-    }
-    Ok(bounds)
-}
-
-/// The timeliness facts a comparison reads: the clock its score used.
-#[derive(serde::Deserialize)]
-struct SummaryTimeliness {
-    /// Absent before 0.14. Explicit null is malformed.
-    #[serde(default, deserialize_with = "summary_timeliness_clock")]
-    clock: Option<TimelinessClock>,
-}
-
-/// Only an absent key means the summary did not record its clock.
-fn summary_timeliness_clock<'de, D>(deserializer: D) -> Result<Option<TimelinessClock>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    crate::profile_report::present_value(deserializer).map_err(|error| {
-        <D::Error as serde::de::Error>::custom(format!("quality.timeliness.clock: {error}"))
-    })
-}
-
-/// The uniqueness facts that decide which of its components carry signal,
-/// typed as [`UniquenessMetrics`] types them.
-#[derive(serde::Deserialize)]
-struct SummaryUniqueness {
-    #[serde(default)]
-    rows_checked: usize,
-    #[serde(default)]
-    key_column: Option<String>,
-    #[serde(default)]
-    key_values_checked: Option<usize>,
-    #[serde(default)]
-    duplicate_rows_exact_limit: Option<usize>,
-}
-
-impl SummaryQuality {
-    /// The full document's rule, once the summary records both lists: a
-    /// component carrying signal that neither names is unrecorded. A summary
-    /// written before 0.14 has no exact list, so nothing is unlisted and "not
-    /// sampled" still reads as exact there (#1027).
-    fn unlisted_components(&self) -> Vec<String> {
-        match (&self.exact_dimensions, &self.sampled_dimensions) {
-            (Some(exact), Some(sampled)) => {
-                self.signal_metrics().unlisted_components(exact, sampled)
-            }
-            _ => Vec::new(),
-        }
-    }
-
-    /// Metrics holding only what [`QualityMetrics::signal_components`] reads:
-    /// which dimensions are present and the uniqueness facts. The values are
-    /// defaults and must not be read for anything else.
-    fn signal_metrics(&self) -> QualityMetrics {
-        QualityMetrics {
-            completeness: self
-                .completeness
-                .as_ref()
-                .map(|_| CompletenessMetrics::default()),
-            consistency: self
-                .consistency
-                .as_ref()
-                .map(|_| ConsistencyMetrics::default()),
-            uniqueness: self
-                .uniqueness
-                .as_ref()
-                .map(|uniqueness| UniquenessMetrics {
-                    rows_checked: uniqueness.rows_checked,
-                    key_column: uniqueness.key_column.clone(),
-                    key_values_checked: uniqueness.key_values_checked,
-                    key_uniqueness: (uniqueness.key_column.is_some()
-                        && uniqueness.key_values_checked != Some(0))
-                    .then_some(0.0),
-                    ..UniquenessMetrics::default()
-                }),
-            accuracy: self.accuracy.as_ref().map(|_| AccuracyMetrics::default()),
-            timeliness: self
-                .timeliness
-                .as_ref()
-                .map(|_| TimelinessMetrics::default()),
-            validity: self.validity.as_ref().map(|_| ValidityMetrics::default()),
-            precision: self.precision.as_ref().map(|_| PrecisionMetrics::default()),
-            ..QualityMetrics::default()
-        }
-    }
 }
 
 #[cfg(test)]

@@ -668,6 +668,88 @@ impl From<&ProfileReport> for FindingsInput {
     }
 }
 
+impl From<&crate::flat_summary::FlatSummary> for FindingsInput {
+    fn from(summary: &crate::flat_summary::FlatSummary) -> Self {
+        let execution = &summary.execution;
+        Self {
+            rows_processed: execution.rows_processed.unwrap_or(0),
+            source_exhausted: execution.source_exhausted,
+            truncated: execution.truncation_reason.is_some(),
+            sampling_applied: execution.sampling_applied,
+            ragged_row_count: if summary.ragged_row_count_recorded() {
+                execution.ragged_row_count
+            } else {
+                None
+            },
+            unterminated_quote: execution.unterminated_quote,
+            csv_source: summary.csv_source(),
+            error_count: execution.error_count.unwrap_or(0),
+            delimiter_detection: summary
+                .csv_metadata
+                .as_ref()
+                .and_then(|metadata| metadata.delimiter_detection.clone()),
+            csv_source_unrecorded: summary.csv_source_unrecorded(),
+            key_column_source: summary
+                .metric_semantics
+                .as_ref()
+                .and_then(|semantics| semantics.key_column_source),
+            value_facts: summary
+                .metric_semantics
+                .as_ref()
+                .and_then(|semantics| semantics.value_facts),
+            quality_status: quality_status_name(&summary.quality_status).to_string(),
+            quality: summary.quality.as_ref().map(|quality| QualityFacts {
+                uniqueness: quality
+                    .uniqueness
+                    .as_ref()
+                    .map(|uniqueness| UniquenessFacts {
+                        rows_checked: uniqueness.rows_checked,
+                        duplicate_rows: uniqueness.duplicate_rows,
+                        duplicate_rows_approximate: uniqueness.duplicate_rows_approximate,
+                        key_column: uniqueness.key_column.clone(),
+                    }),
+                timeliness: quality
+                    .timeliness
+                    .as_ref()
+                    .map(|timeliness| TimelinessFacts {
+                        date_values_checked: timeliness.date_values_checked,
+                        future_dates_count: timeliness.future_dates_count,
+                        temporal_pairs_checked: timeliness.temporal_pairs_checked,
+                        temporal_violations: timeliness.temporal_violations,
+                    }),
+                sampled_dimensions: quality.sampled_dimensions.clone(),
+                unlisted_components: quality.unlisted_components(),
+            }),
+            columns: summary
+                .columns
+                .iter()
+                .map(|column| ColumnFacts {
+                    name: column.name.clone(),
+                    identifier: column.data_type.as_deref() == Some("identifier"),
+                    total_count: column.total_count.unwrap_or(0),
+                    null_count: column.null_count.unwrap_or(0),
+                    unique_count: column.unique_count,
+                    unique_count_is_approximate: column.unique_count_is_approximate,
+                    type_homogeneity: column.type_homogeneity,
+                    locale_number_count: column.locale_number_count,
+                    pattern_values_checked: column.pattern_values_checked,
+                    patterns: column.patterns.as_ref().map(|patterns| {
+                        patterns
+                            .iter()
+                            .map(|pattern| PatternFacts {
+                                name: pattern.name.clone(),
+                                category: pattern.category.clone(),
+                                confidence: pattern.confidence,
+                                match_percentage: pattern.match_percentage,
+                            })
+                            .collect()
+                    }),
+                })
+                .collect(),
+        }
+    }
+}
+
 /// A finding threshold that cannot be applied as written.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]

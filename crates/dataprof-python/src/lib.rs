@@ -17,6 +17,7 @@ pub mod columns;
 pub mod config;
 mod count_arg;
 pub mod errors;
+mod flat_summary;
 mod null_values;
 mod policy;
 pub mod progress;
@@ -28,12 +29,12 @@ pub use analysis::{analyze_bytes, analyze_file};
 pub use arrow_export::{profile_arrow, profile_dataframe};
 pub use columns::profile_columns;
 pub use config::PyProfilerConfig;
+pub use flat_summary::PyFlatSummary;
 pub use policy::{PyQualityPolicy, policy_file_keywords};
 pub use progress::PyProgressEvent;
 pub use stop_condition::PyStopCondition;
 pub use types::{
-    PyColumnProfile, PyDataQualityMetrics, PyProfileReport, decode_null_tokens_json, finding_codes,
-    findings_from_input_json, report_delta_json, summary_unlisted_components,
+    PyColumnProfile, PyDataQualityMetrics, PyProfileReport, finding_codes, report_delta_json,
 };
 
 use pyo3::prelude::*;
@@ -74,6 +75,7 @@ pub fn dataprof(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     // Result types
     m.add_class::<PyProfileReport>()?;
+    m.add_class::<PyFlatSummary>()?;
     m.add_class::<PyColumnProfile>()?;
     m.add_class::<PyDataQualityMetrics>()?;
 
@@ -85,10 +87,7 @@ pub fn dataprof(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(analyze_file, m)?)?;
     m.add_function(wrap_pyfunction!(analyze_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(report_delta_json, m)?)?;
-    m.add_function(wrap_pyfunction!(decode_null_tokens_json, m)?)?;
-    m.add_function(wrap_pyfunction!(findings_from_input_json, m)?)?;
     m.add_function(wrap_pyfunction!(finding_codes, m)?)?;
-    m.add_function(wrap_pyfunction!(summary_unlisted_components, m)?)?;
 
     // DataFrame/Arrow profiling
     m.add_function(wrap_pyfunction!(profile_dataframe, m)?)?;

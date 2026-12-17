@@ -2,10 +2,9 @@
 
 The rules live in Rust, in ``dataprof_runtime::findings`` (#909). This module
 turns the thresholds into the policy those rules apply and the document they
-return into the classes below. A report loaded from a flat summary has no
-native report behind it, so its facts are read from its accessors and handed
-to the same rules. ``tests/fixtures/findings_parity.json`` states the expected
-findings, and both layers assert them.
+return into the classes below. A report loaded from a flat summary is decoded
+once in Rust and evaluated by the same rules. ``tests/fixtures/findings_parity.json``
+states the expected findings, and both layers assert them.
 
 Findings are interpretation, not data cleaning. Each one names what was
 observed and the evidence behind it, and none carries a raw cell value. They
@@ -20,11 +19,6 @@ from collections.abc import Iterator as _Iterator
 from dataclasses import dataclass as _dataclass, field as _field
 from typing import TYPE_CHECKING, Any as _Any, NoReturn as _NoReturn
 
-from ._columns import _homogeneity_counts
-from ._dataprof import (
-    findings_from_input_json as _findings_from_input_json,
-    summary_unlisted_components as _summary_unlisted_components,
-)
 from ._render import _MIXED_TYPE_PCT, _NULL_HEAVY_PCT
 from ._rounding import _r2
 
@@ -149,10 +143,8 @@ def _evaluate(
 ) -> FindingsResult:
     """The findings of ``report`` under these thresholds, from the Rust rules.
 
-    A native report is evaluated as it is. A report loaded from a flat summary
-    has no native report behind it, so the facts the rules read are taken from
-    its accessors, which apply the summary's legacy defaults, and evaluated by
-    the same rules.
+    A native report is evaluated directly; a report loaded from a flat summary
+    is evaluated over its Rust-decoded :class:`FlatSummary` by the same rules.
     """
     null_heavy = _threshold(
         "null_heavy_percentage",
@@ -166,8 +158,10 @@ def _evaluate(
     if native is not None:
         document = native.findings_json(null_heavy, mixed_types)
     else:
-        facts = _json.dumps(_summary_facts(report))
-        document = _findings_from_input_json(facts, null_heavy, mixed_types)
+        flat = report._flat_summary
+        if flat is None:
+            raise ValueError("findings(): report has neither a native backing nor a flat summary")
+        document = flat.findings_json(null_heavy, mixed_types)
     return _result(_json.loads(document))
 
 
@@ -185,124 +179,3 @@ def _result(document: dict[str, _Any]) -> FindingsResult:
         ),
         not_evaluated=tuple(document["not_evaluated"]),
     )
-
-
-def _count(value: _Any) -> int:
-    """A recorded count; an absent one reads as zero, as the rules read it."""
-    return int(value or 0)
-
-
-def _summary_facts(report: ProfileReport) -> dict[str, _Any]:
-    """What ``dataprof_runtime::FindingsInput`` reads, from a summary's accessors."""
-    quality = report.quality
-    # The summary as it would be written: it omits a sampling_applied the
-    # loaded document did not record (#1236).
-    summary = report._legacy_summary()
-    return {
-        "rows_processed": _count(report.rows),
-        # A fact the summary does not record crosses as null, so the rule
-        # that reads it lists itself as not evaluated (#1306, #1240). A
-        # malformed value crosses as written and the Rust reader rejects it.
-        "source_exhausted": report.source_exhausted,
-        "truncated": report.truncation_reason is not None,
-        "sampling_applied": summary["execution"].get("sampling_applied"),
-        # A summary written before 0.10 did not count ragged rows, and one that
-        # omits the field records none (its accessor returns None).
-        "ragged_row_count": _count(report.ragged_row_count)
-        if report._ragged_row_count_recorded
-        else None,
-        "unterminated_quote": report.unterminated_quote,
-        "csv_source": _csv_source(report),
-        "error_count": _count(report.error_count),
-        # A flat summary records no source format, so a missing entry cannot
-        # be told from a source that is not CSV: nothing is listed for it.
-        "delimiter_detection": (report.csv_metadata or {}).get("delimiter_detection"),
-        # Absent for a summary written before 0.13, whose key may be a guess
-        # from column names (#1065).
-        "key_column_source": (report.metric_semantics or {}).get("key_column_source"),
-        # Through 0.14, file and streaming engines classified retained values.
-        "value_facts": (report.metric_semantics or {}).get("value_facts"),
-        "quality_status": report.quality_status,
-        "quality": None
-        if quality is None
-        else {
-            "uniqueness": _metric_facts(
-                quality.uniqueness,
-                counts=("rows_checked", "duplicate_rows"),
-                flags=("duplicate_rows_approximate",),
-                names=("key_column",),
-            ),
-            "timeliness": _metric_facts(
-                quality.timeliness,
-                counts=(
-                    "date_values_checked",
-                    "future_dates_count",
-                    "temporal_pairs_checked",
-                    "temporal_violations",
-                ),
-            ),
-            "sampled_dimensions": report.quality_sampled_dimensions,
-            # Read by the rule compare() applies to the summary: empty when
-            # the summary records no exact list (#1027).
-            "unlisted_components": _summary_unlisted_components(_json.dumps(summary["quality"])),
-        },
-        "columns": [_column_facts(column) for column in report.profiles],
-    }
-
-
-def _csv_source(report: ProfileReport) -> bool | None:
-    """Whether the summarized source was read as CSV, ``None`` when unknown.
-
-    A summary written before 0.14 records no format for a file, bytes or
-    stream source, so whether a quote check applies cannot be told. A query
-    or dataframe source has no text to quote.
-    """
-    source_format = report.source_format
-    if source_format is not None:
-        return source_format == "csv"
-    if report.source_type in ("dataframe", "query"):
-        return False
-    return None
-
-
-def _metric_facts(
-    metrics: dict[str, _Any] | None,
-    *,
-    counts: tuple[str, ...],
-    flags: tuple[str, ...] = (),
-    names: tuple[str, ...] = (),
-) -> dict[str, _Any] | None:
-    if not metrics:
-        return None
-    facts: dict[str, _Any] = {name: _count(metrics.get(name)) for name in counts}
-    facts.update({name: bool(metrics.get(name)) for name in flags})
-    # A name stays absent when the summary records none.
-    facts.update({name: metrics.get(name) for name in names})
-    return facts
-
-
-def _column_facts(column: _Any) -> dict[str, _Any]:
-    patterns = column.patterns
-    return {
-        "name": column.name,
-        "identifier": column.data_type == "identifier",
-        "total_count": column.total_count,
-        "null_count": column.null_count,
-        "unique_count": column.unique_count,
-        "unique_count_is_approximate": column.unique_count_is_approximate,
-        "type_homogeneity": _homogeneity_counts(column.type_homogeneity),
-        "locale_number_count": column.locale_number_count,
-        # Absent before #1399; the rule then falls back to the sample size.
-        "pattern_values_checked": column.pattern_values_checked,
-        "patterns": None
-        if patterns is None
-        else [
-            {
-                "name": pattern.name,
-                "category": pattern.category,
-                "confidence": pattern.confidence,
-                "match_percentage": pattern.match_percentage,
-            }
-            for pattern in patterns
-        ],
-    }
