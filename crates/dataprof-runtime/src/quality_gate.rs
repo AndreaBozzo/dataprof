@@ -1076,8 +1076,8 @@ pub struct BaselineReading {
     /// such as `max_distinct_drop` and the row count rules, in percent of the
     /// baseline's value, or, for `max_null_count_increase`, in nulls, or,
     /// for `forbid_date_regression` and `max_date_lag_increase`, in days.
-    /// `None` for `max_unchanged_days`, and when either side has no value or the struct parent-null change
-    /// makes the values incomparable.
+    /// `None` for `max_unchanged_days`, and when either side has no value or
+    /// the struct parent-null change makes the values incomparable.
     pub change: Option<MetricValue>,
     /// Where the baseline's whole-source score lies, when its score came
     /// from a retained sample and the baseline bounds it, and a full-source

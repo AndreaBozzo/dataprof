@@ -47,7 +47,7 @@
               "type": "null"
             }
           ],
-          "description": "The check's `observed` minus the baseline's, at the report's\nserialized precision: in points, or, for a rule on a relative change\nsuch as `max_distinct_drop` and the row count rules, in percent of the\nbaseline's value, or, for `max_null_count_increase`, in nulls, or,\nfor `forbid_date_regression` and `max_date_lag_increase`, in days.\n`None` for `max_unchanged_days`, and when either side has no value or the struct parent-null change\nmakes the values incomparable."
+          "description": "The check's `observed` minus the baseline's, at the report's\nserialized precision: in points, or, for a rule on a relative change\nsuch as `max_distinct_drop` and the row count rules, in percent of the\nbaseline's value, or, for `max_null_count_increase`, in nulls, or,\nfor `forbid_date_regression` and `max_date_lag_increase`, in days.\n`None` for `max_unchanged_days`, and when either side has no value or\nthe struct parent-null change makes the values incomparable."
         },
         "evidence": {
           "$ref": "#/$defs/Evidence",
