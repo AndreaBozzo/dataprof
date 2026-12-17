@@ -529,3 +529,13 @@ def test_findings_refuse_a_column_without_its_counts(field: str) -> None:
     report = dp.ProfileReport.from_dict(summary)
     with pytest.raises(ValueError, match=rf"findings\(\): .*'{field}' for column 'a'"):
         report.findings()
+
+
+@pytest.mark.parametrize(
+    "field", ["regex", "match_count", "match_percentage", "category", "confidence"]
+)
+def test_a_pattern_without_a_field_is_refused_rather_than_defaulted(field: str) -> None:
+    summary = dp.profile({"e": ["a@x.it", "b@x.it"]}).to_dict()
+    del summary["columns"][0]["patterns"][0][field]
+    with pytest.raises(ValueError, match=rf"patterns\[0\]\.{field}"):
+        dp.ProfileReport.from_dict(summary)
