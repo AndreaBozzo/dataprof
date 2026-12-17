@@ -7,7 +7,9 @@ use std::cell::Cell;
 
 use dataprof::PolicyDocument;
 use dataprof_runtime::PolicyDocumentError;
-use dataprof_runtime::policy_document::{MAX_DEPTH, PolicyNumber, PolicyValue, policy_fields};
+use dataprof_runtime::policy_document::{
+    MAX_DEPTH, PolicyKey, PolicyNumber, PolicyValue, policy_fields,
+};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{
@@ -112,7 +114,7 @@ fn python_value<'py>(py: Python<'py>, value: &PolicyValue) -> PyResult<Bound<'py
         PolicyValue::Map(entries) => {
             let dict = PyDict::new(py);
             for (key, value) in entries {
-                dict.set_item(python_value(py, key)?, python_value(py, value)?)?;
+                dict.set_item(key.name(), python_value(py, value)?)?;
             }
             dict.into_any()
         }
@@ -156,7 +158,7 @@ fn policy_value(value: &Bound<'_, PyAny>, depth: &Cell<usize>) -> PyResult<Polic
         let mut entries = Vec::new();
         for entry in value.call_method0("items")?.try_iter()? {
             let (key, value): (Bound<'_, PyAny>, Bound<'_, PyAny>) = entry?.extract()?;
-            entries.push((policy_value(&key, depth)?, policy_value(&value, depth)?));
+            entries.push((policy_key(&key)?, policy_value(&value, depth)?));
         }
         PolicyValue::Map(entries)
     } else {
@@ -168,6 +170,17 @@ fn policy_value(value: &Bound<'_, PyAny>, depth: &Cell<usize>) -> PyResult<Polic
     };
     depth.set(depth.get() - 1);
     Ok(converted)
+}
+
+/// A key keeps its `str()`: `Decimal("1.00")` names the column `1.00`.
+fn policy_key(key: &Bound<'_, PyAny>) -> PyResult<PolicyKey> {
+    if let Ok(text) = key.cast::<PyString>() {
+        return Ok(PolicyKey::text(text.to_str()?.to_string()));
+    }
+    Ok(PolicyKey::other(
+        key.str()?.to_str()?.to_string(),
+        shown(key)?,
+    ))
 }
 
 fn shown(value: &Bound<'_, PyAny>) -> PyResult<String> {

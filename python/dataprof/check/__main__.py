@@ -163,7 +163,7 @@ def _named_number(text: str) -> tuple[str, float]:
         except _PolicyFieldError as exc:
             raise argparse.ArgumentTypeError(
                 f"{value} is compared as its shortest decimal form {number!r}; "
-                "give a bound equal to that form"
+                + str(exc).rpartition("; ")[2]
             ) from exc
     return name, number
 
@@ -792,7 +792,9 @@ def _policy(args: argparse.Namespace) -> dict[str, Any]:
             raw_bytes = args.policy.read_bytes()
         except OSError as exc:
             raise ValueError(f"cannot read policy file {args.policy}: {exc.strerror}") from exc
-        policy.update(_policy_file_keywords(raw_bytes, str(args.policy)))
+        # A file name need not be valid Unicode, and here it is only shown.
+        shown = str(args.policy).encode("utf-8", "backslashreplace").decode()
+        policy.update(_policy_file_keywords(raw_bytes, shown))
     for key in policy:
         value = getattr(args, key)
         if value is not None:
@@ -825,9 +827,13 @@ def _policy(args: argparse.Namespace) -> dict[str, Any]:
 
     # These two steer the run before the policy as a whole is validated.
     promote = policy["promote"]
-    if isinstance(promote, Path):
-        promote = str(promote)
-    _QualityPolicy({"allow_missing_baseline": policy["allow_missing_baseline"], "promote": promote})
+    _QualityPolicy(
+        {
+            "allow_missing_baseline": policy["allow_missing_baseline"],
+            # A path from `--promote` needs no check, and need not be Unicode.
+            "promote": None if isinstance(promote, Path) else promote,
+        }
+    )
     policy["promote"] = None if promote is None else Path(promote)
     return policy
 

@@ -7,7 +7,7 @@
 //! the same data on the same file. Python's `check()` keywords go through the
 //! same reader: each key, its range and its error text exist once, here.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -18,8 +18,8 @@ use serde_json::value::RawValue;
 use crate::findings::FindingCode;
 use crate::profile_report::ProfileReport;
 use crate::quality_gate::{
-    GateResult, NormalizedDecimal, PolicyError, PolicyScope, QualityPolicy, TimelinessClockRule,
-    bound_reads_as_itself, cmp_decimal_to_f64,
+    FEWER_DIGITS, GateResult, NormalizedDecimal, PolicyError, PolicyScope, QualityPolicy,
+    TimelinessClockRule, bound_reads_as_itself, cmp_decimal_to_f64,
 };
 use crate::report_delta::ReportSide;
 
@@ -230,9 +230,45 @@ pub enum PolicyValue {
     Number(PolicyNumber),
     Text(String),
     List(Vec<PolicyValue>),
-    Map(Vec<(PolicyValue, PolicyValue)>),
+    Map(Vec<(PolicyKey, PolicyValue)>),
     /// A Python object no rule takes, as its `repr()`.
     Other(String),
+}
+
+/// A key in a map of a policy: a column or a dimension.
+#[doc(hidden)]
+#[derive(Debug, Clone)]
+pub struct PolicyKey {
+    name: String,
+    /// The `repr()` of a Python key that is not text.
+    other: Option<String>,
+}
+
+impl PolicyKey {
+    pub fn text(name: String) -> Self {
+        Self { name, other: None }
+    }
+
+    /// A Python key that is not text. It names the column its `str()` spells.
+    pub fn other(name: String, shown: String) -> Self {
+        Self {
+            name,
+            other: Some(shown),
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl fmt::Display for PolicyKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.other {
+            Some(shown) => f.write_str(shown),
+            None => f.write_str(&quoted(&self.name)),
+        }
+    }
 }
 
 /// A number in a policy, with what the rules ask of it.
@@ -405,7 +441,7 @@ fn read_fields(bytes: &[u8]) -> Result<Vec<(String, PolicyValue)>, ErrorKind> {
     };
     let fields: Vec<_> = entries
         .into_iter()
-        .map(|(key, value)| (column_name(&key), value))
+        .map(|(key, value)| (key.name, value))
         .collect();
     refuse_unknown_keys(&fields)?;
     Ok(fields)
@@ -454,7 +490,7 @@ fn parse(raw: &RawValue, depth: usize) -> Result<PolicyValue, ErrorKind> {
                 if !seen.insert(key.clone()) {
                     return Err(ErrorKind::DuplicateKey(key));
                 }
-                values.push((PolicyValue::Text(key), parse(value, depth + 1)?));
+                values.push((PolicyKey::text(key), parse(value, depth + 1)?));
             }
             PolicyValue::Map(values)
         }
@@ -472,6 +508,9 @@ fn parse(raw: &RawValue, depth: usize) -> Result<PolicyValue, ErrorKind> {
         Some(b'f') => PolicyValue::Bool(false),
         Some(b'n') => PolicyValue::Null,
         _ => {
+            if !exponent_in_range(text) {
+                return Err(ErrorKind::NotJson(format!("number out of range: {text}")));
+            }
             let number = if text.contains(['.', 'e', 'E']) {
                 PolicyNumber::decimal(text)
             } else {
@@ -481,6 +520,18 @@ fn parse(raw: &RawValue, depth: usize) -> Result<PolicyValue, ErrorKind> {
                 number.ok_or_else(|| ErrorKind::NotJson(format!("unreadable number {text}")))?,
             )
         }
+    })
+}
+
+/// The largest exponent a number is read with, far past any `f64`. Python's
+/// `Decimal` has a limit of its own, so a file is refused before it gets there.
+const MAX_EXPONENT: u32 = 999_999;
+
+fn exponent_in_range(number: &str) -> bool {
+    number.split_once(['e', 'E']).is_none_or(|(_, exponent)| {
+        exponent
+            .parse::<i32>()
+            .is_ok_and(|exponent| exponent.unsigned_abs() <= MAX_EXPONENT)
     })
 }
 
@@ -543,7 +594,7 @@ impl PolicyDocument {
     fn build(fields: &[(String, PolicyValue)]) -> Result<Self, ErrorKind> {
         let mut document = Self::default();
         let mut p = QualityPolicy::new();
-        let mut minimums: Vec<(String, f64)> = Vec::new();
+        let mut minimums = BTreeMap::new();
 
         for key in POLICY_KEYS {
             let Some((_, value)) = fields.iter().find(|(name, _)| name == key) else {
@@ -708,7 +759,14 @@ impl PolicyDocument {
                     for metric in list(key, value, "metric names")? {
                         p = match metric {
                             PolicyValue::Text(name) if name == "quality" => p.require_quality(),
-                            name => p.require_dimension(dimension(key, name)?),
+                            PolicyValue::Text(name) => {
+                                p.require_dimension(dimension(key, &PolicyKey::text(name.clone()))?)
+                            }
+                            other => {
+                                let shown = other.to_string();
+                                let name = PolicyKey::other(shown.clone(), shown);
+                                p.require_dimension(dimension(key, &name)?)
+                            }
                         };
                     }
                 }
@@ -833,7 +891,8 @@ fn value_bound(key: Key, subject: Option<&str>, value: &PolicyValue) -> Result<f
             );
         }
     };
-    if !number.exact || !bound_reads_as_itself(number.value) {
+    let reads_as_itself = bound_reads_as_itself(number.value);
+    if !number.exact || !reads_as_itself {
         // `2^60` is exact as a float and prints as another integer, so its
         // digits are what tells it from the form it is compared as.
         let written = if number.exact {
@@ -845,8 +904,13 @@ fn value_bound(key: Key, subject: Option<&str>, value: &PolicyValue) -> Result<f
             key,
             format!(
                 "{key} threshold{subject} is {written}, which the gate compares as its shortest \
-                 decimal form {}; give a bound equal to that form",
-                shown_float(number.value)
+                 decimal form {}; {}",
+                shown_float(number.value),
+                if reads_as_itself {
+                    "give a bound equal to that form"
+                } else {
+                    FEWER_DIGITS
+                }
             ),
         );
     }
@@ -878,20 +942,11 @@ fn entries<'v>(
     key: Key,
     value: &'v PolicyValue,
     expected: &str,
-) -> Result<&'v [(PolicyValue, PolicyValue)], ErrorKind> {
+) -> Result<&'v [(PolicyKey, PolicyValue)], ErrorKind> {
     match value {
         PolicyValue::Null => Ok(&[]),
         PolicyValue::Map(entries) => Ok(entries),
         _ => refuse(key, format!("{key} must map {expected}, got {value}")),
-    }
-}
-
-/// A map key as the column it names. A Python mapping can be keyed by a
-/// number, which names the column its text spells.
-fn column_name(key: &PolicyValue) -> String {
-    match key {
-        PolicyValue::Text(text) => text.clone(),
-        other => other.to_string(),
     }
 }
 
@@ -905,15 +960,14 @@ fn named_columns<T>(
     read: impl Fn(Key, Option<&str>, &PolicyValue) -> Result<T, ErrorKind>,
 ) -> Result<Vec<(String, T)>, ErrorKind> {
     let entries = entries(key, value, &format!("column names to {expected}"))?;
-    if entries.iter().any(|(name, _)| column_name(name) == "*") {
+    if entries.iter().any(|(name, _)| name.name == "*") {
         return refuse(key, format!("{key} names {columns}; it has no '*' form"));
     }
     entries
         .iter()
         .map(|(name, value)| {
-            let name = column_name(name);
-            let limit = read(key, Some(&name), value)?;
-            Ok((name, limit))
+            let limit = read(key, Some(&name.name), value)?;
+            Ok((name.name.clone(), limit))
         })
         .collect()
 }
@@ -927,9 +981,7 @@ fn column_map<T>(
     read: impl Fn(Key, Option<&str>, &PolicyValue) -> Result<T, ErrorKind>,
 ) -> Result<Vec<(String, T)>, ErrorKind> {
     if let PolicyValue::Map(entries) = value
-        && let Some((name, _)) = entries
-            .iter()
-            .find(|(name, _)| !matches!(name, PolicyValue::Text(_)))
+        && let Some((name, _)) = entries.iter().find(|(name, _)| name.other.is_some())
     {
         return refuse(
             key,
@@ -943,14 +995,19 @@ fn date_columns(key: Key, value: &PolicyValue) -> Result<Vec<(String, u32)>, Err
     named_columns(key, value, "days", "date columns", days)
 }
 
-fn value_bounds(key: Key, value: &PolicyValue) -> Result<Vec<(String, f64)>, ErrorKind> {
+/// Two Python keys can spell one column, `1` and `"1"`: the last one holds.
+fn value_bounds(key: Key, value: &PolicyValue) -> Result<BTreeMap<String, f64>, ErrorKind> {
     named_columns(key, value, "finite numbers", "numeric columns", value_bound)
+        .map(BTreeMap::from_iter)
 }
 
 /// Refuse a column whose minimum is above its maximum.
-fn satisfiable(minimums: &[(String, f64)], maximums: &[(String, f64)]) -> Result<(), ErrorKind> {
+fn satisfiable(
+    minimums: &BTreeMap<String, f64>,
+    maximums: &BTreeMap<String, f64>,
+) -> Result<(), ErrorKind> {
     for (column, min) in minimums {
-        if let Some((_, max)) = maximums.iter().find(|(name, _)| name == column)
+        if let Some(max) = maximums.get(column)
             && min > max
         {
             return refuse(
@@ -979,7 +1036,7 @@ fn column_limits<T>(
         PolicyValue::Map(entries) => entries
             .iter()
             .map(|(name, value)| {
-                let column = Some(column_name(name)).filter(|name| name != "*");
+                let column = Some(name.name.clone()).filter(|name| name != "*");
                 let limit = read(key, column.as_deref(), value)?;
                 Ok((column, limit))
             })
@@ -988,10 +1045,10 @@ fn column_limits<T>(
     }
 }
 
-fn dimension(key: Key, name: &PolicyValue) -> Result<QualityDimension, ErrorKind> {
+fn dimension(key: Key, name: &PolicyKey) -> Result<QualityDimension, ErrorKind> {
     let dimensions = QualityDimension::all();
-    if let PolicyValue::Text(text) = name
-        && let Some(dimension) = dimensions.iter().find(|d| d.to_string() == *text)
+    if name.other.is_none()
+        && let Some(dimension) = dimensions.iter().find(|d| d.to_string() == name.name)
     {
         return Ok(*dimension);
     }
@@ -1137,7 +1194,7 @@ mod tests {
         PolicyDocument::from_json(json).unwrap_err().to_string()
     }
 
-    /// `python/tests/test_policy_document.py` asserts the same spellings
+    /// `python/tests/test_policy_conversion.py` asserts the same spellings
     /// against Python's own `repr()`.
     #[test]
     fn numbers_are_shown_the_same_however_they_are_spelled() {
@@ -1220,8 +1277,34 @@ mod tests {
         assert_eq!(
             refused(r#"{"max_value": {"id": 1.152921504606847e18}}"#),
             "max_value threshold for `id` is 1152921504606846976, which the gate compares as \
-             its shortest decimal form 1.152921504606847e+18; give a bound equal to that form"
+             its shortest decimal form 1.152921504606847e+18; give a bound with fewer digits"
         );
+    }
+
+    /// Both spellings are the same float, so neither can be asked for again.
+    #[test]
+    fn a_bound_with_fewer_digits_is_taken() {
+        let error = refused(r#"{"max_value": {"id": 1152921504606846976}}"#);
+        assert!(
+            error.ends_with("; give a bound with fewer digits"),
+            "{error}"
+        );
+        PolicyDocument::from_json(r#"{"max_value": {"id": 1.1529215046e18}}"#).unwrap();
+    }
+
+    #[test]
+    fn an_exponent_past_every_number_is_refused() {
+        for number in [
+            "0e1000000",
+            "1e-1000000000000000000",
+            "1E+99999999999999999999",
+        ] {
+            assert_eq!(
+                refused(&format!(r#"{{"min_quality_score": {number}}}"#)),
+                format!("policy document is not valid JSON: number out of range: {number}")
+            );
+        }
+        PolicyDocument::from_json(r#"{"min_quality_score": 0e999999}"#).unwrap();
     }
 
     #[test]

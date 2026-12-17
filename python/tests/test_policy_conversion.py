@@ -44,6 +44,15 @@ def report() -> dp.ProfileReport:
         ({"max_value": {"x": np.float32(0.1)}}, {"max_value": {"x": float(np.float32(0.1))}}),
         ({"min_value": {"x": -0.0}}, {"min_value": {"x": 0}}),
         ({"max_null_percentage": np.float32(50)}, {"max_null_percentage": 50}),
+        # A key names the column its `str()` spells.
+        ({"max_value": {Decimal("1.00"): 5}}, {"max_value": {"1.00": 5}}),
+        ({"max_null_count": {Decimal("1.00"): 5, 7: 1}}, {"max_null_count": {"1.00": 5, "7": 1}}),
+        ({"max_date_age": {Limit.ONE: 5}}, {"max_date_age": {"1": 5}}),
+        # The last of two keys that spell one column holds.
+        (
+            {"min_value": {"1": 10, 1: 0}, "max_value": {"1": 5}},
+            {"min_value": {"1": 0}, "max_value": {"1": 5}},
+        ),
     ],
 )
 def test_an_object_reads_as_the_plain_value(
@@ -73,6 +82,18 @@ def test_a_refused_object_is_shown(
     with pytest.raises(ValueError) as caught:
         report.check(**policy)
     assert str(caught.value).endswith(f", got {shown}")
+
+
+def test_bounds_are_held_against_the_last_spelling(report: dp.ProfileReport) -> None:
+    policy: dict[str, Any] = {"min_value": {"1": 10}, "max_value": {"1": 20, 1: 5}}
+    with pytest.raises(ValueError, match="cannot be satisfied"):
+        report.check(**policy)
+
+
+def test_a_key_that_must_be_text_is_shown_as_given(report: dp.ProfileReport) -> None:
+    policy: dict[str, Any] = {"max_invalid_count": {Decimal("1.00"): 5}}
+    with pytest.raises(ValueError, match=r"must be strings, got Decimal\('1\.00'\)"):
+        report.check(**policy)
 
 
 @pytest.mark.parametrize(

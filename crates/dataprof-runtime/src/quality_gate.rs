@@ -401,7 +401,7 @@ impl fmt::Display for PolicyError {
                 write!(
                     f,
                     "{code} threshold for `{column}` is the integer {exact}, which the gate \
-                     compares as its shortest decimal form {value}; give a bound equal to that form",
+                     compares as its shortest decimal form {value}; {FEWER_DIGITS}",
                     exact = *value as i128
                 )
             }
@@ -6799,6 +6799,10 @@ pub(crate) fn settled_rounded_4(value: f64) -> f64 {
     }
     shown
 }
+
+/// What to do about a bound that [`bound_reads_as_itself`] refuses. Its
+/// shortest decimal form is the same `f64`, so it would be refused again.
+pub(crate) const FEWER_DIGITS: &str = "give a bound with fewer digits";
 
 /// Whether a value bound's shortest decimal form, the number the exact
 /// comparison reads, is the bound itself. Only a whole number past `2^53`

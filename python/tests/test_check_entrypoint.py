@@ -2067,3 +2067,48 @@ def test_unreadable_directory_does_not_stop_sibling_source(
     assert doc["sources"][1]["path"] == str(good)
     assert doc["sources"][1]["result"]["verdict"] == "pass"
     assert "1 passed, 0 failed, 0 inconclusive, 1 errors" in err
+
+
+def test_file_names_that_are_not_unicode_are_read_and_promoted(
+    source: Path, tmp_path: Path, capsys: Any
+):
+    name = os.fsdecode(b"p-\xff") if os.name != "nt" else "p-\udcff"
+    policy = tmp_path / f"{name}.json"
+    try:
+        policy.write_text('{"min_rows": 1}', encoding="utf-8")
+    except OSError:
+        pytest.skip("this file system takes only Unicode names")
+    promoted = tmp_path / f"{name}-next.json"
+
+    args = [str(source), "--policy", str(policy), "--promote", str(promoted), "--json"]
+    assert entrypoint.main(args) == 0, capsys.readouterr().out
+    assert promoted.exists()
+    capsys.readouterr()
+
+    policy.write_text('{"min_rows": -1}', encoding="utf-8")
+    assert entrypoint.main([str(source), "--policy", str(policy), "--json"]) == 3
+    assert "min_rows must be a whole number" in capsys.readouterr().out
+
+
+def test_a_number_python_cannot_hold_is_a_policy_error(source: Path, tmp_path: Path, capsys: Any):
+    policy = tmp_path / "policy.json"
+    policy.write_text('{"min_quality_score": 0e1000000000000000000}', encoding="utf-8")
+    assert entrypoint.main([str(source), "--policy", str(policy), "--json"]) == 3
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert error["kind"] == "policy"
+    assert "number out of range: 0e1000000000000000000" in error["message"]
+
+
+@pytest.mark.parametrize(
+    ("bound", "advice"),
+    [
+        (2**60, "give a bound with fewer digits"),
+        (2**53 + 1, "give a bound equal to that form"),
+    ],
+)
+def test_a_refused_bound_flag_gives_advice_that_works(
+    source: Path, capsys: Any, bound: int, advice: str
+):
+    with pytest.raises(SystemExit):
+        entrypoint.main([str(source), "--max-value", f"id={bound}", "--json"])
+    assert json.loads(capsys.readouterr().out)["error"]["message"].endswith(advice)
