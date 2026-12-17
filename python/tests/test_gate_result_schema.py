@@ -70,9 +70,14 @@ def test_python_documents_validate_and_carry_the_version(validator: Any) -> None
 
 def test_the_python_document_is_the_rust_one() -> None:
     from dataprof import _gate
+    from dataprof._dataprof import QualityPolicy
 
     report = dp.profile(BASE, format="csv")
-    native = json.loads(report._native_report.quality_gate_json(min_rows=1, unique_columns=["id"]))
+    native = json.loads(
+        report._native_report.quality_gate_json(
+            QualityPolicy({"min_rows": 1, "unique_columns": ["id"]})
+        )
+    )
     assert native["schema_version"] == dp.GATE_RESULT_SCHEMA_VERSION
     # A version other than this build's shows the value is read, not assumed.
     native["schema_version"] += 1

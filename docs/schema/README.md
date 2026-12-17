@@ -2167,7 +2167,8 @@ absent from documents written before 0.16 and from the flat summary. An explicit
 
 [`quality-policy.v1.schema.json`](quality-policy.v1.schema.json) is the JSON
 Schema 2020-12 contract for the policy file read by
-`python -m dataprof.check --policy`. It covers every key accepted in the policy
+`python -m dataprof.check --policy` and by `PolicyDocument` in Rust, which share
+one loader. It covers every key accepted in the policy
 file, its type, ranges (`0..=100` percentages, `0..=2^64 - 1` whole counts,
 `0..=4294967295` days, non-negative row growth), vocabularies (dimensions,
 scopes, findings codes, column types, timeliness clocks), per-column `"*"`
@@ -2196,7 +2197,8 @@ entrypoint also enforces rules that JSON Schema 2020-12 cannot express:
   whereas JSON Schema accepts `1.0` as `integer`).
 - Duplicate JSON keys (at top level or inside nested objects) and non-UTF-8
   files are refused before validation.
-- `promote` is a CLI checkpoint option only, must end in `.json`, must not alias
+- `promote` is a CLI checkpoint option only (Rust's `PolicyDocument::promote`
+  returns the path and saves nothing), must end in `.json`, must not alias
   the source or another input/output path, and applies to single-source runs
   only.
 

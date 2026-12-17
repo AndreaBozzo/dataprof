@@ -288,12 +288,12 @@ def test_check_is_evaluated_by_the_runtime_gate(report):
     """`check()` hands the policy to the Rust gate and only converts its
     document; nothing is decided in Python."""
     native = report._native_report
-    calls: list[dict[str, Any]] = []
+    calls: list[str] = []
 
     class Recorder:
-        def quality_gate_json(self, **policy: Any) -> str:
-            calls.append(policy)
-            return native.quality_gate_json(**policy)
+        def quality_gate_json(self, policy: Any, baseline: Any) -> str:
+            calls.append(type(policy).__name__)
+            return native.quality_gate_json(policy, baseline)
 
     report._native_report = Recorder()
     try:
@@ -301,51 +301,7 @@ def test_check_is_evaluated_by_the_runtime_gate(report):
     finally:
         report._native_report = native
 
-    assert calls == [
-        {
-            "min_rows": None,
-            "min_quality_score": None,
-            "min_dimension_scores": [],
-            "max_null_percentage": [("customer_id", 10.0)],
-            "max_null_percentage_any": 20.0,
-            "max_null_count": [],
-            "max_null_count_any": None,
-            "max_invalid_percentage": [],
-            "max_invalid_count": [],
-            "max_duplicate_rows": None,
-            "unique_columns": [],
-            "unique_keys": [],
-            "max_date_age": [],
-            "max_date_gap": [],
-            "min_value": [],
-            "max_value": [],
-            "column_types": [],
-            "require_quality": False,
-            "require_dimensions": [],
-            "scope": "full_source",
-            "baseline": None,
-            "allow_missing_baseline": False,
-            "max_quality_score_drop": None,
-            "max_dimension_score_drops": [],
-            "max_null_percentage_increase": [],
-            "max_null_percentage_increase_any": None,
-            "max_null_count_increase": [],
-            "max_null_count_increase_any": None,
-            "forbid_value_changes": [],
-            "forbid_date_regression": [],
-            "max_date_lag_increase": [],
-            "max_unchanged_days": None,
-            "max_distinct_drop": [],
-            "max_distinct_drop_any": None,
-            "max_row_count_drop": None,
-            "max_row_count_growth": None,
-            "require_columns": [],
-            "forbid_removed_columns": False,
-            "forbid_added_columns": False,
-            "forbid_findings": [],
-            "timeliness_clock": "fixed",
-        }
-    ]
+    assert calls == ["QualityPolicy"]
     expected = report.check(max_null_percentage={"customer_id": 10, "*": 20})
     assert result.to_dict() == expected.to_dict()
 

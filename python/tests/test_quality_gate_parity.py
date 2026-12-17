@@ -5,6 +5,10 @@ options, a policy, and the exact result document for each case. This file
 asserts the Python evaluator against it and ``tests/it/quality_gate_parity.rs``
 asserts the Rust one against the same file, so changing either implementation
 alone fails that layer's test.
+
+``documents`` and ``invalid_documents`` hold policy files as text (#1404): each
+one reaches the same verdict and checks, or the same message, from Rust, from
+``check()`` and from ``python -m dataprof.check``.
 """
 
 from __future__ import annotations
@@ -15,6 +19,7 @@ from typing import Any
 
 import dataprof as dp
 import pytest
+from dataprof.check import __main__ as entrypoint
 
 FIXTURE = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "quality_gate_parity.json"
 
@@ -77,6 +82,89 @@ def test_python_gate_matches_the_shared_fixture(
         assert document.pop("generator") == report.generator, case["name"]
         assert document.pop("source_identity") == report.source_identity, case["name"]
         assert document == case["expected"], f"{case['name']}: {case['why']}"
+
+
+def _run_entrypoint(
+    source: Path, policy: str, tmp_path: Path, capsys: pytest.CaptureFixture[str], *flags: str
+) -> tuple[int, dict[str, Any], Path]:
+    path = tmp_path / "policy.json"
+    path.write_text(policy, encoding="utf-8")
+    code = entrypoint.main([str(source), "--policy", str(path), "--json", *flags])
+    return code, json.loads(capsys.readouterr().out), path
+
+
+def test_the_entrypoint_matches_the_shared_fixture(
+    csv_paths: dict[str, Path],
+    cases: list[dict[str, Any]],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+):
+    ran = 0
+    for case in cases:
+        options = dict(case["options"])
+        source = csv_paths[options.pop("input", "orders")]
+        if "columns" in options:
+            continue  # The entrypoint has no column selection.
+        flags = [f"--metric={name}" for name in options.pop("metrics", [])]
+        flags += [f"--{name.replace('_', '-')}={value}" for name, value in options.items()]
+        _, document, _ = _run_entrypoint(
+            source, json.dumps(case["policy"]), tmp_path, capsys, *flags
+        )
+        document.pop("generator")
+        document.pop("source_identity")
+        assert document == case["expected"], f"{case['name']}: {case['why']}"
+        ran += 1
+    assert ran >= len(cases) - 1
+
+
+def _summary(result: dict[str, Any]) -> dict[str, Any]:
+    checks = []
+    for check in result["checks"]:
+        subject = check.get("column") or check.get("dimension") or check.get("finding")
+        checks.append(f"{check['code']}{f'[{subject}]' if subject else ''}: {check['status']}")
+    return {"verdict": result["verdict"], "checks": checks}
+
+
+@pytest.mark.parametrize("case", _fixture()["documents"], ids=lambda case: case["name"])
+def test_one_policy_file_gives_one_verdict(
+    case: dict[str, Any],
+    csv_paths: dict[str, Path],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+):
+    source = csv_paths["orders"]
+    # The entrypoint allows a missing baseline only where it was told to look.
+    flags = (
+        ["--baseline", str(tmp_path / "missing.json")]
+        if "allow_missing_baseline" in case["text"]
+        else []
+    )
+    _, from_file, _ = _run_entrypoint(source, case["text"], tmp_path, capsys, *flags)
+    assert _summary(from_file) == case["expected"]
+
+    report = dp.profile_file(source, unique_keys=case.get("unique_keys"))
+    assert _summary(report.check(**json.loads(case["text"])).to_dict()) == case["expected"]
+
+
+@pytest.mark.parametrize("case", _fixture()["invalid_documents"], ids=lambda case: case["name"])
+def test_one_invalid_policy_file_gives_one_error(
+    case: dict[str, Any],
+    csv_paths: dict[str, Path],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+):
+    source = csv_paths["orders"]
+    code, document, path = _run_entrypoint(source, case["text"], tmp_path, capsys)
+    error = document["error"]
+    assert (code, error["kind"], error["path"]) == (3, "policy", str(path))
+    assert error["message"].endswith(case["error"])
+
+    # A mapping cannot repeat a key, and Python itself refuses an unknown one.
+    if case["name"] in ("unknown_key", "duplicate_key", "duplicate_nested_key"):
+        return
+    with pytest.raises(ValueError) as caught:
+        dp.profile_file(source).check(**json.loads(case["text"]))
+    assert str(caught.value) == case["error"]
 
 
 def test_every_case_the_ticket_asks_for_is_covered(cases: list[dict[str, Any]]):

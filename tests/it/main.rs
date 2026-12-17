@@ -109,6 +109,7 @@ mod outlier_component_units;
 mod parquet_encoding_parity;
 mod pattern_detection;
 mod pattern_locale_record;
+mod policy_document;
 mod profile_report_schema;
 mod progress_routes;
 mod quality_contributions;

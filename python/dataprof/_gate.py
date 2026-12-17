@@ -1,10 +1,10 @@
 """Declarative quality gates over a :class:`~dataprof.ProfileReport`.
 
-The gate is evaluated by ``dataprof_runtime::quality_gate`` in Rust. This
-module validates the keywords, names their errors the way Python callers expect,
-and turns the Rust result document into the classes below. The shared fixture in
-``tests/fixtures/quality_gate_parity.json`` asserts that document from both
-languages.
+The policy is read by ``dataprof_runtime::policy_document`` and evaluated by
+``dataprof_runtime::quality_gate``, both in Rust. This module hands them the
+keywords and turns the result document into the classes below. The shared
+fixture in ``tests/fixtures/quality_gate_parity.json`` asserts that document
+from both languages.
 
 Nothing here exits the process, prints, or mutates the report: what to do with
 a failing gate is the caller's decision.
@@ -13,7 +13,6 @@ a failing gate is the caller's decision.
 from __future__ import annotations as _annotations
 
 import json as _json
-import math as _math
 from collections.abc import (
     Iterable as _Iterable,
     Iterator as _Iterator,
@@ -21,27 +20,17 @@ from collections.abc import (
     Sequence as _Sequence,
 )
 from dataclasses import dataclass as _dataclass, field as _field
-from fractions import Fraction as _Fraction
 from typing import TYPE_CHECKING, Any as _Any, Literal as _Literal
 
-from ._dataprof import __version__ as _version, finding_codes as _finding_codes
+from ._dataprof import QualityPolicy as _QualityPolicy, __version__ as _version
 from ._report_schema import (
     _DATA_TYPES,
-    _QUALITY_DIMENSIONS,
     GATE_RESULT_SCHEMA_VERSION as _SCHEMA_VERSION,
 )
 
 if TYPE_CHECKING:  # pragma: no cover - import cycle only matters to type checkers
     from ._dataprof import ProfileReport as _RustProfileReport
 
-#: Scores and null percentages live on a 0..=100 scale, and so do the
-#: thresholds compared against them.
-_PERCENTAGE_MAX = 100.0
-
-#: What the requirements in a policy are statements about.
-_SCOPES = ("full_source", "observed")
-#: How the timeliness clocks of a baseline and a report may differ (#1024).
-_TIMELINESS_CLOCKS = ("fixed", "rolling")
 #: Valid three-valued verdicts produced by a quality gate.
 _VERDICTS = ("pass", "fail", "inconclusive")
 
@@ -356,529 +345,21 @@ def _summary_lines(
     return lines
 
 
-def _real_number(value: _Any) -> float:
-    """The value as a float, or NaN when it is not a real number.
-
-    Text is refused even when it spells a number: the Rust layer takes an
-    ``f64``, and a quoted threshold in a policy file is more likely a mistake
-    than an intent. ``bool`` is refused because ``True`` is not a threshold.
-    Every other real number converts, numpy scalars and ``Decimal`` included,
-    and one too large for a float is refused rather than raising
-    ``OverflowError`` past a caller that catches ``ValueError``.
-    """
-    if isinstance(value, (bool, str, bytes, bytearray)):
-        return float("nan")
-    try:
-        return float(value)
-    except (TypeError, ValueError, OverflowError):
-        return float("nan")
-
-
-def _percentage(
-    code: str,
-    subject: str | None,
-    value: _Any,
-    *,
-    policy_key: str | None = None,
-) -> float:
-    """Accept a 0..=100 threshold, rejecting anything else by name.
-
-    An unsatisfiable threshold is a configuration mistake, and reporting it as
-    a failed gate would blame the data for it.
-    """
-    number = _real_number(value)
-    if number != number or not 0.0 <= number <= _PERCENTAGE_MAX:
-        named = f" for `{subject}`" if subject else ""
-        raise _PolicyFieldError(
-            policy_key or code,
-            f"{code} threshold{named} must be a percentage between 0 and "
-            f"{_PERCENTAGE_MAX:g}, got {value!r}",
-        )
-    return number
-
-
-def _growth_percentage(code: str, value: _Any) -> float:
-    """Accept a growth threshold: a percentage of at least 0, with no upper
-    end, since a count can more than double."""
-    number = _real_number(value)
-    if number != number or number == float("inf") or number < 0.0:
-        raise _PolicyFieldError(
-            code, f"{code} threshold must be a percentage of at least 0, got {value!r}"
-        )
-    return number
-
-
-#: The largest age in days the Rust gate accepts (`u32`).
-_DAYS_MAX = (1 << 32) - 1
-
-
-def _days(code: str, value: _Any, subject: str | None = None) -> int:
-    """Accept an age in whole days the Rust gate can take."""
-    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= _DAYS_MAX:
-        named = f" for `{subject}`" if subject else ""
-        raise _PolicyFieldError(
-            code,
-            f"{code}{named} must be a whole number of days between 0 and "
-            f"{_DAYS_MAX}, got {value!r}",
-        )
-    return value
-
-
-def _date_columns(code: str, value: _Any) -> dict[str, int]:
-    """Accept a mapping of date column names to whole days.
-
-    The null rules read "*" as every column; the date rules name their date
-    columns, so "*" would only match a column of that name and leave the rule
-    unevaluated.
-    """
-    if value is not None and not isinstance(value, _Mapping):
-        raise _PolicyFieldError(code, f"{code} must map column names to days, got {value!r}")
-    if "*" in (value or {}):
-        raise _PolicyFieldError(code, f"{code} names date columns; it has no '*' form")
-    return {str(column): _days(code, days, str(column)) for column, days in (value or {}).items()}
-
-
-def _value_bound(code: str, value: _Any, subject: str) -> float:
-    """Accept any finite real number as a column value bound."""
-    number = _real_number(value)
-    if not _math.isfinite(number):
-        raise _PolicyFieldError(
-            code,
-            f"{code} threshold for `{subject}` must be a finite number, got {value!r}",
-        )
-    if not _float_bound_is_exact(value, number):
-        raise _PolicyFieldError(
-            code,
-            f"{code} threshold for `{subject}` is {value!r}, which the gate compares as its "
-            f"shortest decimal form {number!r}; give a bound equal to that form",
-        )
-    return 0.0 if number == 0.0 else number
-
-
-def _float_bound_is_exact(value: _Any, number: float) -> bool:
-    """Whether the bound the gate compares, ``repr(number)``, is ``value``.
-
-    The gate compares exact integer and decimal extremes against the shortest
-    decimal form of the float it receives, so ``Decimal("0.10")`` and ``0.1``
-    are the same bound. An integer or decimal that form does not spell, such
-    as ``2**53 + 1``, ``2**60`` or a decimal with more digits than a float
-    keeps, would be compared as a different number, so it is refused rather
-    than rounded. A whole float is refused on the same terms as Rust's
-    ``validate``: ``2.0**60`` is exactly 2**60 but prints as
-    ``1.152921504606847e+18``. Anything that is not a rational number (a numpy
-    float32, say) has no exact form to compare and is kept.
-    """
-    shown = _Fraction(repr(number))
-    if float(number).is_integer() and abs(number) < 2.0**127 and int(number) != shown:
-        return False
-    if isinstance(value, float):
-        return True
-    try:
-        exact = _Fraction(value)
-    except (TypeError, ValueError):
-        return True
-    return exact == shown
-
-
-def _value_bounds(code: str, value: _Any) -> dict[str, float]:
-    """Accept a mapping of numeric column names to finite value bounds."""
-    if value is not None and not isinstance(value, _Mapping):
-        raise _PolicyFieldError(
-            code, f"{code} must map column names to finite numbers, got {value!r}"
-        )
-    if "*" in (value or {}):
-        raise _PolicyFieldError(code, f"{code} names numeric columns; it has no '*' form")
-    return {
-        str(column): _value_bound(code, bound, str(column))
-        for column, bound in (value or {}).items()
-    }
-
-
-def _invalid_percentages(value: _Any) -> dict[str, float]:
-    """Accept a mapping of column names to 0..=100 invalid-value percentages."""
-    if value is not None and not isinstance(value, _Mapping):
-        raise _PolicyFieldError(
-            "max_invalid_percentage",
-            f"max_invalid_percentage must map column names to percentages, got {value!r}",
-        )
-    if "*" in (value or {}):
-        raise _PolicyFieldError(
-            "max_invalid_percentage",
-            "max_invalid_percentage names columns; it has no '*' form",
-        )
-    result: dict[str, float] = {}
-    for column, limit in (value or {}).items():
-        if not isinstance(column, str):
-            raise _PolicyFieldError(
-                "max_invalid_percentage",
-                f"max_invalid_percentage column names must be strings, got {column!r}",
-            )
-        result[column] = _percentage("max_invalid_percentage", column, limit)
-    return result
-
-
-def _invalid_counts(value: _Any) -> dict[str, int]:
-    """Accept a mapping of column names to whole-number invalid-value counts."""
-    if value is not None and not isinstance(value, _Mapping):
-        raise _PolicyFieldError(
-            "max_invalid_count",
-            f"max_invalid_count must map column names to counts, got {value!r}",
-        )
-    if "*" in (value or {}):
-        raise _PolicyFieldError(
-            "max_invalid_count",
-            "max_invalid_count names columns; it has no '*' form",
-        )
-    result: dict[str, int] = {}
-    for column, limit in (value or {}).items():
-        if not isinstance(column, str):
-            raise _PolicyFieldError(
-                "max_invalid_count",
-                f"max_invalid_count column names must be strings, got {column!r}",
-            )
-        result[column] = _count("max_invalid_count", limit, column)
-    return result
-
-
-def _column_types(value: _Any) -> dict[str, str]:
-    """Accept a mapping of column names to DataType::name() spellings."""
-    if value is not None and not isinstance(value, _Mapping):
-        raise _PolicyFieldError(
-            "column_types",
-            f"column_types must map column names to type names, got {value!r}",
-        )
-    if "*" in (value or {}):
-        raise _PolicyFieldError("column_types", "column_types names columns; it has no '*' form")
-    result: dict[str, str] = {}
-    valid = ", ".join(_DATA_TYPES)
-    for column, type_name in (value or {}).items():
-        if not isinstance(column, str):
-            raise _PolicyFieldError(
-                "column_types",
-                f"column_types column names must be strings, got {column!r}",
-            )
-        if not isinstance(type_name, str) or type_name not in _DATA_TYPES:
-            raise _PolicyFieldError(
-                "column_types",
-                f"column_types for `{column}`: unknown type {type_name!r}. Valid: {valid}",
-            )
-        result[column] = type_name
-    return result
-
-
-#: The largest count the Rust gate accepts (`usize` on the 64-bit wheels).
-_COUNT_MAX = (1 << 64) - 1
-
-
-def _count(code: str, value: _Any, subject: str | None = None) -> int:
-    """Accept a whole-number limit, refusing one the Rust gate cannot take
-    with ``ValueError`` rather than the ``OverflowError`` its conversion raises.
-    """
-    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= _COUNT_MAX:
-        named = f" for `{subject}`" if subject else ""
-        raise _PolicyFieldError(
-            code,
-            f"{code}{named} must be a whole number between 0 and {_COUNT_MAX}, got {value!r}",
-        )
-    return value
-
-
-def _dimension_name(name: _Any, *, setting: str) -> str:
-    if name not in _QUALITY_DIMENSIONS:
-        valid = ", ".join(_QUALITY_DIMENSIONS)
-        raise _PolicyFieldError(
-            setting,
-            f"{setting}: unknown quality dimension {name!r}. Valid: {valid}",
-        )
-    return str(name)
-
-
-def _column_names(key: str, value: _Sequence[str] | None) -> list[str]:
-    """A list of column names, sorted and without repeats."""
-    # A bare string is a sequence of characters, never a list of columns,
-    # and a one-shot iterator would be consumed by the check below.
-    if value is not None and (
-        not isinstance(value, _Sequence)
-        or isinstance(value, (str, bytes))
-        or not all(isinstance(column, str) for column in value)
-    ):
-        raise _PolicyFieldError(key, f"{key} must be a list of column names, got {value!r}")
-    return sorted(set(value or ()))
-
-
-def _unique_requirements(value: _UniqueColumns | None) -> tuple[list[str], list[list[str]]]:
-    columns: set[str] = set()
-    groups: set[tuple[str, ...]] = set()
-    if value is not None and (
-        not isinstance(value, _Sequence)
-        or isinstance(value, (str, bytes))
-        or not all(isinstance(item, _Sequence) and not isinstance(item, bytes) for item in value)
-    ):
-        raise _PolicyFieldError(
-            "unique_columns",
-            f"unique_columns must be a list of column names or groups, got {value!r}",
-        )
-    for item in value or ():
-        if isinstance(item, str):
-            columns.add(item)
-            continue
-        if (
-            not item
-            or not all(isinstance(column, str) for column in item)
-            or len(set(item)) != len(item)
-        ):
-            raise _PolicyFieldError(
-                "unique_columns",
-                "unique_columns groups must be nonempty sequences of distinct column names, "
-                f"got {item!r}",
-            )
-        groups.add(tuple(item))
-    return sorted(columns), [list(group) for group in sorted(groups)]
-
-
 class _Policy:
-    """The evaluator. Constructed from :meth:`ProfileReport.check` keywords."""
+    """The evaluator. Constructed from :meth:`ProfileReport.check` keywords,
+    which the runtime reads with the rules it reads a policy file with."""
 
     def __init__(
-        self,
-        *,
-        min_rows: int | None,
-        min_quality_score: float | None,
-        min_dimension_scores: _Mapping[str, float] | None,
-        max_null_percentage: _Mapping[str, float] | float | None,
-        max_duplicate_rows: int | None,
-        require_metrics: _Sequence[str] | None,
-        scope: str,
-        max_null_count: _Mapping[str, int] | int | None = None,
-        max_invalid_percentage: _Mapping[str, float] | None = None,
-        max_invalid_count: _Mapping[str, int] | None = None,
-        max_date_age: _Mapping[str, int] | None = None,
-        max_date_gap: _Mapping[str, int] | None = None,
-        min_value: _Mapping[str, float] | None = None,
-        max_value: _Mapping[str, float] | None = None,
-        column_types: _Mapping[str, str] | None = None,
-        unique_columns: _UniqueColumns | None = None,
-        baseline: _RustProfileReport | str | None = None,
-        allow_missing_baseline: bool = False,
-        max_quality_score_drop: float | None = None,
-        max_dimension_score_drops: _Mapping[str, float] | None = None,
-        max_null_percentage_increase: _Mapping[str, float] | float | None = None,
-        max_null_count_increase: _Mapping[str, int] | int | None = None,
-        forbid_value_changes: _Sequence[str] | None = None,
-        forbid_date_regression: _Sequence[str] | None = None,
-        max_date_lag_increase: _Mapping[str, int] | None = None,
-        max_unchanged_days: int | None = None,
-        max_distinct_drop: _Mapping[str, float] | float | None = None,
-        max_row_count_drop: float | None = None,
-        max_row_count_growth: float | None = None,
-        require_columns: _Sequence[str] | None = None,
-        forbid_removed_columns: bool = False,
-        forbid_added_columns: bool = False,
-        forbid_findings: _Sequence[str] | None = None,
-        timeliness_clock: str = "fixed",
+        self, *, baseline: _RustProfileReport | str | None = None, **keywords: _Any
     ) -> None:
-        if scope not in _SCOPES:
-            raise _PolicyFieldError(
-                "scope",
-                f"scope must be one of {_SCOPES}, got {scope!r}",
-            )
-        self.scope = scope
-
-        if timeliness_clock not in _TIMELINESS_CLOCKS:
-            raise _PolicyFieldError(
-                "timeliness_clock",
-                f"timeliness_clock must be one of {_TIMELINESS_CLOCKS}, got {timeliness_clock!r}",
-            )
-        self.timeliness_clock = timeliness_clock
-
-        self.min_rows = None if min_rows is None else _count("min_rows", min_rows)
-
-        self.min_quality_score = (
-            None
-            if min_quality_score is None
-            else _percentage("min_quality_score", None, min_quality_score)
-        )
-
-        self.min_dimension_scores: dict[str, float] = {}
-        for name, value in (min_dimension_scores or {}).items():
-            dimension = _dimension_name(name, setting="min_dimension_scores")
-            self.min_dimension_scores[dimension] = _percentage(
-                "min_dimension_score",
-                dimension,
-                value,
-                policy_key="min_dimension_scores",
-            )
-
-        self.max_null_percentage: dict[str, float] = {}
-        self.max_null_percentage_any: float | None = None
-        if isinstance(max_null_percentage, _Mapping):
-            for column, value in max_null_percentage.items():
-                limit = _percentage(
-                    "max_null_percentage", None if column == "*" else str(column), value
-                )
-                if column == "*":
-                    self.max_null_percentage_any = limit
-                else:
-                    self.max_null_percentage[str(column)] = limit
-        elif max_null_percentage is not None:
-            self.max_null_percentage_any = _percentage(
-                "max_null_percentage", None, max_null_percentage
-            )
-
-        self.max_null_count: dict[str, int] = {}
-        self.max_null_count_any: int | None = None
-        if isinstance(max_null_count, _Mapping):
-            for column, value in max_null_count.items():
-                limit = _count("max_null_count", value, None if column == "*" else str(column))
-                if column == "*":
-                    self.max_null_count_any = limit
-                else:
-                    self.max_null_count[str(column)] = limit
-        elif max_null_count is not None:
-            self.max_null_count_any = _count("max_null_count", max_null_count)
-
-        self.max_invalid_percentage = _invalid_percentages(max_invalid_percentage)
-        self.max_invalid_count = _invalid_counts(max_invalid_count)
-
-        self.max_duplicate_rows = (
-            None if max_duplicate_rows is None else _count("max_duplicate_rows", max_duplicate_rows)
-        )
-
-        self.unique_columns, self.unique_keys = _unique_requirements(unique_columns)
-
-        self.max_date_age = _date_columns("max_date_age", max_date_age)
-        self.max_date_gap = _date_columns("max_date_gap", max_date_gap)
-        self.min_value = _value_bounds("min_value", min_value)
-        self.max_value = _value_bounds("max_value", max_value)
-        self.column_types = _column_types(column_types)
-        for column, low in self.min_value.items():
-            if column in self.max_value and low > self.max_value[column]:
-                raise _PolicyFieldError(
-                    "value_bounds",
-                    f"value bounds for `{column}` cannot be satisfied: "
-                    f"min_value ({low}) exceeds max_value ({self.max_value[column]})",
-                )
-
-        self.max_quality_score_drop = (
-            None
-            if max_quality_score_drop is None
-            else _percentage("max_quality_score_drop", None, max_quality_score_drop)
-        )
-
-        self.max_dimension_score_drops: dict[str, float] = {}
-        for name, value in (max_dimension_score_drops or {}).items():
-            dimension = _dimension_name(name, setting="max_dimension_score_drops")
-            self.max_dimension_score_drops[dimension] = _percentage(
-                "max_dimension_score_drop",
-                dimension,
-                value,
-                policy_key="max_dimension_score_drops",
-            )
-
-        self.max_null_percentage_increase: dict[str, float] = {}
-        self.max_null_percentage_increase_any: float | None = None
-        if isinstance(max_null_percentage_increase, _Mapping):
-            for column, value in max_null_percentage_increase.items():
-                limit = _percentage(
-                    "max_null_percentage_increase",
-                    None if column == "*" else str(column),
-                    value,
-                )
-                if column == "*":
-                    self.max_null_percentage_increase_any = limit
-                else:
-                    self.max_null_percentage_increase[str(column)] = limit
-        elif max_null_percentage_increase is not None:
-            self.max_null_percentage_increase_any = _percentage(
-                "max_null_percentage_increase", None, max_null_percentage_increase
-            )
-
-        self.max_null_count_increase: dict[str, int] = {}
-        self.max_null_count_increase_any: int | None = None
-        if isinstance(max_null_count_increase, _Mapping):
-            for column, value in max_null_count_increase.items():
-                limit = _count(
-                    "max_null_count_increase", value, None if column == "*" else str(column)
-                )
-                if column == "*":
-                    self.max_null_count_increase_any = limit
-                else:
-                    self.max_null_count_increase[str(column)] = limit
-        elif max_null_count_increase is not None:
-            self.max_null_count_increase_any = _count(
-                "max_null_count_increase", max_null_count_increase
-            )
-
-        self.max_distinct_drop: dict[str, float] = {}
-        self.max_distinct_drop_any: float | None = None
-        if isinstance(max_distinct_drop, _Mapping):
-            for column, value in max_distinct_drop.items():
-                limit = _percentage(
-                    "max_distinct_drop",
-                    None if column == "*" else str(column),
-                    value,
-                )
-                if column == "*":
-                    self.max_distinct_drop_any = limit
-                else:
-                    self.max_distinct_drop[str(column)] = limit
-        elif max_distinct_drop is not None:
-            self.max_distinct_drop_any = _percentage("max_distinct_drop", None, max_distinct_drop)
-
-        self.max_row_count_drop = (
-            None
-            if max_row_count_drop is None
-            else _percentage("max_row_count_drop", None, max_row_count_drop)
-        )
-        self.max_row_count_growth = (
-            None
-            if max_row_count_growth is None
-            else _growth_percentage("max_row_count_growth", max_row_count_growth)
-        )
-
-        self.require_columns = _column_names("require_columns", require_columns)
-        self.forbid_value_changes = _column_names("forbid_value_changes", forbid_value_changes)
-        self.forbid_date_regression = _column_names(
-            "forbid_date_regression", forbid_date_regression
-        )
-        self.max_date_lag_increase = _date_columns("max_date_lag_increase", max_date_lag_increase)
-        self.max_unchanged_days = (
-            None if max_unchanged_days is None else _days("max_unchanged_days", max_unchanged_days)
-        )
-        for key, value in (
-            ("forbid_removed_columns", forbid_removed_columns),
-            ("forbid_added_columns", forbid_added_columns),
+        metrics = keywords.get("require_metrics")
+        if isinstance(metrics, _Iterable) and not isinstance(
+            metrics, (str, bytes, bytearray, _Mapping)
         ):
-            if not isinstance(value, bool):
-                raise _PolicyFieldError(key, f"{key} must be True or False, got {value!r}")
-        self.forbid_removed_columns = forbid_removed_columns
-        self.forbid_added_columns = forbid_added_columns
-
-        if forbid_findings is not None and (
-            not isinstance(forbid_findings, _Sequence)
-            or isinstance(forbid_findings, (str, bytes))
-            or not all(isinstance(code, str) for code in forbid_findings)
-        ):
-            raise _PolicyFieldError(
-                "forbid_findings",
-                f"forbid_findings must be a list of findings codes, got {forbid_findings!r}",
-            )
-        known = _finding_codes()
-        unknown = sorted(set(forbid_findings or ()) - set(known))
-        if unknown:
-            raise _PolicyFieldError(
-                "forbid_findings",
-                f"forbid_findings: unknown findings code {unknown[0]!r}. Valid: {', '.join(known)}",
-            )
-        self.forbid_findings = sorted(set(forbid_findings or ()), key=known.index)
-
-        self.baseline = baseline
-        if not isinstance(allow_missing_baseline, bool):
-            raise _PolicyFieldError(
-                "allow_missing_baseline", "allow_missing_baseline must be True or False"
-            )
-        self.allow_missing_baseline = allow_missing_baseline
-        if baseline is None and not allow_missing_baseline and self._has_change_rules():
+            # Order never mattered here, so a set is as good as a list.
+            keywords["require_metrics"] = list(metrics)
+        self._native = _QualityPolicy(keywords)
+        if baseline is None and self._native.needs_baseline:
             raise _PolicyFieldError(
                 "baseline",
                 "a rule about change (max_quality_score_drop, max_dimension_score_drops, "
@@ -888,62 +369,10 @@ class _Policy:
                 "forbid_removed_columns, forbid_added_columns) needs a baseline report "
                 "to compare against",
             )
-
-        self.require_quality = False
-        self.require_dimensions: set[str] = set()
-        for metric in require_metrics or ():
-            if metric == "quality":
-                self.require_quality = True
-            else:
-                self.require_dimensions.add(_dimension_name(metric, setting="require_metrics"))
-
-        if not (
-            self.min_rows is not None
-            or self.min_quality_score is not None
-            or self.min_dimension_scores
-            or self.max_null_percentage
-            or self.max_null_percentage_any is not None
-            or self.max_null_count
-            or self.max_null_count_any is not None
-            or self.max_invalid_percentage
-            or self.max_invalid_count
-            or self.max_duplicate_rows is not None
-            or self.unique_columns
-            or self.unique_keys
-            or self.max_date_age
-            or self.max_date_gap
-            or self.min_value
-            or self.max_value
-            or self.column_types
-            or self.require_quality
-            or self.require_dimensions
-            or self.require_columns
-            or self.forbid_findings
-            or self._has_change_rules()
-        ):
-            raise ValueError("check() states no requirement; a gate must check something")
-
-    def _has_change_rules(self) -> bool:
-        return (
-            self.max_quality_score_drop is not None
-            or bool(self.max_dimension_score_drops)
-            or bool(self.max_null_percentage_increase)
-            or self.max_null_percentage_increase_any is not None
-            or bool(self.max_null_count_increase)
-            or self.max_null_count_increase_any is not None
-            or bool(self.forbid_value_changes)
-            or bool(self.forbid_date_regression)
-            or bool(self.max_date_lag_increase)
-            or self.max_unchanged_days is not None
-            or bool(self.max_distinct_drop)
-            or self.max_distinct_drop_any is not None
-            or self.max_row_count_drop is not None
-            or self.max_row_count_growth is not None
-            or self.forbid_removed_columns
-            or self.forbid_added_columns
-        )
-
-    # -- evaluation ---------------------------------------------------------
+        self._native.require_rules()
+        self.baseline = baseline
+        #: The column groups of `unique_columns`, for the profile to count.
+        self.unique_keys = self._native.unique_keys
 
     def evaluate(self, native: _RustProfileReport | None) -> QualityGateResult:
         """Evaluate against a report's runtime object, ``None`` for a report
@@ -958,51 +387,7 @@ class _Policy:
                 "flat to_dict() summary, which does not record the provenance the "
                 "gate decides on. Profile the source again, or load its saved JSON."
             )
-        document = _json.loads(
-            native.quality_gate_json(
-                min_rows=self.min_rows,
-                min_quality_score=self.min_quality_score,
-                min_dimension_scores=list(self.min_dimension_scores.items()),
-                max_null_percentage=list(self.max_null_percentage.items()),
-                max_null_percentage_any=self.max_null_percentage_any,
-                max_null_count=list(self.max_null_count.items()),
-                max_null_count_any=self.max_null_count_any,
-                max_invalid_percentage=list(self.max_invalid_percentage.items()),
-                max_invalid_count=list(self.max_invalid_count.items()),
-                max_duplicate_rows=self.max_duplicate_rows,
-                unique_columns=self.unique_columns,
-                unique_keys=self.unique_keys,
-                max_date_age=list(self.max_date_age.items()),
-                max_date_gap=list(self.max_date_gap.items()),
-                min_value=list(self.min_value.items()),
-                max_value=list(self.max_value.items()),
-                column_types=list(self.column_types.items()),
-                require_quality=self.require_quality,
-                require_dimensions=sorted(self.require_dimensions),
-                scope=self.scope,
-                baseline=self.baseline,
-                allow_missing_baseline=self.allow_missing_baseline,
-                max_quality_score_drop=self.max_quality_score_drop,
-                max_dimension_score_drops=list(self.max_dimension_score_drops.items()),
-                max_null_percentage_increase=list(self.max_null_percentage_increase.items()),
-                max_null_percentage_increase_any=self.max_null_percentage_increase_any,
-                max_null_count_increase=list(self.max_null_count_increase.items()),
-                max_null_count_increase_any=self.max_null_count_increase_any,
-                forbid_value_changes=self.forbid_value_changes,
-                forbid_date_regression=self.forbid_date_regression,
-                max_date_lag_increase=list(self.max_date_lag_increase.items()),
-                max_unchanged_days=self.max_unchanged_days,
-                max_distinct_drop=list(self.max_distinct_drop.items()),
-                max_distinct_drop_any=self.max_distinct_drop_any,
-                max_row_count_drop=self.max_row_count_drop,
-                max_row_count_growth=self.max_row_count_growth,
-                require_columns=self.require_columns,
-                forbid_removed_columns=self.forbid_removed_columns,
-                forbid_added_columns=self.forbid_added_columns,
-                forbid_findings=self.forbid_findings,
-                timeliness_clock=self.timeliness_clock,
-            )
-        )
+        document = _json.loads(native.quality_gate_json(self._native, self.baseline))
         return _result_from_document(document)
 
 

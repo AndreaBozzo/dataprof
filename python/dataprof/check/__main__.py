@@ -13,18 +13,19 @@ import sys
 import tempfile
 from argparse import ArgumentParser
 from collections.abc import Sequence
-from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 from typing import Any, NoReturn
 
 import dataprof
 from dataprof import profile_file
-from dataprof._dataprof import ProfilerConfig as _ProfilerConfig
+from dataprof._dataprof import (
+    ProfilerConfig as _ProfilerConfig,
+    QualityPolicy as _QualityPolicy,
+    policy_file_keywords as _policy_file_keywords,
+)
 from dataprof._gate import (
     _check_summary,
-    _column_types,
-    _float_bound_is_exact,
     _Policy,
     _PolicyFieldError,
     _summary_lines,
@@ -156,11 +157,14 @@ def _named_number(text: str) -> tuple[str, float]:
     except ValueError as exc:
         raise argparse.ArgumentTypeError("expected COLUMN=VALUE") from exc
     # A non-finite bound is refused by the policy with its own message.
-    if math.isfinite(number) and not _float_bound_is_exact(Fraction(value.strip()), number):
-        raise argparse.ArgumentTypeError(
-            f"{value} is compared as its shortest decimal form {number!r}; "
-            "give a bound equal to that form"
-        )
+    if math.isfinite(number):
+        try:
+            _QualityPolicy({"min_value": {"value": Fraction(value.strip())}})
+        except _PolicyFieldError as exc:
+            raise argparse.ArgumentTypeError(
+                f"{value} is compared as its shortest decimal form {number!r}; "
+                + str(exc).rpartition("; ")[2]
+            ) from exc
     return name, number
 
 
@@ -781,27 +785,6 @@ def _parser(argv: list[str] | None = None) -> _CheckArgumentParser:
     return parser
 
 
-def _unique_policy_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    """Refuse ambiguous JSON instead of silently replacing a requirement."""
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f"duplicate policy key: {key!r}")
-        result[key] = value
-    return result
-
-
-def _json_floats(value: Any) -> Any:
-    """The value as plain ``json.loads`` would return it: decimals as floats."""
-    if isinstance(value, Decimal):
-        return float(value)
-    if isinstance(value, dict):
-        return {key: _json_floats(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_json_floats(item) for item in value]
-    return value
-
-
 def _policy(args: argparse.Namespace) -> dict[str, Any]:
     policy = dict(_POLICY_DEFAULTS)
     if args.policy is not None:
@@ -809,40 +792,9 @@ def _policy(args: argparse.Namespace) -> dict[str, Any]:
             raw_bytes = args.policy.read_bytes()
         except OSError as exc:
             raise ValueError(f"cannot read policy file {args.policy}: {exc.strerror}") from exc
-        try:
-            text = raw_bytes.decode("utf-8-sig")
-        except UnicodeDecodeError as exc:
-            raise ValueError(f"policy file {args.policy} is not UTF-8: {exc}") from exc
-        try:
-            # Decimal tokens stay exact so a value bound a float cannot hold
-            # is refused, as it is from a flag; every other key reads floats.
-            document = json.loads(
-                text,
-                object_pairs_hook=_unique_policy_keys,
-                parse_float=Decimal,
-            )
-        except json.JSONDecodeError as exc:
-            raise ValueError(f"policy file {args.policy} is not valid JSON: {exc}") from exc
-        except RecursionError as exc:
-            raise ValueError(f"policy file {args.policy} is nested too deeply: {exc}") from exc
-        except ValueError as exc:
-            raise ValueError(f"policy file {args.policy}: {exc}") from exc
-        if not isinstance(document, dict):
-            raise ValueError(
-                f"policy file {args.policy} must contain a JSON object of check() keywords "
-                "and checkpoint options"
-            )
-        unknown = document.keys() - policy.keys()
-        if unknown:
-            raise ValueError(
-                f"policy file {args.policy} has unknown policy keys: {', '.join(sorted(unknown))}"
-            )
-        policy.update(
-            {
-                key: value if key in ("min_value", "max_value") else _json_floats(value)
-                for key, value in document.items()
-            }
-        )
+        # A file name need not be valid Unicode, and here it is only shown.
+        shown = str(args.policy).encode("utf-8", "backslashreplace").decode()
+        policy.update(_policy_file_keywords(raw_bytes, shown))
     for key in policy:
         value = getattr(args, key)
         if value is not None:
@@ -867,45 +819,22 @@ def _policy(args: argparse.Namespace) -> dict[str, Any]:
                     # Each flag's name is checked before a later flag for the
                     # same column replaces it.
                     for column, type_name in value:
-                        _column_types({column: type_name})
+                        _QualityPolicy({key: {column: type_name}})
                 value = dict(value)
             policy[key] = value
     if args.unique_key is not None:
         policy["unique_columns"] = [*(args.unique_columns or ()), *args.unique_key]
 
-    # Validate JSON container shapes before handing values to the same policy
-    # validator the public check() method uses. Thresholds, dimension names,
-    # scope, and empty-policy semantics belong to that validator.
-    for key in ("min_dimension_scores", "max_dimension_score_drops"):
-        if policy[key] is not None and not isinstance(policy[key], dict):
-            raise ValueError(f"policy file {args.policy}: {key} must be a JSON object")
-    required = policy["require_metrics"]
-    if required is not None and (
-        not isinstance(required, list) or not all(isinstance(name, str) for name in required)
-    ):
-        raise ValueError(
-            f"policy file {args.policy}: require_metrics must be a JSON array of names"
-        )
-    for key in (
-        "require_columns",
-        "forbid_findings",
-        "forbid_value_changes",
-        "forbid_date_regression",
-    ):
-        names = policy[key]
-        if names is not None and (
-            not isinstance(names, list) or not all(isinstance(name, str) for name in names)
-        ):
-            raise ValueError(f"policy file {args.policy}: {key} must be a JSON array of names")
-    if not isinstance(policy["allow_missing_baseline"], bool):
-        raise _PolicyFieldError(
-            "allow_missing_baseline", "allow_missing_baseline must be a boolean"
-        )
+    # These two steer the run before the policy as a whole is validated.
     promote = policy["promote"]
-    if promote is not None and not isinstance(promote, Path):
-        if not isinstance(promote, str) or not promote:
-            raise _PolicyFieldError("promote", "promote must be a non-empty path string or null")
-        policy["promote"] = Path(promote)
+    _QualityPolicy(
+        {
+            "allow_missing_baseline": policy["allow_missing_baseline"],
+            # A path from `--promote` needs no check, and need not be Unicode.
+            "promote": None if isinstance(promote, Path) else promote,
+        }
+    )
+    policy["promote"] = None if promote is None else Path(promote)
     return policy
 
 

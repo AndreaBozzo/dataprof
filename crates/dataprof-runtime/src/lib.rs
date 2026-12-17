@@ -11,6 +11,7 @@
 #![doc = include_str!("../README.md")]
 
 pub mod findings;
+pub mod policy_document;
 pub mod profile_builder;
 pub mod profile_report;
 pub mod quality_gate;
@@ -32,6 +33,7 @@ pub use findings::{
     FindingCode, FindingPolicy, FindingPolicyError, FindingsInput, FindingsResult,
     NotEvaluatedReason, Severity, UnevaluatedRule,
 };
+pub use policy_document::{PolicyDocument, PolicyDocumentError};
 pub use profile_builder::{
     ColumnProfileInput, ExactNumericAggregates, TextLengths, build_column_profile,
     infer_data_type_streaming, mark_container_columns, nested_column_profile,

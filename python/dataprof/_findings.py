@@ -25,7 +25,6 @@ from ._dataprof import (
     findings_from_input_json as _findings_from_input_json,
     summary_unlisted_components as _summary_unlisted_components,
 )
-from ._gate import _real_number
 from ._render import _MIXED_TYPE_PCT, _NULL_HEAVY_PCT
 from ._rounding import _r2
 
@@ -105,6 +104,24 @@ class FindingsResult:
     def to_json(self, indent: int = 2) -> str:
         """The result as a JSON string."""
         return _json.dumps(self.to_dict(), indent=indent)
+
+
+def _real_number(value: _Any) -> float:
+    """The value as a float, or NaN when it is not a real number.
+
+    Text is refused even when it spells a number: a quoted threshold is more
+    likely a mistake than an intent. ``bool`` is refused because ``True`` is
+    not a threshold.
+    Every other real number converts, numpy scalars and ``Decimal`` included,
+    and one too large for a float is refused rather than raising
+    ``OverflowError`` past a caller that catches ``ValueError``.
+    """
+    if isinstance(value, (bool, str, bytes, bytearray)):
+        return float("nan")
+    try:
+        return float(value)
+    except (TypeError, ValueError, OverflowError):
+        return float("nan")
 
 
 def _threshold(setting: str, value: _Any) -> float:

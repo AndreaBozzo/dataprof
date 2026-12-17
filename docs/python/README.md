@@ -2000,7 +2000,8 @@ These profiling options are flags only. An invalid date or hint exits `3`.
 The policy file is a UTF-8 JSON object containing the `check()` keywords above
 and the `promote` checkpoint option, described by the
 [quality policy schema](../schema/README.md#quality-policy-json-schema). A
-leading byte-order mark (BOM) is accepted.
+leading byte-order mark (BOM) is accepted. A Rust service can gate on the same
+file with `PolicyDocument::from_path`.
 Thresholds are JSON numbers; a quoted one such as `"90"` is a policy error
 (exit 3). Commit it alongside the pipeline so threshold changes can be reviewed:
 

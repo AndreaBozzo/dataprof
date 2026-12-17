@@ -280,6 +280,16 @@ class DataQualityMetrics:
 
 # --- Raw report ---
 
+class QualityPolicy:
+    """A policy read from `ProfileReport.check()` keywords."""
+
+    def __init__(self, keywords: dict[str, Any]) -> None: ...
+    def require_rules(self) -> None: ...
+    @property
+    def needs_baseline(self) -> bool: ...
+    @property
+    def unique_keys(self) -> list[list[str]]: ...
+
 class ProfileReport:
     """Raw Rust profiling report (wrapped by the public `dataprof.ProfileReport`)."""
 
@@ -375,49 +385,7 @@ class ProfileReport:
     @staticmethod
     def from_json(text: str) -> ProfileReport: ...
     def quality_gate_json(
-        self,
-        *,
-        min_rows: int | None = ...,
-        min_quality_score: float | None = ...,
-        min_dimension_scores: list[tuple[str, float]] = ...,
-        max_null_percentage: list[tuple[str, float]] = ...,
-        max_null_percentage_any: float | None = ...,
-        max_null_count: list[tuple[str, int]] = ...,
-        max_null_count_any: int | None = ...,
-        max_invalid_percentage: list[tuple[str, float]] = ...,
-        max_invalid_count: list[tuple[str, int]] = ...,
-        max_duplicate_rows: int | None = ...,
-        unique_columns: list[str] = ...,
-        unique_keys: list[list[str]] = ...,
-        max_date_age: list[tuple[str, int]] = ...,
-        max_date_gap: list[tuple[str, int]] = ...,
-        min_value: list[tuple[str, float]] = ...,
-        max_value: list[tuple[str, float]] = ...,
-        column_types: list[tuple[str, str]] = ...,
-        require_quality: bool = ...,
-        require_dimensions: list[str] = ...,
-        scope: str = ...,
-        baseline: ProfileReport | str | None = ...,
-        allow_missing_baseline: bool = ...,
-        max_quality_score_drop: float | None = ...,
-        max_dimension_score_drops: list[tuple[str, float]] = ...,
-        max_null_percentage_increase: list[tuple[str, float]] = ...,
-        max_null_percentage_increase_any: float | None = ...,
-        max_null_count_increase: list[tuple[str, int]] = ...,
-        max_null_count_increase_any: int | None = ...,
-        forbid_value_changes: list[str] = ...,
-        forbid_date_regression: list[str] = ...,
-        max_date_lag_increase: list[tuple[str, int]] = ...,
-        max_unchanged_days: int | None = ...,
-        max_distinct_drop: list[tuple[str, float]] = ...,
-        max_distinct_drop_any: float | None = ...,
-        max_row_count_drop: float | None = ...,
-        max_row_count_growth: float | None = ...,
-        require_columns: list[str] = ...,
-        forbid_removed_columns: bool = ...,
-        forbid_added_columns: bool = ...,
-        forbid_findings: list[str] = ...,
-        timeliness_clock: str = ...,
+        self, policy: QualityPolicy, baseline: ProfileReport | str | None = ...
     ) -> str: ...
     def for_promotion(self, baseline: ProfileReport | str) -> ProfileReport: ...
     def findings_json(self, null_heavy_percentage: float, mixed_types_percentage: float) -> str: ...
@@ -437,6 +405,7 @@ def findings_from_input_json(
 def decode_null_tokens_json(text: str) -> str: ...
 def summary_unlisted_components(quality: str) -> list[str]: ...
 def finding_codes() -> list[str]: ...
+def policy_file_keywords(document: bytes, file: str) -> dict[str, Any]: ...
 def profile_dataframe(
     df: Any,
     name: str = "dataframe",

@@ -18,6 +18,7 @@ pub mod config;
 mod count_arg;
 pub mod errors;
 mod null_values;
+mod policy;
 pub mod progress;
 pub mod stop_condition;
 pub mod types;
@@ -27,6 +28,7 @@ pub use analysis::{analyze_bytes, analyze_file};
 pub use arrow_export::{profile_arrow, profile_dataframe};
 pub use columns::profile_columns;
 pub use config::PyProfilerConfig;
+pub use policy::{PyQualityPolicy, policy_file_keywords};
 pub use progress::PyProgressEvent;
 pub use stop_condition::PyStopCondition;
 pub use types::{
@@ -65,6 +67,10 @@ pub fn dataprof(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Configuration
     m.add_class::<null_values::PyNullValues>()?;
     m.add_class::<PyProfilerConfig>()?;
+
+    // Quality policy
+    m.add_class::<PyQualityPolicy>()?;
+    m.add_function(wrap_pyfunction!(policy_file_keywords, m)?)?;
 
     // Result types
     m.add_class::<PyProfileReport>()?;

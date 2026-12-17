@@ -679,13 +679,16 @@ fn a_whole_bound_printed_as_another_integer_is_refused() {
         QualityPolicy::new().max_value("x", two_60),
         QualityPolicy::new().min_value("x", -two_60),
     ] {
+        let error = policy.validate().unwrap_err();
         assert!(
-            matches!(
-                policy.validate(),
-                Err(PolicyError::AmbiguousValueBound { .. })
-            ),
-            "{:?}",
-            policy.validate()
+            matches!(error, PolicyError::AmbiguousValueBound { .. }),
+            "{error:?}"
+        );
+        // The form shown is the same f64, so it is no bound to ask for.
+        let message = error.to_string();
+        assert!(
+            message.ends_with("give a bound with fewer digits"),
+            "{message}"
         );
     }
     for bound in [9007199254740992.0, -9007199254740992.0, 1e18, 0.1, 1e300] {
