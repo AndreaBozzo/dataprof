@@ -483,6 +483,7 @@ def test_an_export_does_not_record_counters_the_summary_did_not() -> None:
     for block in ("completeness", "consistency", "uniqueness", "accuracy", "timeliness"):
         assert exported[block] == OLD_SUMMARY["quality"][block], block
     assert report.quality is not None
+    assert report.quality.completeness is not None
     assert "total_cells" not in report.quality.completeness
 
 
