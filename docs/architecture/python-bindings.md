@@ -18,7 +18,7 @@ private modules. The native extension remains `dataprof._dataprof`, implemented 
 | `_database.py` | Wrap optional native database profiling and provide actionable errors when database support is unavailable. |
 | `_report.py` | Own `ProfileReport`: accessors, exports, comparison, persistence, and bounded model context. |
 | `_accessors.py` | Define the shared read-only column, pattern, quality, and report views over native and mapping accessors. |
-| `_report_backing.py` | Normalize saved document layout and legacy defaults into mapping accessors. |
+| `_report_backing.py` | Wrap a flat summary, decoded by `dataprof_runtime::flat_summary`, in mapping accessors. |
 | `_columns.py` | Build serialized column records and interpret shared column evidence, including dominant patterns. |
 | `_render.py` | Format statistics, quality flags, redacted samples, and token-budgeted summary sections. |
 | `_rounding.py` | Apply the existing numeric rounding convention. |

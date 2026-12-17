@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -160,6 +161,9 @@ _MATRIX_FIELDS: tuple[tuple[str | int, ...], ...] = (
 )
 
 
+_COUNTS = (("columns", 0, "total_count"), ("columns", 0, "null_count"))
+
+
 def test_from_dict_findings_compare_and_check_agree_across_shapes(
     rich_report: dp.ProfileReport,
 ) -> None:
@@ -198,7 +202,8 @@ def test_from_dict_findings_compare_and_check_agree_across_shapes(
                 # Once from_dict() succeeds, findings(), compare(), and baseline check()
                 # must all succeed without raising.
                 for surface, fn in (
-                    ("findings", lambda r=loaded: r.findings()),
+                    # A column without its counts is refused by findings() alone.
+                    *(() if field in _COUNTS else (("findings", lambda r=loaded: r.findings()),)),
                     ("compare", lambda r=loaded: r.compare(rich_report)),
                     (
                         "check(baseline=...)",
@@ -311,7 +316,8 @@ def test_omitted_or_null_violation_counters_with_positive_checked_are_refused(
         block[checked_key] = 0
         block.pop(failing_key, None)
         loaded = dp.ProfileReport.from_dict(flat)
-        assert getattr(loaded.quality, dim)[failing_key] == 0
+        # The export says the counter was not recorded, never zero.
+        assert failing_key not in getattr(loaded.quality, dim)
 
 
 def test_python_dict_edge_cases_never_panic_or_silently_coerce(
@@ -433,3 +439,93 @@ def test_removed_binding_helpers_are_absent() -> None:
         "summary_unlisted_components",
     ):
         assert not hasattr(_dataprof, name), f"_dataprof.{name} should have been removed"
+
+
+OLD_SUMMARY: dict[str, Any] = {
+    # A 0.9 summary: its quality blocks predate the `*_checked` counters.
+    "source": "old.csv",
+    "columns": [{"name": "a", "data_type": "integer", "total_count": 5, "null_count": 0}],
+    "execution": {"rows_processed": 5, "source_exhausted": True},
+    "quality": {
+        "overall_score": 90.0,
+        "completeness": {
+            "missing_values_ratio": 0.0,
+            "complete_records_ratio": 100.0,
+            "null_columns": [],
+        },
+        "consistency": {
+            "data_type_consistency": 100.0,
+            "format_violations": 0,
+            "encoding_issues": 0,
+        },
+        "uniqueness": {
+            "duplicate_rows": 0,
+            "key_uniqueness": None,
+            "high_cardinality_warning": False,
+        },
+        "accuracy": {
+            "outlier_ratio": 0.0,
+            "range_violations": 0,
+            "negative_values_in_positive": 0,
+        },
+        "timeliness": {
+            "future_dates_count": 0,
+            "stale_data_ratio": 0.0,
+            "temporal_violations": 0,
+        },
+    },
+}
+
+
+def test_an_export_does_not_record_counters_the_summary_did_not() -> None:
+    report = dp.ProfileReport.from_dict(OLD_SUMMARY)
+    exported = report.to_dict()["quality"]
+    for block in ("completeness", "consistency", "uniqueness", "accuracy", "timeliness"):
+        assert exported[block] == OLD_SUMMARY["quality"][block], block
+    assert report.quality is not None
+    assert "total_cells" not in report.quality.completeness
+
+
+def _without(document: Any, path: tuple[Any, ...]) -> Any:
+    copied = copy.deepcopy(document)
+    parent = copied
+    for key in path[:-1]:
+        parent = parent[key]
+    del parent[path[-1]]
+    return copied
+
+
+def _paths(value: Any, prefix: tuple[Any, ...] = ()) -> Iterator[tuple[Any, ...]]:
+    entries = value.items() if isinstance(value, dict) else enumerate(value)
+    for key, item in entries:
+        yield (*prefix, key)
+        if isinstance(item, (dict, list)):
+            yield from _paths(item, (*prefix, key))
+
+
+def test_a_loaded_summary_is_readable_after_it_is_written_back() -> None:
+    """Whatever field a summary lacks, `to_dict()` of it loads again."""
+    current = dp.profile({"e": ["a@x.it", "b@x.it"], "n": [1, 2.5]}).to_dict()
+    unreadable, accepted = {}, 0
+    for name, document in (("current", current), ("old", OLD_SUMMARY)):
+        for path in _paths(document):
+            try:
+                report = dp.ProfileReport.from_dict(_without(document, path))
+            except ValueError:
+                continue
+            accepted += 1
+            try:
+                dp.ProfileReport.from_dict(report.to_dict())
+            except ValueError as error:
+                unreadable[name, path] = str(error)
+    assert unreadable == {}
+    assert accepted > 50
+
+
+@pytest.mark.parametrize("field", ["total_count", "null_count"])
+def test_findings_refuse_a_column_without_its_counts(field: str) -> None:
+    summary = dp.profile({"a": [1, None]}).to_dict()
+    del summary["columns"][0][field]
+    report = dp.ProfileReport.from_dict(summary)
+    with pytest.raises(ValueError, match=rf"findings\(\): .*'{field}' for column 'a'"):
+        report.findings()

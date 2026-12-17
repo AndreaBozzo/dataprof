@@ -92,14 +92,12 @@ def test_a_component_listed_nowhere_in_a_summary_reads_unrecorded(
     assert not wrong, wrong
 
 
-def test_findings_read_a_summary_that_compare_cannot():
-    # from_dict() accepts a null `source`, which compare() refuses; findings
-    # read only the summary's quality, so they keep working.
+def test_a_null_source_is_refused_and_findings_read_the_listed_dimension():
+    # compare() always refused a null `source`; one decoder refuses it on load (#1246).
     summary = _listed_without_timeliness(exact=True)
-    summary["source"] = None
+    with pytest.raises(ValueError, match="'source' must be a string, got None"):
+        dp.ProfileReport.from_dict({**summary, "source": None})
     report = dp.ProfileReport.from_dict(summary)
-    with pytest.raises(ValueError, match="cannot be compared"):
-        report.compare(report)
     reasons = [
         entry["reason"]
         for entry in report.findings().not_evaluated
@@ -116,11 +114,9 @@ def test_a_malformed_exact_list_is_refused(value):
         dp.ProfileReport.from_dict(summary)
 
 
-def test_findings_refuse_a_summary_quality_rust_cannot_read():
-    # The loader does not check the uniqueness block's types; the rule reads
-    # key_column, so a malformed one is refused rather than read as no key.
+def test_a_malformed_key_column_is_refused_on_load():
+    # findings() reads key_column, so a malformed one is never read as no key.
     summary = dp.profile({"id": [1, 2, 3]}).to_dict()
     summary["quality"]["uniqueness"]["key_column"] = 5
-    report = dp.ProfileReport.from_dict(summary)
-    with pytest.raises(ValueError, match="the summary's quality cannot be read"):
-        report.findings()
+    with pytest.raises(ValueError, match="quality.uniqueness.key_column"):
+        dp.ProfileReport.from_dict(summary)

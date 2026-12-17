@@ -1,6 +1,6 @@
 //! Single decoder for the flat summary (`to_dict()` / `summary_json()`).
 //!
-//! `ReportSide::from_summary_json`, `FindingsInput::from(&FlatSummary)`, and
+//! `ReportSide::from_summary_json`, `FindingsInput::try_from(&FlatSummary)`, and
 //! Python's `ProfileReport.from_dict()` all decode through [`FlatSummary`].
 //! Field names, types, legacy defaults, absence rules, and object-only struct
 //! decoding live once here.
@@ -1313,9 +1313,31 @@ pub struct FlatQuality {
     pub timeliness: Option<TimelinessMetrics>,
     pub validity: Option<ValidityMetrics>,
     pub precision: Option<PrecisionMetrics>,
+    /// The field names each metric block holds. The typed metrics read a
+    /// counter an older release did not write as zero, and an export must not
+    /// record that zero.
+    recorded: BTreeMap<&'static str, BTreeSet<String>>,
 }
 
+/// The metric blocks of `quality`, one per dimension.
+const METRIC_BLOCKS: [&str; 7] = [
+    "completeness",
+    "consistency",
+    "uniqueness",
+    "accuracy",
+    "timeliness",
+    "validity",
+    "precision",
+];
+
 impl FlatQuality {
+    /// Whether the summary recorded `field` in the metric block `block`.
+    pub fn records(&self, block: &str, field: &str) -> bool {
+        self.recorded
+            .get(block)
+            .is_some_and(|fields| fields.contains(field))
+    }
+
     /// Decode a standalone `quality` JSON object (used by
     /// [`crate::ReportSide::summary_quality_unlisted_components`]).
     pub(crate) fn from_json(text: &str) -> Result<Self, FlatSummaryError> {
@@ -1515,20 +1537,24 @@ fn decode_schema_version(reader: &ObjectReader<'_>) -> Result<Option<u32>, FlatS
 
 fn decode_execution(raw: &RawValue) -> Result<FlatExecution, FlatSummaryError> {
     let reader = ObjectReader::from_raw(raw, "execution", "a mapping")?;
+    // `to_dict()` of a loaded summary writes the fields it did not record as
+    // null, so for these null means not recorded, as absence does.
+    // `sampling_applied` and `ragged_row_count` are omitted instead.
     Ok(FlatExecution {
         engine: reader.opt_nullable("engine", "a string or null")?,
         recovery_events: reader
             .opt_nullable_nested("recovery_events", "a list of mappings or null")?,
-        rows_processed: reader.opt_present("rows_processed", "a non-negative integer")?,
-        columns_detected: reader.opt_present("columns_detected", "a non-negative integer")?,
-        scan_time_ms: reader.opt_present("scan_time_ms", "a non-negative integer")?,
-        source_exhausted: reader.opt_present("source_exhausted", "a boolean")?,
+        rows_processed: reader.opt_nullable("rows_processed", "a non-negative integer or null")?,
+        columns_detected: reader
+            .opt_nullable("columns_detected", "a non-negative integer or null")?,
+        scan_time_ms: reader.opt_nullable("scan_time_ms", "a non-negative integer or null")?,
+        source_exhausted: reader.opt_nullable("source_exhausted", "a boolean or null")?,
         truncation_reason: reader.opt_nullable("truncation_reason", "a string or null")?,
         bytes_consumed: reader.opt_nullable("bytes_consumed", "a non-negative integer or null")?,
         throughput_rows_sec: reader
             .opt_nullable("throughput_rows_sec", "a finite number or null")?,
         memory_peak_mb: reader.opt_nullable("memory_peak_mb", "a finite number or null")?,
-        error_count: reader.opt_present("error_count", "a non-negative integer")?,
+        error_count: reader.opt_nullable("error_count", "a non-negative integer or null")?,
         ragged_row_count: reader.opt_present("ragged_row_count", "a non-negative integer")?,
         unterminated_quote: reader.opt_nullable("unterminated_quote", "a boolean or null")?,
         sampling_applied: reader.opt_present("sampling_applied", "a boolean")?,
@@ -1567,8 +1593,10 @@ fn decode_column(raw: &RawValue, path: &str) -> Result<FlatColumn, FlatSummaryEr
     let reader = ObjectReader::from_raw(raw, path, "a mapping")?;
     let name: String = reader.req("name", "a string")?;
     let data_type: Option<String> = reader.opt_nullable("data_type", "a string")?;
-    let total_count: Option<usize> = reader.opt_present("total_count", "a non-negative integer")?;
-    let null_count: Option<usize> = reader.opt_present("null_count", "a non-negative integer")?;
+    let total_count: Option<usize> =
+        reader.opt_nullable("total_count", "a non-negative integer or null")?;
+    let null_count: Option<usize> =
+        reader.opt_nullable("null_count", "a non-negative integer or null")?;
 
     let fingerprint = match reader.get("fingerprint") {
         None => None,
@@ -1777,11 +1805,11 @@ fn decode_patterns(raw: &RawValue, path: &str) -> Result<Vec<FlatPattern>, FlatS
         let reader = ObjectReader::from_raw(item, &item_path, "a mapping")?;
         patterns.push(FlatPattern {
             name: reader.req("name", "a string")?,
-            regex: reader.opt_default("regex", "a string", String::new())?,
-            match_count: reader.opt_default("match_count", "a non-negative integer", 0)?,
-            match_percentage: reader.opt_default("match_percentage", "a finite number", 0.0)?,
-            category: reader.opt_default("category", "a string", String::new())?,
-            confidence: reader.opt_default("confidence", "a finite number", 0.0)?,
+            regex: reader.req("regex", "a string")?,
+            match_count: reader.req("match_count", "a non-negative integer")?,
+            match_percentage: reader.req("match_percentage", "a finite number")?,
+            category: reader.req("category", "a string")?,
+            confidence: reader.req("confidence", "a finite number")?,
         });
     }
     Ok(patterns)
@@ -1898,6 +1926,15 @@ fn decode_quality(raw: &RawValue) -> Result<FlatQuality, FlatSummaryError> {
     let precision: Option<PrecisionMetrics> =
         reader.opt_nullable_nested("precision", "a mapping or null")?;
 
+    let recorded = METRIC_BLOCKS
+        .into_iter()
+        .filter_map(|block| {
+            let fields = reader.get(block)?.as_object()?;
+            let names = fields.iter().filter_map(|(key, _)| key.as_str());
+            Some((block, names.map(str::to_string).collect()))
+        })
+        .collect();
+
     Ok(FlatQuality {
         overall_score,
         assessed_dimensions,
@@ -1916,6 +1953,7 @@ fn decode_quality(raw: &RawValue) -> Result<FlatQuality, FlatSummaryError> {
         timeliness,
         validity,
         precision,
+        recorded,
     })
 }
 

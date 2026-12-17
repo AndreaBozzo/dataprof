@@ -1,7 +1,5 @@
 //! Integration guards for the single flat-summary decoder (#1246).
 
-use std::path::Path;
-
 use dataprof::{
     FindingCode, FindingPolicy, FindingsInput, NotEvaluatedReason, ProfileReport, Profiler,
     ReportDelta, ReportSide,
@@ -207,7 +205,17 @@ fn all_readers_agree_across_field_mutation_matrix() {
                 );
 
                 if let (Ok(flat), Ok(side)) = (flat_res, side_res) {
-                    let input = FindingsInput::from(&flat);
+                    let counts = [
+                        ["columns", "0", "total_count"],
+                        ["columns", "0", "null_count"],
+                    ];
+                    let input = FindingsInput::try_from(&flat);
+                    if counts.iter().any(|count| count[..] == **field) {
+                        // Readable, but the findings rules need the count.
+                        assert!(input.is_err(), "{shape_name} {field:?} ({op})");
+                        continue;
+                    }
+                    let input = input.unwrap();
                     policy.evaluate_input(&input).unwrap_or_else(|e| {
                         panic!("findings failed on {shape_name} {field:?} ({op}): {e}")
                     });
@@ -230,7 +238,7 @@ fn csv_summary_without_metadata_marks_delimiter_findings_unrecorded() {
 
     let flat = FlatSummary::from_json(&summary.to_string()).unwrap();
     let result = FindingPolicy::new()
-        .evaluate_input(&FindingsInput::from(&flat))
+        .evaluate_input(&FindingsInput::try_from(&flat).unwrap())
         .unwrap();
 
     for code in [FindingCode::DelimiterAmbiguous, FindingCode::HeaderNotSplit] {
@@ -266,7 +274,7 @@ fn csv_summary_without_metadata_marks_delimiter_findings_unrecorded() {
     summary.as_object_mut().unwrap().remove("source_format");
     let older = FlatSummary::from_json(&summary.to_string()).unwrap();
     let older_result = FindingPolicy::new()
-        .evaluate_input(&FindingsInput::from(&older))
+        .evaluate_input(&FindingsInput::try_from(&older).unwrap())
         .unwrap();
     for code in [FindingCode::DelimiterAmbiguous, FindingCode::HeaderNotSplit] {
         assert!(
@@ -474,7 +482,4 @@ fn omitted_violation_counters_with_positive_checked_are_refused() {
             0
         );
     }
-
-    // Silence unused import warning if Path is kept for clarity; verify fixture path exists.
-    assert!(Path::new("tests/fixtures/legacy_0_11_non_ascii.summary.json").exists());
 }

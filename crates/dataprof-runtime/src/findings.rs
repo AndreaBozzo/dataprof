@@ -668,10 +668,19 @@ impl From<&ProfileReport> for FindingsInput {
     }
 }
 
-impl From<&crate::flat_summary::FlatSummary> for FindingsInput {
-    fn from(summary: &crate::flat_summary::FlatSummary) -> Self {
+/// Fails when a column does not record its value or null count: the rules read
+/// both, and a zero in their place would report a column with nothing wrong.
+impl TryFrom<&crate::flat_summary::FlatSummary> for FindingsInput {
+    type Error = String;
+
+    fn try_from(summary: &crate::flat_summary::FlatSummary) -> Result<Self, String> {
         let execution = &summary.execution;
-        Self {
+        let recorded = |count: Option<usize>, field: &str, column: &str| {
+            count.ok_or_else(|| {
+                format!("the report does not record '{field}' for column '{column}'")
+            })
+        };
+        Ok(Self {
             rows_processed: execution.rows_processed.unwrap_or(0),
             source_exhausted: execution.source_exhausted,
             truncated: execution.truncation_reason.is_some(),
@@ -723,30 +732,32 @@ impl From<&crate::flat_summary::FlatSummary> for FindingsInput {
             columns: summary
                 .columns
                 .iter()
-                .map(|column| ColumnFacts {
-                    name: column.name.clone(),
-                    identifier: column.data_type.as_deref() == Some("identifier"),
-                    total_count: column.total_count.unwrap_or(0),
-                    null_count: column.null_count.unwrap_or(0),
-                    unique_count: column.unique_count,
-                    unique_count_is_approximate: column.unique_count_is_approximate,
-                    type_homogeneity: column.type_homogeneity,
-                    locale_number_count: column.locale_number_count,
-                    pattern_values_checked: column.pattern_values_checked,
-                    patterns: column.patterns.as_ref().map(|patterns| {
-                        patterns
-                            .iter()
-                            .map(|pattern| PatternFacts {
-                                name: pattern.name.clone(),
-                                category: pattern.category.clone(),
-                                confidence: pattern.confidence,
-                                match_percentage: pattern.match_percentage,
-                            })
-                            .collect()
-                    }),
+                .map(|column| {
+                    Ok(ColumnFacts {
+                        name: column.name.clone(),
+                        identifier: column.data_type.as_deref() == Some("identifier"),
+                        total_count: recorded(column.total_count, "total_count", &column.name)?,
+                        null_count: recorded(column.null_count, "null_count", &column.name)?,
+                        unique_count: column.unique_count,
+                        unique_count_is_approximate: column.unique_count_is_approximate,
+                        type_homogeneity: column.type_homogeneity,
+                        locale_number_count: column.locale_number_count,
+                        pattern_values_checked: column.pattern_values_checked,
+                        patterns: column.patterns.as_ref().map(|patterns| {
+                            patterns
+                                .iter()
+                                .map(|pattern| PatternFacts {
+                                    name: pattern.name.clone(),
+                                    category: pattern.category.clone(),
+                                    confidence: pattern.confidence,
+                                    match_percentage: pattern.match_percentage,
+                                })
+                                .collect()
+                        }),
+                    })
                 })
-                .collect(),
-        }
+                .collect::<Result<_, String>>()?,
+        })
     }
 }
 

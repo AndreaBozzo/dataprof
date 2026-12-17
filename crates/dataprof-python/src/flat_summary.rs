@@ -202,7 +202,8 @@ impl PyFlatSummary {
         let policy = dataprof::FindingPolicy::new()
             .null_heavy_percentage(null_heavy_percentage)
             .mixed_types_percentage(mixed_types_percentage);
-        let input = dataprof::FindingsInput::from(&self.inner);
+        let input = dataprof::FindingsInput::try_from(&self.inner)
+            .map_err(|err| PyValueError::new_err(format!("findings(): {err}")))?;
         findings_document(policy.evaluate_input(&input))
     }
 }
@@ -469,6 +470,16 @@ fn write_stats_to_py<'py>(
     Ok(())
 }
 
+/// Drop from an exported metric block the fields the summary did not record.
+fn keep_recorded(quality: &FlatQuality, block: &str, metrics: &Bound<'_, PyDict>) -> PyResult<()> {
+    for key in metrics.keys() {
+        if !quality.records(block, &key.extract::<String>()?) {
+            metrics.del_item(key)?;
+        }
+    }
+    Ok(())
+}
+
 fn quality_to_py<'py>(py: Python<'py>, q: &FlatQuality) -> PyResult<Bound<'py, PyDict>> {
     let dict = PyDict::new(py);
     dict.set_item("overall_score", q.overall_score)?;
@@ -509,6 +520,7 @@ fn quality_to_py<'py>(py: Python<'py>, q: &FlatQuality) -> PyResult<Bound<'py, P
         if let Some(contribs) = &c.contributions {
             m.set_item("contributions", contributions_list(py, contribs)?)?;
         }
+        keep_recorded(q, "completeness", &m)?;
         dict.set_item("completeness", m)?;
     } else {
         dict.set_item("completeness", py.None())?;
@@ -523,6 +535,7 @@ fn quality_to_py<'py>(py: Python<'py>, q: &FlatQuality) -> PyResult<Bound<'py, P
         if let Some(contribs) = &c.contributions {
             m.set_item("contributions", contributions_list(py, contribs)?)?;
         }
+        keep_recorded(q, "consistency", &m)?;
         dict.set_item("consistency", m)?;
     } else {
         dict.set_item("consistency", py.None())?;
@@ -545,6 +558,7 @@ fn quality_to_py<'py>(py: Python<'py>, q: &FlatQuality) -> PyResult<Bound<'py, P
         if let Some(contribs) = &u.contributions {
             m.set_item("contributions", contributions_list(py, contribs)?)?;
         }
+        keep_recorded(q, "uniqueness", &m)?;
         dict.set_item("uniqueness", m)?;
     } else {
         dict.set_item("uniqueness", py.None())?;
@@ -564,6 +578,7 @@ fn quality_to_py<'py>(py: Python<'py>, q: &FlatQuality) -> PyResult<Bound<'py, P
         if let Some(contribs) = &a.contributions {
             m.set_item("contributions", contributions_list(py, contribs)?)?;
         }
+        keep_recorded(q, "accuracy", &m)?;
         dict.set_item("accuracy", m)?;
     } else {
         dict.set_item("accuracy", py.None())?;
@@ -589,6 +604,7 @@ fn quality_to_py<'py>(py: Python<'py>, q: &FlatQuality) -> PyResult<Bound<'py, P
         if let Some(contribs) = &t.contributions {
             m.set_item("contributions", contributions_list(py, contribs)?)?;
         }
+        keep_recorded(q, "timeliness", &m)?;
         dict.set_item("timeliness", m)?;
     } else {
         dict.set_item("timeliness", py.None())?;
@@ -602,6 +618,7 @@ fn quality_to_py<'py>(py: Python<'py>, q: &FlatQuality) -> PyResult<Bound<'py, P
         if let Some(contribs) = &v.contributions {
             m.set_item("contributions", contributions_list(py, contribs)?)?;
         }
+        keep_recorded(q, "validity", &m)?;
         dict.set_item("validity", m)?;
     } else {
         dict.set_item("validity", py.None())?;
@@ -618,6 +635,7 @@ fn quality_to_py<'py>(py: Python<'py>, q: &FlatQuality) -> PyResult<Bound<'py, P
         if let Some(contribs) = &p.contributions {
             m.set_item("contributions", contributions_list(py, contribs)?)?;
         }
+        keep_recorded(q, "precision", &m)?;
         dict.set_item("precision", m)?;
     } else {
         dict.set_item("precision", py.None())?;
