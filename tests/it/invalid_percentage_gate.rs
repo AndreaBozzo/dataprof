@@ -134,9 +134,18 @@ fn routes_for_string_column(header: &str, values: &[String]) -> Vec<(String, Pro
     routes
 }
 
+/// The routes that declare no type. A Parquet string column holding a value
+/// that is not a number is text, so it has no invalid values to count (#1551);
+/// `declared_text_types.rs` covers its checks.
+fn undeclared_routes(header: &str, values: &[String]) -> Vec<(String, ProfileReport)> {
+    let mut routes = routes_for_string_column(header, values);
+    routes.retain(|(route, _)| route != "parquet string");
+    routes
+}
+
 #[test]
 fn invalid_percentage_and_column_type_across_routes_on_2000_row_fixture() {
-    let dirty_routes = routes_for_string_column("votes", &election_values(true));
+    let dirty_routes = undeclared_routes("votes", &election_values(true));
     let clean_routes = routes_for_string_column("votes", &election_values(false));
 
     let strict_policy = QualityPolicy::new().max_invalid_percentage("votes", 0.0);
@@ -225,7 +234,7 @@ fn invalid_percentage_and_column_type_across_routes_on_2000_row_fixture() {
 
 #[test]
 fn value_bounds_do_not_pass_over_excluded_invalid_values_across_routes() {
-    let dirty_routes = routes_for_string_column("Total", &dot_thousands_values(true));
+    let dirty_routes = undeclared_routes("Total", &dot_thousands_values(true));
     let clean_routes = routes_for_string_column("Total", &dot_thousands_values(false));
 
     let max_ok_policy = QualityPolicy::new().max_value("Total", 1_000_000.0);
@@ -536,7 +545,7 @@ fn partial_scan_respects_scope_and_validation_rejects_bad_thresholds() {
 
 /// `max_invalid_count` decides on the exact count: one `x` in 30,001 values
 /// rounds to 0.00% and passes a zero `max_invalid_percentage`, and fails a
-/// zero `max_invalid_count` on every route.
+/// zero `max_invalid_count` on every route that declares no type.
 #[test]
 fn invalid_count_decides_on_the_exact_count_across_routes() {
     let mut dirty: Vec<String> = (1..=30_000).map(|i| i.to_string()).collect();
@@ -547,7 +556,7 @@ fn invalid_count_decides_on_the_exact_count_across_routes() {
         .max_invalid_percentage("votes", 0.0)
         .max_invalid_count("votes", 0);
     let mut wrong = Vec::new();
-    for (route, report) in routes_for_string_column("votes", &dirty) {
+    for (route, report) in undeclared_routes("votes", &dirty) {
         for (form, report) in [
             ("canonical", report.clone()),
             ("round trip", round_trip(&report)),
@@ -664,7 +673,7 @@ fn invalid_percentage_divides_by_non_null_values() {
     values.push("x".to_string());
     values.extend(std::iter::repeat_n("N/A".to_string(), 10));
     let mut wrong = Vec::new();
-    for (route, report) in routes_for_string_column("votes", &values) {
+    for (route, report) in undeclared_routes("votes", &values) {
         let result = QualityPolicy::new()
             .max_invalid_percentage("votes", 7.5)
             .evaluate(&report)

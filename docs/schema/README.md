@@ -1337,6 +1337,9 @@ for an expression or a declaration it does not know. It is also absent in every
 report written before 0.14. Both values are strings, so a report that names a
 system this build does not know still loads.
 
+A declared text type decides one thing about the profile: when the column is
+typed numeric (see `declared_text_typing`).
+
 The declaration is provenance, not a metric. Two input paths over the same
 logical data declare different types or none, so it stays outside the
 serialized-value parity comparison. Stored v1 reports remain valid.
@@ -1839,6 +1842,30 @@ longer checked. When one side lacks `decimal_separator_values` and has a
 contributions, a quality gate leaves `consistency` and overall score drop rules
 `definition_not_comparable`. The field is additive and not `required`; an
 explicit `null` is malformed.
+
+## v1 additive change: `metric_semantics.declared_text_typing`
+
+`metric_semantics` gains one definition:
+
+| field | values | meaning |
+| --- | --- | --- |
+| `declared_text_typing` | `"every_value_numeric"` | a column whose `native_type` is a text type is typed `integer` or `float` only when every non-null value is a number |
+
+Through 0.15 more than 80% numbers were enough, so a string column of mostly
+numeric identifiers was `float`, with a mean, and its other identifiers were in
+`invalid_count` (#1551). It is now `string`, without numeric statistics or
+`invalid_count`. The text types are Arrow `string`, `large_string` and
+`string_view`, dictionary-encoded or not, and pandas `str` and `string`. Input
+that declares no type (CSV, JSON, JSONL, Python objects, a pandas `object` or
+`category` column) keeps the 80% rule, so a CSV and a Parquet file of the same
+identifiers can differ in type.
+
+Quality scores do not move: consistency counts the same values either way, and
+a mostly numeric text column is not scored against dates for its name. Against
+an older baseline such a column can report a type change. The starter policy
+derived from an older baseline has no `column_types` rule for it; a policy file
+that asks for `float` fails until it is edited. The field is additive
+and not `required`; an explicit `null` is malformed.
 
 ## v1 additive value: `metric_semantics.date_forms` `"minute_datetimes"`
 

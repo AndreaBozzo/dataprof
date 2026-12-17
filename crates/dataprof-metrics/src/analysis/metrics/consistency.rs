@@ -8,7 +8,8 @@ use super::utils::{
 };
 use crate::analysis::inference::{
     LexicalTally, SeparatorCounts, SlashOrderCounts, classify_lexical_forms, holds_digit_codes,
-    is_date_token, is_integer_token, is_null_like_token, lexical_class, parse_strict_boolean_token,
+    is_date_token, is_integer_token, is_null_like_token, lexical_class, mostly_numeric,
+    parse_strict_boolean_token,
 };
 use crate::core::errors::DataProfilerError;
 use crate::quality::{ContributionCoverage, ContributionRuleValue, QualityContribution};
@@ -403,7 +404,10 @@ impl ConsistencyCalculator {
                     )]),
                 ),
                 DataType::String => {
-                    if !is_likely_date_column(&profile.name) || tally.holds_digit_codes() {
+                    if !is_likely_date_column(&profile.name)
+                        || tally.holds_digit_codes()
+                        || mostly_numeric(&tally.type_homogeneity())
+                    {
                         let (class, dominant) = tally
                             .type_homogeneity()
                             .dominant()
@@ -536,7 +540,9 @@ impl ConsistencyCalculator {
                             .iter()
                             .map(|value| value.trim())
                             .filter(|trimmed| !is_null_like_token(trimmed)),
-                    )) {
+                    )
+                    || mostly_numeric(&classify_lexical_forms(column_data)))
+            {
                 classify_lexical_forms(column_data)
                     .dominant()
                     .map(|(class, _)| class)

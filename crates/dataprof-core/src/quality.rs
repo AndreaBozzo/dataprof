@@ -393,6 +393,21 @@ pub enum DecimalSeparatorValues {
     Numbers,
 }
 
+/// When a column its source declares as text is typed numeric, as recorded in
+/// a report's metric semantics.
+///
+/// Through 0.15 more than 80% numbers were enough, as for a source that
+/// declares no types, and the other values were counted invalid. Reports from
+/// earlier releases omit this definition.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DeclaredTextTyping {
+    /// Only when every non-null value is a number (#1551).
+    EveryValueNumeric,
+}
+
 /// What timeliness compares in a start/end pair, as recorded in a report's
 /// metric semantics.
 ///

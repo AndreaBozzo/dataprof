@@ -262,6 +262,67 @@ impl NativeType {
         }
     }
 
+    /// Whether this declares a text type: an Arrow `string`, `large_string`
+    /// or `string_view`, plain or under a dictionary or run-end encoding, a
+    /// pandas `str` or `string` column, PostgreSQL `TEXT`, `VARCHAR`, `CHAR`
+    /// and `NAME`, and MySQL `VARCHAR`, `CHAR` and the `TEXT` family.
+    ///
+    /// The profiler types such a column numeric only when every value is a
+    /// number (#1551). A pandas `object` or `category` column and an Arrow
+    /// extension type name no value type, so they declare none.
+    pub fn declares_text(&self) -> bool {
+        let arrow_text = |name: &str| {
+            matches!(
+                Self::arrow_value_type(name),
+                "string" | "large_string" | "string_view"
+            )
+        };
+        match self.system.as_str() {
+            Self::ARROW => arrow_text(&self.name),
+            Self::PANDAS => {
+                matches!(self.name.as_str(), "str" | "string")
+                    || self.name.starts_with("string[")
+                    || self.name.strip_suffix("[pyarrow]").is_some_and(arrow_text)
+            }
+            Self::POSTGRESQL => {
+                matches!(self.name.as_str(), "TEXT" | "VARCHAR" | "CHAR" | "NAME")
+            }
+            Self::MYSQL => matches!(
+                self.name.as_str(),
+                "VARCHAR" | "CHAR" | "TINYTEXT" | "TEXT" | "MEDIUMTEXT" | "LONGTEXT"
+            ),
+            _ => false,
+        }
+    }
+
+    /// The value type an Arrow type name declares, without its physical
+    /// encodings (`dictionary`, `run_end_encoded`), mirroring
+    /// `logical_arrow_type`.
+    fn arrow_value_type(mut name: &str) -> &str {
+        for _ in 0..8 {
+            if let Some(inner) = name
+                .strip_prefix("dictionary<values=")
+                .and_then(|s| s.strip_suffix('>'))
+                .and_then(|s| s.rsplit_once(", indices="))
+                .map(|(values, _)| values)
+            {
+                name = inner;
+                continue;
+            }
+            if let Some(inner) = name
+                .strip_prefix("run_end_encoded<run_ends: ")
+                .and_then(|s| s.strip_suffix('>'))
+                .and_then(|s| s.split_once(", values: "))
+                .map(|(_, values)| values)
+            {
+                name = inner;
+                continue;
+            }
+            break;
+        }
+        name
+    }
+
     /// Whether this declares a column type that the profiler maps directly from
     /// the schema without re-inferring from values (#1025).
     ///
@@ -279,30 +340,8 @@ impl NativeType {
     /// `false` because database columns arrive as text and their inferred type
     /// can shift between `integer` and `float` depending on the values read.
     pub fn declares_fixed_type(&self) -> bool {
-        fn arrow_fixed(mut name: &str) -> bool {
-            // Strip physical encodings (`dictionary`, `run_end_encoded`),
-            // mirroring `logical_arrow_type`.
-            for _ in 0..8 {
-                if let Some(inner) = name
-                    .strip_prefix("dictionary<values=")
-                    .and_then(|s| s.strip_suffix('>'))
-                    .and_then(|s| s.rsplit_once(", indices="))
-                    .map(|(values, _)| values)
-                {
-                    name = inner;
-                    continue;
-                }
-                if let Some(inner) = name
-                    .strip_prefix("run_end_encoded<run_ends: ")
-                    .and_then(|s| s.strip_suffix('>'))
-                    .and_then(|s| s.split_once(", values: "))
-                    .map(|(_, values)| values)
-                {
-                    name = inner;
-                    continue;
-                }
-                break;
-            }
+        fn arrow_fixed(name: &str) -> bool {
+            let name = NativeType::arrow_value_type(name);
             matches!(
                 name,
                 "bool"
@@ -944,6 +983,59 @@ mod tests {
             .filter(|(system, name, want)| {
                 NativeType::new(*system, *name).declares_fixed_type() != *want
             })
+            .map(|(system, name, want)| format!("{system} {name}: expected {want}"))
+            .collect();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Every declaration of text, and the neighbours that name another type
+    /// or none (#1551).
+    #[test]
+    fn declares_text_separates_text_from_other_and_untyped_declarations() {
+        let cases = [
+            (NativeType::ARROW, "string", true),
+            (NativeType::ARROW, "large_string", true),
+            (NativeType::ARROW, "string_view", true),
+            (
+                NativeType::ARROW,
+                "dictionary<values=string, indices=int32, ordered=0>",
+                true,
+            ),
+            (
+                NativeType::ARROW,
+                "run_end_encoded<run_ends: int32, values: large_string>",
+                true,
+            ),
+            (
+                NativeType::ARROW,
+                "dictionary<values=int64, indices=int32, ordered=0>",
+                false,
+            ),
+            (NativeType::ARROW, "int64", false),
+            (NativeType::ARROW, "binary", false),
+            (NativeType::ARROW, "list<item: string>", false),
+            (NativeType::ARROW, "extension<arrow.json>", false),
+            (NativeType::ARROW, "null", false),
+            (NativeType::PANDAS, "str", true),
+            (NativeType::PANDAS, "string", true),
+            (NativeType::PANDAS, "string[python]", true),
+            (NativeType::PANDAS, "string[pyarrow]", true),
+            (NativeType::PANDAS, "large_string[pyarrow]", true),
+            (NativeType::PANDAS, "object", false),
+            (NativeType::PANDAS, "category", false),
+            (NativeType::PANDAS, "int64[pyarrow]", false),
+            (NativeType::POSTGRESQL, "TEXT", true),
+            (NativeType::POSTGRESQL, "VARCHAR", true),
+            (NativeType::POSTGRESQL, "NUMERIC", false),
+            (NativeType::POSTGRESQL, "JSONB", false),
+            (NativeType::MYSQL, "VARCHAR", true),
+            (NativeType::MYSQL, "LONGTEXT", true),
+            (NativeType::MYSQL, "DECIMAL", false),
+            ("duckdb", "VARCHAR", false),
+        ];
+        let wrong: Vec<String> = cases
+            .iter()
+            .filter(|(system, name, want)| NativeType::new(*system, *name).declares_text() != *want)
             .map(|(system, name, want)| format!("{system} {name}: expected {want}"))
             .collect();
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));

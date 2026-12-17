@@ -395,6 +395,52 @@ def test_starter_policy_requires_recorded_date_forms(tmp_path: Path):
     assert current.check(baseline=legacy, **policy).verdict == "pass"
 
 
+def test_starter_policy_of_an_older_baseline_lets_declared_text_be_retyped(tmp_path: Path):
+    """An unchanged source must pass, or the checkpoint never promotes (#1551)."""
+    pa = pytest.importorskip("pyarrow")
+    pq = pytest.importorskip("pyarrow.parquet")
+
+    codes = [str(1000 + i) for i in range(95)] + [f"A-{i}" for i in range(5)]
+    source = tmp_path / "codes.parquet"
+    table = pa.table(
+        {
+            "code": codes,
+            "digits": [str(1000 + i) for i in range(100)],
+            "ratio": [i + 0.5 for i in range(99)] + [float("nan")],
+        }
+    )
+    pq.write_table(table, source)
+
+    # A CSV of the same codes still has the type and counts 0.15 gave the text
+    # column; the Parquet file supplies the declaration.
+    csv_path = tmp_path / "codes.csv"
+    csv_path.write_text("code\n" + "\n".join(codes) + "\n", encoding="utf-8")
+    doc = json.loads(dp.profile_file(source).to_json())
+    old_code = json.loads(dp.profile_file(csv_path).to_json())["column_profiles"][0]
+    declared = doc["column_profiles"][0]
+    assert (declared["name"], declared["data_type"]) == ("code", "String")
+    old_code["native_type"] = declared["native_type"]
+    doc["column_profiles"][0] = old_code
+    current_definitions = json.loads(json.dumps(doc))
+    doc["metric_semantics"].pop("declared_text_typing")
+
+    legacy = dp.ProfileReport.from_json(json.dumps(doc))
+    assert (legacy["code"].data_type, legacy["code"].invalid_count) == ("float", 5)
+    assert legacy.starter_policy()["column_types"] == {"digits": "integer", "ratio": "float"}
+
+    # The exception ends with the first baseline that records the definition.
+    recorded = dp.ProfileReport.from_json(json.dumps(current_definitions))
+    assert recorded.starter_policy()["column_types"]["code"] == "float"
+
+    baseline = tmp_path / "accepted.json"
+    baseline.write_text(json.dumps(doc), encoding="utf-8")
+    args = [str(source), "--baseline", str(baseline), "--promote", str(baseline)]
+    assert entrypoint.main(args) == 0
+    promoted = dp.ProfileReport.from_json(baseline.read_text(encoding="utf-8"))
+    assert promoted.starter_policy()["column_types"]["code"] == "string"
+    assert entrypoint.main(args) == 0
+
+
 def test_starter_policy_requires_full_read_and_recorded_zero_for_ragged_rows(tmp_path: Path):
     csv_path = _write_series_csv(tmp_path / "base.csv", rows=60)
     raw = dp.profile_file(csv_path).to_dict()

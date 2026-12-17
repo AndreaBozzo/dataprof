@@ -71,7 +71,8 @@ def test_containers_mixed_nested_declared_empty_and_empty_records() -> None:
 
 
 def test_python_columns_share_the_sample_above_10000() -> None:
-    pa = pytest.importorskip("pyarrow")
+    pytest.importorskip("pyarrow")
+    pd = pytest.importorskip("pandas")
     values = [str(i) for i in range(1, 9_901)] + [f"bad_{i}" for i in range(1_100)]
     outliers = [str(i % 10) for i in range(10_500)] + ["1000000"] * 500
     columns = {"v": values, "outliers": outliers}
@@ -81,7 +82,7 @@ def test_python_columns_share_the_sample_above_10000() -> None:
         dp.profile(csv.encode(), format="csv"),
         dp.profile(columns),
         dp.profile(records),
-        dp.profile(pa.table(columns)),
+        dp.profile(pd.DataFrame(columns, dtype=object)),
     ]
     summaries = [report.to_dict() for report in reports]
     for summary in summaries:
@@ -95,9 +96,10 @@ def test_python_columns_share_the_sample_above_10000() -> None:
             "csv_metadata",
         ):
             summary.pop(field, None)
-    # Only the Arrow source declares its physical string type.
+    # The frame is read as Arrow; `object` is recorded and declares no value
+    # type, so the column is typed as the others are (#1551).
     for column in summaries[-1]["columns"]:
-        assert column.pop("native_type") == {"system": "arrow", "name": "string"}
+        assert column.pop("native_type") == {"system": "pandas", "name": "object"}
     invalid, extreme = summaries[0]["columns"]
     assert invalid["data_type"] == "float"
     assert invalid["total_count"] == 11_000

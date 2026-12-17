@@ -171,6 +171,10 @@ floating point. `None` means the source declared no type (CSV, JSON, JSONL,
 Python objects, SQLite) or the report predates the field, never that the column
 has no type.
 
+A column declared as text is typed numeric only when every value is a number, so
+a Parquet string column of mostly numeric identifiers is `string`, while the same
+values in a CSV, which declares nothing, are `float` with an `invalid_count`.
+
 ## Approximation provenance
 
 `is_approximate`, `unique_count_is_approximate`, and the structure report's

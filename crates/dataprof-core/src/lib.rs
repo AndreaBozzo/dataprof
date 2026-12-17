@@ -66,8 +66,8 @@ pub use progress::ProgressTracker;
 pub use progress::{ProgressEvent, ProgressSink};
 pub use quality::{
     AccuracyComparison, AccuracyScoring, CompletenessScoring, DateForms, DateStatistics,
-    DecimalSeparatorValues, DistinctRatioUnits, JsonNumberReading, KeyColumnSource,
-    KeyUniquenessUnits, MetricPack, OutlierSpread, OutlierUnits, PrecisionScoring,
+    DecimalSeparatorValues, DeclaredTextTyping, DistinctRatioUnits, JsonNumberReading,
+    KeyColumnSource, KeyUniquenessUnits, MetricPack, OutlierSpread, OutlierUnits, PrecisionScoring,
     QualityDimension, RangeRuleCount, SampledScoreEstimator, SlashDateConsistency,
     TemporalPairOrder, TimelinessStaleness, ValueFacts,
 };

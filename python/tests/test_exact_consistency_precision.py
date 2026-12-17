@@ -156,6 +156,17 @@ def test_every_route_matches_consistency_and_precision_at_40k_rows(tmp_path: Pat
         prec = q["metrics"]["precision"]
         scores = q["scores"]["dimension_scores"]
 
+        # These sources declare `code` as text, so its junk keeps it text
+        # (#1551): it has no decimal scale to check, and consistency counts
+        # the same values under a rule that names the dominant class.
+        declared = label in {"parquet", "arrow", "arrow_stream", "pandas", "polars"}
+        if declared and doc["column_profiles"][0]["native_type"]["name"] == "object":
+            declared = False  # pandas before 3 has no `str` dtype
+        if declared:
+            entry = cons["contributions"][0]
+            assert entry["rule"] == {"dominant_class": "numeric"}, label
+            entry["rule"] = {"expected_type": "float"}
+
         expected_cons = {
             "data_type_consistency": 99.92,
             "format_violations": 500,
@@ -163,9 +174,9 @@ def test_every_route_matches_consistency_and_precision_at_40k_rows(tmp_path: Pat
             "values_checked": 240_000,
         }
         expected_prec = {
-            "decimal_places_consistency": 99.37,
+            "decimal_places_consistency": 98.75 if declared else 99.37,
             "inconsistent_precision_values": 500,
-            "numeric_values_checked": 79_800,
+            "numeric_values_checked": 40_000 if declared else 79_800,
         }
         if {k: v for k, v in cons.items() if k != "contributions"} != expected_cons:
             wrong.append(f"[{label}] consistency={cons} != {expected_cons}")
@@ -195,13 +206,13 @@ def test_every_route_matches_consistency_and_precision_at_40k_rows(tmp_path: Pat
 
         snap = {
             "consistency": cons,
-            "precision": prec,
+            "precision": None if declared else prec,
             "consistency_score": scores["consistency"],
             "precision_score": scores["precision"],
         }
         if baseline is None:
             baseline = snap
-        elif snap != baseline:
+        elif snap != (baseline | {"precision": None} if declared else baseline):
             wrong.append(f"[{label}] {snap} != baseline {baseline}")
 
     assert not wrong, "mismatches:\n" + "\n".join(wrong)
