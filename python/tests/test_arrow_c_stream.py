@@ -319,7 +319,9 @@ def test_batches_are_released_during_consumption():
 # interpreter then hangs or aborts at exit with no dataprof involved
 # (apache/arrow#50482). The child therefore leaves without finalizing the
 # interpreter once it has printed its result: what this test asks is decided
-# by then.
+# by then. Starting the scan can also hang inside PyArrow, in about 1% of runs
+# with a filesystem that fails, before profile() is called. The child creates a
+# marker file right before that call, so only a hang without it is retried.
 _PYTHON_FILESYSTEM_SCAN = r"""
 import os
 import sys
@@ -372,9 +374,10 @@ class PythonFiles(pafs.FileSystemHandler):
     delete_file = move = copy_file = open_output_stream = open_append_stream = _unsupported
 
 
-root, case = sys.argv[1:]
+root, case, marker = sys.argv[1:]
 filesystem = pafs.PyFileSystem(PythonFiles(fail_reads=case == "error"))
 reader = ds.dataset(root, filesystem=filesystem, format="parquet").scanner().to_reader()
+open(marker, "x").close()
 try:
     report = dataprof.profile(reader)
 except RuntimeError as error:
@@ -396,20 +399,22 @@ os._exit(0)
 def test_producer_threads_that_need_the_gil_do_not_deadlock(tmp_path, case, expected):
     pq = pytest.importorskip("pyarrow.parquet")
     pytest.importorskip("pyarrow.dataset")
+    data = tmp_path / "data"
+    data.mkdir()
     for part in range(8):
         values = list(range(part * 1000, (part + 1) * 1000))
-        pq.write_table(
-            pa.table({"x": values}), tmp_path / f"part{part}.parquet", row_group_size=100
-        )
-    try:
-        result = subprocess.run(
-            [sys.executable, "-c", _PYTHON_FILESYSTEM_SCAN, tmp_path.as_posix(), case],
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-    except subprocess.TimeoutExpired:
-        pytest.fail(f"profile() deadlocked on a scanner over a Python filesystem ({case})")
+        pq.write_table(pa.table({"x": values}), data / f"part{part}.parquet", row_group_size=100)
+    marker = tmp_path / "profile-called"
+    command = [sys.executable, "-c", _PYTHON_FILESYSTEM_SCAN, data.as_posix(), case, str(marker)]
+    for _ in range(3):
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, timeout=60)
+            break
+        except subprocess.TimeoutExpired:
+            if marker.exists():
+                pytest.fail(f"profile() deadlocked on a scanner over a Python filesystem ({case})")
+    else:
+        pytest.fail(f"PyArrow hung three times before profile() was called ({case})")
     assert result.returncode == 0, result.stderr
     assert result.stdout.startswith(expected), result.stdout
     if case == "error":
