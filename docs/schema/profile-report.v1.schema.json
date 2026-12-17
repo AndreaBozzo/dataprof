@@ -1217,6 +1217,16 @@
         }
       ]
     },
+    "DeclaredTextTyping": {
+      "description": "When a column its source declares as text is typed numeric, as recorded in\na report's metric semantics.\n\nThrough 0.15 more than 80% numbers were enough, as for a source that\ndeclares no types, and the other values were counted invalid. Reports from\nearlier releases omit this definition.",
+      "oneOf": [
+        {
+          "const": "every_value_numeric",
+          "description": "Only when every non-null value is a number (#1551).",
+          "type": "string"
+        }
+      ]
+    },
     "DelimiterDetection": {
       "description": "What delimiter detection saw when it chose a delimiter.\n\nDetection scores comma, semicolon, tab and pipe over the first records of\nthe source. Some sources read equally well with two of them, and some with\nnone: the record says so, and `findings()` warns about both.",
       "properties": {
@@ -1681,6 +1691,10 @@
         "decimal_separator_values": {
           "$ref": "#/$defs/DecimalSeparatorValues",
           "description": "Which values consistency checks for mixed decimal separators. Absent\nin older reports, which checked every value, sentences included."
+        },
+        "declared_text_typing": {
+          "$ref": "#/$defs/DeclaredTextTyping",
+          "description": "When a column its source declares as text is typed numeric. Absent in\nolder reports, which typed it from more than 80% numbers."
         },
         "distinct_ratio_units": {
           "$ref": "#/$defs/DistinctRatioUnits",

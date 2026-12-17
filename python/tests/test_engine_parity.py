@@ -621,6 +621,7 @@ def test_every_input_path_records_the_same_metric_semantics(engine, tmp_path):
         "slash_date_consistency": "majority_order",
         "temporal_pair_order": "timestamp",
         "decimal_separator_values": "numbers",
+        "declared_text_typing": "every_value_numeric",
     }
     assert report.metric_semantics == expected
     assert report.to_dict()["metric_semantics"] == expected

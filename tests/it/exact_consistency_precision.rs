@@ -15,7 +15,7 @@ use dataprof::{
     CsvParserConfig, ProfileReport, Profiler, QualityDimension, StopCondition, ValueFacts,
     analyze_csv_file,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 
 /// Four times `COLUMN_SAMPLE_CAPACITY` (10,000).
@@ -197,6 +197,10 @@ fn every_route_counts_consistency_and_precision_over_every_value() {
     // - numeric_values_checked = 39,800 (`code` Float) + 40,000 (`amount` Float) = 79,800
     // - inconsistent_precision_values = 500 (scale-4 in `amount`)
     // - decimal_places_consistency = (79_300 / 79_800) * 100 = 99.3734... -> 99.37
+    //
+    // Parquet declares `code` as text, so its junk keeps it text (#1551): it has
+    // no decimal scale to check, and consistency counts the same values under a
+    // rule that names the dominant class.
     let mut baseline_consistency: Option<Value> = None;
     let mut baseline_precision: Option<Value> = None;
     let mut baseline_cons_score: Option<Value> = None;
@@ -225,9 +229,20 @@ fn every_route_counts_consistency_and_precision_over_every_value() {
             }
         }
 
-        let q = &doc["quality"];
+        let declared = label == "parquet";
+        let mut q = doc["quality"].clone();
+        if declared {
+            let entry = &mut q["metrics"]["consistency"]["contributions"][0];
+            assert_eq!(entry["rule"], json!({ "dominant_class": "numeric" }));
+            entry["rule"] = json!({ "expected_type": "float" });
+        }
         let cons = &q["metrics"]["consistency"];
         let prec = &q["metrics"]["precision"];
+        let (scales_checked, scale_share) = if declared {
+            (40_000, 98.75)
+        } else {
+            (79_800, 99.37)
+        };
         let cons_score = &q["scores"]["dimension_scores"]["consistency"];
         let prec_score = &q["scores"]["dimension_scores"]["precision"];
 
@@ -255,7 +270,7 @@ fn every_route_counts_consistency_and_precision_over_every_value() {
                 cons["data_type_consistency"]
             ));
         }
-        if prec["numeric_values_checked"] != 79_800 {
+        if prec["numeric_values_checked"] != scales_checked {
             wrong.push(format!(
                 "[{label}] numeric_values_checked={}",
                 prec["numeric_values_checked"]
@@ -267,7 +282,7 @@ fn every_route_counts_consistency_and_precision_over_every_value() {
                 prec["inconsistent_precision_values"]
             ));
         }
-        if prec["decimal_places_consistency"] != 99.37 {
+        if prec["decimal_places_consistency"] != scale_share {
             wrong.push(format!(
                 "[{label}] decimal_places_consistency={}",
                 prec["decimal_places_consistency"]
@@ -304,7 +319,7 @@ fn every_route_counts_consistency_and_precision_over_every_value() {
                 if cons != bc {
                     wrong.push(format!("[{label}] consistency {cons} != baseline {bc}"));
                 }
-                if prec != bp {
+                if !declared && prec != bp {
                     wrong.push(format!("[{label}] precision {prec} != baseline {bp}"));
                 }
                 if cons_score != bcs {

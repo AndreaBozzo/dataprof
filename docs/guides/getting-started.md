@@ -284,7 +284,8 @@ reports 100. Two exceptions keep the plain type check: columns you declared via
 `identifier_columns`, whose schemes mix forms on purpose, and columns whose name
 has a date word (`order_date`, `created_at`, `startTime`), which stay held to
 dates unless they are string columns holding digit codes, such as `date_key`
-holding `"20240115"`. Those use their dominant lexical class. The name is read by
+holding `"20240115"`, or columns declared as text that are more than 80%
+numbers. Those use their dominant lexical class. The name is read by
 its words, so `candidate_name` or `lifetime_tier` is not a date name, nor is an
 actor (`created_by`) or a `time_zone`.
 

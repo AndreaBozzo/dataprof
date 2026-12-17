@@ -4,11 +4,12 @@ use std::sync::OnceLock;
 use dataprof_core::{
     AccuracyComparison, AccuracyScoring, AnalysisOptions, ColumnProfile, CompletenessScoring,
     CsvSourceMetadata, DataSource, DateForms, DateStatistics, DecimalSeparatorValues,
-    DistinctRatioUnits, ExecutionMetadata, FileFormat, JsonNumberReading, KeyColumnSource,
-    KeyUniquenessUnits, Locale, MetricPack, NullTokenSet, NullTokensComparison, OutlierSpread,
-    OutlierUnits, PatternMatchCount, PrecisionScoring, QualityScoreWeights, RangeRuleCount,
-    SampledScoreEstimator, SemanticHintBinding, ShapeMomentEstimator, SlashDateConsistency,
-    StatisticRounding, TemporalPairOrder, TextLengthUnit, TimelinessStaleness, ValueFacts,
+    DeclaredTextTyping, DistinctRatioUnits, ExecutionMetadata, FileFormat, JsonNumberReading,
+    KeyColumnSource, KeyUniquenessUnits, Locale, MetricPack, NullTokenSet, NullTokensComparison,
+    OutlierSpread, OutlierUnits, PatternMatchCount, PrecisionScoring, QualityScoreWeights,
+    RangeRuleCount, SampledScoreEstimator, SemanticHintBinding, ShapeMomentEstimator,
+    SlashDateConsistency, StatisticRounding, TemporalPairOrder, TextLengthUnit,
+    TimelinessStaleness, ValueFacts,
 };
 use dataprof_metrics::{
     AccuracyMetrics, CompletenessMetrics, ConsistencyMetrics, MetricConfidence, PrecisionMetrics,
@@ -387,6 +388,15 @@ pub struct MetricSemantics {
     )]
     #[schemars(with = "DecimalSeparatorValues")]
     pub decimal_separator_values: Option<DecimalSeparatorValues>,
+    /// When a column its source declares as text is typed numeric. Absent in
+    /// older reports, which typed it from more than 80% numbers.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    #[schemars(with = "DeclaredTextTyping")]
+    pub declared_text_typing: Option<DeclaredTextTyping>,
 }
 
 /// Decode a field that may be absent (serde's `default` covers that) but,
@@ -429,6 +439,7 @@ impl MetricSemantics {
             slash_date_consistency: Some(SlashDateConsistency::MajorityOrder),
             temporal_pair_order: Some(TemporalPairOrder::Timestamp),
             decimal_separator_values: Some(DecimalSeparatorValues::Numbers),
+            declared_text_typing: Some(DeclaredTextTyping::EveryValueNumeric),
         }
     }
 
@@ -484,6 +495,7 @@ impl MetricSemantics {
             slash_date_consistency,
             temporal_pair_order,
             decimal_separator_values,
+            declared_text_typing,
         } = self;
         if !check(text_length_unit, &other.text_length_unit, &mut all_recorded)
             || !check(null_tokens, &other.null_tokens, &mut all_recorded)
@@ -573,6 +585,11 @@ impl MetricSemantics {
             || !check(
                 decimal_separator_values,
                 &other.decimal_separator_values,
+                &mut all_recorded,
+            )
+            || !check(
+                declared_text_typing,
+                &other.declared_text_typing,
                 &mut all_recorded,
             )
         {
@@ -2550,6 +2567,7 @@ mod tests {
             "slash_date_consistency": "majority_order",
             "temporal_pair_order": "timestamp",
             "decimal_separator_values": "numbers",
+            "declared_text_typing": "every_value_numeric",
         });
         assert_eq!(document["metric_semantics"], recorded);
         assert_eq!(summary_value(&report)["metric_semantics"], recorded);

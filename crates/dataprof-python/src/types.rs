@@ -5,13 +5,13 @@ use pyo3::types::{PyDict, PyList};
 use dataprof::{
     AccuracyComparison, AccuracyScoring, ColumnProfile, ColumnStats, CompletenessScoring,
     ContributionCoverage, ContributionRuleValue, DataSource, DateForms, DateGap, DateStatistics,
-    DecimalSeparatorValues, DistinctRatioUnits, JsonNumberReading, KeyColumnSource,
-    KeyUniquenessUnits, NullTokenSet, OutlierSpread, OutlierUnits, Pattern, PatternMatchCount,
-    PrecisionScoring, ProfileReport, QualityAnalysisStatus, QualityAssessment, QualityContribution,
-    QualityDimension, QualityMetrics, QualityScores, RangeRuleCount, SampledScoreEstimator,
-    ScoreInterval, SemanticHintKind, ShapeMomentEstimator, SlashDateConsistency, SlashDateOrder,
-    SourceIdentity, StatisticRounding, StructParentNulls, TemporalPairOrder, TextLengthUnit,
-    TimelinessStaleness, TruncationReason, ValueFacts,
+    DecimalSeparatorValues, DeclaredTextTyping, DistinctRatioUnits, JsonNumberReading,
+    KeyColumnSource, KeyUniquenessUnits, NullTokenSet, OutlierSpread, OutlierUnits, Pattern,
+    PatternMatchCount, PrecisionScoring, ProfileReport, QualityAnalysisStatus, QualityAssessment,
+    QualityContribution, QualityDimension, QualityMetrics, QualityScores, RangeRuleCount,
+    SampledScoreEstimator, ScoreInterval, SemanticHintKind, ShapeMomentEstimator,
+    SlashDateConsistency, SlashDateOrder, SourceIdentity, StatisticRounding, StructParentNulls,
+    TemporalPairOrder, TextLengthUnit, TimelinessStaleness, TruncationReason, ValueFacts,
 };
 
 use crate::policy::PyQualityPolicy;
@@ -2048,6 +2048,14 @@ pub(crate) fn metric_semantics_py<'py>(
             "decimal_separator_values",
             match values {
                 DecimalSeparatorValues::Numbers => "numbers",
+            },
+        )?;
+    }
+    if let Some(typing) = semantics.declared_text_typing {
+        dict.set_item(
+            "declared_text_typing",
+            match typing {
+                DeclaredTextTyping::EveryValueNumeric => "every_value_numeric",
             },
         )?;
     }

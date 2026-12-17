@@ -1,8 +1,8 @@
 """Invalid-value gate rule, value bounds over invalid values, and column_types diagnostics (#1514).
 
 ``tests/it/invalid_percentage_gate.rs`` is the Rust twin. Here we cover every
-input route from ``_profile_routes.py`` (CSV engines, bytes, JSON, JSONL,
-Parquet string column, Arrow table/stream, pandas, polars, dict, rows),
+input route from ``_profile_routes.py`` that declares no type (CSV engines,
+bytes, JSON, JSONL, dict, rows),
 canonical and flat summary round-trips, ``check()`` validation, and
 ``python -m dataprof.check`` with flags and a policy file.
 """
@@ -16,7 +16,7 @@ from typing import Any
 import dataprof as dp
 import jsonschema
 import pytest
-from _profile_routes import NAME, _routes
+from _profile_routes import DECLARED_TEXT, NAME, Route, _routes
 from dataprof.check import __main__ as entrypoint
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -43,8 +43,15 @@ def _dot_thousands_values(*, with_invalid: bool) -> list[str]:
     return values
 
 
-def test_every_route_matches_on_2000_row_invalid_fixture(tmp_path: Path) -> None:
-    routes = _routes(tmp_path)
+def _undeclared_routes(tmp_path: Path) -> dict[str, Route]:
+    """The routes that declare no type: on the others a value that is not a
+    number makes the column text, with no invalid values to count (#1551).
+    ``test_declared_text_types.py`` covers their checks."""
+    return {name: run for name, run in _routes(tmp_path).items() if name not in DECLARED_TEXT}
+
+
+def test_every_undeclared_route_matches_on_2000_row_invalid_fixture(tmp_path: Path) -> None:
+    routes = _undeclared_routes(tmp_path)
     dirty_values = _election_values(with_invalid=True)
     clean_values = _election_values(with_invalid=False)
 
@@ -94,8 +101,8 @@ def test_every_route_matches_on_2000_row_invalid_fixture(tmp_path: Path) -> None
     assert not wrong, "\n".join(wrong)
 
 
-def test_every_route_matches_on_dot_thousands_value_bounds(tmp_path: Path) -> None:
-    routes = _routes(tmp_path)
+def test_every_undeclared_route_matches_on_dot_thousands_value_bounds(tmp_path: Path) -> None:
+    routes = _undeclared_routes(tmp_path)
     dirty_values = _dot_thousands_values(with_invalid=True)
     clean_values = _dot_thousands_values(with_invalid=False)
 
@@ -296,7 +303,9 @@ def test_cli_flags_and_policy_file(tmp_path: Path, capsys: pytest.CaptureFixture
     assert err_doc["error"]["kind"] == "policy"
 
 
-def test_invalid_count_decides_on_the_exact_count_on_every_route(tmp_path: Path) -> None:
+def test_invalid_count_decides_on_the_exact_count_on_every_undeclared_route(
+    tmp_path: Path,
+) -> None:
     # One `x` in 30,001 values rounds to 0.00%: the zero percentage passes,
     # the zero count fails.
     dirty_values = [str(i) for i in range(1, 30_001)] + ["x"]
@@ -307,7 +316,7 @@ def test_invalid_count_decides_on_the_exact_count_on_every_route(tmp_path: Path)
     }
 
     wrong: list[str] = []
-    for label, run in _routes(tmp_path).items():
+    for label, run in _undeclared_routes(tmp_path).items():
         dirty = run("votes-one-x", dirty_values)
         for form, report in (
             ("live", dirty),

@@ -3786,7 +3786,11 @@ impl QualityPolicy {
         };
         let Some(invalid) = profile.invalid_count else {
             check.status = CheckStatus::NotEvaluated(NotEvaluated::NotAssessed);
-            check.message = no_invalid_count_message(&profile.data_type).to_string();
+            check.message = format!(
+                "{}{}",
+                no_invalid_count_message(&profile.data_type),
+                declared_text_note(profile)
+            );
             return check;
         };
         let non_null = profile.total_count.saturating_sub(profile.null_count);
@@ -3870,7 +3874,11 @@ impl QualityPolicy {
         };
         let Some(invalid) = profile.invalid_count else {
             check.status = CheckStatus::NotEvaluated(NotEvaluated::NotAssessed);
-            check.message = no_invalid_count_message(&profile.data_type).to_string();
+            check.message = format!(
+                "{}{}",
+                no_invalid_count_message(&profile.data_type),
+                declared_text_note(profile)
+            );
             return check;
         };
         if invalid > profile.total_count.saturating_sub(profile.null_count) {
@@ -4409,7 +4417,7 @@ impl QualityPolicy {
         };
         let ColumnStats::Numeric(stats) = &profile.stats else {
             check.status = CheckStatus::NotEvaluated(NotEvaluated::NotAssessed);
-            check.message = match profile.data_type {
+            let reason = match profile.data_type {
                 DataType::Integer | DataType::Float => {
                     "no numeric statistics were recorded for this column"
                 }
@@ -4421,8 +4429,8 @@ impl QualityPolicy {
                 DataType::String | DataType::Identifier => {
                     "this column is not typed as numeric, so it has no numeric statistics"
                 }
-            }
-            .to_string();
+            };
+            check.message = format!("{reason}{}", declared_text_note(profile));
             return check;
         };
 
@@ -4702,7 +4710,10 @@ impl QualityPolicy {
                     };
                     format!("this column is {reading}, expected {expected_name} ({detail})")
                 }
-                _ => format!("this column is {reading}, expected {expected_name}"),
+                _ => format!(
+                    "this column is {reading}, expected {expected_name}{}",
+                    declared_text_note(profile)
+                ),
             },
             CheckStatus::NotEvaluated(_) if identifier_hint => format!(
                 "this column is {reading}. The report has insufficient evidence to decide this \
@@ -7851,6 +7862,32 @@ struct NonExhaustiveGuards;
 /// A recorded `invalid_count` above the column's non-null values (#1514).
 const INCONSISTENT_INVALID_COUNT: &str = "this column's recorded invalid-value count is larger \
      than its non-null values, so the report is inconsistent";
+
+/// What keeps a column of mostly numbers text: its source declares text, and
+/// some values are not numbers (#1551). Empty for any other column.
+fn declared_text_note(profile: &ColumnProfile) -> String {
+    let declared = profile
+        .native_type
+        .as_ref()
+        .is_some_and(NativeType::declares_text);
+    let Some(forms) = profile
+        .type_homogeneity
+        .filter(|_| declared && profile.data_type == DataType::String)
+    else {
+        return String::new();
+    };
+    let counted = forms.classified_count();
+    let others = counted.saturating_sub(forms.numeric);
+    // Other text columns are not candidates for a numeric type.
+    if others == 0 || others.saturating_mul(5) >= counted {
+        return String::new();
+    }
+    let verb = if others == 1 { "is" } else { "are" };
+    format!(
+        "; its source declares text, and {others} of its {counted} non-null values {verb} not \
+         numeric"
+    )
+}
 
 /// Why a column has no `invalid_count` to bound (#1514).
 fn no_invalid_count_message(data_type: &DataType) -> &'static str {

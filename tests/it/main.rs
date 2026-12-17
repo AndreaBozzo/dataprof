@@ -52,6 +52,7 @@ mod decimal_widths;
 mod declared_decimals;
 #[cfg(feature = "arrow")]
 mod declared_not_null;
+mod declared_text_types;
 mod digit_codes;
 mod directory_source;
 mod distinct_drop_gate;

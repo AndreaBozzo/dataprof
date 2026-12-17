@@ -15,6 +15,12 @@ import dataprof as dp
 NAME = "event"
 Route = Callable[[str, list[str]], Any]
 
+# The routes whose source declares the column as text, which is typed numeric
+# only when every value is a number (#1551).
+DECLARED_TEXT = frozenset(
+    {"parquet", "arrow", "arrow_stream", "pandas", "polars", "narwhals", "duckdb"}
+)
+
 
 def _routes(tmp_path: Path, **kwargs: Any) -> dict[str, Route]:
     """Every input route, each profiling one string column."""

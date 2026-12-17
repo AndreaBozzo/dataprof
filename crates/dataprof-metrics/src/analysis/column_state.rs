@@ -928,7 +928,16 @@ impl ColumnState {
         if self.plan.encoded_bytes {
             return DataType::String;
         }
-        self.lexical.data_type()
+        let declares_text = self
+            .plan
+            .native_type
+            .as_ref()
+            .is_some_and(NativeType::declares_text);
+        if declares_text {
+            self.lexical.data_type_of_declared_text()
+        } else {
+            self.lexical.data_type()
+        }
     }
 
     /// Exact distinct bytes subject to a shared memory budget (0 when the

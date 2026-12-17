@@ -844,9 +844,8 @@ impl LexicalTally {
         }
         // Infinity is a numeric lexical form even though it cannot enter
         // finite statistics, so it counts here, and the profile's
-        // `invalid_count` discloses the unusable value. More than 80% tolerates
-        // a few non-numeric values such as "N/A".
-        if !digit_codes && share(self.forms.numeric) > 0.8 {
+        // `invalid_count` discloses the unusable value.
+        if !digit_codes && mostly_numeric(&self.forms) {
             return DataType::Float;
         }
         if share(self.forms.boolean) >= 0.9 {
@@ -859,6 +858,34 @@ impl LexicalTally {
         }
         DataType::String
     }
+
+    /// The type of a column whose source declares it as text
+    /// ([`NativeType::declares_text`](dataprof_core::NativeType::declares_text)).
+    ///
+    /// Numbers stored as text are still typed numeric, but only when every
+    /// value is one. The tolerance [`Self::data_type`] has for a few others
+    /// reads untyped input: here the declaration says the column may hold
+    /// them, so `PMC1234` among numeric identifiers is a value, not a number
+    /// that failed to parse (#1551).
+    pub fn data_type_of_declared_text(&self) -> DataType {
+        match self.data_type() {
+            DataType::Float if self.forms.numeric < self.forms.classified_count() => {
+                DataType::String
+            }
+            inferred => inferred,
+        }
+    }
+}
+
+/// Whether more than 80% of the values counted in `forms` are numbers: the
+/// share that types a column numeric, tolerating a few others such as "x".
+///
+/// Consistency asks it too. A column of text can be mostly numbers when its
+/// source declared it as text, and its name then says nothing about dates
+/// (#1551).
+pub(crate) fn mostly_numeric(forms: &TypeHomogeneity) -> bool {
+    let counted = forms.classified_count();
+    counted > 0 && forms.numeric as f64 / counted as f64 > 0.8
 }
 
 /// Whether a value carries one of the date forms `infer_type` counts towards
