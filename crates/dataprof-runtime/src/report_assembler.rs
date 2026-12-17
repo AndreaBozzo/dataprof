@@ -19,7 +19,7 @@ use dataprof_metrics::{
     compute_value_hint_bindings, compute_value_hint_bindings_from_tallies,
 };
 
-use crate::{AnalysisSettings, ProfileReport, QualityAnalysisStatus, SourceIdentity};
+use crate::{AnalysisSettings, ContentSeen, ProfileReport, QualityAnalysisStatus, SourceIdentity};
 
 /// Builder for constructing a [`ProfileReport`].
 pub struct ReportAssembler {
@@ -287,6 +287,13 @@ impl ReportAssembler {
         }
         self.withhold_container_values();
         self.populate_empty_scan_tallies();
+        // The day the timeliness score measures against, also when the report
+        // has no date to score and so records no clock.
+        let reference_date = self.reference_date.or_else(|| {
+            self.timeliness_tallies
+                .as_ref()
+                .map(|tallies| tallies.window.reference_date)
+        });
         let (quality, status) = match &self.skip {
             Some(reason) => (None, reason.clone()),
             None => match &self.quality_data {
@@ -321,6 +328,9 @@ impl ReportAssembler {
         }
         report.composite_keys = self.composite_keys;
         report.source_identity = self.source_identity;
+        if let Some(date) = reference_date {
+            report.content_seen = Some(ContentSeen::on(date));
+        }
         report
     }
 

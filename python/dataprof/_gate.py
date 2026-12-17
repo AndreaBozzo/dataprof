@@ -412,12 +412,13 @@ def _growth_percentage(code: str, value: _Any) -> float:
 _DAYS_MAX = (1 << 32) - 1
 
 
-def _days(code: str, value: _Any, subject: str) -> int:
+def _days(code: str, value: _Any, subject: str | None = None) -> int:
     """Accept an age in whole days the Rust gate can take."""
     if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= _DAYS_MAX:
+        named = f" for `{subject}`" if subject else ""
         raise _PolicyFieldError(
             code,
-            f"{code} for `{subject}` must be a whole number of days between 0 and "
+            f"{code}{named} must be a whole number of days between 0 and "
             f"{_DAYS_MAX}, got {value!r}",
         )
     return value
@@ -666,6 +667,7 @@ class _Policy:
         forbid_value_changes: _Sequence[str] | None = None,
         forbid_date_regression: _Sequence[str] | None = None,
         max_date_lag_increase: _Mapping[str, int] | None = None,
+        max_unchanged_days: int | None = None,
         max_distinct_drop: _Mapping[str, float] | float | None = None,
         max_row_count_drop: float | None = None,
         max_row_count_growth: float | None = None,
@@ -840,6 +842,9 @@ class _Policy:
             "forbid_date_regression", forbid_date_regression
         )
         self.max_date_lag_increase = _date_columns("max_date_lag_increase", max_date_lag_increase)
+        self.max_unchanged_days = (
+            None if max_unchanged_days is None else _days("max_unchanged_days", max_unchanged_days)
+        )
         for key, value in (
             ("forbid_removed_columns", forbid_removed_columns),
             ("forbid_added_columns", forbid_added_columns),
@@ -879,8 +884,9 @@ class _Policy:
                 "a rule about change (max_quality_score_drop, max_dimension_score_drops, "
                 "max_null_percentage_increase, max_null_count_increase, max_distinct_drop, "
                 "forbid_value_changes, forbid_date_regression, max_date_lag_increase, "
-                "max_row_count_drop, max_row_count_growth, forbid_removed_columns, "
-                "forbid_added_columns) needs a baseline report to compare against",
+                "max_unchanged_days, max_row_count_drop, max_row_count_growth, "
+                "forbid_removed_columns, forbid_added_columns) needs a baseline report "
+                "to compare against",
             )
 
         self.require_quality = False
@@ -928,6 +934,7 @@ class _Policy:
             or bool(self.forbid_value_changes)
             or bool(self.forbid_date_regression)
             or bool(self.max_date_lag_increase)
+            or self.max_unchanged_days is not None
             or bool(self.max_distinct_drop)
             or self.max_distinct_drop_any is not None
             or self.max_row_count_drop is not None
@@ -984,6 +991,7 @@ class _Policy:
                 forbid_value_changes=self.forbid_value_changes,
                 forbid_date_regression=self.forbid_date_regression,
                 max_date_lag_increase=list(self.max_date_lag_increase.items()),
+                max_unchanged_days=self.max_unchanged_days,
                 max_distinct_drop=list(self.max_distinct_drop.items()),
                 max_distinct_drop_any=self.max_distinct_drop_any,
                 max_row_count_drop=self.max_row_count_drop,

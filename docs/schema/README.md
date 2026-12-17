@@ -2148,6 +2148,21 @@ Vocabulary comparison is three-way (`equal`, `unequal`, `unknown`) per column:
   reports are written; live default reports continue writing
   `"common_markers"` unchanged.
 
+## v1 additive change: `content_seen`
+
+The canonical document records `content_seen`, with two calendar dates:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `first` | date (`YYYY-MM-DD`) | the earliest day this content is known from |
+| `last` | date (`YYYY-MM-DD`) | the day of the report: its `reference_date`, or the UTC date it ran on |
+
+A new report has the same day in both. `ProfileReport::for_promotion` (and
+`--promote`) keeps the baseline's `first` while the content stays the same, and
+the gate rule `max_unchanged_days` limits the days between the two. The field is
+absent from documents written before 0.16 and from the flat summary. An explicit
+`null` is malformed.
+
 # Quality policy JSON Schema
 
 [`quality-policy.v1.schema.json`](quality-policy.v1.schema.json) is the JSON

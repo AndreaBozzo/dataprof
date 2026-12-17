@@ -95,8 +95,8 @@ use serde::ser::{SerializeMap, Serializer};
 use dataprof_metrics::analysis::metrics::is_likely_date_column;
 
 use crate::profile_report::{
-    AnalysisSettings, ColumnFingerprintAlgorithm, ColumnSelection, MetricSemantics, PatternLocale,
-    ProfileReport, ReportGenerator, SourceIdentity, TemporalPair,
+    AnalysisSettings, ColumnFingerprintAlgorithm, ColumnSelection, ContentSeen, MetricSemantics,
+    PatternLocale, ProfileReport, ReportGenerator, SourceIdentity, TemporalPair,
 };
 use crate::quality_gate::{
     Evidence, EvidenceGap, NewestDate, NormalizedDecimal, Provenance, count_change,
@@ -998,6 +998,9 @@ fn serialize_columns<S: Serializer>(
 #[non_exhaustive]
 pub struct ReportSide {
     reference: ReportReference,
+    /// When the side's content was seen, `None` when it did not record it:
+    /// a report written before 0.16, or a flat summary.
+    pub(crate) content_seen: Option<ContentSeen>,
     quality_score: Option<f64>,
     overall_evidence: Evidence,
     /// [`DimensionSide::sample_evidence`] for the overall score.
@@ -1577,6 +1580,15 @@ fn column_statistics(
 }
 
 impl ReportSide {
+    /// The digest of the source's bytes, `None` when the side recorded none.
+    pub(crate) fn content_sha256(&self) -> Option<&str> {
+        self.reference
+            .source_identity
+            .as_ref()?
+            .content_sha256
+            .as_deref()
+    }
+
     pub(crate) fn fingerprint_absence(&self, column: &ColumnSide) -> &'static str {
         match self.reference.evidence.gap() {
             Some(EvidenceGap::Truncated) => "the read stopped before the source was exhausted",
@@ -1647,6 +1659,7 @@ impl ReportSide {
                 generator: report.generator.clone(),
                 source_identity: report.source_identity.clone(),
             },
+            content_seen: report.content_seen,
             quality_score: at_precision(scores.as_ref().and_then(|scores| scores.overall_score)),
             overall_evidence: evidence(Provenance::Overall),
             overall_sample_evidence: sample_evidence(Provenance::Overall),
@@ -2151,6 +2164,7 @@ impl ReportSide {
                 generator: summary.generator,
                 source_identity: summary.source_identity,
             },
+            content_seen: None,
             quality_score: at_precision(quality.and_then(|quality| quality.overall_score)),
             overall_evidence: evidence(Provenance::Overall),
             overall_sample_evidence: sample_evidence(Provenance::Overall),

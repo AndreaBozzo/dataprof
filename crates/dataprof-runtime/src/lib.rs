@@ -42,7 +42,7 @@ pub use profile_report::profile_report_schema_document;
 #[doc(hidden)]
 pub use profile_report::record_build_identity;
 pub use profile_report::{
-    AnalysisSettings, ColumnFingerprintAlgorithm, ColumnSelection, HttpSourceIdentity,
+    AnalysisSettings, ColumnFingerprintAlgorithm, ColumnSelection, ContentSeen, HttpSourceIdentity,
     MetricSemantics, PatternLocale, ProfileReport, QualityAnalysisStatus, REPORT_SCHEMA_VERSION,
     ReportGenerator, SourceIdentity, StructParentNulls, TemporalPair,
 };

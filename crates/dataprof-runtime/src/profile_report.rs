@@ -15,6 +15,8 @@ use dataprof_metrics::{
     QualityAssessment, QualityMetrics, TimelinessMetrics, ValidityMetrics,
 };
 
+use crate::quality_gate::unchanged_content::{ContentChange, content_change};
+
 /// Version of the serialized `ProfileReport` schema written by this build.
 ///
 /// This is intentionally independent of the package version: the document
@@ -1021,6 +1023,48 @@ impl SourceIdentity {
     }
 }
 
+/// The days on which a report's content was seen (#1546).
+///
+/// A day is the reference date of a run: the `reference_date` the caller gave,
+/// or the UTC date it ran on.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[non_exhaustive]
+pub struct ContentSeen {
+    /// The earliest day this content is known from. A new report has its own
+    /// day here; [`ProfileReport::for_promotion`] carries the baseline's while
+    /// the content stays the same.
+    #[schemars(with = "String", extend("format" = "date"))]
+    pub first: chrono::NaiveDate,
+    /// The day of the report itself.
+    #[schemars(with = "String", extend("format" = "date"))]
+    pub last: chrono::NaiveDate,
+}
+
+impl ContentSeen {
+    /// Content seen on `date` only.
+    pub(crate) fn on(date: chrono::NaiveDate) -> Self {
+        Self {
+            first: date,
+            last: date,
+        }
+    }
+
+    /// The same day, for content already seen on `first`.
+    pub(crate) fn carried_from(self, first: chrono::NaiveDate) -> Self {
+        Self {
+            first: self.first.min(first),
+            ..self
+        }
+    }
+
+    /// The days from [`Self::first`] to [`Self::last`].
+    pub fn days_unchanged(self) -> i64 {
+        (self.last - self.first).num_days()
+    }
+}
+
 /// Complete profiling report for a data source.
 ///
 /// Contains column-level statistics, execution metadata, and an optional
@@ -1133,6 +1177,14 @@ pub struct ProfileReport {
     )]
     #[schemars(with = "BTreeMap<String, i64>")]
     pub date_lag_days: Option<BTreeMap<String, i64>>,
+    /// When this content was seen, for a check on a source that stopped
+    /// changing (`max_unchanged_days`, #1546); see [`ContentSeen`].
+    ///
+    /// `None` on reports written before 0.16; an explicit JSON `null` is
+    /// malformed. Additive field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "ContentSeen")]
+    pub content_seen: Option<ContentSeen>,
 }
 
 fn schema_version_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
@@ -1934,10 +1986,11 @@ impl ProfileReport {
         quality: Option<QualityAssessment>,
     ) -> Self {
         let date_lag_days = compute_date_lag_days(&column_profiles, quality.as_ref());
+        let now = chrono::Utc::now();
         Self {
             schema_version: REPORT_SCHEMA_VERSION,
             id: uuid::Uuid::new_v4().to_string(),
-            timestamp: chrono::Utc::now().to_rfc3339(),
+            timestamp: now.to_rfc3339(),
             data_source,
             column_profiles,
             execution,
@@ -1959,11 +2012,17 @@ impl ProfileReport {
             generator: Some(ReportGenerator::current()),
             source_identity: None,
             date_lag_days,
+            // The assembler replaces it with the run's reference date.
+            content_seen: Some(ContentSeen::on(now.date_naive())),
         }
     }
 
     /// Return a copy of this report prepared for promotion as the next baseline
-    /// after passing against `baseline` (#1533).
+    /// after passing against `baseline` (#1533, #1546).
+    ///
+    /// While the content is the same as `baseline`'s, [`Self::content_seen`]
+    /// keeps the day it was first seen. Content that changed, or that cannot be
+    /// compared, starts from this report's day.
     ///
     /// For each date column with a recorded lag on both sides and comparable
     /// date parsing, when this report's newest date (`max_datetime`) did not
@@ -1973,6 +2032,7 @@ impl ProfileReport {
     /// to this report's own lag.
     pub fn for_promotion(&self, baseline: &crate::ReportSide) -> Self {
         let mut promoted = self.clone();
+        self.carry_content_seen(baseline, &mut promoted);
         let Some(lags) = promoted.date_lag_days.as_mut() else {
             return promoted;
         };
@@ -2041,6 +2101,23 @@ impl ProfileReport {
             }
         }
         promoted
+    }
+
+    fn carry_content_seen(&self, baseline: &crate::ReportSide, promoted: &mut Self) {
+        let (Some(seen), Some(baseline_seen)) =
+            (promoted.content_seen.as_mut(), baseline.content_seen)
+        else {
+            return;
+        };
+        let current = crate::ReportSide::from_report(self);
+        let delta = crate::ReportDelta::between_sides(baseline, &current);
+        let sides = crate::Sides {
+            a: baseline,
+            b: &current,
+        };
+        if content_change(&delta, &sides) == ContentChange::Unchanged {
+            *seen = seen.carried_from(baseline_seen.first);
+        }
     }
 
     /// Record the analysis settings the report was profiled with.
@@ -2160,6 +2237,8 @@ struct ProfileReportFields {
     source_identity: Option<SourceIdentity>,
     #[serde(default)]
     date_lag_days: Option<BTreeMap<String, i64>>,
+    #[serde(default)]
+    content_seen: Option<ContentSeen>,
 }
 
 impl From<ProfileReportFields> for ProfileReport {
@@ -2189,6 +2268,7 @@ impl From<ProfileReportFields> for ProfileReport {
             generator: fields.generator,
             source_identity: fields.source_identity,
             date_lag_days: fields.date_lag_days,
+            content_seen: fields.content_seen,
         }
     }
 }
@@ -2244,6 +2324,7 @@ impl<'de> serde::Deserialize<'de> for ProfileReport {
             "generator",
             "source_identity",
             "date_lag_days",
+            "content_seen",
         ] {
             if value.get(key) == Some(&serde_json::Value::Null) {
                 return Err(D::Error::custom(format!(

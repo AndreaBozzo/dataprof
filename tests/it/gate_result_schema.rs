@@ -160,6 +160,7 @@ fn the_schema_keeps_every_published_name() {
                 "forbid_value_changes",
                 "forbid_date_regression",
                 "max_date_lag_increase",
+                "max_unchanged_days",
                 "max_distinct_drop",
                 "require_column",
                 "forbid_removed_column",
@@ -449,6 +450,7 @@ fn results_with_and_without_a_baseline_validate() {
     let date_result = QualityPolicy::new()
         .forbid_date_regression(["d"])
         .max_date_lag_increase("d", 2)
+        .max_unchanged_days(2)
         .evaluate_against(&date_next, &ReportSide::from_report(&date_base))
         .unwrap();
     assert_eq!(date_result.verdict, Verdict::Fail);

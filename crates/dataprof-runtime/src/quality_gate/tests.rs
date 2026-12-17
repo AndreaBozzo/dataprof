@@ -182,6 +182,7 @@ fn every_rule_leaves_a_check_when_there_are_no_columns() {
         forbid_value_changes: _,
         forbid_date_regression: _,
         max_date_lag_increase: _,
+        max_unchanged_days: _,
         max_distinct_drop: _,
         max_distinct_drop_any: _,
         max_row_count_drop: _,
@@ -222,6 +223,7 @@ fn every_rule_leaves_a_check_when_there_are_no_columns() {
         new().forbid_value_changes(["id"]),
         new().forbid_date_regression(["id"]),
         new().max_date_lag_increase("id", 2),
+        new().max_unchanged_days(2),
         new().max_distinct_drop("id", 100.0),
         new().max_distinct_drop_any(100.0),
         new().max_row_count_drop(100.0),
@@ -264,6 +266,7 @@ fn first_run_records_every_change_rule_without_deciding_it() {
         .forbid_value_changes(["id"])
         .forbid_date_regression(["id"])
         .max_date_lag_increase("id", 2)
+        .max_unchanged_days(2)
         .max_distinct_drop("id", 9.0)
         .max_distinct_drop_any(10.0)
         .forbid_removed_columns()
@@ -300,6 +303,7 @@ fn first_run_records_every_change_rule_without_deciding_it() {
             (CheckCode::ForbidValueChanges, Some("id"), None),
             (CheckCode::ForbidDateRegression, Some("id"), None),
             (CheckCode::MaxDateLagIncrease, Some("id"), None),
+            (CheckCode::MaxUnchangedDays, None, None),
             (CheckCode::MaxDistinctDrop, Some("id"), None),
             (CheckCode::MaxDistinctDrop, None, None),
             (CheckCode::ForbidRemovedColumn, None, None),

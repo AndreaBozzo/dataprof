@@ -570,6 +570,26 @@
       ],
       "type": "object"
     },
+    "ContentSeen": {
+      "description": "The days on which a report's content was seen (#1546).\n\nA day is the reference date of a run: the `reference_date` the caller gave,\nor the UTC date it ran on.",
+      "properties": {
+        "first": {
+          "description": "The earliest day this content is known from. A new report has its own\nday here; [`ProfileReport::for_promotion`] carries the baseline's while\nthe content stays the same.",
+          "format": "date",
+          "type": "string"
+        },
+        "last": {
+          "description": "The day of the report itself.",
+          "format": "date",
+          "type": "string"
+        }
+      },
+      "required": [
+        "first",
+        "last"
+      ],
+      "type": "object"
+    },
     "ContributionCoverage": {
       "description": "How much of the scanned data a [`QualityContribution`] covered.\n\nAgrees with the report's `exact_dimensions` / `sampled_dimensions`\nprovenance on every route (#1422).",
       "oneOf": [
@@ -2227,6 +2247,10 @@
             "$ref": "#/$defs/CompositeKeySummary"
           },
           "type": "array"
+        },
+        "content_seen": {
+          "$ref": "#/$defs/ContentSeen",
+          "description": "When this content was seen, for a check on a source that stopped\nchanging (`max_unchanged_days`, #1546); see [`ContentSeen`].\n\n`None` on reports written before 0.16; an explicit JSON `null` is\nmalformed. Additive field."
         },
         "data_source": {
           "$ref": "#/$defs/DataSource",

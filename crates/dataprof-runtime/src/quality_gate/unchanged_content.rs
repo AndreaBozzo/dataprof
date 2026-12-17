@@ -1,0 +1,192 @@
+//! Whether two reports hold the same content, and the rule that limits how
+//! long it may stay the same ([`QualityPolicy::max_unchanged_days`], #1546).
+
+use super::{
+    BaselineReading, Check, CheckCode, CheckStatus, Expectation, MetricValue, NotEvaluated,
+    QualityPolicy, columns_by_name, fingerprint_gap, not_evaluated_change, unenumerated_columns,
+};
+use crate::report_delta::{ReportDelta, ReportSide, Sides};
+
+/// What two reports settle about the content they describe.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ContentChange {
+    /// The same bytes, or the same rows and column values.
+    Unchanged,
+    /// A row count, column set or column value that differs.
+    Changed,
+    /// Nothing recorded differs, and something that could was not compared.
+    Undecided {
+        reason: NotEvaluated,
+        /// The column whose values could not be compared, when one is why.
+        column: Option<String>,
+    },
+}
+
+/// Compare the content behind the two sides `delta` was computed from.
+///
+/// An equal `content_sha256` settles it alone: the bytes are the same,
+/// whatever each run read of them. A different one settles nothing, since
+/// the same rows can be written again as different bytes. The column
+/// fingerprints decide then, as on every route that records no digest.
+/// They ignore row order.
+pub(crate) fn content_change(delta: &ReportDelta, sides: &Sides<&ReportSide>) -> ContentChange {
+    if let (Some(a), Some(b)) = (sides.a.content_sha256(), sides.b.content_sha256())
+        && a == b
+    {
+        return ContentChange::Unchanged;
+    }
+    let (a, b) = (&delta.reports.a, &delta.reports.b);
+    let gap = b.evidence.gap().or(a.evidence.gap());
+    let rows_differ = gap.is_none()
+        && a.rows_processed
+            .zip(b.rows_processed)
+            .is_some_and(|(a, b)| a != b);
+    let (hidden_a, hidden_b) = (unenumerated_columns(sides.a), unenumerated_columns(sides.b));
+    // A column on one side only is a change when the other side lists every
+    // column its source has.
+    let columns_differ = (!delta.schema.added.is_empty() && hidden_a.is_none())
+        || (!delta.schema.removed.is_empty() && hidden_b.is_none());
+    let values_differ = delta
+        .columns
+        .iter()
+        .any(|column| column.fingerprint_changed == Some(true));
+    if rows_differ || columns_differ || values_differ {
+        return ContentChange::Changed;
+    }
+    let undecided = |reason, column| ContentChange::Undecided { reason, column };
+    if let Some(gap) = gap {
+        return undecided(NotEvaluated::EvidenceIncomplete { gap }, None);
+    }
+    if let Some(reason) = hidden_b.or(hidden_a) {
+        return undecided(reason, None);
+    }
+    let columns = Sides {
+        a: columns_by_name(sides.a),
+        b: columns_by_name(sides.b),
+    };
+    for column in &delta.columns {
+        let name = column.name.as_str();
+        if column.fingerprint_changed.is_none()
+            && let (Some(a), Some(b)) = (columns.a.get(name), columns.b.get(name))
+        {
+            return undecided(
+                fingerprint_gap(delta, sides, name, a, b),
+                Some(name.to_string()),
+            );
+        }
+    }
+    ContentChange::Unchanged
+}
+
+impl QualityPolicy {
+    /// The check behind [`Self::max_unchanged_days`].
+    pub(super) fn unchanged_days_check(
+        &self,
+        delta: &ReportDelta,
+        sides: &Sides<&ReportSide>,
+        max_days: u32,
+    ) -> Check {
+        let change = content_change(delta, sides);
+        let first_seen = sides.a.content_seen.map(|seen| seen.first);
+        let days = sides.b.content_seen.and_then(|seen| match change {
+            ContentChange::Changed => Some(seen.days_unchanged()),
+            ContentChange::Unchanged => {
+                first_seen.map(|first| seen.carried_from(first).days_unchanged())
+            }
+            ContentChange::Undecided { .. } => None,
+        });
+        let mut check = Check {
+            code: CheckCode::MaxUnchangedDays,
+            column: None,
+            dimension: None,
+            finding: None,
+            findings: Vec::new(),
+            key: None,
+            expected: unchanged_days_expectation(max_days),
+            observed: days.map(MetricValue::Days),
+            scope: self.scope,
+            evidence: delta.reports.b.evidence,
+            bounds: None,
+            baseline: Some(BaselineReading {
+                observed: first_seen.map(MetricValue::Date),
+                evidence: delta.reports.a.evidence,
+                change: None,
+                bounds: None,
+            }),
+            status: CheckStatus::Passed,
+            message: String::new(),
+        };
+        if let ContentChange::Undecided { reason, column } = change {
+            return undecided_check(check, reason, column.as_deref());
+        }
+        let Some(days) = days else {
+            let (reason, message) = if sides.b.content_seen.is_none() {
+                (
+                    NotEvaluated::SettingUnrecorded {
+                        setting: "content_seen".to_string(),
+                    },
+                    "the report did not record when its content was seen",
+                )
+            } else {
+                (
+                    NotEvaluated::NotInBaseline,
+                    "the content is the same as the baseline's, which did not record when it \
+                     was first seen",
+                )
+            };
+            check.status = CheckStatus::NotEvaluated(reason);
+            check.message = message.to_string();
+            return check;
+        };
+        let (status, message) = if days > i64::from(max_days) {
+            (
+                CheckStatus::Failed,
+                "the content has stayed the same for longer than allowed",
+            )
+        } else if change == ContentChange::Changed {
+            (
+                CheckStatus::Passed,
+                "the content differs from the baseline's",
+            )
+        } else {
+            (
+                CheckStatus::Passed,
+                "the content is the same as the baseline's, within the days allowed",
+            )
+        };
+        check.status = status;
+        check.message = message.to_string();
+        check
+    }
+}
+
+pub(super) fn unchanged_days_expectation(max_days: u32) -> Expectation {
+    Expectation::AtMost {
+        value: MetricValue::Days(i64::from(max_days)),
+    }
+}
+
+fn undecided_check(mut check: Check, reason: NotEvaluated, column: Option<&str>) -> Check {
+    if let Some(column) = column {
+        let mut check = not_evaluated_change(check, reason, "this column's fingerprint");
+        check.message = format!("column `{column}`: {}", check.message);
+        return check;
+    }
+    check.message = match &reason {
+        NotEvaluated::EvidenceIncomplete { .. } => {
+            "nothing read differs from the baseline, and part of the source was not read on at \
+             least one side"
+        }
+        NotEvaluated::ColumnNotProfiled => {
+            "nothing profiled differs from the baseline, and at least one report profiled a \
+             selection of columns"
+        }
+        _ => {
+            "nothing profiled differs from the baseline, and at least one report did not record \
+             which columns it profiled"
+        }
+    }
+    .to_string();
+    check.status = CheckStatus::NotEvaluated(reason);
+    check
+}
