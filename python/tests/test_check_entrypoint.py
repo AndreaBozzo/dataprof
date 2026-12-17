@@ -1560,7 +1560,7 @@ def test_a_required_column_is_a_policy_key_and_a_flag(source: Path, tmp_path: Pa
     policy.write_text(json.dumps({"require_columns": "id"}), encoding="utf-8")
     refused = run_check(source, "--policy", policy, "--json")
     assert refused.returncode == 3
-    assert "require_columns must be a JSON array of names" in refused.stdout
+    assert "require_columns must be a list of column names, got 'id'" in refused.stdout
     # A rule about change needs --baseline, which this run does not pass.
     policy.write_text(json.dumps({"forbid_added_columns": True}), encoding="utf-8")
     assert run_check(source, "--policy", policy, "--json").returncode == 3

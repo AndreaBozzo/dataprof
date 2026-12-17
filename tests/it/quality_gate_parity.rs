@@ -15,15 +15,16 @@
 //! source read in full whose quality numbers still came from the bounded
 //! reservoir, which is the one path where the scan and the metric disagree
 //! about how much was seen.
+//!
+//! `documents` and `invalid_documents` hold policy files as text (#1404). The
+//! first load and reach one verdict with the same checks through Rust, Python
+//! and `python -m dataprof.check`; the second are refused with one message.
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use dataprof::{
-    FindingCode, MetricPack, ProfileReport, Profiler, QualityDimension, QualityPolicy,
-    StopCondition,
-};
+use dataprof::{MetricPack, PolicyDocument, ProfileReport, Profiler, StopCondition};
 use serde_json::Value;
 
 fn fixture() -> Value {
@@ -98,78 +99,11 @@ fn profile(paths: &HashMap<&str, PathBuf>, options: &Value) -> ProfileReport {
         .expect("the fixture CSV profiles")
 }
 
-fn policy_from(spec: &Value) -> QualityPolicy {
-    let mut policy = QualityPolicy::new();
-    if let Some(min) = spec.get("min_rows") {
-        policy = policy.min_rows(min.as_u64().expect("a whole number") as usize);
-    }
-    if let Some(min) = spec.get("min_quality_score") {
-        policy = policy.min_quality_score(min.as_f64().expect("a number"));
-    }
-    if let Some(scores) = spec.get("min_dimension_scores").and_then(Value::as_object) {
-        for (dimension, min) in scores {
-            policy = policy.min_dimension_score(
-                dimension
-                    .parse::<QualityDimension>()
-                    .expect("known dimension"),
-                min.as_f64().expect("a number"),
-            );
-        }
-    }
-    if let Some(limits) = spec.get("max_null_percentage").and_then(Value::as_object) {
-        for (column, max) in limits {
-            let max = max.as_f64().expect("a number");
-            policy = if column == "*" {
-                policy.max_null_percentage_any(max)
-            } else {
-                policy.max_null_percentage(column, max)
-            };
-        }
-    }
-    if let Some(limits) = spec.get("max_null_count").and_then(Value::as_object) {
-        for (column, max) in limits {
-            let max = max.as_u64().expect("a whole number") as usize;
-            policy = if column == "*" {
-                policy.max_null_count_any(max)
-            } else {
-                policy.max_null_count(column, max)
-            };
-        }
-    }
-    if let Some(max) = spec.get("max_duplicate_rows") {
-        policy = policy.max_duplicate_rows(max.as_u64().expect("a whole number") as usize);
-    }
-    let unique = strings(spec.get("unique_columns"));
-    if !unique.is_empty() {
-        policy = policy.unique_columns(unique);
-    }
-    for metric in strings(spec.get("require_metrics")) {
-        policy = match metric.as_str() {
-            "quality" => policy.require_quality(),
-            dimension => policy.require_dimension(dimension.parse().expect("known dimension")),
-        };
-    }
-    let forbidden = strings(spec.get("forbid_findings"));
-    if !forbidden.is_empty() {
-        policy = policy.forbid_findings(
-            forbidden
-                .iter()
-                .map(|code| code.parse::<FindingCode>().expect("known findings code")),
-        );
-    }
-    if let Some(scope) = spec.get("scope").and_then(Value::as_str) {
-        policy = policy.scope(scope.parse().expect("known scope"));
-    }
-    policy
-}
-
-#[test]
-fn rust_gate_matches_the_shared_fixture() {
-    let fixture = fixture();
-    let directory = tempfile::tempdir().expect("temp dir");
+/// Write the fixture's two inputs and name them as its cases do.
+fn inputs(fixture: &Value, directory: &Path) -> HashMap<&'static str, PathBuf> {
     let paths = HashMap::from([
-        ("orders", directory.path().join("orders.csv")),
-        ("generated", directory.path().join("generated.csv")),
+        ("orders", directory.join("orders.csv")),
+        ("generated", directory.join("generated.csv")),
     ]);
     fs::write(
         &paths["orders"],
@@ -185,6 +119,14 @@ fn rust_gate_matches_the_shared_fixture() {
         ),
     )
     .expect("write the generated CSV");
+    paths
+}
+
+#[test]
+fn rust_gate_matches_the_shared_fixture() {
+    let fixture = fixture();
+    let directory = tempfile::tempdir().expect("temp dir");
+    let paths = inputs(&fixture, directory.path());
 
     let cases = fixture["cases"].as_array().expect("fixture has cases");
     assert!(!cases.is_empty(), "fixture states no case");
@@ -192,8 +134,9 @@ fn rust_gate_matches_the_shared_fixture() {
     for case in cases {
         let name = case["name"].as_str().expect("case has a name");
         let report = profile(&paths, &case["options"]);
-        let result = policy_from(&case["policy"])
-            .evaluate(&report)
+        let result = PolicyDocument::from_json(case["policy"].to_string())
+            .unwrap_or_else(|e| panic!("{name}: the policy does not load: {e}"))
+            .evaluate(&report, None)
             .unwrap_or_else(|e| panic!("{name}: policy is unevaluable: {e}"));
 
         let mut document = serde_json::to_value(&result).expect("the result serializes");
@@ -217,4 +160,74 @@ fn rust_gate_matches_the_shared_fixture() {
             case["why"].as_str().unwrap_or_default()
         );
     }
+}
+
+#[test]
+fn rust_reaches_the_fixture_verdict_from_each_policy_file() {
+    let fixture = fixture();
+    let directory = tempfile::tempdir().expect("temp dir");
+    let paths = inputs(&fixture, directory.path());
+    let documents = fixture["documents"]
+        .as_array()
+        .expect("fixture has documents");
+    assert!(!documents.is_empty(), "fixture states no document");
+
+    for case in documents {
+        let name = case["name"].as_str().expect("document has a name");
+        let document = PolicyDocument::from_json(case["text"].as_str().expect("a policy file"))
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let report = Profiler::new()
+            .unique_keys_from_policy(document.policy())
+            .analyze_file(&paths["orders"])
+            .expect("the fixture CSV profiles");
+        let result = document.evaluate(&report, None).expect("evaluable");
+        let result = serde_json::to_value(&result).expect("the result serializes");
+        let checks: Vec<String> = result["checks"]
+            .as_array()
+            .expect("checks")
+            .iter()
+            .map(|check| {
+                let text = |key: &str| check[key].as_str();
+                let subject = text("column")
+                    .or(text("dimension"))
+                    .or(text("finding"))
+                    .map(|subject| format!("[{subject}]"))
+                    .unwrap_or_default();
+                format!(
+                    "{}{subject}: {}",
+                    text("code").unwrap(),
+                    text("status").unwrap()
+                )
+            })
+            .collect();
+        assert_eq!(
+            serde_json::json!({"verdict": result["verdict"], "checks": checks}),
+            case["expected"],
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn rust_refuses_each_invalid_policy_file_with_the_fixture_message() {
+    let fixture = fixture();
+    let documents = fixture["invalid_documents"]
+        .as_array()
+        .expect("fixture has invalid documents");
+    assert!(!documents.is_empty(), "fixture states no invalid document");
+
+    let mut wrong = Vec::new();
+    for case in documents {
+        let text = case["text"].as_str().expect("a policy file");
+        match PolicyDocument::from_json(text) {
+            Ok(_) => wrong.push(format!("{}: loaded", case["name"])),
+            Err(error) => {
+                let expected = case["error"].as_str().expect("an error");
+                if error.key() != case["key"].as_str() || !error.to_string().ends_with(expected) {
+                    wrong.push(format!("{}: {:?} {error}", case["name"], error.key()));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from typing import Any, Literal
 
 _Verdict = Literal["pass", "fail", "inconclusive"]
@@ -92,8 +92,6 @@ def _summary_lines(
     result: QualityGateResult, *, version: str, baseline_path: object = ...
 ) -> list[str]: ...
 def _real_number(value: Any) -> float: ...
-def _float_bound_is_exact(value: Any, number: float) -> bool: ...
-def _column_types(value: Any) -> dict[str, str]: ...
 def _derive_starter_policy(baseline: Any) -> dict[str, Any]: ...
 def _result_from_document(document: dict[str, Any]) -> QualityGateResult: ...
 
@@ -105,44 +103,7 @@ class _PolicyFieldError(ValueError):
 class _Policy:
     unique_keys: list[list[str]]
 
-    def __init__(
-        self,
-        *,
-        min_rows: int | None,
-        min_quality_score: float | None,
-        min_dimension_scores: Mapping[str, float] | None,
-        max_null_percentage: Mapping[str, float] | float | None,
-        max_duplicate_rows: int | None,
-        require_metrics: Sequence[str] | None,
-        scope: str,
-        max_null_count: Mapping[str, int] | int | None = ...,
-        max_invalid_percentage: Mapping[str, float] | None = ...,
-        max_invalid_count: Mapping[str, int] | None = ...,
-        max_date_age: Mapping[str, int] | None = ...,
-        max_date_gap: Mapping[str, int] | None = ...,
-        min_value: Mapping[str, float] | None = ...,
-        max_value: Mapping[str, float] | None = ...,
-        column_types: Mapping[str, str] | None = ...,
-        unique_columns: _UniqueColumns | None = ...,
-        baseline: Any = ...,
-        allow_missing_baseline: bool = ...,
-        max_quality_score_drop: float | None = ...,
-        max_dimension_score_drops: Mapping[str, float] | None = ...,
-        max_null_percentage_increase: Mapping[str, float] | float | None = ...,
-        max_null_count_increase: Mapping[str, int] | int | None = ...,
-        forbid_value_changes: Sequence[str] | None = ...,
-        forbid_date_regression: Sequence[str] | None = ...,
-        max_date_lag_increase: Mapping[str, int] | None = ...,
-        max_unchanged_days: int | None = ...,
-        max_distinct_drop: Mapping[str, float] | float | None = ...,
-        max_row_count_drop: float | None = ...,
-        max_row_count_growth: float | None = ...,
-        require_columns: Sequence[str] | None = ...,
-        forbid_removed_columns: bool = ...,
-        forbid_added_columns: bool = ...,
-        forbid_findings: Sequence[str] | None = ...,
-        timeliness_clock: str = ...,
-    ) -> None: ...
+    def __init__(self, *, baseline: Any = ..., **keywords: Any) -> None: ...
     # Takes the report's runtime object, or `None` for a report restored
     # from a flat summary, which the gate refuses.
     def evaluate(self, native: Any) -> QualityGateResult: ...

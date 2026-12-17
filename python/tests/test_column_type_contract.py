@@ -401,10 +401,6 @@ def test_unknown_type_and_bad_policy_shapes(tmp_path: Path, capsys: pytest.Captu
         with pytest.raises(ValueError, match="column_types"):
             report.check(column_types=bad)  # ty: ignore[invalid-argument-type]
 
-    # Also test Rust layer rejects an unknown type directly.
-    with pytest.raises(ValueError, match="column_types"):
-        report._native_report.quality_gate_json(column_types=[("id", "decimal")])
-
     csv_path = tmp_path / "feed.csv"
     csv_path.write_text("id,name\n1,a\n2,b\n", encoding="utf-8")
 

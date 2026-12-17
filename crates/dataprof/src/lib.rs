@@ -70,10 +70,10 @@ pub use dataprof_runtime::{
     Evidence, EvidenceGap, EvidenceValue, Expectation, Finding, FindingCode, FindingPolicy,
     FindingPolicyError, FindingsInput, FindingsResult, GATE_RESULT_SCHEMA_VERSION, GateResult,
     HttpSourceIdentity, KeyRepeats, MetricSemantics, MetricValue, NotEvaluated, NotEvaluatedReason,
-    PatternLocale, PolicyError, PolicyScope, ProfileReport, QualityAnalysisStatus, QualityPolicy,
-    REPORT_SCHEMA_VERSION, ReportGenerator, RequiredMetric, SettingDifference, Severity,
-    SourceIdentity, StructParentNulls, TemporalPair, TimelinessClockRule, UnevaluatedRule,
-    UniqueKeyEvidence, Verdict,
+    PatternLocale, PolicyDocument, PolicyDocumentError, PolicyError, PolicyScope, ProfileReport,
+    QualityAnalysisStatus, QualityPolicy, REPORT_SCHEMA_VERSION, ReportGenerator, RequiredMetric,
+    SettingDifference, Severity, SourceIdentity, StructParentNulls, TemporalPair,
+    TimelinessClockRule, UnevaluatedRule, UniqueKeyEvidence, Verdict,
 };
 pub use dataprof_runtime::{
     ColumnChange, ColumnStatistic, ConfigurationComparison, DimensionChange, RecordedHints,

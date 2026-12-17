@@ -8,11 +8,13 @@ use dataprof::{
     DistinctRatioUnits, JsonNumberReading, KeyColumnSource, KeyUniquenessUnits, NullTokenSet,
     OutlierSpread, OutlierUnits, Pattern, PatternMatchCount, PrecisionScoring, ProfileReport,
     QualityAnalysisStatus, QualityAssessment, QualityContribution, QualityDimension,
-    QualityMetrics, QualityPolicy, QualityScores, RangeRuleCount, SampledScoreEstimator,
-    ScoreInterval, SemanticHintKind, ShapeMomentEstimator, SlashDateConsistency, SlashDateOrder,
-    SourceIdentity, StatisticRounding, StructParentNulls, TemporalPairOrder, TextLengthUnit,
-    TimelinessStaleness, TruncationReason, ValueFacts,
+    QualityMetrics, QualityScores, RangeRuleCount, SampledScoreEstimator, ScoreInterval,
+    SemanticHintKind, ShapeMomentEstimator, SlashDateConsistency, SlashDateOrder, SourceIdentity,
+    StatisticRounding, StructParentNulls, TemporalPairOrder, TextLengthUnit, TimelinessStaleness,
+    TruncationReason, ValueFacts,
 };
+
+use crate::policy::PyQualityPolicy;
 
 /// Python wrapper for Pattern metrics
 #[pyclass(name = "Pattern", from_py_object)]
@@ -2036,225 +2038,20 @@ impl PyProfileReport {
     }
 
     /// Evaluate a quality policy with the runtime gate and return its result
-    /// document as JSON. `ProfileReport.check()` validates the keywords first,
-    /// so an error here means the two layers disagree on a policy rule.
-    #[pyo3(signature = (
-        *,
-        min_rows = None,
-        min_quality_score = None,
-        min_dimension_scores = Vec::new(),
-        max_null_percentage = Vec::new(),
-        max_null_percentage_any = None,
-        max_null_count = Vec::new(),
-        max_null_count_any = None,
-        max_invalid_percentage = Vec::new(),
-        max_invalid_count = Vec::new(),
-        max_duplicate_rows = None,
-        unique_columns = Vec::new(),
-        unique_keys = Vec::new(),
-        max_date_age = Vec::new(),
-        max_date_gap = Vec::new(),
-        min_value = Vec::new(),
-        max_value = Vec::new(),
-        column_types = Vec::new(),
-        require_quality = false,
-        require_dimensions = Vec::new(),
-        scope = "full_source",
-        baseline = None,
-        allow_missing_baseline = false,
-        max_quality_score_drop = None,
-        max_dimension_score_drops = Vec::new(),
-        max_null_percentage_increase = Vec::new(),
-        max_null_percentage_increase_any = None,
-        max_null_count_increase = Vec::new(),
-        max_null_count_increase_any = None,
-        forbid_value_changes = Vec::new(),
-        forbid_date_regression = Vec::new(),
-        max_date_lag_increase = Vec::new(),
-        max_unchanged_days = None,
-        max_distinct_drop = Vec::new(),
-        max_distinct_drop_any = None,
-        max_row_count_drop = None,
-        max_row_count_growth = None,
-        require_columns = Vec::new(),
-        forbid_removed_columns = false,
-        forbid_added_columns = false,
-        forbid_findings = Vec::new(),
-        timeliness_clock = "fixed",
-    ))]
-    #[allow(clippy::too_many_arguments)]
+    /// document as JSON.
+    #[pyo3(signature = (policy, baseline = None))]
     fn quality_gate_json(
         &self,
-        min_rows: Option<usize>,
-        min_quality_score: Option<f64>,
-        min_dimension_scores: Vec<(String, f64)>,
-        max_null_percentage: Vec<(String, f64)>,
-        max_null_percentage_any: Option<f64>,
-        max_null_count: Vec<(String, usize)>,
-        max_null_count_any: Option<usize>,
-        max_invalid_percentage: Vec<(String, f64)>,
-        max_invalid_count: Vec<(String, usize)>,
-        max_duplicate_rows: Option<usize>,
-        unique_columns: Vec<String>,
-        unique_keys: Vec<Vec<String>>,
-        max_date_age: Vec<(String, u32)>,
-        max_date_gap: Vec<(String, u32)>,
-        min_value: Vec<(String, f64)>,
-        max_value: Vec<(String, f64)>,
-        column_types: Vec<(String, String)>,
-        require_quality: bool,
-        require_dimensions: Vec<String>,
-        scope: &str,
+        policy: &PyQualityPolicy,
         baseline: Option<DeltaInput<'_>>,
-        allow_missing_baseline: bool,
-        max_quality_score_drop: Option<f64>,
-        max_dimension_score_drops: Vec<(String, f64)>,
-        max_null_percentage_increase: Vec<(String, f64)>,
-        max_null_percentage_increase_any: Option<f64>,
-        max_null_count_increase: Vec<(String, usize)>,
-        max_null_count_increase_any: Option<usize>,
-        forbid_value_changes: Vec<String>,
-        forbid_date_regression: Vec<String>,
-        max_date_lag_increase: Vec<(String, u32)>,
-        max_unchanged_days: Option<u32>,
-        max_distinct_drop: Vec<(String, f64)>,
-        max_distinct_drop_any: Option<f64>,
-        max_row_count_drop: Option<f64>,
-        max_row_count_growth: Option<f64>,
-        require_columns: Vec<String>,
-        forbid_removed_columns: bool,
-        forbid_added_columns: bool,
-        forbid_findings: Vec<String>,
-        timeliness_clock: &str,
     ) -> PyResult<String> {
-        let value_error = pyo3::exceptions::PyValueError::new_err::<String>;
-        let dimension = |name: &str| name.parse::<QualityDimension>().map_err(value_error);
-        let mut policy = QualityPolicy::new()
-            .scope(scope.parse().map_err(value_error)?)
-            .timeliness_clock(timeliness_clock.parse().map_err(value_error)?);
-        if let Some(min) = min_rows {
-            policy = policy.min_rows(min);
-        }
-        if let Some(min) = min_quality_score {
-            policy = policy.min_quality_score(min);
-        }
-        for (name, min) in &min_dimension_scores {
-            policy = policy.min_dimension_score(dimension(name)?, *min);
-        }
-        for (column, max) in max_null_percentage {
-            policy = policy.max_null_percentage(column, max);
-        }
-        if let Some(max) = max_null_percentage_any {
-            policy = policy.max_null_percentage_any(max);
-        }
-        for (column, max) in max_null_count {
-            policy = policy.max_null_count(column, max);
-        }
-        if let Some(max) = max_null_count_any {
-            policy = policy.max_null_count_any(max);
-        }
-        for (column, max) in max_invalid_percentage {
-            policy = policy.max_invalid_percentage(column, max);
-        }
-        for (column, max) in max_invalid_count {
-            policy = policy.max_invalid_count(column, max);
-        }
-        if let Some(max) = max_duplicate_rows {
-            policy = policy.max_duplicate_rows(max);
-        }
-        if !unique_columns.is_empty() {
-            policy = policy.unique_columns(unique_columns);
-        }
-        policy = policy.unique_keys(unique_keys);
-        for (column, days) in max_date_age {
-            policy = policy.max_date_age(column, days);
-        }
-        for (column, days) in max_date_gap {
-            policy = policy.max_date_gap(column, days);
-        }
-        for (column, min) in min_value {
-            policy = policy.min_value(column, min);
-        }
-        for (column, max) in max_value {
-            policy = policy.max_value(column, max);
-        }
-        for (column, type_name) in &column_types {
-            let expected = dataprof::DataType::from_name(type_name).ok_or_else(|| {
-                value_error(format!(
-                    "column_types for `{column}`: unknown type {type_name:?}. \
-                     Valid: string, identifier, integer, float, date, boolean, nested"
-                ))
-            })?;
-            policy = policy.column_type(column, expected);
-        }
-        if require_quality {
-            policy = policy.require_quality();
-        }
-        for name in &require_dimensions {
-            policy = policy.require_dimension(dimension(name)?);
-        }
-        if let Some(points) = max_quality_score_drop {
-            policy = policy.max_quality_score_drop(points);
-        }
-        for (name, points) in &max_dimension_score_drops {
-            policy = policy.max_dimension_score_drop(dimension(name)?, *points);
-        }
-        for (column, points) in max_null_percentage_increase {
-            policy = policy.max_null_percentage_increase(column, points);
-        }
-        if let Some(points) = max_null_percentage_increase_any {
-            policy = policy.max_null_percentage_increase_any(points);
-        }
-        for (column, nulls) in max_null_count_increase {
-            policy = policy.max_null_count_increase(column, nulls);
-        }
-        if let Some(nulls) = max_null_count_increase_any {
-            policy = policy.max_null_count_increase_any(nulls);
-        }
-        policy = policy.forbid_value_changes(forbid_value_changes);
-        policy = policy.forbid_date_regression(forbid_date_regression);
-        for (column, days) in max_date_lag_increase {
-            policy = policy.max_date_lag_increase(column, days);
-        }
-        if let Some(days) = max_unchanged_days {
-            policy = policy.max_unchanged_days(days);
-        }
-        for (column, percent) in max_distinct_drop {
-            policy = policy.max_distinct_drop(column, percent);
-        }
-        if let Some(percent) = max_distinct_drop_any {
-            policy = policy.max_distinct_drop_any(percent);
-        }
-        if let Some(percent) = max_row_count_drop {
-            policy = policy.max_row_count_drop(percent);
-        }
-        if let Some(percent) = max_row_count_growth {
-            policy = policy.max_row_count_growth(percent);
-        }
-        if !require_columns.is_empty() {
-            policy = policy.require_columns(require_columns);
-        }
-        if forbid_removed_columns {
-            policy = policy.forbid_removed_columns();
-        }
-        if forbid_added_columns {
-            policy = policy.forbid_added_columns();
-        }
-        if !forbid_findings.is_empty() {
-            policy = policy.forbid_findings(
-                forbid_findings
-                    .iter()
-                    .map(|code| code.parse::<dataprof::FindingCode>())
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(value_error)?,
-            );
-        }
-        let result = match baseline {
-            Some(baseline) => policy.evaluate_against(&self.inner, &baseline.side("check()")?),
-            None if allow_missing_baseline => policy.evaluate_first_run(&self.inner),
-            None => policy.evaluate(&self.inner),
-        }
-        .map_err(|e| value_error(e.to_string()))?;
+        let baseline = baseline
+            .map(|baseline| baseline.side("check()"))
+            .transpose()?;
+        let result = policy
+            .document
+            .evaluate(&self.inner, baseline.as_ref())
+            .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
         serde_json::to_string(&result).map_err(|e| {
             pyo3::exceptions::PyRuntimeError::new_err(format!("JSON serialization failed: {e}"))
         })

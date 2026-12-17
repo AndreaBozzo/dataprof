@@ -1715,5 +1715,169 @@
         ]
       }
     }
+  ],
+  "documents": [
+    {
+      "name": "every_kind_of_rule",
+      "why": "One file with a rule of each shape: a number, a map with and without '*', a list, a key group, a name.",
+      "text": "{\n  \"min_rows\": 6,\n  \"max_duplicate_rows\": 0,\n  \"max_null_count\": {\"order_id\": 0, \"*\": 1},\n  \"max_null_percentage\": 20.5,\n  \"max_invalid_count\": {\"amount\": 0},\n  \"min_value\": {\"amount\": 10},\n  \"max_value\": {\"amount\": 59.5},\n  \"column_types\": {\"amount\": \"integer\"},\n  \"unique_columns\": [\"order_id\", [\"order_id\", \"customer_id\"]],\n  \"require_columns\": [\"amount\", \"note\"],\n  \"require_metrics\": [\"quality\", \"completeness\"],\n  \"min_dimension_scores\": {\"completeness\": 50},\n  \"forbid_findings\": [\"partial_scan\"]\n}",
+      "unique_keys": [
+        [
+          "order_id",
+          "customer_id"
+        ]
+      ],
+      "expected": {
+        "verdict": "fail",
+        "checks": [
+          "require_metric: passed",
+          "require_metric[completeness]: passed",
+          "require_column[amount]: passed",
+          "require_column[note]: failed",
+          "min_rows: passed",
+          "min_dimension_score[completeness]: passed",
+          "max_null_percentage[order_id]: passed",
+          "max_null_percentage[customer_id]: passed",
+          "max_null_percentage[amount]: passed",
+          "max_null_count[order_id]: passed",
+          "max_null_count[customer_id]: passed",
+          "max_null_count[amount]: passed",
+          "max_invalid_count[amount]: passed",
+          "max_duplicate_rows[uniqueness]: failed",
+          "unique_column[order_id]: failed",
+          "unique_key: failed",
+          "min_value[amount]: passed",
+          "max_value[amount]: failed",
+          "column_type[amount]: passed",
+          "forbid_finding[partial_scan]: passed"
+        ]
+      }
+    },
+    {
+      "name": "a_first_run_records_its_change_rules",
+      "why": "allow_missing_baseline is part of the file, so every entry point lets the run through.",
+      "text": "{\"min_rows\": 1, \"max_row_count_drop\": 5, \"max_null_count_increase\": {\"*\": 0, \"amount\": 2}, \"forbid_removed_columns\": true, \"allow_missing_baseline\": true}",
+      "expected": {
+        "verdict": "pass",
+        "checks": [
+          "min_rows: passed",
+          "max_row_count_drop: not_applicable",
+          "max_null_count_increase[amount]: not_applicable",
+          "max_null_count_increase: not_applicable",
+          "forbid_removed_column: not_applicable"
+        ]
+      }
+    },
+    {
+      "name": "observed_scope_and_null_keys",
+      "why": "A null stands for an absent rule.",
+      "text": "{\"scope\": \"observed\", \"timeliness_clock\": \"rolling\", \"min_rows\": null, \"require_columns\": null, \"max_null_percentage\": {\"*\": 50}}",
+      "expected": {
+        "verdict": "pass",
+        "checks": [
+          "max_null_percentage[order_id]: passed",
+          "max_null_percentage[customer_id]: passed",
+          "max_null_percentage[amount]: passed"
+        ]
+      }
+    }
+  ],
+  "invalid_documents": [
+    {
+      "name": "unknown_key",
+      "text": "{\"min_row\": 1}",
+      "key": null,
+      "error": "unknown policy keys: min_row"
+    },
+    {
+      "name": "duplicate_key",
+      "text": "{\"min_rows\": 1, \"min_rows\": 0}",
+      "key": null,
+      "error": "duplicate policy key: 'min_rows'"
+    },
+    {
+      "name": "duplicate_nested_key",
+      "text": "{\"max_null_count\": {\"amount\": 0, \"amount\": 9}}",
+      "key": null,
+      "error": "duplicate policy key: 'amount'"
+    },
+    {
+      "name": "misspelled_dimension",
+      "text": "{\"min_dimension_scores\": {\"completenes\": 90}}",
+      "key": "min_dimension_scores",
+      "error": "min_dimension_scores: unknown quality dimension 'completenes'. Valid: completeness, consistency, uniqueness, accuracy, timeliness, validity, precision"
+    },
+    {
+      "name": "capitalized_dimension",
+      "text": "{\"require_metrics\": [\"Completeness\"]}",
+      "key": "require_metrics",
+      "error": "require_metrics: unknown quality dimension 'Completeness'. Valid: completeness, consistency, uniqueness, accuracy, timeliness, validity, precision"
+    },
+    {
+      "name": "percentage_out_of_range",
+      "text": "{\"max_null_percentage\": {\"amount\": 100.50}}",
+      "key": "max_null_percentage",
+      "error": "max_null_percentage threshold for `amount` must be a percentage between 0 and 100, got 100.5"
+    },
+    {
+      "name": "quoted_percentage",
+      "text": "{\"min_quality_score\": \"90\"}",
+      "key": "min_quality_score",
+      "error": "min_quality_score threshold must be a percentage between 0 and 100, got '90'"
+    },
+    {
+      "name": "boolean_count",
+      "text": "{\"max_null_count\": true}",
+      "key": "max_null_count",
+      "error": "max_null_count must be a whole number between 0 and 18446744073709551615, got True"
+    },
+    {
+      "name": "fractional_count",
+      "text": "{\"min_rows\": 1.0}",
+      "key": "min_rows",
+      "error": "min_rows must be a whole number between 0 and 18446744073709551615, got 1.0"
+    },
+    {
+      "name": "bound_a_float_cannot_hold",
+      "text": "{\"max_value\": {\"amount\": 9007199254740993}}",
+      "key": "max_value",
+      "error": "max_value threshold for `amount` is 9007199254740993, which the gate compares as its shortest decimal form 9007199254740992.0; give a bound equal to that form"
+    },
+    {
+      "name": "minimum_above_maximum",
+      "text": "{\"min_value\": {\"amount\": 5}, \"max_value\": {\"amount\": 4.5}}",
+      "key": "value_bounds",
+      "error": "value bounds for `amount` cannot be satisfied: min_value (5.0) exceeds max_value (4.5)"
+    },
+    {
+      "name": "unknown_type",
+      "text": "{\"column_types\": {\"amount\": \"decimal\"}}",
+      "key": "column_types",
+      "error": "column_types for `amount`: unknown type 'decimal'. Valid: string, identifier, integer, float, date, boolean, nested"
+    },
+    {
+      "name": "star_in_a_rule_that_names_columns",
+      "text": "{\"max_date_age\": {\"*\": 3}}",
+      "key": "max_date_age",
+      "error": "max_date_age names date columns; it has no '*' form"
+    },
+    {
+      "name": "name_in_place_of_a_list",
+      "text": "{\"require_columns\": \"amount\"}",
+      "key": "require_columns",
+      "error": "require_columns must be a list of column names, got 'amount'"
+    },
+    {
+      "name": "unknown_scope",
+      "text": "{\"min_rows\": 1, \"scope\": \"all\"}",
+      "key": "scope",
+      "error": "scope must be one of ('full_source', 'observed'), got 'all'"
+    },
+    {
+      "name": "no_requirement",
+      "text": "{\"scope\": \"observed\"}",
+      "key": null,
+      "error": "policy states no requirement; a gate must check something"
+    }
   ]
 }

@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any
 
 import dataprof as dp
-import dataprof._gate as _gate
 import dataprof.check.__main__ as _check_main
 import jsonschema
 import pytest
@@ -18,8 +17,6 @@ from dataprof._report_schema import _DATA_TYPES, _QUALITY_DIMENSIONS
 
 _POLICY_DEFAULTS: dict[str, Any] = getattr(_check_main, "_POLICY_DEFAULTS")
 _policy: Any = getattr(_check_main, "_policy")
-_SCOPES: tuple[str, ...] = getattr(_gate, "_SCOPES")
-_TIMELINESS_CLOCKS: tuple[str, ...] = getattr(_gate, "_TIMELINESS_CLOCKS")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCHEMA_PATH = REPO_ROOT / "docs/schema/quality-policy.v1.schema.json"
@@ -67,12 +64,11 @@ def test_schema_properties_equal_policy_defaults(schema: dict[str, Any]) -> None
 
 
 def test_schema_enums_equal_runtime_vocabularies(schema: dict[str, Any]) -> None:
+    # tests/it/policy_document.rs holds the scope and clock enums to the loader.
     defs = schema["$defs"]
     assert defs["QualityDimension"]["enum"] == list(_QUALITY_DIMENSIONS)
-    assert defs["PolicyScope"]["enum"] == list(_SCOPES)
     assert defs["FindingCode"]["enum"] == list(finding_codes())
     assert defs["DataType"]["enum"] == list(_DATA_TYPES)
-    assert defs["TimelinessClockRule"]["enum"] == list(_TIMELINESS_CLOCKS)
 
 
 def test_schema_description_documents_runtime_only_rules(schema: dict[str, Any]) -> None:

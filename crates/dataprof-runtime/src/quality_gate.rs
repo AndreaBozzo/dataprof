@@ -2131,7 +2131,7 @@ impl QualityPolicy {
     }
 
     /// Whether the policy states a rule about change from a baseline.
-    fn has_change_rules(&self) -> bool {
+    pub(crate) fn has_change_rules(&self) -> bool {
         self.max_quality_score_drop.is_some()
             || !self.max_dimension_score_drops.is_empty()
             || !self.max_null_percentage_increase.is_empty()
@@ -6805,7 +6805,7 @@ pub(crate) fn settled_rounded_4(value: f64) -> f64 {
 /// can differ: `2^60` is exact as an `f64` but prints as
 /// `1152921504606847000`. From `2^127` up no exact extreme reaches the
 /// bound's magnitude, so the difference cannot change a verdict.
-fn bound_reads_as_itself(value: f64) -> bool {
+pub(crate) fn bound_reads_as_itself(value: f64) -> bool {
     if !value.is_finite() || value.fract() != 0.0 || value.abs() >= 2f64.powi(127) {
         return true;
     }
@@ -6892,6 +6892,34 @@ impl NormalizedDecimal {
             digits,
             msb_exp,
         })
+    }
+
+    /// The number in full, in scientific notation when it has a long run of
+    /// zeros on either end.
+    pub(crate) fn shown(&self) -> String {
+        let digits: String = self.digits.iter().map(|&digit| char::from(digit)).collect();
+        let sign = if self.negative { "-" } else { "" };
+        let Some(exponent) = i32::try_from(self.msb_exp)
+            .ok()
+            .filter(|exponent| (-4..40).contains(exponent))
+        else {
+            let (first, rest) = digits.split_at(1);
+            let point = if rest.is_empty() { "" } else { "." };
+            return format!("{sign}{first}{point}{rest}e{:+03}", self.msb_exp);
+        };
+        if digits.is_empty() {
+            return "0".to_string();
+        }
+        if exponent < 0 {
+            let zeros = "0".repeat((-exponent - 1) as usize);
+            return format!("{sign}0.{zeros}{digits}");
+        }
+        let whole = exponent as usize + 1;
+        if digits.len() <= whole {
+            return format!("{sign}{digits:0<whole$}");
+        }
+        let (whole, fraction) = digits.split_at(whole);
+        format!("{sign}{whole}.{fraction}")
     }
 
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
@@ -7080,7 +7108,7 @@ fn combine_magnitudes_f64(
 /// `2^53` (such as `9007199254740993` vs `9007199254740992.0`) and wide
 /// decimals (such as `1000000000000000.01` vs `1000000000000000.0`) compare
 /// strictly at full decimal precision.
-fn cmp_decimal_to_f64(exact_text: &str, bound: f64) -> Option<std::cmp::Ordering> {
+pub(crate) fn cmp_decimal_to_f64(exact_text: &str, bound: f64) -> Option<std::cmp::Ordering> {
     debug_assert!(bound.is_finite());
     let left = NormalizedDecimal::parse(exact_text)?;
     let right = NormalizedDecimal::parse(&format!("{bound:e}"))?;

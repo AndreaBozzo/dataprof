@@ -214,6 +214,37 @@ missing for at least one rule. Inspect [`GateResult::violations`] and
 whole-source checks unevaluated even when it produced a report. Use
 [`QualityPolicy::evaluate_against`] for rules that depend on a baseline.
 
+A policy can also live in a file that the service and the CI job share.
+[`PolicyDocument`] reads the JSON file that `python -m dataprof.check --policy`
+reads, with the same keys, ranges and error messages:
+
+```rust
+use dataprof::{FileFormat, PolicyDocument, Profiler, Verdict};
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let dir = std::env::temp_dir().join(format!("dataprof-policy-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# let path = dir.join("quality-policy.json");
+std::fs::write(
+    &path,
+    r#"{"min_rows": 1, "max_null_count": {"customer_id": 0}, "max_null_percentage": {"*": 20}}"#,
+)?;
+let policy = PolicyDocument::from_path(&path)?;
+
+let report = Profiler::new()
+    .unique_keys_from_policy(policy.policy())
+    .analyze_bytes("customer_id,amount\n1,10\n,20\n", FileFormat::Csv, "orders.csv")?;
+let gate = policy.evaluate(&report, None)?;
+assert_eq!(gate.verdict, Verdict::Fail);
+# std::fs::remove_dir_all(&dir)?;
+# Ok(())
+# }
+```
+
+Pass the accepted run as a [`ReportSide`] in place of `None` for rules about
+change. A `promote` key in the file is returned by [`PolicyDocument::promote`];
+the library saves nothing.
+
 ## Compare two reports
 
 [`ReportDelta::between`] treats its first [`ProfileReport`] as the

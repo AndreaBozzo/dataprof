@@ -18,6 +18,7 @@ from typing import Any
 import dataprof as dp
 import jsonschema
 import pytest
+from dataprof._dataprof import QualityPolicy
 from dataprof.check import __main__ as entrypoint
 
 pa = pytest.importorskip("pyarrow")
@@ -195,9 +196,13 @@ def test_rust_and_python_serialized_checks_match_across_every_status(
         py_doc = result.to_dict()
         baseline_obj = kwargs.get("baseline")
         rust_raw = report._native_report.quality_gate_json(
+            QualityPolicy(
+                {
+                    "allow_missing_baseline": kwargs.get("allow_missing_baseline", False),
+                    "forbid_date_regression": list(kwargs["forbid_date_regression"]),
+                }
+            ),
             baseline=None if baseline_obj is None else baseline_obj._delta_input(),
-            allow_missing_baseline=kwargs.get("allow_missing_baseline", False),
-            forbid_date_regression=list(kwargs["forbid_date_regression"]),
         )
         rust_doc = json.loads(rust_raw)
 
