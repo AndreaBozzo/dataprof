@@ -1042,6 +1042,9 @@ pub struct ReportSide {
     /// Whether the source may hold a JSON number. True when the side did not
     /// record its kind and format.
     json_numbers: bool,
+    /// Whether the consistency score holds a mixed-separator failure. True
+    /// when the side has the score and did not record what is behind it.
+    separator_failures: bool,
     /// Components carrying signal that neither recorded coverage list names,
     /// so their coverage is unrecorded (#749). Empty for a flat summary that
     /// records no exact list (#1027).
@@ -1328,6 +1331,20 @@ impl ColumnSide {
         self.counts
             .map(|(total, nulls)| total > 0 && nulls == total)
     }
+}
+
+/// Whether the contributions behind a consistency score hold a
+/// mixed-separator failure, which is written only when there is one.
+/// Unrecorded contributions may.
+fn holds_separator_failures<T>(
+    contributions: Option<&[T]>,
+    component: impl Fn(&T) -> &str,
+) -> bool {
+    contributions.is_none_or(|entries| {
+        entries
+            .iter()
+            .any(|entry| component(entry) == "mixed_decimal_separators")
+    })
 }
 
 /// One entry per column name, in order, holding the first profile of a
@@ -1757,6 +1774,13 @@ impl ReportSide {
                 .map(|settings| settings.unique_keys.clone().unwrap_or_default()),
             schema_declared: declares_schema(&report.data_source),
             json_numbers: may_read_json_numbers(&report.data_source),
+            separator_failures: quality
+                .and_then(|assessment| assessment.metrics.consistency.as_ref())
+                .is_some_and(|consistency| {
+                    holds_separator_failures(consistency.contributions.as_deref(), |entry| {
+                        &entry.component
+                    })
+                }),
             unlisted_components: unlisted,
         }
     }
@@ -1856,6 +1880,17 @@ impl ReportSide {
                         .as_ref()
                         .is_none_or(|names| names.contains(&column.name)))
         })
+    }
+
+    /// Whether the side may have counted the punctuation of a text value as
+    /// mixed decimal separators (#1552). The check now reads fewer values, so
+    /// a side that counted no failure then would count none now.
+    pub(crate) fn may_count_separators_in_text(&self) -> bool {
+        let numbers_only = self
+            .metric_semantics
+            .as_ref()
+            .is_some_and(|semantics| semantics.decimal_separator_values.is_some());
+        !numbers_only && self.separator_failures
     }
 
     /// Whether the legacy side may type a column differently from scan tallies,
@@ -2260,6 +2295,13 @@ impl ReportSide {
                     .is_none_or(format_may_hold_json_numbers),
                 Some(SummarySourceType::Query | SummarySourceType::Other) | None => true,
             },
+            separator_failures: quality
+                .and_then(|quality| quality.consistency.as_ref())
+                .is_some_and(|consistency| {
+                    holds_separator_failures(consistency.contributions.as_deref(), |entry| {
+                        &entry.component
+                    })
+                }),
             unlisted_components: unlisted.clone(),
         })
     }
@@ -2639,7 +2681,7 @@ struct SummaryQuality {
     #[serde(default)]
     completeness: Option<serde::de::IgnoredAny>,
     #[serde(default)]
-    consistency: Option<serde::de::IgnoredAny>,
+    consistency: Option<SummaryConsistency>,
     #[serde(default)]
     uniqueness: Option<SummaryUniqueness>,
     #[serde(default)]
@@ -2660,6 +2702,19 @@ struct SummaryQuality {
     /// level are malformed, as in the full document's reader.
     #[serde(default, deserialize_with = "summary_score_bounds")]
     score_bounds: Option<ScoreBounds>,
+}
+
+/// The consistency facts a comparison reads.
+#[derive(serde::Deserialize)]
+struct SummaryConsistency {
+    /// Absent in a summary written before 0.15.
+    #[serde(default)]
+    contributions: Option<Vec<SummaryContribution>>,
+}
+
+#[derive(serde::Deserialize)]
+struct SummaryContribution {
+    component: String,
 }
 
 /// Recorded score bounds, refused when they are not valid bounds.

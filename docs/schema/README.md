@@ -1818,6 +1818,23 @@ without `temporal_pair_order` leaves `timeliness` and overall score drop rules
 `definition_not_comparable`. The field is additive and not `required`; an
 explicit `null` is malformed.
 
+## v1 additive change: `metric_semantics.decimal_separator_values`
+
+`metric_semantics` gains one definition:
+
+| field | values | meaning |
+| --- | --- | --- |
+| `decimal_separator_values` | `"numbers"` | consistency checks only numbers for mixed decimal separators: values that parse as a number, and those `locale_number_count` counts (`10,50`, `1.234,56`) |
+
+Through 0.15 every value was checked, so a sentence holding both `.` and `,`
+failed (#1552). Counting fewer values can only raise `consistency`. A number
+with a currency sign, a unit or a percent sign (`€ 10,50`) is text and is no
+longer checked. When one side lacks `decimal_separator_values` and has a
+`mixed_decimal_separators` contribution, or a consistency score with no recorded
+contributions, a quality gate leaves `consistency` and overall score drop rules
+`definition_not_comparable`. The field is additive and not `required`; an
+explicit `null` is malformed.
+
 ## v1 additive value: `metric_semantics.date_forms` `"minute_datetimes"`
 
 `date_forms` gains a value, written by reports from this release on:

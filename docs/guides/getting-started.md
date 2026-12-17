@@ -266,8 +266,10 @@ Measures whether values conform to their expected types and formats.
   contradicting the majority day/month order of a `mixed` slash-date column
   (`02/13/2026` beside `13/02/2026`, with ties broken in favor of day-first and
   ambiguous dates never counted), unparseable date shapes on inferred `date` columns,
-  values in a minority decimal separator (`1,5` beside `3.5`), or
+  numbers in a minority decimal separator (`1,5` beside `3.5`), or
   holding both separators (`1.234,56`, counted even when every value does).
+  Only values that are numbers are checked for separators: the punctuation
+  of a sentence, an address or a list never counts.
   Counted over every non-null value read (`values_checked`) on every input
   route
 - `encoding_issues` -- invalid character encoding detected

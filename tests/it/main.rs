@@ -45,6 +45,7 @@ mod date_regression_gate;
 mod date_share_every_value;
 mod date_statistics;
 mod decimal_columns;
+mod decimal_separators;
 mod decimal_spread;
 mod decimal_widths;
 #[cfg(feature = "parquet")]

@@ -378,6 +378,21 @@ pub enum SlashDateConsistency {
     MajorityOrder,
 }
 
+/// Which values consistency checks for mixed decimal separators, as recorded
+/// in a report's metric semantics.
+///
+/// Through 0.15 every value was checked, so a sentence holding both `.` and
+/// `,` failed. Reports from earlier releases omit this definition.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DecimalSeparatorValues {
+    /// Numbers only, those written with a decimal comma or digit-group
+    /// separators included (#1552).
+    Numbers,
+}
+
 /// What timeliness compares in a start/end pair, as recorded in a report's
 /// metric semantics.
 ///
