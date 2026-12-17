@@ -26,7 +26,11 @@ from ._accessors import (
     _ReportView,
 )
 from ._columns import _column_record, _dominant_pattern, column_to_dict
-from ._dataprof import ProfileReport as _RustProfileReport, report_delta_json as _report_delta_json
+from ._dataprof import (
+    FlatSummary as _FlatSummary,
+    ProfileReport as _RustProfileReport,
+    report_delta_json as _report_delta_json,
+)
 from ._findings import FindingsResult as _FindingsResult, _evaluate as _evaluate_findings
 from ._gate import (
     QualityGateResult as _QualityGateResult,
@@ -47,7 +51,7 @@ from ._render import (
     _section_min_cost,
     _stats_cell,
 )
-from ._report_backing import _report_from_dict
+from ._report_backing import _view_from_flat_summary
 from ._report_schema import _QUALITY_DIMENSIONS, REPORT_SCHEMA_VERSION
 from ._rounding import _r2, _r4, _round_dimension, _round_quartiles, _rstat
 
@@ -266,8 +270,12 @@ class ProfileReport:
     #: Columns the value-checks note names before it counts the rest.
     _MAX_NOTE_COLUMNS = 5
 
-    def __init__(self, report: _RustProfileReport | _ReportView):
+    def __init__(
+        self,
+        report: _RustProfileReport | _ReportView,
+    ):
         self._native_report = None if isinstance(report, _ReportView) else report
+        self._flat_summary = report.flat_summary if isinstance(report, _ReportView) else None
         self._report = (
             report if isinstance(report, _ReportView) else _ReportView(_NativeAccessor(report))
         )
@@ -2027,11 +2035,13 @@ class ProfileReport:
             )
         return _json.loads(_report_delta_json(self._delta_input(), other._delta_input()))
 
-    def _delta_input(self) -> _RustProfileReport | str:
+    def _delta_input(self) -> _RustProfileReport | _FlatSummary | str:
         # A flat summary never becomes a native report (it lacks the
-        # provenance one records), so it crosses as the summary it exports.
+        # provenance one records), so it crosses as the decoded summary itself.
         if self._native_report is not None:
             return self._native_report
+        if self._flat_summary is not None:
+            return self._flat_summary
         summary = self._legacy_summary()
         if self._schema_version == 0:
             # The export names the current schema version, but a summary from
@@ -2088,17 +2098,8 @@ class ProfileReport:
         flat = {"source", "columns", "execution"} <= data.keys()
         if not flat and ("data_source" in data or "column_profiles" in data):
             return cls(_RustProfileReport.from_json(_json.dumps(data)))
-        if not flat:
-            raise ValueError(
-                "from_dict() expects a mapping produced by ProfileReport.to_dict() "
-                "(with 'source', 'columns', and 'execution' keys)."
-            )
-        if not isinstance(data["execution"], dict):
-            raise ValueError("from_dict(): 'execution' must be a mapping.")
-        columns = data["columns"]
-        if not isinstance(columns, list) or not all(isinstance(c, dict) for c in columns):
-            raise ValueError("from_dict(): 'columns' must be a list of mappings.")
-        return cls(_report_from_dict(data))
+        summary = _FlatSummary.from_dict(data)
+        return cls(_view_from_flat_summary(summary))
 
     @classmethod
     def from_json(cls, text: str) -> ProfileReport:

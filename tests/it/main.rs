@@ -72,6 +72,7 @@ mod execution_controls;
 mod findings_parity;
 mod findings_unrecorded_facts;
 mod flat_date_stats;
+mod flat_summary;
 mod forbid_findings;
 mod gate_result_schema;
 mod invalid_percentage_gate;

@@ -29,7 +29,10 @@ from ._report_schema import (
 )
 
 if TYPE_CHECKING:  # pragma: no cover - import cycle only matters to type checkers
-    from ._dataprof import ProfileReport as _RustProfileReport
+    from ._dataprof import (
+        FlatSummary as _FlatSummary,
+        ProfileReport as _RustProfileReport,
+    )
 
 #: Valid three-valued verdicts produced by a quality gate.
 _VERDICTS = ("pass", "fail", "inconclusive")
@@ -350,7 +353,7 @@ class _Policy:
     which the runtime reads with the rules it reads a policy file with."""
 
     def __init__(
-        self, *, baseline: _RustProfileReport | str | None = None, **keywords: _Any
+        self, *, baseline: _RustProfileReport | _FlatSummary | str | None = None, **keywords: _Any
     ) -> None:
         metrics = keywords.get("require_metrics")
         if isinstance(metrics, _Iterable) and not isinstance(

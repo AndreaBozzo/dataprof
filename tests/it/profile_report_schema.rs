@@ -459,3 +459,42 @@ fn date_lag_days_is_optional_additive_and_rejects_null_or_non_integers() {
         assert!(serde_json::from_value::<ProfileReport>(document.clone()).is_err());
     }
 }
+
+/// The reader refuses `rule_values_checked` without `rule_violating_values`,
+/// so the schema does too (#1246).
+#[test]
+fn schema_and_reader_agree_on_a_missing_violation_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("amounts.csv");
+    // Enough values for the outlier check, so accuracy is assessed either way.
+    let rows: String = (1..=60).map(|n| format!("{n}\n")).collect();
+    std::fs::write(&path, format!("amount\n{rows}")).unwrap();
+    let validator = validator(&committed_schema());
+    // The sign rule checks every value; without it no rule checks any.
+    for (ruled, checked) in [(vec!["amount".to_string()], 60), (Vec::new(), 0)] {
+        let report = Profiler::new()
+            .positive_columns(ruled)
+            .analyze_file(&path)
+            .unwrap();
+        let mut document = serde_json::to_value(&report).unwrap();
+        let accuracy = &mut document["quality"]["metrics"]["accuracy"];
+        assert_eq!(accuracy["rule_values_checked"], checked);
+        accuracy
+            .as_object_mut()
+            .unwrap()
+            .remove("rule_violating_values");
+        let read = serde_json::from_value::<ProfileReport>(document.clone());
+        assert_eq!(validator.is_valid(&document), checked == 0);
+        match read {
+            Ok(_) => assert_eq!(checked, 0),
+            Err(error) => {
+                assert!(checked > 0, "{error}");
+                assert!(
+                    error
+                        .to_string()
+                        .contains("missing `rule_violating_values`")
+                );
+            }
+        }
+    }
+}

@@ -264,13 +264,14 @@ fn a_summary_without_columns_is_an_error() {
 }
 
 /// The oldest flat summaries record only some of the execution fields. Python
-/// writes the rest as null; a summary from elsewhere can omit them.
+/// writes the rest as null, `sampling_applied` excepted, which it omits; a
+/// summary from elsewhere can omit them.
 #[test]
 fn a_summary_that_did_not_record_its_scan_reads_as_unrecorded() {
     let unrecorded = || Some(EvidenceGap::CoverageUnrecorded);
     for execution in [
         json!({"rows_processed": 5}),
-        json!({"rows_processed": 5, "source_exhausted": null, "sampling_applied": null, "error_count": null}),
+        json!({"rows_processed": 5, "source_exhausted": null, "error_count": null}),
         json!({}),
     ] {
         let summary = json!({"source": "old.csv", "columns": [], "execution": execution});
@@ -446,7 +447,6 @@ fn a_sampled_component_this_build_does_not_know_leaves_the_overall_unrecorded() 
 
     let mut summary: Value = serde_json::from_str(&report.summary_json().unwrap()).unwrap();
     summary["quality"]["sampled_dimensions"] = json!(["future_dimension"]);
-    summary["quality"]["assessed_dimensions"] = json!(["completeness", "future_dimension"]);
     let side = ReportSide::from_summary_json(&summary.to_string()).unwrap();
     assert_eq!(
         ReportDelta::between_sides(&side, &side)

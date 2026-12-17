@@ -134,36 +134,37 @@ def column_to_dict(col: ColumnProfile | _NativeColumn) -> dict[str, _Any]:
             "system": col.native_type["system"],
             "name": col.native_type["name"],
         }
-    if col.min is not None:
-        col_data["stats"] = {
-            k: v
-            for k, v in {
-                "min": _r4(col.min),
-                "max": _r4(col.max),
-                "mean": _rstat(col.mean),
-                "std_dev": _rstat(col.std_dev),
-                "variance": _rstat(col.variance),
-                "median": _r4(col.median),
-                "mode": _r4(col.mode),
-                "skewness": _rstat(col.skewness),
-                "kurtosis": _rstat(col.kurtosis),
-                # A 0..100 percentage (std_dev/mean * 100), so 2dp like every
-                # other percentage — not 4dp like the statistics around it.
-                "coefficient_of_variation": _r2(col.coefficient_of_variation),
-                "quartiles": _round_quartiles(col.quartiles),
-                "is_approximate": col.is_approximate,
-                "outlier_count": col.outlier_count,
-                # The canonical decimal strings of the report (#1038). A native
-                # column already holds them; a view holds ints and Decimals,
-                # written in fixed point, which `str` would not do below 1e-6.
-                "exact": (
-                    None
-                    if col.exact is None
-                    else {name: _exact_text(value) for name, value in col.exact.items()}
-                ),
-            }.items()
-            if v is not None
-        }
+    numeric = {
+        k: v
+        for k, v in {
+            "min": _r4(col.min),
+            "max": _r4(col.max),
+            "mean": _rstat(col.mean),
+            "std_dev": _rstat(col.std_dev),
+            "variance": _rstat(col.variance),
+            "median": _r4(col.median),
+            "mode": _r4(col.mode),
+            "skewness": _rstat(col.skewness),
+            "kurtosis": _rstat(col.kurtosis),
+            # A 0..100 percentage (std_dev/mean * 100), so 2dp like every
+            # other percentage — not 4dp like the statistics around it.
+            "coefficient_of_variation": _r2(col.coefficient_of_variation),
+            "quartiles": _round_quartiles(col.quartiles),
+            "is_approximate": col.is_approximate,
+            "outlier_count": col.outlier_count,
+            # The canonical decimal strings of the report (#1038). A native
+            # column already holds them; a view holds ints and Decimals,
+            # written in fixed point, which `str` would not do below 1e-6.
+            "exact": (
+                None
+                if col.exact is None
+                else {name: _exact_text(value) for name, value in col.exact.items()}
+            ),
+        }.items()
+        if v is not None
+    }
+    if numeric:
+        col_data["stats"] = numeric
     if col.min_length is not None:
         if "stats" not in col_data:
             col_data["stats"] = {}

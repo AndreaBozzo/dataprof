@@ -315,7 +315,11 @@ pub struct RowCompletenessSummary {
 }
 
 /// Accuracy metrics (ISO 25012).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, schemars::JsonSchema)]
+#[schemars(extend(
+    "if" = {"required": ["rule_values_checked"], "properties": {"rule_values_checked": {"minimum": 1}}},
+    "then" = {"required": ["rule_violating_values"]}
+))]
 pub struct AccuracyMetrics {
     /// Values outside the Tukey fences, as a percentage of
     /// `outlier_values_checked`. Carries no signal, and takes nothing off
@@ -367,8 +371,50 @@ pub struct AccuracyMetrics {
     pub contributions: Option<Vec<QualityContribution>>,
 }
 
+impl<'de> Deserialize<'de> for AccuracyMetrics {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            outlier_ratio: f64,
+            #[serde(default)]
+            outlier_values_checked: Option<usize>,
+            range_violations: usize,
+            negative_values_in_positive: usize,
+            #[serde(default)]
+            numeric_values_checked: usize,
+            #[serde(default)]
+            rule_values_checked: usize,
+            #[serde(default, deserialize_with = "present_usize")]
+            rule_violating_values: Option<usize>,
+            #[serde(default, deserialize_with = "present_contributions")]
+            contributions: Option<Vec<QualityContribution>>,
+        }
+
+        let raw = Raw::deserialize(deserializer)?;
+        let rule_violating_values = match raw.rule_violating_values {
+            Some(count) => count,
+            None if raw.rule_values_checked > 0 => {
+                return Err(serde::de::Error::custom(
+                    "missing `rule_violating_values` while `rule_values_checked` is nonzero",
+                ));
+            }
+            None => 0,
+        };
+        Ok(Self {
+            outlier_ratio: raw.outlier_ratio,
+            outlier_values_checked: raw.outlier_values_checked,
+            range_violations: raw.range_violations,
+            negative_values_in_positive: raw.negative_values_in_positive,
+            numeric_values_checked: raw.numeric_values_checked,
+            rule_values_checked: raw.rule_values_checked,
+            rule_violating_values,
+            contributions: raw.contributions,
+        })
+    }
+}
+
 /// Timeliness metrics (ISO 8000-8).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct TimelinessMetrics {
     pub future_dates_count: usize,
     /// Whether a future date is witnessed under every possible extension of
@@ -418,6 +464,61 @@ pub struct TimelinessMetrics {
     )]
     #[schemars(with = "Vec<QualityContribution>")]
     pub contributions: Option<Vec<QualityContribution>>,
+}
+
+impl<'de> Deserialize<'de> for TimelinessMetrics {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            future_dates_count: usize,
+            #[serde(default)]
+            future_dates_survive_slash_order: Option<bool>,
+            stale_data_ratio: f64,
+            temporal_violations: usize,
+            #[serde(default)]
+            temporal_violations_survive_slash_order: Option<bool>,
+            #[serde(default, deserialize_with = "present_usize")]
+            invalid_date_values: Option<usize>,
+            #[serde(default)]
+            date_values_checked: usize,
+            #[serde(default)]
+            temporal_pairs_checked: usize,
+            #[serde(default, deserialize_with = "present_clock")]
+            clock: Option<TimelinessClock>,
+            #[serde(default, deserialize_with = "present_contributions")]
+            contributions: Option<Vec<QualityContribution>>,
+        }
+
+        let raw = Raw::deserialize(deserializer)?;
+        let invalid_date_values = match raw.invalid_date_values {
+            Some(count) => count,
+            None if raw.date_values_checked > 0 => {
+                return Err(serde::de::Error::custom(
+                    "missing `invalid_date_values` while `date_values_checked` is nonzero",
+                ));
+            }
+            None => 0,
+        };
+        Ok(Self {
+            future_dates_count: raw.future_dates_count,
+            future_dates_survive_slash_order: raw.future_dates_survive_slash_order,
+            stale_data_ratio: raw.stale_data_ratio,
+            temporal_violations: raw.temporal_violations,
+            temporal_violations_survive_slash_order: raw.temporal_violations_survive_slash_order,
+            invalid_date_values,
+            date_values_checked: raw.date_values_checked,
+            temporal_pairs_checked: raw.temporal_pairs_checked,
+            clock: raw.clock,
+            contributions: raw.contributions,
+        })
+    }
+}
+
+fn present_usize<'de, D>(deserializer: D) -> Result<Option<usize>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    usize::deserialize(deserializer).map(Some)
 }
 
 /// Only an absent `columns_without_value_checks` means the report did not

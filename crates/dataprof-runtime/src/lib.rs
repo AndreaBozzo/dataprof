@@ -11,6 +11,8 @@
 #![doc = include_str!("../README.md")]
 
 pub mod findings;
+#[doc(hidden)]
+pub mod flat_summary;
 pub mod policy_document;
 pub mod profile_builder;
 pub mod profile_report;

@@ -2299,14 +2299,15 @@ impl<'de> serde::Deserialize<'de> for ProfileReport {
     where
         D: serde::Deserializer<'de>,
     {
+        use crate::flat_summary::{RawValue, deserialize_object_only};
         use serde::de::Error;
 
-        let value = serde_json::Value::deserialize(deserializer)?;
+        let value = RawValue::deserialize(deserializer)?;
         match value.get("schema_version") {
             // Absent field: legacy pre-0.10 document, defaults to version 0.
             None => {}
-            Some(serde_json::Value::Number(n)) if n.as_u64().is_some() => {
-                let version = n.as_u64().unwrap_or_default();
+            Some(v) if v.as_u64().is_some() => {
+                let version = v.as_u64().unwrap_or_default();
                 if version > u64::from(REPORT_SCHEMA_VERSION) {
                     return Err(D::Error::custom(format!(
                         "report schema version {version} is newer than the latest supported \
@@ -2325,7 +2326,7 @@ impl<'de> serde::Deserialize<'de> for ProfileReport {
         // absent field from an explicit null. Only the absent one is legacy;
         // a null is a malformed current document, and the fallback would
         // silently repair it into a plausible reason it never recorded.
-        if value.get("quality_status") == Some(&serde_json::Value::Null) {
+        if value.get("quality_status").is_some_and(RawValue::is_null) {
             return Err(D::Error::custom(
                 "report quality_status must be an object; an explicit null is malformed, \
                  not a document written before the field existed",
@@ -2342,14 +2343,14 @@ impl<'de> serde::Deserialize<'de> for ProfileReport {
             "date_lag_days",
             "content_seen",
         ] {
-            if value.get(key) == Some(&serde_json::Value::Null) {
+            if value.get(key).is_some_and(RawValue::is_null) {
                 return Err(D::Error::custom(format!(
                     "report {key} must be an object; an explicit null is malformed, \
                      not a document written before the field existed"
                 )));
             }
         }
-        let report = ProfileReportFields::deserialize(value)
+        let report = deserialize_object_only::<ProfileReportFields>(&value)
             .map(ProfileReport::from)
             .map_err(D::Error::custom)?;
         report.check_quality_pairing().map_err(D::Error::custom)
@@ -2364,9 +2365,10 @@ fn deserialize_quality_compat<'de, D>(
 where
     D: serde::Deserializer<'de>,
 {
+    use crate::flat_summary::{RawKey, RawValue, deserialize_object_only};
     use serde::Deserialize;
 
-    let value: Option<serde_json::Value> = Option::deserialize(deserializer)?;
+    let value: Option<RawValue> = Option::deserialize(deserializer)?;
     match value {
         None => Ok(None),
         Some(mut v) => {
@@ -2374,19 +2376,22 @@ where
             // metrics, a canonical object matches no field and decodes as an
             // empty assessment, dropping every metric without an error.
             if v.get("metrics").is_some() || v.get("confidence").is_some() {
-                if let Some(object) = v.as_object_mut() {
-                    // Metrics whose provenance was lost are kept, and the
-                    // provenance stays unknown, as for a flat legacy object.
-                    object
-                        .entry("confidence")
-                        .or_insert_with(|| serde_json::json!("Unrecorded"));
+                if let RawValue::Object(entries) = &mut v
+                    && !entries
+                        .iter()
+                        .any(|(k, _)| matches!(k, RawKey::Text(s) if s == "confidence"))
+                {
+                    entries.push((
+                        RawKey::Text("confidence".to_string()),
+                        RawValue::Str("Unrecorded".to_string()),
+                    ));
                 }
                 let assessment: QualityAssessment =
-                    serde_json::from_value(v).map_err(serde::de::Error::custom)?;
+                    deserialize_object_only(&v).map_err(serde::de::Error::custom)?;
                 Ok(Some(assessment))
             } else {
                 let metrics: QualityMetrics =
-                    serde_json::from_value(v).map_err(serde::de::Error::custom)?;
+                    deserialize_object_only(&v).map_err(serde::de::Error::custom)?;
                 // A flat legacy quality object says nothing about how its
                 // numbers were obtained. Recording `Exact` here would invent
                 // that, and a gate asked about the whole source would then

@@ -1256,20 +1256,8 @@ impl PyProfileReport {
         self.inner
             .execution
             .recovery_events
-            .as_ref()
-            .map(|events| {
-                events
-                    .iter()
-                    .map(|event| {
-                        let dict = PyDict::new(py);
-                        dict.set_item("kind", event.kind.as_str())?;
-                        dict.set_item("attempted", &event.attempted)?;
-                        dict.set_item("retry", &event.retry)?;
-                        dict.set_item("error", &event.error)?;
-                        Ok(dict)
-                    })
-                    .collect()
-            })
+            .as_deref()
+            .map(|events| recovery_events_py(py, events))
             .transpose()
     }
 
@@ -1508,16 +1496,7 @@ impl PyProfileReport {
         else {
             return Ok(None);
         };
-        columns
-            .iter()
-            .map(|entry| {
-                let dict = PyDict::new(py);
-                dict.set_item("column", &entry.column)?;
-                dict.set_item("reason", entry.reason.name())?;
-                Ok(dict)
-            })
-            .collect::<PyResult<Vec<_>>>()
-            .map(Some)
+        columns_without_value_checks_py(py, columns).map(Some)
     }
 
     /// Where the whole-source quality scores lie, when some were computed
@@ -1545,25 +1524,7 @@ impl PyProfileReport {
         else {
             return Ok(None);
         };
-        let interval = |interval: Option<ScoreInterval>| -> PyResult<Option<Bound<'py, PyDict>>> {
-            interval
-                .map(|interval| {
-                    let dict = PyDict::new(py);
-                    dict.set_item("lower", interval.lower)?;
-                    dict.set_item("upper", interval.upper)?;
-                    Ok(dict)
-                })
-                .transpose()
-        };
-        let dimensions = PyDict::new(py);
-        for (name, dimension) in &bounds.dimension_scores {
-            dimensions.set_item(name, interval(*dimension)?)?;
-        }
-        let dict = PyDict::new(py);
-        dict.set_item("confidence_level", bounds.confidence_level)?;
-        dict.set_item("overall_score", interval(bounds.overall_score)?)?;
-        dict.set_item("dimension_scores", dimensions)?;
-        Ok(Some(dict))
+        score_bounds_py(py, bounds).map(Some)
     }
 
     /// The error a failed quality computation reported, else None.
@@ -1588,211 +1549,7 @@ impl PyProfileReport {
         let Some(semantics) = &self.inner.metric_semantics else {
             return Ok(None);
         };
-        let dict = PyDict::new(py);
-        if let Some(unit) = semantics.text_length_unit {
-            dict.set_item(
-                "text_length_unit",
-                match unit {
-                    TextLengthUnit::UnicodeScalar => "unicode_scalar",
-                },
-            )?;
-        }
-        if let Some(tokens) = &semantics.null_tokens {
-            dict.set_item("null_tokens", null_token_set_py(py, tokens)?)?;
-        }
-        if let Some(rule) = semantics.struct_parent_nulls {
-            dict.set_item(
-                "struct_parent_nulls",
-                match rule {
-                    StructParentNulls::Propagated => "propagated",
-                },
-            )?;
-        }
-        if let Some(count) = semantics.pattern_match_count {
-            dict.set_item(
-                "pattern_match_count",
-                match count {
-                    PatternMatchCount::Validated => "validated",
-                },
-            )?;
-        }
-        if let Some(estimator) = semantics.shape_moments {
-            dict.set_item(
-                "shape_moments",
-                match estimator {
-                    ShapeMomentEstimator::AdjustedSample => "adjusted_sample",
-                },
-            )?;
-        }
-        if let Some(rounding) = semantics.statistic_rounding {
-            dict.set_item(
-                "statistic_rounding",
-                match rounding {
-                    StatisticRounding::FourDecimalsTwelveSignificant => {
-                        "four_decimals_twelve_significant"
-                    }
-                },
-            )?;
-        }
-        if let Some(count) = semantics.range_rule_count {
-            dict.set_item(
-                "range_rule_count",
-                match count {
-                    RangeRuleCount::ViolatingValues => "violating_values",
-                },
-            )?;
-        }
-        if let Some(units) = semantics.key_uniqueness_units {
-            dict.set_item(
-                "key_uniqueness_units",
-                match units {
-                    KeyUniquenessUnits::NonNullValues => "non_null_values",
-                },
-            )?;
-        }
-        if let Some(units) = semantics.distinct_ratio_units {
-            dict.set_item(
-                "distinct_ratio_units",
-                match units {
-                    DistinctRatioUnits::NonNullValues => "non_null_values",
-                },
-            )?;
-        }
-        if let Some(units) = semantics.outlier_units {
-            dict.set_item(
-                "outlier_units",
-                match units {
-                    OutlierUnits::TestedValues => "tested_values",
-                },
-            )?;
-        }
-        if let Some(source) = semantics.key_column_source {
-            dict.set_item(
-                "key_column_source",
-                match source {
-                    KeyColumnSource::Declared => "declared",
-                },
-            )?;
-        }
-        if let Some(comparison) = semantics.accuracy_comparison {
-            dict.set_item(
-                "accuracy_comparison",
-                match comparison {
-                    AccuracyComparison::ExactValues => "exact_values",
-                },
-            )?;
-        }
-        if let Some(reading) = semantics.json_number_reading {
-            dict.set_item(
-                "json_number_reading",
-                match reading {
-                    JsonNumberReading::LiteralDigits => "literal_digits",
-                },
-            )?;
-        }
-        if let Some(estimator) = semantics.sampled_score_estimator {
-            dict.set_item(
-                "sampled_score_estimator",
-                match estimator {
-                    SampledScoreEstimator::PopulationWeighted => "population_weighted",
-                },
-            )?;
-        }
-        if let Some(statistics) = semantics.date_statistics {
-            dict.set_item(
-                "date_statistics",
-                match statistics {
-                    DateStatistics::EveryValue => "every_value",
-                },
-            )?;
-        }
-        if let Some(spread) = semantics.outlier_spread {
-            dict.set_item(
-                "outlier_spread",
-                match spread {
-                    OutlierSpread::NonzeroIqr => "nonzero_iqr",
-                },
-            )?;
-        }
-        if let Some(forms) = semantics.date_forms {
-            dict.set_item(
-                "date_forms",
-                match forms {
-                    DateForms::SpacedIsoDatetimes => "spaced_iso_datetimes",
-                    DateForms::MinuteDatetimes => "minute_datetimes",
-                    DateForms::SingleDigitDates => "single_digit_dates",
-                    DateForms::MonthNameDates => "month_name_dates",
-                },
-            )?;
-        }
-        if let Some(facts) = semantics.value_facts {
-            dict.set_item(
-                "value_facts",
-                match facts {
-                    ValueFacts::ScanTallies => "scan_tallies",
-                },
-            )?;
-        }
-        if let Some(staleness) = semantics.timeliness_staleness {
-            dict.set_item(
-                "timeliness_staleness",
-                match staleness {
-                    TimelinessStaleness::DeclaredOnly => "declared_only",
-                },
-            )?;
-        }
-        if let Some(precision) = semantics.precision_scoring {
-            dict.set_item(
-                "precision_scoring",
-                match precision {
-                    PrecisionScoring::DiagnosticLiteralScale => "diagnostic_literal_scale",
-                },
-            )?;
-        }
-        if let Some(accuracy) = semantics.accuracy_scoring {
-            dict.set_item(
-                "accuracy_scoring",
-                match accuracy {
-                    AccuracyScoring::RulesOnly => "rules_only",
-                },
-            )?;
-        }
-        if let Some(completeness) = semantics.completeness_scoring {
-            dict.set_item(
-                "completeness_scoring",
-                match completeness {
-                    CompletenessScoring::CellShare => "cell_share",
-                },
-            )?;
-        }
-        if let Some(algorithm) = semantics.column_fingerprint {
-            dict.set_item("column_fingerprint", algorithm.as_str())?;
-        }
-        if let Some(slash_consistency) = semantics.slash_date_consistency {
-            dict.set_item(
-                "slash_date_consistency",
-                match slash_consistency {
-                    SlashDateConsistency::MajorityOrder => "majority_order",
-                },
-            )?;
-        }
-        if let Some(pair_order) = semantics.temporal_pair_order {
-            dict.set_item(
-                "temporal_pair_order",
-                match pair_order {
-                    TemporalPairOrder::Timestamp => "timestamp",
-                },
-            )?;
-        }
-        if let Some(values) = semantics.decimal_separator_values {
-            dict.set_item(
-                "decimal_separator_values",
-                match values {
-                    DecimalSeparatorValues::Numbers => "numbers",
-                },
-            )?;
-        }
-        Ok(Some(dict))
+        metric_semantics_py(py, semantics).map(Some)
     }
 
     /// The analysis settings the report was profiled with, as a dict such as
@@ -1811,55 +1568,7 @@ impl PyProfileReport {
         let Some(settings) = &self.inner.analysis_settings else {
             return Ok(None);
         };
-        let dict = PyDict::new(py);
-        // The serialized spelling, so Python reads what the document holds.
-        let locale = serde_json::to_value(settings.pattern_locale).map_err(|e| {
-            pyo3::exceptions::PyRuntimeError::new_err(format!("JSON serialization failed: {e}"))
-        })?;
-        dict.set_item("pattern_locale", locale.as_str())?;
-        let columns = PyDict::new(py);
-        match &settings.columns {
-            dataprof::ColumnSelection::All => columns.set_item("selection", "all")?,
-            dataprof::ColumnSelection::Listed { names, .. } => {
-                columns.set_item("selection", "listed")?;
-                columns.set_item("names", names.clone())?;
-            }
-            // Required by `#[non_exhaustive]`; every variant is spelled above.
-            other => {
-                return Err(pyo3::exceptions::PyRuntimeError::new_err(format!(
-                    "unknown column selection {other:?}"
-                )));
-            }
-        }
-        dict.set_item("columns", columns)?;
-        // Absent, as in the document, when the report did not record them.
-        if let Some(packs) = &settings.metric_packs {
-            let names: Vec<String> = packs.iter().map(ToString::to_string).collect();
-            dict.set_item("metric_packs", names)?;
-        }
-        if let Some(pairs) = &settings.temporal_pairs {
-            let list = pyo3::types::PyList::empty(py);
-            for pair in pairs {
-                let item = PyDict::new(py);
-                item.set_item("start", &pair.start)?;
-                item.set_item("end", &pair.end)?;
-                list.append(item)?;
-            }
-            dict.set_item("temporal_pairs", list)?;
-        }
-        if !settings.unique_count_exact_limits.is_empty() {
-            dict.set_item(
-                "unique_count_exact_limits",
-                &settings.unique_count_exact_limits,
-            )?;
-        }
-        if let Some(keys) = &settings.unique_keys {
-            let item = PyDict::new(py);
-            item.set_item("groups", &keys.groups)?;
-            item.set_item("exact_limit", keys.exact_limit)?;
-            dict.set_item("unique_keys", item)?;
-        }
-        Ok(Some(dict))
+        analysis_settings_py(py, settings).map(Some)
     }
 
     /// Repeat counts and samples for explicitly requested key groups.
@@ -1876,29 +1585,8 @@ impl PyProfileReport {
     fn composite_keys<'py>(&self, py: Python<'py>) -> PyResult<Option<Vec<Bound<'py, PyDict>>>> {
         self.inner
             .composite_keys
-            .as_ref()
-            .map(|keys| {
-                keys.iter()
-                    .map(|key| {
-                        let item = PyDict::new(py);
-                        item.set_item("columns", &key.columns)?;
-                        item.set_item("rows_counted", key.rows_counted)?;
-                        item.set_item("rows_skipped_all_null", key.rows_skipped_all_null)?;
-                        item.set_item("distinct_keys", key.distinct_keys)?;
-                        item.set_item("repeated_rows", key.repeated_rows)?;
-                        item.set_item("distinct_repeated_keys", key.distinct_repeated_keys)?;
-                        item.set_item("is_exact", key.is_exact)?;
-                        item.set_item("sample_repeated_keys", &key.sample_repeated_keys)?;
-                        if key.slash_order_conflict {
-                            item.set_item("slash_order_conflict", true)?;
-                        }
-                        if let Some(survives) = key.repeat_survives_slash_order {
-                            item.set_item("repeat_survives_slash_order", survives)?;
-                        }
-                        Ok(item)
-                    })
-                    .collect()
-            })
+            .as_deref()
+            .map(|keys| composite_keys_py(py, keys))
             .transpose()
     }
 
@@ -1913,15 +1601,7 @@ impl PyProfileReport {
         let Some(generator) = &self.inner.generator else {
             return Ok(None);
         };
-        let dict = PyDict::new(py);
-        dict.set_item("version", &generator.version)?;
-        if let Some(commit) = &generator.commit {
-            dict.set_item("commit", commit)?;
-        }
-        if let Some(dirty) = generator.dirty {
-            dict.set_item("dirty", dirty)?;
-        }
-        Ok(Some(dict))
+        generator_py(py, generator).map(Some)
     }
 
     /// Which data the report describes, as a dict with ``version`` where the
@@ -1936,25 +1616,7 @@ impl PyProfileReport {
         let Some(identity) = &self.inner.source_identity else {
             return Ok(None);
         };
-        let dict = PyDict::new(py);
-        if let Some(version) = &identity.version {
-            dict.set_item("version", version)?;
-        }
-        if let Some(http) = &identity.http {
-            let http_dict = PyDict::new(py);
-            if let Some(etag) = &http.etag {
-                http_dict.set_item("etag", etag)?;
-            }
-            if let Some(last_modified) = &http.last_modified {
-                http_dict.set_item("last_modified", last_modified)?;
-            }
-            http_dict.set_item("pinned", http.pinned)?;
-            dict.set_item("http", http_dict)?;
-        }
-        if let Some(content_sha256) = &identity.content_sha256 {
-            dict.set_item("content_sha256", content_sha256)?;
-        }
-        Ok(Some(dict))
+        source_identity_py(py, identity).map(Some)
     }
 
     /// How a CSV source was split into fields, as a dict: ``delimiter``, and
@@ -1969,24 +1631,7 @@ impl PyProfileReport {
         let Some(metadata) = self.inner.data_source.csv_metadata() else {
             return Ok(None);
         };
-        let dict = PyDict::new(py);
-        dict.set_item("delimiter", &metadata.delimiter)?;
-        if let Some(encoding) = metadata.encoding {
-            dict.set_item("encoding", encoding.name())?;
-        }
-        if let Some(detection) = &metadata.delimiter_detection {
-            let detected = PyDict::new(py);
-            detected.set_item("delimiter", &detection.delimiter)?;
-            detected.set_item("header_fields", detection.header_fields)?;
-            if let Some(runner_up) = &detection.runner_up {
-                detected.set_item("runner_up", runner_up)?;
-            }
-            if let Some(unlisted) = &detection.unlisted_delimiter {
-                detected.set_item("unlisted_delimiter", unlisted)?;
-            }
-            dict.set_item("delimiter_detection", detected)?;
-        }
-        Ok(Some(dict))
+        csv_metadata_py(py, metadata).map(Some)
     }
 
     /// Record the caller's version of the source on a report just profiled.
@@ -2007,27 +1652,7 @@ impl PyProfileReport {
     /// `exact` (whether the counts cover every row or a sample).
     #[getter]
     fn semantic_hint_bindings<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
-        self.inner
-            .semantic_hint_bindings
-            .iter()
-            .map(|b| {
-                let dict = PyDict::new(py);
-                dict.set_item("column", &b.column)?;
-                dict.set_item(
-                    "kind",
-                    match b.kind {
-                        SemanticHintKind::Positive => "positive",
-                        SemanticHintKind::Identifier => "identifier",
-                        SemanticHintKind::Temporal => "temporal",
-                        SemanticHintKind::TemporalPair => "temporal_pair",
-                    },
-                )?;
-                dict.set_item("checked_values", b.checked_values)?;
-                dict.set_item("matched_values", b.matched_values)?;
-                dict.set_item("exact", b.exact)?;
-                Ok(dict)
-            })
-            .collect()
+        semantic_hint_bindings_py(py, &self.inner.semantic_hint_bindings)
     }
 
     /// Export as JSON string
@@ -2104,26 +1729,6 @@ impl PyProfileReport {
     }
 }
 
-/// The findings document for the facts of a report loaded from a flat
-/// summary, which has no native report behind it (#909): the same rules as
-/// `ProfileReport.findings_json`, over what the summary recorded.
-#[pyfunction]
-pub fn findings_from_input_json(
-    input: &str,
-    null_heavy_percentage: f64,
-    mixed_types_percentage: f64,
-) -> PyResult<String> {
-    let input = dataprof::FindingsInput::from_json(input).map_err(|e| {
-        pyo3::exceptions::PyValueError::new_err(format!(
-            "findings(): the report's facts cannot be read: {e}"
-        ))
-    })?;
-    let policy = dataprof::FindingPolicy::new()
-        .null_heavy_percentage(null_heavy_percentage)
-        .mixed_types_percentage(mixed_types_percentage);
-    findings_document(policy.evaluate_input(&input))
-}
-
 /// Every findings code, in the order findings of equal severity sort in.
 /// `check(forbid_findings=...)` validates the names against it.
 #[pyfunction]
@@ -2134,19 +1739,7 @@ pub fn finding_codes() -> Vec<String> {
         .collect()
 }
 
-/// The components carrying signal that neither coverage list of a flat
-/// summary's `quality` object names, read by the rule `compare()` applies to
-/// the summary (#1027). Empty for a summary that records no exact list.
-#[pyfunction]
-pub fn summary_unlisted_components(quality: &str) -> PyResult<Vec<String>> {
-    dataprof::ReportSide::summary_quality_unlisted_components(quality).map_err(|e| {
-        pyo3::exceptions::PyValueError::new_err(format!(
-            "findings(): the summary's quality cannot be read: {e}"
-        ))
-    })
-}
-
-fn findings_document(
+pub(crate) fn findings_document(
     result: Result<dataprof::FindingsResult, dataprof::FindingPolicyError>,
 ) -> PyResult<String> {
     let result = result.map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
@@ -2155,11 +1748,12 @@ fn findings_document(
     })
 }
 
-/// One side of `report_delta_json`: a native report, or the flat summary of
-/// a report loaded from one, as JSON.
+/// One side of `report_delta_json`: a native report, a decoded flat summary,
+/// or a raw summary JSON string.
 #[derive(FromPyObject)]
 pub enum DeltaInput<'py> {
     Native(PyRef<'py, PyProfileReport>),
+    Flat(PyRef<'py, crate::flat_summary::PyFlatSummary>),
     Summary(String),
 }
 
@@ -2168,6 +1762,7 @@ impl DeltaInput<'_> {
     fn side(&self, caller: &str) -> PyResult<dataprof::ReportSide> {
         match self {
             Self::Native(report) => Ok(dataprof::ReportSide::from_report(&report.inner)),
+            Self::Flat(summary) => Ok(dataprof::ReportSide::from_flat_summary(&summary.inner)),
             Self::Summary(text) => dataprof::ReportSide::from_summary_json(text).map_err(|e| {
                 pyo3::exceptions::PyValueError::new_err(format!(
                     "{caller}: the flat summary cannot be compared: {e}"
@@ -2187,17 +1782,447 @@ pub fn report_delta_json(a: DeltaInput<'_>, b: DeltaInput<'_>) -> PyResult<Strin
     })
 }
 
-/// Decode and canonicalize a `metric_semantics.null_tokens` JSON value
-/// through the Rust [`NullTokenSet`] reader so Python's flat summary loader
-/// enforces the same validation contract as the canonical Rust reader.
-#[pyfunction]
-pub fn decode_null_tokens_json(text: &str) -> PyResult<String> {
-    let parsed: NullTokenSet = serde_json::from_str(text).map_err(|e| {
-        pyo3::exceptions::PyValueError::new_err(format!("metric_semantics.null_tokens: {e}"))
-    })?;
-    serde_json::to_string(&parsed).map_err(|e| {
+pub(crate) fn recovery_events_py<'py>(
+    py: Python<'py>,
+    events: &[dataprof::RecoveryEvent],
+) -> PyResult<Vec<Bound<'py, PyDict>>> {
+    events
+        .iter()
+        .map(|event| {
+            let dict = PyDict::new(py);
+            dict.set_item("kind", event.kind.as_str())?;
+            dict.set_item("attempted", &event.attempted)?;
+            dict.set_item("retry", &event.retry)?;
+            dict.set_item("error", &event.error)?;
+            Ok(dict)
+        })
+        .collect()
+}
+
+pub(crate) fn columns_without_value_checks_py<'py>(
+    py: Python<'py>,
+    columns: &[dataprof::ColumnWithoutValueChecks],
+) -> PyResult<Vec<Bound<'py, PyDict>>> {
+    columns
+        .iter()
+        .map(|entry| {
+            let dict = PyDict::new(py);
+            dict.set_item("column", &entry.column)?;
+            dict.set_item("reason", entry.reason.name())?;
+            Ok(dict)
+        })
+        .collect()
+}
+
+pub(crate) fn score_bounds_py<'py>(
+    py: Python<'py>,
+    bounds: &dataprof::ScoreBounds,
+) -> PyResult<Bound<'py, PyDict>> {
+    let interval = |interval: Option<ScoreInterval>| -> PyResult<Option<Bound<'py, PyDict>>> {
+        interval
+            .map(|interval| {
+                let dict = PyDict::new(py);
+                dict.set_item("lower", interval.lower)?;
+                dict.set_item("upper", interval.upper)?;
+                Ok(dict)
+            })
+            .transpose()
+    };
+    let dimensions = PyDict::new(py);
+    for (name, dimension) in &bounds.dimension_scores {
+        dimensions.set_item(name, interval(*dimension)?)?;
+    }
+    let dict = PyDict::new(py);
+    dict.set_item("confidence_level", bounds.confidence_level)?;
+    dict.set_item("overall_score", interval(bounds.overall_score)?)?;
+    dict.set_item("dimension_scores", dimensions)?;
+    // Absent when the sample settled every dimension, as the document has it.
+    if !bounds.open_dimensions.is_empty() {
+        dict.set_item("open_dimensions", &bounds.open_dimensions)?;
+    }
+    Ok(dict)
+}
+
+pub(crate) fn metric_semantics_py<'py>(
+    py: Python<'py>,
+    semantics: &dataprof::MetricSemantics,
+) -> PyResult<Bound<'py, PyDict>> {
+    let dict = PyDict::new(py);
+    if let Some(unit) = semantics.text_length_unit {
+        dict.set_item(
+            "text_length_unit",
+            match unit {
+                TextLengthUnit::UnicodeScalar => "unicode_scalar",
+            },
+        )?;
+    }
+    if let Some(tokens) = &semantics.null_tokens {
+        dict.set_item("null_tokens", null_token_set_py(py, tokens)?)?;
+    }
+    if let Some(rule) = semantics.struct_parent_nulls {
+        dict.set_item(
+            "struct_parent_nulls",
+            match rule {
+                StructParentNulls::Propagated => "propagated",
+            },
+        )?;
+    }
+    if let Some(count) = semantics.pattern_match_count {
+        dict.set_item(
+            "pattern_match_count",
+            match count {
+                PatternMatchCount::Validated => "validated",
+            },
+        )?;
+    }
+    if let Some(estimator) = semantics.shape_moments {
+        dict.set_item(
+            "shape_moments",
+            match estimator {
+                ShapeMomentEstimator::AdjustedSample => "adjusted_sample",
+            },
+        )?;
+    }
+    if let Some(rounding) = semantics.statistic_rounding {
+        dict.set_item(
+            "statistic_rounding",
+            match rounding {
+                StatisticRounding::FourDecimalsTwelveSignificant => {
+                    "four_decimals_twelve_significant"
+                }
+            },
+        )?;
+    }
+    if let Some(count) = semantics.range_rule_count {
+        dict.set_item(
+            "range_rule_count",
+            match count {
+                RangeRuleCount::ViolatingValues => "violating_values",
+            },
+        )?;
+    }
+    if let Some(units) = semantics.key_uniqueness_units {
+        dict.set_item(
+            "key_uniqueness_units",
+            match units {
+                KeyUniquenessUnits::NonNullValues => "non_null_values",
+            },
+        )?;
+    }
+    if let Some(units) = semantics.distinct_ratio_units {
+        dict.set_item(
+            "distinct_ratio_units",
+            match units {
+                DistinctRatioUnits::NonNullValues => "non_null_values",
+            },
+        )?;
+    }
+    if let Some(units) = semantics.outlier_units {
+        dict.set_item(
+            "outlier_units",
+            match units {
+                OutlierUnits::TestedValues => "tested_values",
+            },
+        )?;
+    }
+    if let Some(source) = semantics.key_column_source {
+        dict.set_item(
+            "key_column_source",
+            match source {
+                KeyColumnSource::Declared => "declared",
+            },
+        )?;
+    }
+    if let Some(comparison) = semantics.accuracy_comparison {
+        dict.set_item(
+            "accuracy_comparison",
+            match comparison {
+                AccuracyComparison::ExactValues => "exact_values",
+            },
+        )?;
+    }
+    if let Some(reading) = semantics.json_number_reading {
+        dict.set_item(
+            "json_number_reading",
+            match reading {
+                JsonNumberReading::LiteralDigits => "literal_digits",
+            },
+        )?;
+    }
+    if let Some(estimator) = semantics.sampled_score_estimator {
+        dict.set_item(
+            "sampled_score_estimator",
+            match estimator {
+                SampledScoreEstimator::PopulationWeighted => "population_weighted",
+            },
+        )?;
+    }
+    if let Some(statistics) = semantics.date_statistics {
+        dict.set_item(
+            "date_statistics",
+            match statistics {
+                DateStatistics::EveryValue => "every_value",
+            },
+        )?;
+    }
+    if let Some(spread) = semantics.outlier_spread {
+        dict.set_item(
+            "outlier_spread",
+            match spread {
+                OutlierSpread::NonzeroIqr => "nonzero_iqr",
+            },
+        )?;
+    }
+    if let Some(forms) = semantics.date_forms {
+        dict.set_item(
+            "date_forms",
+            match forms {
+                DateForms::SpacedIsoDatetimes => "spaced_iso_datetimes",
+                DateForms::MinuteDatetimes => "minute_datetimes",
+                DateForms::SingleDigitDates => "single_digit_dates",
+                DateForms::MonthNameDates => "month_name_dates",
+            },
+        )?;
+    }
+    if let Some(facts) = semantics.value_facts {
+        dict.set_item(
+            "value_facts",
+            match facts {
+                ValueFacts::ScanTallies => "scan_tallies",
+            },
+        )?;
+    }
+    if let Some(staleness) = semantics.timeliness_staleness {
+        dict.set_item(
+            "timeliness_staleness",
+            match staleness {
+                TimelinessStaleness::DeclaredOnly => "declared_only",
+            },
+        )?;
+    }
+    if let Some(precision) = semantics.precision_scoring {
+        dict.set_item(
+            "precision_scoring",
+            match precision {
+                PrecisionScoring::DiagnosticLiteralScale => "diagnostic_literal_scale",
+            },
+        )?;
+    }
+    if let Some(accuracy) = semantics.accuracy_scoring {
+        dict.set_item(
+            "accuracy_scoring",
+            match accuracy {
+                AccuracyScoring::RulesOnly => "rules_only",
+            },
+        )?;
+    }
+    if let Some(completeness) = semantics.completeness_scoring {
+        dict.set_item(
+            "completeness_scoring",
+            match completeness {
+                CompletenessScoring::CellShare => "cell_share",
+            },
+        )?;
+    }
+    if let Some(algorithm) = semantics.column_fingerprint {
+        dict.set_item("column_fingerprint", algorithm.as_str())?;
+    }
+    if let Some(slash_consistency) = semantics.slash_date_consistency {
+        dict.set_item(
+            "slash_date_consistency",
+            match slash_consistency {
+                SlashDateConsistency::MajorityOrder => "majority_order",
+            },
+        )?;
+    }
+    if let Some(pair_order) = semantics.temporal_pair_order {
+        dict.set_item(
+            "temporal_pair_order",
+            match pair_order {
+                TemporalPairOrder::Timestamp => "timestamp",
+            },
+        )?;
+    }
+    if let Some(values) = semantics.decimal_separator_values {
+        dict.set_item(
+            "decimal_separator_values",
+            match values {
+                DecimalSeparatorValues::Numbers => "numbers",
+            },
+        )?;
+    }
+    Ok(dict)
+}
+
+pub(crate) fn analysis_settings_py<'py>(
+    py: Python<'py>,
+    settings: &dataprof::AnalysisSettings,
+) -> PyResult<Bound<'py, PyDict>> {
+    let dict = PyDict::new(py);
+    // The serialized spelling, so Python reads what the document holds.
+    let locale = serde_json::to_value(settings.pattern_locale).map_err(|e| {
         pyo3::exceptions::PyRuntimeError::new_err(format!("JSON serialization failed: {e}"))
-    })
+    })?;
+    dict.set_item("pattern_locale", locale.as_str())?;
+    let columns = PyDict::new(py);
+    match &settings.columns {
+        dataprof::ColumnSelection::All => columns.set_item("selection", "all")?,
+        dataprof::ColumnSelection::Listed { names, .. } => {
+            columns.set_item("selection", "listed")?;
+            columns.set_item("names", names.clone())?;
+        }
+        // Required by `#[non_exhaustive]`; every variant is spelled above.
+        other => {
+            return Err(pyo3::exceptions::PyRuntimeError::new_err(format!(
+                "unknown column selection {other:?}"
+            )));
+        }
+    }
+    dict.set_item("columns", columns)?;
+    // Absent, as in the document, when the report did not record them.
+    if let Some(packs) = &settings.metric_packs {
+        let names: Vec<String> = packs.iter().map(ToString::to_string).collect();
+        dict.set_item("metric_packs", names)?;
+    }
+    if let Some(pairs) = &settings.temporal_pairs {
+        let list = pyo3::types::PyList::empty(py);
+        for pair in pairs {
+            let item = PyDict::new(py);
+            item.set_item("start", &pair.start)?;
+            item.set_item("end", &pair.end)?;
+            list.append(item)?;
+        }
+        dict.set_item("temporal_pairs", list)?;
+    }
+    if !settings.unique_count_exact_limits.is_empty() {
+        dict.set_item(
+            "unique_count_exact_limits",
+            &settings.unique_count_exact_limits,
+        )?;
+    }
+    if let Some(keys) = &settings.unique_keys {
+        let item = PyDict::new(py);
+        item.set_item("groups", &keys.groups)?;
+        item.set_item("exact_limit", keys.exact_limit)?;
+        dict.set_item("unique_keys", item)?;
+    }
+    Ok(dict)
+}
+
+pub(crate) fn composite_keys_py<'py>(
+    py: Python<'py>,
+    keys: &[dataprof::CompositeKeySummary],
+) -> PyResult<Vec<Bound<'py, PyDict>>> {
+    keys.iter()
+        .map(|key| {
+            let item = PyDict::new(py);
+            item.set_item("columns", &key.columns)?;
+            item.set_item("rows_counted", key.rows_counted)?;
+            item.set_item("rows_skipped_all_null", key.rows_skipped_all_null)?;
+            item.set_item("distinct_keys", key.distinct_keys)?;
+            item.set_item("repeated_rows", key.repeated_rows)?;
+            item.set_item("distinct_repeated_keys", key.distinct_repeated_keys)?;
+            item.set_item("is_exact", key.is_exact)?;
+            item.set_item("sample_repeated_keys", &key.sample_repeated_keys)?;
+            if key.slash_order_conflict {
+                item.set_item("slash_order_conflict", true)?;
+            }
+            if let Some(survives) = key.repeat_survives_slash_order {
+                item.set_item("repeat_survives_slash_order", survives)?;
+            }
+            Ok(item)
+        })
+        .collect()
+}
+
+pub(crate) fn generator_py<'py>(
+    py: Python<'py>,
+    generator: &dataprof::ReportGenerator,
+) -> PyResult<Bound<'py, PyDict>> {
+    let dict = PyDict::new(py);
+    dict.set_item("version", &generator.version)?;
+    if let Some(commit) = &generator.commit {
+        dict.set_item("commit", commit)?;
+    }
+    if let Some(dirty) = generator.dirty {
+        dict.set_item("dirty", dirty)?;
+    }
+    Ok(dict)
+}
+
+pub(crate) fn source_identity_py<'py>(
+    py: Python<'py>,
+    identity: &SourceIdentity,
+) -> PyResult<Bound<'py, PyDict>> {
+    let dict = PyDict::new(py);
+    if let Some(version) = &identity.version {
+        dict.set_item("version", version)?;
+    }
+    if let Some(http) = &identity.http {
+        let http_dict = PyDict::new(py);
+        if let Some(etag) = &http.etag {
+            http_dict.set_item("etag", etag)?;
+        }
+        if let Some(last_modified) = &http.last_modified {
+            http_dict.set_item("last_modified", last_modified)?;
+        }
+        http_dict.set_item("pinned", http.pinned)?;
+        dict.set_item("http", http_dict)?;
+    }
+    if let Some(content_sha256) = &identity.content_sha256 {
+        dict.set_item("content_sha256", content_sha256)?;
+    }
+    Ok(dict)
+}
+
+pub(crate) fn csv_metadata_py<'py>(
+    py: Python<'py>,
+    metadata: &dataprof::CsvSourceMetadata,
+) -> PyResult<Bound<'py, PyDict>> {
+    let dict = PyDict::new(py);
+    dict.set_item("delimiter", &metadata.delimiter)?;
+    if let Some(encoding) = metadata.encoding {
+        dict.set_item("encoding", encoding.name())?;
+    }
+    if let Some(detection) = &metadata.delimiter_detection {
+        let detected = PyDict::new(py);
+        detected.set_item("delimiter", &detection.delimiter)?;
+        detected.set_item("header_fields", detection.header_fields)?;
+        if let Some(runner_up) = &detection.runner_up {
+            detected.set_item("runner_up", runner_up)?;
+        }
+        if let Some(unlisted) = &detection.unlisted_delimiter {
+            detected.set_item("unlisted_delimiter", unlisted)?;
+        }
+        dict.set_item("delimiter_detection", detected)?;
+    }
+    Ok(dict)
+}
+
+pub(crate) fn semantic_hint_bindings_py<'py>(
+    py: Python<'py>,
+    bindings: &[dataprof::SemanticHintBinding],
+) -> PyResult<Vec<Bound<'py, PyDict>>> {
+    bindings
+        .iter()
+        .map(|b| {
+            let dict = PyDict::new(py);
+            dict.set_item("column", &b.column)?;
+            dict.set_item(
+                "kind",
+                match b.kind {
+                    SemanticHintKind::Positive => "positive",
+                    SemanticHintKind::Identifier => "identifier",
+                    SemanticHintKind::Temporal => "temporal",
+                    SemanticHintKind::TemporalPair => "temporal_pair",
+                },
+            )?;
+            dict.set_item("checked_values", b.checked_values)?;
+            dict.set_item("matched_values", b.matched_values)?;
+            dict.set_item("exact", b.exact)?;
+            Ok(dict)
+        })
+        .collect()
 }
 
 /// Convert a validated [`NullTokenSet`] into `"common_markers"` or a fresh
@@ -2218,7 +2243,10 @@ fn null_token_set_py(py: Python<'_>, tokens: &NullTokenSet) -> PyResult<Py<PyAny
 }
 
 /// The timeliness clock as the object the Rust summary writes (#903).
-fn timeliness_clock_dict(py: Python<'_>, clock: &dataprof::TimelinessClock) -> PyResult<Py<PyAny>> {
+pub(crate) fn timeliness_clock_dict(
+    py: Python<'_>,
+    clock: &dataprof::TimelinessClock,
+) -> PyResult<Py<PyAny>> {
     let value = serde_json::to_string(clock)
         .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(format!("timeliness clock: {e}")))?;
     Ok(py.import("json")?.call_method1("loads", (value,))?.unbind())
@@ -2269,7 +2297,7 @@ fn contribution_coverage_py(py: Python<'_>, coverage: ContributionCoverage) -> P
 
 /// Convert a dimension's `contributions` list into Python dicts matching the
 /// serialized report schema.
-fn contributions_list(
+pub(crate) fn contributions_list(
     py: Python<'_>,
     contributions: &[QualityContribution],
 ) -> PyResult<Py<PyAny>> {

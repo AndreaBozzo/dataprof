@@ -10,7 +10,7 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any, Generic, NoReturn, Protocol, TypeVar, overload
 
-from ._dataprof import DataQualityMetrics as _NativeQuality
+from ._dataprof import DataQualityMetrics as _NativeQuality, FlatSummary as _FlatSummary
 from ._report_schema import _QUALITY_DIMENSIONS
 
 
@@ -334,7 +334,12 @@ class DataQualityMetrics(_View):
 class _ReportView(_View):
     """The sole attribute surface consumed by ProfileReport's public methods."""
 
-    __slots__ = ()
+    __slots__ = ("flat_summary",)
+
+    def __init__(self, accessor: _Accessor, flat_summary: _FlatSummary | None = None):
+        super().__init__(accessor)
+        #: The decoded flat summary behind this view, `None` for any other report.
+        self.flat_summary = flat_summary
 
     id = _Field[str | None]()
     timestamp = _Field[str | None]()
