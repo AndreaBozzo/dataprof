@@ -207,8 +207,13 @@ impl PyFlatSummary {
     }
 }
 
-fn py_repr(value: &Bound<'_, PyAny>) -> PyResult<String> {
-    Ok(value.repr()?.to_string_lossy().into_owned())
+/// How an error names a Python value. The value may sit in an unknown field,
+/// so one whose `repr()` fails is named by its type instead of raising.
+fn py_repr(value: &Bound<'_, PyAny>) -> String {
+    match value.repr() {
+        Ok(repr) => repr.to_string_lossy().into_owned(),
+        Err(_) => format!("<{}>", value.get_type()),
+    }
 }
 
 /// `open` holds the containers being converted around `value`. One that holds
@@ -238,7 +243,11 @@ fn py_to_raw(
         return Ok(RawValue::Float(float.value()));
     }
     if let Ok(text) = value.cast::<PyString>() {
-        return Ok(RawValue::Str(text.to_str()?.to_string()));
+        // A lone surrogate, which JSON can spell, has no Rust string.
+        return Ok(match text.to_str() {
+            Ok(text) => RawValue::Str(text.to_string()),
+            Err(_) => RawValue::Other(py_repr(value)),
+        });
     }
     if let Ok(list) = value.cast::<PyList>() {
         if open.len() >= MAX_DEPTH {
@@ -269,17 +278,17 @@ fn py_to_raw(
         open.push(value.as_ptr());
         let mut entries = Vec::with_capacity(dict.len());
         for (k, v) in dict.iter() {
-            let key = if let Ok(text) = k.cast::<PyString>() {
-                RawKey::Text(text.to_str()?.to_string())
-            } else {
-                RawKey::Other(py_repr(&k)?)
+            let text = k.cast::<PyString>().ok().and_then(|k| k.to_str().ok());
+            let key = match text {
+                Some(text) => RawKey::Text(text.to_string()),
+                None => RawKey::Other(py_repr(&k)),
             };
             entries.push((key, py_to_raw(&v, open)?));
         }
         open.pop();
         return Ok(RawValue::Object(entries));
     }
-    Ok(RawValue::Other(py_repr(value)?))
+    Ok(RawValue::Other(py_repr(value)))
 }
 
 fn column_to_py<'py>(py: Python<'py>, col: &FlatColumn) -> PyResult<Bound<'py, PyDict>> {

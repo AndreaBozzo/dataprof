@@ -591,3 +591,23 @@ def test_a_subclass_constructor_needs_only_the_report(rich_report: dp.ProfileRep
     loaded = Wrapped.from_dict(base)
     assert loaded.to_dict() == base
     assert loaded.findings().to_dict() == dp.ProfileReport.from_dict(base).findings().to_dict()
+
+
+class _Unprintable:
+    def __repr__(self) -> str:
+        raise RuntimeError("no repr")
+
+
+@pytest.mark.parametrize("value", [_Unprintable(), chr(0xD800), {chr(0xD800): 1}])
+def test_a_value_rust_cannot_hold_is_refused_only_where_it_is_read(
+    rich_report: dp.ProfileReport, value: Any
+) -> None:
+    base = rich_report.to_dict()
+    document = copy.deepcopy(base)
+    document["added_later"] = value
+    assert dp.ProfileReport.from_dict(document).to_dict() == base
+
+    document = copy.deepcopy(base)
+    document["columns"][0]["name"] = value
+    with pytest.raises(ValueError, match=r"columns\[0\]\.name"):
+        dp.ProfileReport.from_dict(document)
