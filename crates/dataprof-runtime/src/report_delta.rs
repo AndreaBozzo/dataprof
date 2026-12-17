@@ -2302,7 +2302,6 @@ fn flat_numeric_stats(stats: &FlatColumnStats) -> Option<NumericColumnStats> {
         stats.exact.as_ref().and_then(|entries| {
             entries
                 .iter()
-                .rev()
                 .find_map(|(k, v)| (k == name).then(|| v.clone()).flatten())
         })
     };

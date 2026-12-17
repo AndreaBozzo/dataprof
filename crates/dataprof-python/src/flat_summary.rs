@@ -7,8 +7,7 @@
 use dataprof::QualityAnalysisStatus;
 use dataprof_core::SlashDateOrder;
 use dataprof_runtime::flat_summary::{
-    FlatColumn, FlatColumnStats, FlatQuality, FlatSummary, FlatSummaryError, MAX_DEPTH, RawKey,
-    RawValue,
+    FlatColumn, FlatColumnStats, FlatQuality, FlatSummary, MAX_DEPTH, RawKey, RawValue,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -31,7 +30,7 @@ impl PyFlatSummary {
     /// Decode a Python dict as a flat summary.
     #[staticmethod]
     fn from_dict(data: &Bound<'_, PyAny>) -> PyResult<Self> {
-        let raw = py_to_raw(data, 0)?;
+        let raw = py_to_raw(data, &mut Vec::new())?;
         let inner =
             FlatSummary::from_raw(&raw).map_err(|err| PyValueError::new_err(err.to_string()))?;
         Ok(Self { inner })
@@ -212,7 +211,13 @@ fn py_repr(value: &Bound<'_, PyAny>) -> PyResult<String> {
     Ok(value.repr()?.to_string_lossy().into_owned())
 }
 
-fn py_to_raw(value: &Bound<'_, PyAny>, depth: usize) -> PyResult<RawValue> {
+/// `open` holds the containers being converted around `value`. One that holds
+/// itself, or sits below [`MAX_DEPTH`], becomes a value no field accepts, so it
+/// is refused where the decoder reads it and ignored in an unknown field.
+fn py_to_raw(
+    value: &Bound<'_, PyAny>,
+    open: &mut Vec<*mut pyo3::ffi::PyObject>,
+) -> PyResult<RawValue> {
     if value.is_none() {
         return Ok(RawValue::Null);
     }
@@ -236,19 +241,32 @@ fn py_to_raw(value: &Bound<'_, PyAny>, depth: usize) -> PyResult<RawValue> {
         return Ok(RawValue::Str(text.to_str()?.to_string()));
     }
     if let Ok(list) = value.cast::<PyList>() {
-        if depth >= MAX_DEPTH {
-            return Err(PyValueError::new_err(FlatSummaryError::TooDeep.to_string()));
+        if open.len() >= MAX_DEPTH {
+            return Ok(RawValue::too_deep());
         }
+        if open.contains(&value.as_ptr()) {
+            return Ok(RawValue::Other(
+                "<a container that holds itself>".to_string(),
+            ));
+        }
+        open.push(value.as_ptr());
         let mut items = Vec::with_capacity(list.len());
         for item in list.iter() {
-            items.push(py_to_raw(&item, depth + 1)?);
+            items.push(py_to_raw(&item, open)?);
         }
+        open.pop();
         return Ok(RawValue::Array(items));
     }
     if let Ok(dict) = value.cast::<PyDict>() {
-        if depth >= MAX_DEPTH {
-            return Err(PyValueError::new_err(FlatSummaryError::TooDeep.to_string()));
+        if open.len() >= MAX_DEPTH {
+            return Ok(RawValue::too_deep());
         }
+        if open.contains(&value.as_ptr()) {
+            return Ok(RawValue::Other(
+                "<a container that holds itself>".to_string(),
+            ));
+        }
+        open.push(value.as_ptr());
         let mut entries = Vec::with_capacity(dict.len());
         for (k, v) in dict.iter() {
             let key = if let Ok(text) = k.cast::<PyString>() {
@@ -256,8 +274,9 @@ fn py_to_raw(value: &Bound<'_, PyAny>, depth: usize) -> PyResult<RawValue> {
             } else {
                 RawKey::Other(py_repr(&k)?)
             };
-            entries.push((key, py_to_raw(&v, depth + 1)?));
+            entries.push((key, py_to_raw(&v, open)?));
         }
+        open.pop();
         return Ok(RawValue::Object(entries));
     }
     Ok(RawValue::Other(py_repr(value)?))
@@ -377,15 +396,9 @@ fn write_stats_to_py<'py>(
     dict.set_item("coefficient_of_variation", s.coefficient_of_variation)?;
     if let Some(q) = &s.quartiles {
         let qd = PyDict::new(py);
-        if let Some(v) = q.q1 {
-            qd.set_item("q1", v)?;
-        }
-        if let Some(v) = q.q2 {
-            qd.set_item("q2", v)?;
-        }
-        if let Some(v) = q.q3 {
-            qd.set_item("q3", v)?;
-        }
+        qd.set_item("q1", q.q1)?;
+        qd.set_item("q2", q.q2)?;
+        qd.set_item("q3", q.q3)?;
         if let Some(iqr) = q.iqr {
             qd.set_item("iqr", iqr)?;
         }

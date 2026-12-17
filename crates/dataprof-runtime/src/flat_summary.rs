@@ -6,7 +6,7 @@
 //! decoding live once here.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 
 use dataprof_core::execution::RecoveryEvent;
@@ -27,7 +27,11 @@ use crate::profile_report::{
     ReportGenerator, SourceIdentity,
 };
 
-/// Maximum container nesting depth accepted when decoding a summary.
+/// Container nesting depth kept when decoding a document.
+///
+/// No field the decoder reads nests this deep. A deeper container becomes
+/// [`RawValue::too_deep`], which is refused only if a field reads it, so an
+/// unknown field is ignored whatever it holds.
 #[doc(hidden)]
 pub const MAX_DEPTH: usize = 64;
 
@@ -80,7 +84,12 @@ pub enum RawValue {
 }
 
 impl RawValue {
-    /// Parse a JSON string into a [`RawValue`], enforcing [`MAX_DEPTH`].
+    /// The stand-in for a container below [`MAX_DEPTH`].
+    pub fn too_deep() -> Self {
+        Self::Other(format!("<nested more than {MAX_DEPTH} levels deep>"))
+    }
+
+    /// Parse a JSON string into a [`RawValue`], cut at [`MAX_DEPTH`].
     pub fn from_json(text: &str) -> Result<Self, FlatSummaryError> {
         let mut de = serde_json::Deserializer::from_str(text);
         let value = deserialize_raw_depth(&mut de, 0)
@@ -90,15 +99,13 @@ impl RawValue {
         Ok(value)
     }
 
-    /// Look up a string key in an object, returning the last value if repeated
-    /// (matching JSON / Python dict semantics).
+    /// Look up a string key in an object.
     pub(crate) fn get(&self, key: &str) -> Option<&RawValue> {
         let Self::Object(entries) = self else {
             return None;
         };
         entries
             .iter()
-            .rev()
             .find_map(|(k, v)| (k.as_str() == Some(key)).then_some(v))
     }
 
@@ -221,6 +228,22 @@ impl<'de> DeserializeSeed<'de> for RawDepthSeed {
     }
 }
 
+/// JSON text may repeat a key. The last value wins, as it does for
+/// `serde_json::Value` and Python's `json`, and every reader of the tree then
+/// sees one value per key.
+fn keep_last_of_repeated_keys(entries: &mut Vec<(RawKey, RawValue)>) {
+    let mut seen = HashSet::with_capacity(entries.len());
+    let last: Vec<bool> = entries
+        .iter()
+        .rev()
+        .map(|(key, _)| seen.insert(key.as_str()))
+        .collect();
+    if seen.len() < entries.len() {
+        let mut last = last.into_iter().rev();
+        entries.retain(|_| last.next().unwrap_or(true));
+    }
+}
+
 fn deserialize_raw_depth<'de, D: Deserializer<'de>>(
     deserializer: D,
     depth: usize,
@@ -280,9 +303,8 @@ fn deserialize_raw_depth<'de, D: Deserializer<'de>>(
 
         fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<RawValue, A::Error> {
             if self.0 >= MAX_DEPTH {
-                return Err(de::Error::custom(format!(
-                    "document is nested too deeply: more than {MAX_DEPTH} levels"
-                )));
+                while seq.next_element::<de::IgnoredAny>()?.is_some() {}
+                return Ok(RawValue::too_deep());
             }
             let mut items = Vec::new();
             while let Some(item) = seq.next_element_seed(RawDepthSeed(self.0 + 1))? {
@@ -293,15 +315,18 @@ fn deserialize_raw_depth<'de, D: Deserializer<'de>>(
 
         fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<RawValue, A::Error> {
             if self.0 >= MAX_DEPTH {
-                return Err(de::Error::custom(format!(
-                    "document is nested too deeply: more than {MAX_DEPTH} levels"
-                )));
+                while map
+                    .next_entry::<de::IgnoredAny, de::IgnoredAny>()?
+                    .is_some()
+                {}
+                return Ok(RawValue::too_deep());
             }
             let mut entries = Vec::new();
             while let Some(key) = map.next_key::<String>()? {
                 let value = map.next_value_seed(RawDepthSeed(self.0 + 1))?;
                 entries.push((RawKey::Text(key), value));
             }
+            keep_last_of_repeated_keys(&mut entries);
             Ok(RawValue::Object(entries))
         }
     }
@@ -407,6 +432,22 @@ struct RawDeserializer<'a> {
 }
 
 impl<'a> RawDeserializer<'a> {
+    /// A tuple visitor reads `len` items and leaves the rest, so a longer list
+    /// is refused here rather than silently shortened.
+    fn deserialize_list_of<V: Visitor<'a>>(
+        self,
+        len: usize,
+        visitor: V,
+    ) -> Result<V::Value, DeError> {
+        match self.value {
+            RawValue::Array(items) if items.len() != len => Err(DeError(format!(
+                "expected a list of {len} items, got {}",
+                items.len()
+            ))),
+            _ => self.deserialize_seq(visitor),
+        }
+    }
+
     fn new(value: &'a RawValue, path: &'a PathStack) -> Self {
         Self { value, path }
     }
@@ -605,19 +646,19 @@ impl<'de> Deserializer<'de> for RawDeserializer<'de> {
 
     fn deserialize_tuple<V: Visitor<'de>>(
         self,
-        _len: usize,
+        len: usize,
         visitor: V,
     ) -> Result<V::Value, DeError> {
-        self.deserialize_seq(visitor)
+        self.deserialize_list_of(len, visitor)
     }
 
     fn deserialize_tuple_struct<V: Visitor<'de>>(
         self,
         _name: &'static str,
-        _len: usize,
+        len: usize,
         visitor: V,
     ) -> Result<V::Value, DeError> {
-        self.deserialize_seq(visitor)
+        self.deserialize_list_of(len, visitor)
     }
 
     fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, DeError> {
@@ -795,8 +836,8 @@ impl<'de> de::VariantAccess<'de> for RawVariantAccess<'de> {
         Ok(val)
     }
 
-    fn tuple_variant<V: Visitor<'de>>(self, _len: usize, visitor: V) -> Result<V::Value, DeError> {
-        RawDeserializer::new(self.value, self.path).deserialize_seq(visitor)
+    fn tuple_variant<V: Visitor<'de>>(self, len: usize, visitor: V) -> Result<V::Value, DeError> {
+        RawDeserializer::new(self.value, self.path).deserialize_list_of(len, visitor)
     }
 
     fn struct_variant<V: Visitor<'de>>(
@@ -919,7 +960,6 @@ impl<'de> Deserializer<'de> for RawKeyDeserializer<'de> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FlatSummaryError {
     InvalidJson(String),
-    TooDeep,
     NotAMapping,
     MissingRequiredStructure,
     UnsupportedSchemaVersion {
@@ -938,10 +978,6 @@ impl fmt::Display for FlatSummaryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidJson(msg) => write!(f, "from_dict(): invalid JSON: {msg}"),
-            Self::TooDeep => write!(
-                f,
-                "from_dict(): document is nested too deeply: more than {MAX_DEPTH} levels."
-            ),
             Self::NotAMapping | Self::MissingRequiredStructure => write!(
                 f,
                 "from_dict() expects a mapping produced by ProfileReport.to_dict() \
@@ -1000,7 +1036,6 @@ impl<'a> ObjectReader<'a> {
     fn get(&self, key: &str) -> Option<&'a RawValue> {
         self.entries
             .iter()
-            .rev()
             .find_map(|(k, v)| (k.as_str() == Some(key)).then_some(v))
     }
 
@@ -1925,6 +1960,53 @@ fn decode_quality(raw: &RawValue) -> Result<FlatQuality, FlatSummaryError> {
         reader.opt_nullable_nested("validity", "a mapping or null")?;
     let precision: Option<PrecisionMetrics> =
         reader.opt_nullable_nested("precision", "a mapping or null")?;
+
+    for (block, contributions) in [
+        (
+            "completeness",
+            completeness
+                .as_ref()
+                .and_then(|b| b.contributions.as_deref()),
+        ),
+        (
+            "consistency",
+            consistency
+                .as_ref()
+                .and_then(|b| b.contributions.as_deref()),
+        ),
+        (
+            "uniqueness",
+            uniqueness.as_ref().and_then(|b| b.contributions.as_deref()),
+        ),
+        (
+            "accuracy",
+            accuracy.as_ref().and_then(|b| b.contributions.as_deref()),
+        ),
+        (
+            "timeliness",
+            timeliness.as_ref().and_then(|b| b.contributions.as_deref()),
+        ),
+        (
+            "validity",
+            validity.as_ref().and_then(|b| b.contributions.as_deref()),
+        ),
+        (
+            "precision",
+            precision.as_ref().and_then(|b| b.contributions.as_deref()),
+        ),
+    ] {
+        let unnamed = contributions
+            .unwrap_or_default()
+            .iter()
+            .position(|entry| entry.component.is_empty());
+        if let Some(index) = unnamed {
+            return Err(FlatSummaryError::Field {
+                path: format!("quality.{block}.contributions[{index}].component"),
+                expected: "a non-empty string".to_string(),
+                got: "''".to_string(),
+            });
+        }
+    }
 
     let recorded = METRIC_BLOCKS
         .into_iter()

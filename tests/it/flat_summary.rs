@@ -186,6 +186,10 @@ fn all_readers_agree_across_field_mutation_matrix() {
     let policy = FindingPolicy::new();
 
     for (shape_name, base) in shapes {
+        // Two refusals agree as well, so the unmodified shape must load.
+        let text = base.to_string();
+        FlatSummary::from_json(&text).unwrap_or_else(|e| panic!("{shape_name}: {e}"));
+        ReportSide::from_summary_json(&text).unwrap_or_else(|e| panic!("{shape_name}: {e}"));
         for field in fields {
             for op in ["drop", "null", "wrong_type"] {
                 let mut mutated = base.clone();
@@ -482,4 +486,127 @@ fn omitted_violation_counters_with_positive_checked_are_refused() {
             0
         );
     }
+}
+
+fn nested_list(levels: usize) -> String {
+    format!("{}{}", "[".repeat(levels), "]".repeat(levels))
+}
+
+#[test]
+fn an_unknown_field_loads_however_deeply_it_is_nested() {
+    let report = rich_csv_report();
+    for text in [
+        report.summary_json().unwrap(),
+        serde_json::to_string(&report).unwrap(),
+    ] {
+        let deep = format!("{{\"added_later\":{},{}", nested_list(100), &text[1..]);
+        if text.contains("\"data_source\"") {
+            let loaded: ProfileReport = serde_json::from_str(&deep).unwrap();
+            assert_eq!(
+                serde_json::to_value(&loaded).unwrap(),
+                serde_json::to_value(&report).unwrap()
+            );
+        } else {
+            FlatSummary::from_json(&deep).unwrap();
+            ReportSide::from_summary_json(&deep).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_sampled_row_range_with_a_third_bound_is_refused() {
+    let report = rich_csv_report();
+    let mut flat: Value = serde_json::from_str(&report.summary_json().unwrap()).unwrap();
+    let mut native = serde_json::to_value(&report).unwrap();
+    for (ranges, accepted) in [(json!([[0, 10]]), true), (json!([[0, 10, 20]]), false)] {
+        flat["execution"]["sampled_row_ranges"] = ranges.clone();
+        native["execution"]["sampled_row_ranges"] = ranges.clone();
+        assert_eq!(
+            FlatSummary::from_json(&flat.to_string()).is_ok(),
+            accepted,
+            "flat {ranges}"
+        );
+        assert_eq!(
+            serde_json::from_value::<ProfileReport>(native.clone()).is_ok(),
+            accepted,
+            "native {ranges}"
+        );
+    }
+}
+
+#[test]
+fn the_last_of_a_repeated_key_wins() {
+    let report = rich_csv_report();
+    let flat = report.summary_json().unwrap();
+    let repeated = |text: &str, key: &str, first: &str| {
+        let at = format!("\"{key}\":");
+        assert!(text.contains(&at), "{key}");
+        text.replace(&at, &format!("\"{key}\":{first},{at}"))
+    };
+
+    // The score map, the exact extremes and a derived struct's own field.
+    let mut text = repeated(&flat, "completeness", "1.5");
+    text = repeated(&text, "rows_processed", "7");
+    text = repeated(&text, "missing_values_ratio", "9");
+    let written = ReportSide::from_summary_json(&flat).unwrap();
+    let against_written = |text: &str| {
+        let side = ReportSide::from_summary_json(text).unwrap();
+        serde_json::to_value(ReportDelta::between_sides(&written, &side)).unwrap()
+    };
+    assert_eq!(against_written(&text), against_written(&flat));
+
+    let delta = |min: &str| {
+        let mut summary: Value = serde_json::from_str(&flat).unwrap();
+        summary["columns"][1]["stats"]["exact"] = json!({"min": "10.5", "max": "30.5"});
+        let text = summary
+            .to_string()
+            .replace("\"min\":\"10.5\"", &format!("\"min\":\"10.5\"{min}"));
+        let side = ReportSide::from_summary_json(&text).unwrap();
+        serde_json::to_string(&ReportDelta::between_sides(&side, &side)).unwrap()
+    };
+    assert_ne!(delta(""), delta(",\"min\":null"));
+
+    let native = serde_json::to_string(&report).unwrap();
+    let loaded: ProfileReport =
+        serde_json::from_str(&repeated(&native, "rows_processed", "7")).unwrap();
+    assert_eq!(
+        serde_json::to_value(&loaded).unwrap(),
+        serde_json::to_value(&report).unwrap()
+    );
+}
+
+#[test]
+fn a_contribution_without_a_component_name_is_refused() {
+    let report = rich_csv_report();
+    let base: Value = serde_json::from_str(&report.summary_json().unwrap()).unwrap();
+    let mut checked = 0;
+    for block in [
+        "completeness",
+        "consistency",
+        "uniqueness",
+        "accuracy",
+        "timeliness",
+        "validity",
+        "precision",
+    ] {
+        let mut summary = base.clone();
+        let Some(entry) = summary["quality"][block]
+            .get_mut("contributions")
+            .and_then(|entries| entries.get_mut(0))
+        else {
+            continue;
+        };
+        checked += 1;
+        entry["component"] = json!("added_later");
+        FlatSummary::from_json(&summary.to_string()).unwrap();
+        summary["quality"][block]["contributions"][0]["component"] = json!("");
+        let error = FlatSummary::from_json(&summary.to_string())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(&format!("quality.{block}.contributions[0].component")),
+            "{error}"
+        );
+    }
+    assert!(checked >= 6, "only {checked} blocks recorded contributions");
 }

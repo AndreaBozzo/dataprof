@@ -31,10 +31,10 @@ directly, never back through the facade. The builder depends on profiling
 dispatch; dispatch depends on the public report wrapper. Input decoding does
 not depend on report rendering.
 
-The report wrapper uses shared views, saved-document normalization, column
+The report wrapper uses shared views, saved-document loading, column
 conversion, and rendering helpers. Column conversion and rendering depend on
-the shared views; saved-document normalization also uses column evidence
-helpers. The accessor module depends only on typing and the native extension,
+the shared views. Rust validates and decodes a saved flat summary;
+`_report_backing.py` only wraps the decoded values in those views. The accessor module depends only on typing and the native extension,
 so these imports do not create a cycle.
 
 `dataprof.agent` applies its policy around the shared profiling and report
@@ -53,12 +53,12 @@ identity so the implementation move does not change their public pickle paths.
 #516 replaces the separate restored stand-ins with one set of public views.
 Both backings satisfy `_Accessor.get(name)`: the native accessor reads raw
 extension values without serializing or rounding, while the mapping accessor
-reads normalized saved values. Mapping accessors detach collection values on
+reads the values the Rust decoder returned. Mapping accessors detach collection values on
 construction and retrieval, so neither caller-owned input dictionaries nor
 returned dictionaries can mutate the saved report. Nested accessors are retained.
 
 Column fields declare their persisted stats section next to the accessor.
-The saved-document normalizer owns only layout and legacy defaults; public
+The Rust decoder owns the saved layout and its legacy defaults; public
 accessors, representations, and removed-name handling are shared. Native and
 restored views preserve absent versus empty evidence and the existing schema.
 `test_report_roundtrip_parity.py` checks both backings, and

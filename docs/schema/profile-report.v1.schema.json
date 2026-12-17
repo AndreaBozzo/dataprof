@@ -12,6 +12,16 @@
     },
     "AccuracyMetrics": {
       "description": "Accuracy metrics (ISO 25012).",
+      "if": {
+        "properties": {
+          "rule_values_checked": {
+            "minimum": 1
+          }
+        },
+        "required": [
+          "rule_values_checked"
+        ]
+      },
       "properties": {
         "contributions": {
           "description": "Per-column contributions behind this dimension's score.\nAbsent on reports written before contributions were recorded.",
@@ -74,6 +84,11 @@
         "negative_values_in_positive",
         "numeric_values_checked"
       ],
+      "then": {
+        "required": [
+          "rule_violating_values"
+        ]
+      },
       "type": "object"
     },
     "AccuracyScoring": {

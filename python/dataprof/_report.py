@@ -273,11 +273,9 @@ class ProfileReport:
     def __init__(
         self,
         report: _RustProfileReport | _ReportView,
-        *,
-        _flat_summary: _FlatSummary | None = None,
     ):
         self._native_report = None if isinstance(report, _ReportView) else report
-        self._flat_summary = _flat_summary
+        self._flat_summary = report.flat_summary if isinstance(report, _ReportView) else None
         self._report = (
             report if isinstance(report, _ReportView) else _ReportView(_NativeAccessor(report))
         )
@@ -2101,7 +2099,7 @@ class ProfileReport:
         if not flat and ("data_source" in data or "column_profiles" in data):
             return cls(_RustProfileReport.from_json(_json.dumps(data)))
         summary = _FlatSummary.from_dict(data)
-        return cls(_view_from_flat_summary(summary), _flat_summary=summary)
+        return cls(_view_from_flat_summary(summary))
 
     @classmethod
     def from_json(cls, text: str) -> ProfileReport:

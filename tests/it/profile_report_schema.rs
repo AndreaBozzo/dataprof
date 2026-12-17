@@ -459,3 +459,38 @@ fn date_lag_days_is_optional_additive_and_rejects_null_or_non_integers() {
         assert!(serde_json::from_value::<ProfileReport>(document.clone()).is_err());
     }
 }
+
+/// The reader refuses `rule_values_checked` without `rule_violating_values`,
+/// so the schema does too (#1246).
+#[test]
+fn schema_and_reader_agree_on_a_missing_violation_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("amounts.csv");
+    std::fs::write(&path, "amount\n1\n2\n").unwrap();
+    let report = Profiler::new()
+        .positive_columns(vec!["amount".to_string()])
+        .analyze_file(&path)
+        .unwrap();
+    let mut document = serde_json::to_value(&report).unwrap();
+    let validator = validator(&committed_schema());
+    for (checked, accepted) in [(2, false), (0, true)] {
+        let accuracy = &mut document["quality"]["metrics"]["accuracy"];
+        assert!(accuracy["rule_values_checked"].is_u64());
+        accuracy
+            .as_object_mut()
+            .unwrap()
+            .remove("rule_violating_values");
+        accuracy["rule_values_checked"] = json!(checked);
+        let refused =
+            serde_json::from_value::<ProfileReport>(document.clone()).is_err_and(|error| {
+                error
+                    .to_string()
+                    .contains("missing `rule_violating_values`")
+            });
+        assert_eq!(
+            (validator.is_valid(&document), !refused),
+            (accepted, accepted),
+            "rule_values_checked {checked}"
+        );
+    }
+}

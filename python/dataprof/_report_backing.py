@@ -22,4 +22,4 @@ def _view_from_flat_summary(summary: _FlatSummary) -> _ReportView:
     if quality is not None:
         values["quality"] = _MappingAccessor(quality)
     values["column_profiles"] = [_column_accessor(column) for column in values["column_profiles"]]
-    return _ReportView(_MappingAccessor(values))
+    return _ReportView(_MappingAccessor(values), summary)

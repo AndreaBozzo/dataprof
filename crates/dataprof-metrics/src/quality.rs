@@ -316,6 +316,10 @@ pub struct RowCompletenessSummary {
 
 /// Accuracy metrics (ISO 25012).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, schemars::JsonSchema)]
+#[schemars(extend(
+    "if" = {"required": ["rule_values_checked"], "properties": {"rule_values_checked": {"minimum": 1}}},
+    "then" = {"required": ["rule_violating_values"]}
+))]
 pub struct AccuracyMetrics {
     /// Values outside the Tukey fences, as a percentage of
     /// `outlier_values_checked`. Carries no signal, and takes nothing off

@@ -379,23 +379,6 @@ def test_python_dict_edge_cases_never_panic_or_silently_coerce(
     assert out["columns"][0]["total_count"] == big
     assert type(out["columns"][0]["total_count"]) is int
 
-    # Deeply nested dict (> 64) and cyclic dict -> ValueError
-    deep: dict[str, Any] = {}
-    cur = deep
-    for _ in range(80):
-        nxt: dict[str, Any] = {}
-        cur["a"] = nxt
-        cur = nxt
-    doc = copy.deepcopy(base)
-    doc["extra_nested"] = deep
-    with pytest.raises(ValueError):
-        dp.ProfileReport.from_dict(doc)
-
-    cyclic = copy.deepcopy(base)
-    cyclic["self_ref"] = cyclic
-    with pytest.raises(ValueError):
-        dp.ProfileReport.from_dict(cyclic)
-
     # Numpy scalars (when numpy is installed)
     np = pytest.importorskip("numpy")
     doc_np_float = copy.deepcopy(base)
@@ -540,3 +523,71 @@ def test_a_pattern_without_a_field_is_refused_rather_than_defaulted(field: str) 
     del summary["columns"][0]["patterns"][0][field]
     with pytest.raises(ValueError, match=rf"patterns\[0\]\.{field}"):
         dp.ProfileReport.from_dict(summary)
+
+
+@pytest.mark.parametrize("links", [1, 2])
+def test_an_unknown_field_loads_whatever_it_holds(
+    rich_report: dp.ProfileReport, links: int
+) -> None:
+    """The contract ignores unknown fields, so neither depth nor a cycle refuses one."""
+    base = rich_report.to_dict()
+    deep: Any = 0
+    for _ in range(300):
+        deep = {"a": deep}
+    document = copy.deepcopy(base)
+    document["added_later"] = deep
+    assert dp.ProfileReport.from_dict(document).to_dict() == base
+
+    cyclic = copy.deepcopy(base)
+    for link in range(links):
+        cyclic[f"self_{link}"] = cyclic
+    assert dp.ProfileReport.from_dict(cyclic).to_dict() == base
+
+    # A field the reader uses is still refused, with its path.
+    document = copy.deepcopy(base)
+    document["columns"][0]["name"] = deep
+    with pytest.raises(ValueError, match=r"columns\[0\]\.name"):
+        dp.ProfileReport.from_dict(document)
+
+
+def _numeric_column(document: dict[str, Any]) -> dict[str, Any]:
+    return next(c for c in document["columns"] if "quartiles" in c.get("stats", {}))
+
+
+@pytest.mark.parametrize("quartile", ["q1", "q2", "q3"])
+@pytest.mark.parametrize("absent", [True, False])
+def test_describe_reads_a_summary_with_an_unrecorded_quartile(quartile: str, absent: bool) -> None:
+    document = dp.profile({"a": list(range(50))}).to_dict()
+    quartiles = _numeric_column(document)["stats"]["quartiles"]
+    if absent:
+        del quartiles[quartile]
+    else:
+        quartiles[quartile] = None
+    report = dp.ProfileReport.from_dict(document)
+    row = {"q1": "25%", "q2": "50%", "q3": "75%"}[quartile]
+    described = report.describe()
+    value = described["a"][row] if isinstance(described, dict) else described.loc[row, "a"]
+    assert value is None or value != value
+    dp.ProfileReport.from_dict(report.to_dict()).describe()
+
+
+def test_statistics_recorded_without_a_minimum_survive_a_write_back() -> None:
+    """compare() reads the decoded summary, so an export must hold what it read."""
+    document = dp.profile({"a": list(range(50))}).to_dict()
+    del _numeric_column(document)["stats"]["min"]
+    report = dp.ProfileReport.from_dict(document)
+    reloaded = dp.ProfileReport.from_dict(report.to_dict())
+    other = dp.profile({"a": list(range(60))})
+    assert report.to_dict() == document
+    assert reloaded.compare(other) == report.compare(other)
+
+
+def test_a_subclass_constructor_needs_only_the_report(rich_report: dp.ProfileReport) -> None:
+    class Wrapped(dp.ProfileReport):
+        def __init__(self, report: Any) -> None:
+            super().__init__(report)
+
+    base = rich_report.to_dict()
+    loaded = Wrapped.from_dict(base)
+    assert loaded.to_dict() == base
+    assert loaded.findings().to_dict() == dp.ProfileReport.from_dict(base).findings().to_dict()
