@@ -28,6 +28,10 @@ CASES = {
     "one": ([str(1_100_000_000 + i) for i in range(60)], None),
     "spread": ([str(1_000_000_000 + i * 150_000_017) for i in range(60)], None),
     "daily": ([str(1_705_312_200 + i * 86_400) for i in range(60)], "epoch_seconds"),
+    # YYYYMMDDHH and YYYYMMDDHHMM also fit an epoch window: a day, not seconds.
+    "hourly": ([f"20240115{h:02}" for h in range(24)], "compact_date"),
+    "minutes": ([f"2024011512{m:02}" for m in range(0, 60, 10)], "compact_date"),
+    "bad_hour": (["2024011524"], "epoch_seconds"),  # hour 24: not compact, still epoch
 }
 for power, unit in enumerate(("seconds", "milliseconds", "microseconds", "nanoseconds")):
     scale = 1000**power

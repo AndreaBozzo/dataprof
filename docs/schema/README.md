@@ -2012,8 +2012,10 @@ reading. Mixed forms, or values that are not numbers (a code column of
 raising the warning.
 
 * `compact_date` covers real calendar days in 1800 through 2199 written
-  as `YYYYMMDD` or `YYYYMMDDHHMMSS`. A timestamp may end with a dot
-  and one to nine fractional digits. Inference keeps these columns as
+  as `YYYYMMDD`, `YYYYMMDDHH`, `YYYYMMDDHHMM` or `YYYYMMDDHHMMSS`. The
+  last may end with a dot and one to nine fractional digits. A column whose
+  every value is one of these reads as `compact_date` even where the values
+  also fit an epoch window (`2024011512`). Inference keeps these columns as
   text, including timestamps that previously had numeric statistics.
   Declared integers retain their statistics. Text inputs now fingerprint
   compact timestamps by spelling, even among other numbers. Regenerate
