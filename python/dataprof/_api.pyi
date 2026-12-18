@@ -48,7 +48,7 @@ def profile(
     source_version: str | None = None,
     content_digest: bool | None = None,
 ) -> ProfileReport:
-    """Profile a data source (file path, DataFrame, or Arrow object)."""
+    """Profile a data source (file path, DataFrame, Arrow object, or iterable of Arrow objects)."""
     ...
 
 def profile_file(

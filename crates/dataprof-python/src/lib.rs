@@ -27,6 +27,7 @@ pub mod types;
 // Re-exports for module registration
 pub use analysis::{analyze_bytes, analyze_file};
 pub use arrow_export::{profile_arrow, profile_dataframe};
+pub use arrow_stream::profile_arrow_iterable;
 pub use columns::profile_columns;
 pub use config::PyProfilerConfig;
 pub use flat_summary::PyFlatSummary;
@@ -92,6 +93,7 @@ pub fn dataprof(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // DataFrame/Arrow profiling
     m.add_function(wrap_pyfunction!(profile_dataframe, m)?)?;
     m.add_function(wrap_pyfunction!(profile_arrow, m)?)?;
+    m.add_function(wrap_pyfunction!(profile_arrow_iterable, m)?)?;
 
     // Dependency-free columnar profiling (dict, list-of-dicts, decoded bytes)
     m.add_function(wrap_pyfunction!(profile_columns, m)?)?;

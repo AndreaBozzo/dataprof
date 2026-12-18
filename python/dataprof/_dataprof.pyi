@@ -440,6 +440,14 @@ def profile_arrow(
     *,
     null_values: _NullValuesInput | None = None,
 ) -> ProfileReport: ...
+def profile_arrow_iterable(
+    iterable: Any,
+    name: str = "arrow_stream",
+    max_rows: int | None = None,
+    config: ProfilerConfig | None = None,
+    *,
+    null_values: _NullValuesInput | None = None,
+) -> ProfileReport: ...
 def profile_columns(
     columns: list[tuple[str, list[str | None], list[int], list[int]]],
     name: str,
