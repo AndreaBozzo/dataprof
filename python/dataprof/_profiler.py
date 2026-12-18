@@ -228,7 +228,8 @@ class Profiler:
         """Profile the given source with accumulated settings.
 
         Accepts file paths (str/Path), pandas DataFrames, polars DataFrames,
-        or any object implementing the Arrow PyCapsule protocol.
+        objects implementing the Arrow PyCapsule protocol, iterables of Arrow
+        tables or batches, dict/list-of-dicts, or bytes with ``format=``.
         """
         return profile(source, **self._kwargs)
 

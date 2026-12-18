@@ -27,7 +27,7 @@ use dataprof::{
 use dataprof_core::StreamSourceSystem;
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyCapsule;
+use pyo3::types::{PyCapsule, PyIterator};
 
 use crate::config::PyProfilerConfig;
 use crate::errors::{BatchFault, analysis_error_to_py, arrow_error_to_py};
@@ -50,6 +50,10 @@ impl DetachedStream {
 
     fn get_mut(&mut self) -> &mut FFI_ArrowArrayStream {
         self.0.as_mut().expect("live detached stream")
+    }
+
+    fn into_inner(mut self) -> FFI_ArrowArrayStream {
+        self.0.take().expect("live detached stream")
     }
 }
 
@@ -166,35 +170,42 @@ impl ImportedStream {
         if array.is_released() {
             return Ok(None);
         }
-        // SAFETY: the producer supplied a C Data Interface array described by
-        // the stream schema. Ownership moves into ArrayData, which releases it
-        // even if conversion/validation fails. Validate before typed access.
-        let data =
-            unsafe { arrow::ffi::from_ffi_and_data_type(array, self.relaxed_data_type.clone()) }
-                .map_err(|error| arrow_error_to_py(error, "Arrow stream batch import failed: "))?;
-        // Check structural bounds before slicing unchecked imported children.
-        data.validate().map_err(|error| {
-            arrow_error_to_py(
-                error,
-                "Arrow stream batch violates the Arrow columnar spec: ",
-            )
-        })?;
-        let data = match remaining {
-            Some(limit) => data.slice(0, limit.min(data.len())),
-            None => data,
-        };
-        // Value validation is O(n), so only validate the requested row slice.
-        data.validate_full().map_err(|error| {
-            arrow_error_to_py(
-                error,
-                "Arrow stream batch violates the Arrow columnar spec: ",
-            )
-        })?;
-        let array = StructArray::from(data);
-        dataprof_parquet::struct_array_into_parts(&array)
-            .map(|(batch, row_nulls)| Some(SourceBatch { batch, row_nulls }))
-            .map_err(|error| arrow_error_to_py(error, ""))
+        import_ffi_array_to_batch(array, self.relaxed_data_type.clone(), remaining).map(Some)
     }
+}
+
+fn import_ffi_array_to_batch(
+    array: FFI_ArrowArray,
+    relaxed_data_type: DataType,
+    remaining: Option<usize>,
+) -> PyResult<SourceBatch> {
+    // SAFETY: the producer supplied a C Data Interface array described by
+    // the stream schema. Ownership moves into ArrayData, which releases it
+    // even if conversion/validation fails. Validate before typed access.
+    let data = unsafe { arrow::ffi::from_ffi_and_data_type(array, relaxed_data_type) }
+        .map_err(|error| arrow_error_to_py(error, "Arrow stream batch import failed: "))?;
+    // Check structural bounds before slicing unchecked imported children.
+    data.validate().map_err(|error| {
+        arrow_error_to_py(
+            error,
+            "Arrow stream batch violates the Arrow columnar spec: ",
+        )
+    })?;
+    let data = match remaining {
+        Some(limit) => data.slice(0, limit.min(data.len())),
+        None => data,
+    };
+    // Value validation is O(n), so only validate the requested row slice.
+    data.validate_full().map_err(|error| {
+        arrow_error_to_py(
+            error,
+            "Arrow stream batch violates the Arrow columnar spec: ",
+        )
+    })?;
+    let array = StructArray::from(data);
+    dataprof_parquet::struct_array_into_parts(&array)
+        .map(|(batch, row_nulls)| SourceBatch { batch, row_nulls })
+        .map_err(|error| arrow_error_to_py(error, ""))
 }
 
 /// The C interface carries error text, not a Python exception object. Copy it
@@ -253,14 +264,7 @@ fn reject_nested(data_type: &DataType, name: &str) -> PyResult<()> {
     }
 }
 
-pub(crate) fn profile_stream(
-    py: Python<'_>,
-    source: &Bound<'_, PyAny>,
-    name: String,
-    max_rows: Option<usize>,
-    config: Option<&PyProfilerConfig>,
-) -> PyResult<PyProfileReport> {
-    let start = std::time::Instant::now();
+fn check_stream_config(config: Option<&PyProfilerConfig>) -> PyResult<()> {
     if let Some(config) = config
         && (config.memory_limit_mb.is_some()
             || config.format_override.is_some()
@@ -275,22 +279,18 @@ pub(crate) fn profile_stream(
             "Arrow streams cannot apply file/transport controls; use max_rows for a row cap",
         ));
     }
-    // decode-audit: no-data — absent configuration selects the default options.
-    let profiler = config.cloned().unwrap_or_default().batch_profiler(max_rows);
-    // Before the import, which consumes a one-shot stream.
-    profiler
-        .check_batch_options()
-        .map_err(|error| analysis_error_to_py(&error))?;
-    let stream = ImportedStream::new(source)?;
-    let names: Vec<_> = stream
-        .schema
+    Ok(())
+}
+
+fn build_stream_batch_input(schema: &SchemaRef, start: std::time::Instant) -> PyResult<BatchInput> {
+    let names: Vec<_> = schema
         .fields()
         .iter()
         .map(|field| field.name().clone())
         .collect();
     dataprof::validate_unique_column_names(&names, "Arrow stream schema")
         .map_err(|error| analysis_error_to_py(&error))?;
-    let fields = stream.schema.fields();
+    let fields = schema.fields();
     let mut input = BatchInput::new(Arc::new(Schema::new(
         fields
             .iter()
@@ -309,25 +309,480 @@ pub(crate) fn profile_stream(
             })
             .collect(),
     );
+    Ok(input)
+}
+
+fn stream_data_source(name: String) -> DataSource {
+    DataSource::Stream {
+        topic: name,
+        batch_id: "all".to_string(),
+        partition: None,
+        consumer_group: None,
+        source_system: Some(StreamSourceSystem::Custom("arrow_c_stream".to_string())),
+        // The stream's schema lists every column before the first batch,
+        // so a capped read still declares them (#1230).
+        format: Some(FileFormat::Arrow),
+        session_id: None,
+        first_record_at: None,
+        last_record_at: None,
+        csv_metadata: None,
+    }
+}
+
+pub(crate) fn profile_stream(
+    py: Python<'_>,
+    source: &Bound<'_, PyAny>,
+    name: String,
+    max_rows: Option<usize>,
+    config: Option<&PyProfilerConfig>,
+) -> PyResult<PyProfileReport> {
+    let start = std::time::Instant::now();
+    check_stream_config(config)?;
+    // decode-audit: no-data — absent configuration selects the default options.
+    let profiler = config.cloned().unwrap_or_default().batch_profiler(max_rows);
+    // Before the import, which consumes a one-shot stream.
+    profiler
+        .check_batch_options()
+        .map_err(|error| analysis_error_to_py(&error))?;
+    let stream = ImportedStream::new(source)?;
+    let input = build_stream_batch_input(&stream.schema, start)?;
     profiler
         .analyze_batch_source(input, StreamSource { py, stream }, |_, _| {
-            DataSource::Stream {
-                topic: name,
-                batch_id: "all".to_string(),
-                partition: None,
-                consumer_group: None,
-                source_system: Some(StreamSourceSystem::Custom("arrow_c_stream".to_string())),
-                // The stream's schema lists every column before the first batch,
-                // so a capped read still declares them (#1230).
-                format: Some(FileFormat::Arrow),
-                session_id: None,
-                first_record_at: None,
-                last_record_at: None,
-                csv_metadata: None,
-            }
+            stream_data_source(name)
         })
         .map(PyProfileReport::new)
         .map_err(|fault| fault.0)
+}
+
+/// Profile an iterable of Arrow C Stream or Arrow C Array objects as one stream.
+///
+/// The first item establishes the schema. The Python GIL is taken only around
+/// each `next()` call and PyCapsule export, never while reading C stream
+/// callbacks or profiling a batch (#1132, #1618).
+#[pyfunction]
+#[pyo3(signature = (iterable, name = "arrow_stream".to_string(), max_rows = None, config = None, *, null_values=None))]
+pub fn profile_arrow_iterable(
+    py: Python<'_>,
+    iterable: &Bound<'_, PyAny>,
+    name: String,
+    max_rows: Option<usize>,
+    config: Option<PyProfilerConfig>,
+    null_values: Option<&Bound<'_, PyAny>>,
+) -> PyResult<PyProfileReport> {
+    let start = std::time::Instant::now();
+    let config = PyProfilerConfig::resolve(config, null_values)?;
+    check_stream_config(Some(&config))?;
+    let profiler = config.batch_profiler(max_rows);
+    // Validate options before creating or advancing the iterator.
+    profiler
+        .check_batch_options()
+        .map_err(|error| analysis_error_to_py(&error))?;
+    let iter = iterable.try_iter()?.unbind();
+
+    py.detach(|| {
+        let first = Python::attach(|py| pull_next_item_from_iter(py, &iter, 0))?;
+        let Some(first) = first else {
+            return Err(PyValueError::new_err(
+                "Cannot profile an empty Arrow iterable: no item to read a schema from.",
+            ));
+        };
+        let (schema, active) = open_exported_item_detached(first, 0)?;
+        let input = build_stream_batch_input(&schema, start)?;
+        let source = IterableStreamSource {
+            iter: &iter,
+            schema,
+            current: active,
+            next_item_index: 1,
+            exhausted: false,
+        };
+        profiler
+            .analyze_batch_source(input, source, |_, _| stream_data_source(name))
+            .map(PyProfileReport::new)
+            .map_err(|fault| fault.0)
+    })
+}
+
+enum ExportedItem {
+    Stream(FFI_ArrowArrayStream),
+    Array {
+        schema: FFI_ArrowSchema,
+        array: FFI_ArrowArray,
+    },
+}
+
+enum ActiveItem {
+    Stream {
+        stream: FFI_ArrowArrayStream,
+        relaxed_data_type: DataType,
+    },
+    Array {
+        array: Option<FFI_ArrowArray>,
+        relaxed_data_type: DataType,
+    },
+    Empty,
+}
+
+fn py_type_qualname(item: &Bound<'_, PyAny>) -> String {
+    let ty = item.get_type();
+    // decode-audit: no-data — fallback type label for an error message.
+    let module = ty
+        .getattr("__module__")
+        .ok()
+        .and_then(|m| m.extract::<String>().ok())
+        .unwrap_or_default();
+    // decode-audit: no-data — fallback type label for an error message.
+    let qualname = ty
+        .getattr("__qualname__")
+        .ok()
+        .and_then(|q| q.extract::<String>().ok())
+        .or_else(|| ty.name().ok().map(|n| n.to_string()))
+        .unwrap_or_else(|| "unknown".to_string());
+    if module.is_empty() {
+        qualname
+    } else {
+        format!("{module}.{qualname}")
+    }
+}
+
+/// Pull the next item from the Python iterator and export its C Data Interface
+/// capsule(s) while attached to the GIL. No batch data is read or validated
+/// under the GIL.
+fn pull_next_item_from_iter(
+    py: Python<'_>,
+    iter: &Py<PyIterator>,
+    item_index: usize,
+) -> PyResult<Option<ExportedItem>> {
+    py.check_signals()?;
+    let mut bound_iter = iter.bind(py).clone();
+    let Some(item) = bound_iter.next().transpose()? else {
+        return Ok(None);
+    };
+    if item.hasattr("__arrow_c_array__")? {
+        let result = item.call_method1("__arrow_c_array__", (py.None(),))?;
+        let (schema_capsule, array_capsule): (Bound<'_, PyAny>, Bound<'_, PyAny>) =
+            result.extract()?;
+        let schema_cap: &Bound<'_, PyCapsule> = schema_capsule
+            .cast()
+            .map_err(|_| PyTypeError::new_err("Expected PyCapsule for schema"))?;
+        let array_cap: &Bound<'_, PyCapsule> = array_capsule
+            .cast()
+            .map_err(|_| PyTypeError::new_err("Expected PyCapsule for array"))?;
+        let ffi_schema_ptr = schema_cap
+            .pointer_checked(Some(c"arrow_schema"))
+            .map_err(|_| PyTypeError::new_err("Expected PyCapsule named \"arrow_schema\""))?
+            .as_ptr()
+            .cast::<FFI_ArrowSchema>();
+        let ffi_array_ptr = array_cap
+            .pointer_checked(Some(c"arrow_array"))
+            .map_err(|_| PyTypeError::new_err("Expected PyCapsule named \"arrow_array\""))?
+            .as_ptr()
+            .cast::<FFI_ArrowArray>();
+        // SAFETY: both capsules were validated by name; `from_raw` moves ownership
+        // out of both capsules with no panicking code between them.
+        let (schema, array) = unsafe {
+            let array = FFI_ArrowArray::from_raw(ffi_array_ptr);
+            let schema = FFI_ArrowSchema::from_raw(ffi_schema_ptr);
+            (schema, array)
+        };
+        Ok(Some(ExportedItem::Array { schema, array }))
+    } else if item.hasattr("__arrow_c_stream__")? {
+        let capsule = item.call_method0("__arrow_c_stream__")?;
+        let capsule = capsule.cast::<PyCapsule>()?;
+        let pointer = capsule
+            .pointer_checked(Some(c"arrow_array_stream"))
+            .map_err(|_| PyTypeError::new_err("Expected PyCapsule named 'arrow_array_stream'"))?;
+        // SAFETY: the named capsule contains an FFI_ArrowArrayStream. Wrapping in
+        // `DetachedStream` guarantees detached release if validation below fails
+        // while the GIL is held.
+        let stream = DetachedStream::new(unsafe {
+            FFI_ArrowArrayStream::from_raw(pointer.as_ptr().cast::<FFI_ArrowArrayStream>())
+        });
+        if stream.get().release().is_none() {
+            return Err(PyValueError::new_err(format!(
+                "Arrow stream at item {item_index} was already consumed or released"
+            )));
+        }
+        if stream.get().get_schema().is_none() {
+            return Err(PyTypeError::new_err(format!(
+                "Arrow stream at item {item_index} is missing its get_schema callback"
+            )));
+        }
+        if stream.get().get_next().is_none() {
+            return Err(PyTypeError::new_err(format!(
+                "Arrow stream at item {item_index} is missing its get_next callback"
+            )));
+        }
+        Ok(Some(ExportedItem::Stream(stream.into_inner())))
+    } else {
+        let type_name = py_type_qualname(&item);
+        // The first item decides whether the source is an Arrow iterable at
+        // all, so name every accepted input there, and the list a generator
+        // of row dicts can become.
+        let hint = if item_index > 0 {
+            ""
+        } else if item.is_instance_of::<pyo3::types::PyDict>() {
+            " For row dicts, pass list(rows)."
+        } else {
+            " Other accepted sources: a file path (str/Path), a pandas or polars DataFrame, \
+             an object implementing the Arrow PyCapsule protocol, dict/list-of-dicts, or \
+             bytes/BytesIO with format=."
+        };
+        Err(PyTypeError::new_err(format!(
+            "An Arrow iterable source must yield objects implementing __arrow_c_stream__ or \
+             __arrow_c_array__. Found {type_name} at item {item_index}.{hint}"
+        )))
+    }
+}
+
+/// Read an exported item's schema while detached from the GIL.
+fn open_exported_item_detached(
+    exported: ExportedItem,
+    item_index: usize,
+) -> PyResult<(SchemaRef, ActiveItem)> {
+    match exported {
+        ExportedItem::Stream(mut stream) => {
+            let get_schema = stream
+                .get_schema()
+                .expect("validated stream get_schema callback");
+            let mut ffi_schema = FFI_ArrowSchema::empty();
+            // SAFETY: `get_schema` belongs to the owned live `stream`, and
+            // `ffi_schema` is an initialized empty FFI struct.
+            let status = unsafe { get_schema(&mut stream, &mut ffi_schema) };
+            if status != 0 {
+                return Err(stream_error_detached(&mut stream, "schema", status));
+            }
+            if ffi_schema.format() != "+s" {
+                return Err(PyTypeError::new_err(format!(
+                    "Arrow iterable item {item_index} must expose a record-batch schema, got format {:?}",
+                    ffi_schema.format()
+                )));
+            }
+            let schema = Schema::try_from(&ffi_schema).map_err(|error| {
+                arrow_error_to_py(
+                    error,
+                    &format!(
+                        "Arrow iterable item {item_index} must expose a record-batch schema: "
+                    ),
+                )
+            })?;
+            let schema = Arc::new(schema);
+            let relaxed_data_type = dataprof_parquet::relax_data_type_nullability(
+                &DataType::Struct(schema.fields().clone()),
+            );
+            Ok((
+                schema,
+                ActiveItem::Stream {
+                    stream,
+                    relaxed_data_type,
+                },
+            ))
+        }
+        ExportedItem::Array { schema, array } => {
+            let declared_type = DataType::try_from(&schema).map_err(|error| {
+                arrow_error_to_py(
+                    error,
+                    &format!("Arrow iterable item {item_index} schema import failed: "),
+                )
+            })?;
+            let DataType::Struct(declared_fields) = declared_type else {
+                return Err(PyTypeError::new_err(format!(
+                    "Arrow iterable item {item_index} must expose a struct-typed array (a record batch), got {declared_type}"
+                )));
+            };
+            let schema = Arc::new(Schema::new(declared_fields));
+            let relaxed_data_type = dataprof_parquet::relax_data_type_nullability(
+                &DataType::Struct(schema.fields().clone()),
+            );
+            Ok((
+                schema,
+                ActiveItem::Array {
+                    array: Some(array),
+                    relaxed_data_type,
+                },
+            ))
+        }
+    }
+}
+
+/// Pull the next batch from an open `FFI_ArrowArrayStream` while detached from the GIL.
+fn next_stream_batch_detached(
+    stream: &mut FFI_ArrowArrayStream,
+    relaxed_data_type: &DataType,
+    remaining: Option<usize>,
+) -> PyResult<Option<SourceBatch>> {
+    let mut array = FFI_ArrowArray::empty();
+    let get_next = stream.get_next().expect("validated stream callback");
+    // SAFETY: `get_next` was read from `stream`, which is owned and live,
+    // and `array` is a valid empty output slot.
+    let status = unsafe { get_next(stream, &mut array) };
+    if status != 0 {
+        return Err(stream_error_detached(stream, "batch", status));
+    }
+    if array.is_released() {
+        return Ok(None);
+    }
+    import_ffi_array_to_batch(array, relaxed_data_type.clone(), remaining).map(Some)
+}
+
+/// Copy the C stream error while detached, then attach briefly to build the `PyErr`.
+fn stream_error_detached(stream: &mut FFI_ArrowArrayStream, stage: &str, status: i32) -> PyErr {
+    let message = stream.get_last_error().and_then(|callback| {
+        // SAFETY: callback belongs to the live stream; the returned string
+        // is borrowed only until the next callback and copied immediately.
+        let pointer = unsafe { callback(stream) };
+        if pointer.is_null() {
+            None
+        } else {
+            Some(
+                unsafe { CStr::from_ptr(pointer) }
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        }
+    });
+    let error = PyRuntimeError::new_err(stream_error_message(stage, status, message.as_deref()));
+    if let Some(message) = message {
+        Python::attach(|py| error.set_cause(py, Some(PyRuntimeError::new_err(message))));
+    }
+    error
+}
+
+fn same_field_type(expected: &DataType, actual: &DataType) -> bool {
+    expected == actual
+        || dataprof_parquet::relax_data_type_nullability(expected)
+            .equals_datatype(&dataprof_parquet::relax_data_type_nullability(actual))
+}
+
+/// Check that a later iterable item's schema matches item 0's schema under the
+/// same type and nullability rules as the batch route.
+pub(crate) fn validate_item_schema(
+    expected: &Schema,
+    actual: &Schema,
+    item_index: usize,
+) -> Result<(), String> {
+    let common = expected.fields().len().min(actual.fields().len());
+    for col in 0..common {
+        let want = expected.field(col);
+        let got = actual.field(col);
+        if want.name() != got.name() {
+            return Err(format!(
+                "Arrow iterable item {item_index} schema differs from item 0 at column {col}: \
+                 got '{}' ({}), expected '{}' ({})",
+                got.name(),
+                got.data_type(),
+                want.name(),
+                want.data_type(),
+            ));
+        }
+        if !same_field_type(want.data_type(), got.data_type()) {
+            return Err(format!(
+                "Arrow iterable item {item_index} schema differs from item 0 at column '{}' (index {col}): \
+                 got {}, expected {}",
+                want.name(),
+                got.data_type(),
+                want.data_type(),
+            ));
+        }
+    }
+    if actual.fields().len() != expected.fields().len() {
+        let first_diff = if actual.fields().len() > expected.fields().len() {
+            actual.field(common).name().as_str()
+        } else {
+            expected.field(common).name().as_str()
+        };
+        return Err(format!(
+            "Arrow iterable item {item_index} schema differs from item 0: \
+             got {} columns, expected {} (first differing column '{}')",
+            actual.fields().len(),
+            expected.fields().len(),
+            first_diff,
+        ));
+    }
+    Ok(())
+}
+
+struct IterableStreamSource<'a> {
+    iter: &'a Py<PyIterator>,
+    schema: SchemaRef,
+    current: ActiveItem,
+    next_item_index: usize,
+    exhausted: bool,
+}
+
+impl BatchSource for IterableStreamSource<'_> {
+    type Error = BatchFault;
+
+    fn pull(&mut self, remaining: Option<usize>) -> Result<Option<SourceBatch>, BatchFault> {
+        if remaining == Some(0) {
+            return Ok(None);
+        }
+        Python::attach(|py| py.check_signals())?;
+        loop {
+            match &mut self.current {
+                ActiveItem::Array {
+                    array,
+                    relaxed_data_type,
+                } => {
+                    if let Some(ffi_array) = array.take() {
+                        let data_type = relaxed_data_type.clone();
+                        self.current = ActiveItem::Empty;
+                        return Ok(Some(import_ffi_array_to_batch(
+                            ffi_array, data_type, remaining,
+                        )?));
+                    }
+                    self.current = ActiveItem::Empty;
+                }
+                ActiveItem::Stream {
+                    stream,
+                    relaxed_data_type,
+                } => {
+                    if let Some(batch) =
+                        next_stream_batch_detached(stream, relaxed_data_type, remaining)?
+                    {
+                        return Ok(Some(batch));
+                    }
+                    self.current = ActiveItem::Empty;
+                }
+                ActiveItem::Empty => {
+                    if self.exhausted {
+                        return Ok(None);
+                    }
+                    let item_index = self.next_item_index;
+                    let exported =
+                        Python::attach(|py| pull_next_item_from_iter(py, self.iter, item_index))?;
+                    let Some(exported) = exported else {
+                        self.exhausted = true;
+                        return Ok(None);
+                    };
+                    self.next_item_index += 1;
+                    let (item_schema, active) = open_exported_item_detached(exported, item_index)?;
+                    if let Err(message) =
+                        validate_item_schema(&self.schema, &item_schema, item_index)
+                    {
+                        drop(active);
+                        return Err(PyValueError::new_err(message).into());
+                    }
+                    self.current = active;
+                }
+            }
+        }
+    }
+
+    fn check_columns(&self, selected: &[usize]) -> Result<(), BatchFault> {
+        for &index in selected {
+            let field = self.schema.field(index);
+            reject_nested(field.data_type(), field.name())?;
+        }
+        Ok(())
+    }
+
+    fn stage_error(&self, stage: BatchStage, error: DataProfilerError) -> BatchFault {
+        let context = match stage {
+            BatchStage::Analyze => "Analysis failed: ",
+            BatchStage::Project | BatchStage::Mask => "",
+        };
+        arrow_error_to_py(error, context).into()
+    }
 }
 
 struct StreamSource<'py> {
@@ -401,5 +856,114 @@ mod error_message_tests {
             ),
             "Arrow stream schema failed (error code 22): permission denied"
         );
+    }
+}
+
+#[cfg(test)]
+mod iterable_schema_tests {
+    use std::sync::Arc;
+
+    use arrow::datatypes::{DataType, Field, Schema};
+
+    use super::validate_item_schema;
+
+    #[test]
+    fn identical_and_top_level_nullability_relaxed_schemas_match() {
+        let expected = Schema::new(vec![
+            Field::new("id", DataType::Int64, false),
+            Field::new("city", DataType::Utf8, true),
+        ]);
+        let actual = Schema::new(vec![
+            Field::new("id", DataType::Int64, true),
+            Field::new("city", DataType::Utf8, false),
+        ]);
+        assert!(validate_item_schema(&expected, &actual, 1).is_ok());
+    }
+
+    #[test]
+    fn column_name_mismatch_reports_item_index_and_first_differing_column() {
+        let expected = Schema::new(vec![
+            Field::new("id", DataType::Int64, true),
+            Field::new("city", DataType::Utf8, true),
+        ]);
+        let actual = Schema::new(vec![
+            Field::new("id", DataType::Int64, true),
+            Field::new("town", DataType::Utf8, true),
+        ]);
+        let err = validate_item_schema(&expected, &actual, 2).unwrap_err();
+        assert!(err.contains("item 2"), "{err}");
+        assert!(err.contains("town"), "{err}");
+        assert!(err.contains("city"), "{err}");
+    }
+
+    #[test]
+    fn column_type_mismatch_reports_item_index_and_column_name() {
+        let expected = Schema::new(vec![
+            Field::new("id", DataType::Int64, true),
+            Field::new("amount", DataType::Float64, true),
+        ]);
+        let actual = Schema::new(vec![
+            Field::new("id", DataType::Int64, true),
+            Field::new("amount", DataType::Utf8, true),
+        ]);
+        let err = validate_item_schema(&expected, &actual, 3).unwrap_err();
+        assert!(err.contains("item 3"), "{err}");
+        assert!(err.contains("amount"), "{err}");
+        assert!(err.contains("Utf8"), "{err}");
+        assert!(err.contains("Float64"), "{err}");
+    }
+
+    #[test]
+    fn column_count_mismatch_names_extra_or_missing_column() {
+        let expected = Schema::new(vec![
+            Field::new("id", DataType::Int64, true),
+            Field::new("city", DataType::Utf8, true),
+        ]);
+        let extra = Schema::new(vec![
+            Field::new("id", DataType::Int64, true),
+            Field::new("city", DataType::Utf8, true),
+            Field::new("extra", DataType::Boolean, true),
+        ]);
+        let err = validate_item_schema(&expected, &extra, 1).unwrap_err();
+        assert!(err.contains("item 1"), "{err}");
+        assert!(err.contains("extra"), "{err}");
+
+        let missing = Schema::new(vec![Field::new("id", DataType::Int64, true)]);
+        let err = validate_item_schema(&expected, &missing, 4).unwrap_err();
+        assert!(err.contains("item 4"), "{err}");
+        assert!(err.contains("city"), "{err}");
+    }
+
+    #[test]
+    fn map_key_nullability_difference_is_rejected() {
+        let map_with_key_nullability = |nullable| {
+            DataType::Map(
+                Arc::new(Field::new(
+                    "entries",
+                    DataType::Struct(
+                        vec![
+                            Arc::new(Field::new("key", DataType::Utf8, nullable)),
+                            Arc::new(Field::new("value", DataType::Int64, true)),
+                        ]
+                        .into(),
+                    ),
+                    false,
+                )),
+                false,
+            )
+        };
+        let expected = Schema::new(vec![Field::new(
+            "meta",
+            map_with_key_nullability(false),
+            true,
+        )]);
+        let actual = Schema::new(vec![Field::new(
+            "meta",
+            map_with_key_nullability(true),
+            true,
+        )]);
+        let err = validate_item_schema(&expected, &actual, 1).unwrap_err();
+        assert!(err.contains("item 1"), "{err}");
+        assert!(err.contains("meta"), "{err}");
     }
 }

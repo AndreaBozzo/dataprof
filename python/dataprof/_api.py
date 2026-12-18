@@ -7,7 +7,7 @@ import os as _os
 import pathlib as _pathlib
 import sys as _sys
 import warnings as _warnings
-from collections.abc import Callable as _Callable
+from collections.abc import Callable as _Callable, Iterable as _Iterable
 from datetime import date as _date
 from typing import Any as _Any
 
@@ -19,12 +19,18 @@ from ._dataprof import (
     analyze_bytes as _analyze_bytes,
     analyze_file as _analyze_file,
     profile_arrow as _profile_arrow,
+    profile_arrow_iterable as _profile_arrow_iterable,
     profile_columns as _profile_columns,
     profile_dataframe as _profile_dataframe,
 )
 from ._inputs import _Column, _columns_from_dict, _columns_from_records
 from ._paths import _normalize_existing_file
 from ._report import ProfileReport, _check_source_version
+
+
+def _has_arrow_protocol(obj: object) -> bool:
+    """Return True if ``obj`` exposes the Arrow PyCapsule stream or array interface."""
+    return hasattr(obj, "__arrow_c_stream__") or hasattr(obj, "__arrow_c_array__")
 
 
 def _is_pandas_dataframe(source: object, *, module_is_pandas: bool = False) -> bool:
@@ -284,12 +290,13 @@ def profile(
     """Profile a data source and return a report.
 
     Accepts file paths (str/Path), pandas DataFrames, polars DataFrames,
-    Arrow C Array / C Stream producers, dict/list-of-dicts, and bytes-like
-    file contents when ``format=`` is provided. For pandas DataFrames, only
-    ``df.columns`` are profiled; the index (unnamed, named, or ``MultiIndex``)
-    is never included as a column. Call ``df.reset_index()`` first to profile
-    index levels as data. Bytes use the file engines and options. A JSON
-    object of arrays in a byte buffer is read as columns.
+    Arrow C Array / C Stream producers, iterables of Arrow tables or batches,
+    dict/list-of-dicts, and bytes-like file contents when ``format=`` is
+    provided. For pandas DataFrames, only ``df.columns`` are profiled; the
+    index (unnamed, named, or ``MultiIndex``) is never included as a column.
+    Call ``df.reset_index()`` first to profile index levels as data. Bytes use
+    the file engines and options. A JSON object of arrays in a byte buffer is
+    read as columns.
 
     Args:
         source: Data source to profile.
@@ -535,6 +542,16 @@ def profile(
                 raise ValueError("Cannot use both max_rows and stop_condition.")
             max_rows = stop_condition._memory_row_limit()
 
+    def _check_stream_controls():
+        unsupported = [k for k, v in _file_only_kwargs.items() if v]
+        if jsonl_on_error != "skip":
+            unsupported.append("jsonl_on_error")
+        if unsupported:
+            raise ValueError(
+                f"Arrow streams cannot apply: {', '.join(unsupported)}. Use max_rows for a row cap."
+            )
+        _resolve_memory_controls()
+
     def _warn_if_config_ignored():
         _resolve_memory_controls()
         ignored = [k for k, v in _file_only_kwargs.items() if v]
@@ -577,6 +594,11 @@ def profile(
 
     invalid_row_type = None
     if isinstance(source, list):
+        if source and not isinstance(source[0], dict) and _has_arrow_protocol(source[0]):
+            _check_stream_controls()
+            return ProfileReport(
+                _profile_arrow_iterable(source, name or "arrow_stream", max_rows, memory_config)
+            )._record_source_version(source_version)
         invalid_row_type = next((type(row) for row in source if not isinstance(row, dict)), None)
         if invalid_row_type is None:
             _warn_if_config_ignored()
@@ -613,14 +635,7 @@ def profile(
         hasattr(source, "__arrow_c_array__")
         or (source_module.startswith("pyarrow") and type(source).__name__ == "Table")
     ):
-        unsupported = [k for k, v in _file_only_kwargs.items() if v]
-        if jsonl_on_error != "skip":
-            unsupported.append("jsonl_on_error")
-        if unsupported:
-            raise ValueError(
-                f"Arrow streams cannot apply: {', '.join(unsupported)}. Use max_rows for a row cap."
-            )
-        _resolve_memory_controls()
+        _check_stream_controls()
         return ProfileReport(
             _profile_arrow(source, name or "arrow_stream", max_rows, memory_config)
         )._record_source_version(source_version)
@@ -637,6 +652,17 @@ def profile(
             f"Found {invalid_row_type.__module__}.{invalid_row_type.__qualname__}. "
             "Pass the engine's Arrow output from toArrow(), .arrow(), or fetch_record_batch()."
         )
+
+    if (
+        isinstance(source, _Iterable)
+        and not isinstance(source, _os.PathLike)
+        and not hasattr(source, "scanner")
+        and not (source_module.startswith("narwhals") and type(source).__name__ == "LazyFrame")
+    ):
+        _check_stream_controls()
+        return ProfileReport(
+            _profile_arrow_iterable(source, name or "arrow_stream", max_rows, memory_config)
+        )._record_source_version(source_version)
 
     # A dataset that only exports through a scanner (lance.dataset(), for
     # one) is lazy like a pyarrow Dataset: name the call that reads it, and

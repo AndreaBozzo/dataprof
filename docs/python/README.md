@@ -175,7 +175,7 @@ any of them raises `ValueError`. Use `max_rows` to profile a prefix.
 | polars `DataFrame` | In-memory Polars DataFrame |
 | Narwhals `DataFrame` | Through its Arrow stream export; a Narwhals `LazyFrame` needs `.collect()` first |
 | PyArrow `Table` or `RecordBatch` | Zero-copy via PyCapsule interface |
-| Arrow `RecordBatchReader` / `__arrow_c_stream__` producer | One-shot, incremental batch profiling; supports DuckDB relations and any object exposing `__arrow_c_stream__`. Also includes `polars.LazyFrame.collect_batches()` (flat selections; nested columns require `.collect()`). |
+| Arrow `RecordBatchReader` / `__arrow_c_stream__` producer, or iterable of Arrow tables/batches | One-shot, incremental batch profiling; supports DuckDB relations, any object exposing `__arrow_c_stream__`, `polars.LazyFrame.collect_batches()`, and any list, tuple, generator or other iterable yielding objects with `__arrow_c_stream__` or `__arrow_c_array__` (such as PyArrow tables or batches, `dlt` `iter_arrow()`, or Polars DataFrames; flat selections, nested columns require `.collect()`). The first item sets the schema, later items must match it, and `max_rows` stops pulling from the iterator once reached. |
 | `dict[str, list]` | Columns of cells; profiled natively, no dependencies |
 | `list[dict]` | Row-oriented notebook data; rows may omit keys, which read as nulls |
 | `bytes`, `bytearray`, `memoryview` or `io.BytesIO` | In-memory file contents; requires `format="csv"`, `"json"`, `"jsonl"`, or `"parquet"` |
