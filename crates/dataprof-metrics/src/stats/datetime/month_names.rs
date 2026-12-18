@@ -99,10 +99,16 @@ static MONTHS: LazyLock<HashMap<&'static str, (u32, u8)>> = LazyLock::new(|| {
 
 static FORMS: LazyLock<[(Regex, u8); 4]> = LazyLock::new(|| {
     [
-        (r"^([0-9]{1,2}) +(\p{L}+\.?) +([0-9]{4})$", ALL_LANGUAGES),
-        (r"^([0-9]{1,2})\. +(\p{L}+\.?) +([0-9]{4})$", GERMAN),
-        (r"^([0-9]{1,2})-(\p{L}+)-([0-9]{4})$", ENGLISH),
-        (r"^(\p{L}+) +([0-9]{1,2}),? +([0-9]{4})$", ENGLISH),
+        (
+            r"^([0-9]{1,2}) +(\p{L}+\.?) +([0-9]{2}|[0-9]{4})$",
+            ALL_LANGUAGES,
+        ),
+        (
+            r"^([0-9]{1,2})\. +(\p{L}+\.?) +([0-9]{2}|[0-9]{4})$",
+            GERMAN,
+        ),
+        (r"^([0-9]{1,2})-(\p{L}+)-([0-9]{2}|[0-9]{4})$", ENGLISH),
+        (r"^(\p{L}+) +([0-9]{1,2}),? +([0-9]{2}|[0-9]{4})$", ENGLISH),
     ]
     .map(|(pattern, languages)| {
         (
@@ -122,7 +128,7 @@ impl MonthNameDate<'_> {
     pub(super) fn calendar_date(&self) -> Option<NaiveDate> {
         // The recognizer bounds the width and only captures ASCII digits.
         let day = self.day.parse().expect("day has at most two digits");
-        let year = self.year.parse().expect("year has four digits");
+        let year = super::calendar_year(self.year);
         NaiveDate::from_ymd_opt(year, self.month, day)
     }
 }
@@ -134,15 +140,15 @@ pub(super) fn number(name: &str, dashed: bool) -> Option<u32> {
 
 pub(super) fn may_match(value: &str) -> bool {
     let bytes = value.as_bytes();
-    // At least the length of "1 Jan 2024". A space or a dash must appear
+    // At least the length of "1 Jan 24". A space or a dash must appear
     // within the first word boundary ("1-", "15. ", "September ").
-    if bytes.len() < 10 || !bytes.last().is_some_and(u8::is_ascii_digit) {
+    if bytes.len() < 8 || !bytes.last().is_some_and(u8::is_ascii_digit) {
         return false;
     }
     if bytes[0].is_ascii_digit() {
         bytes[1..4].iter().any(|byte| matches!(byte, b' ' | b'-'))
     } else {
-        bytes[0].is_ascii_alphabetic() && bytes[..10].contains(&b' ')
+        bytes[0].is_ascii_alphabetic() && bytes[..bytes.len().min(10)].contains(&b' ')
     }
 }
 
@@ -161,11 +167,15 @@ pub(super) fn recognize(value: &str) -> Option<MonthNameDate<'_>> {
                 (second, first)
             };
             let (month, spelling_languages) = MONTHS.get(name.to_lowercase().as_str())?;
-            return (languages & spelling_languages != 0).then_some(MonthNameDate {
-                day,
-                month: *month,
-                year,
-            });
+            // Short years allow either order in all four languages.
+            // Keep the existing language restrictions for full years.
+            return (year.len() == 2 || languages & spelling_languages != 0).then_some(
+                MonthNameDate {
+                    day,
+                    month: *month,
+                    year,
+                },
+            );
         }
     }
     None

@@ -10,9 +10,12 @@ use crate::analysis::metrics::accuracy::{
 use crate::analysis::metrics::consistency::has_encoding_issue;
 use crate::analysis::metrics::precision::decimal_scale;
 use crate::analysis::metrics::utils::extract_year;
-use crate::analysis::metrics::utils::{DATE_FORMAT_NAMES, MONTH_NAME_FORMAT, YEAR_MONTH_FORMAT};
+use crate::analysis::metrics::utils::{
+    DATE_FORMAT_NAMES, MONTH_NAME_FORMAT, TWO_DIGIT_FORMAT, YEAR_MONTH_FORMAT,
+};
 use crate::stats::datetime::{
-    SlashReading, is_month_name_date, may_parse_as_date, slash_reading, year_month,
+    SlashReading, is_month_name_date, is_two_digit_year_date, may_parse_as_date, slash_reading,
+    year_month,
 };
 use crate::types::DataType;
 
@@ -210,10 +213,8 @@ impl DecimalScaleHistogram {
     }
 }
 
-/// Whether the third `/` field starts with exactly four digits, past the
-/// whitespace the date reader skips (`13/02/ 2026`). The order
-/// resolver also reads `13/2/5` as the year 5; in a text column that is a code,
-/// so only a date with a full year counts toward mixed orders.
+/// Only untracked spellings need this check. Two-digit years are always
+/// counted in their own format, including values with a time of day.
 fn has_four_digit_slash_year(trimmed: &str) -> bool {
     trimmed.splitn(3, '/').nth(2).is_some_and(|field| {
         field
@@ -225,21 +226,18 @@ fn has_four_digit_slash_year(trimmed: &str) -> bool {
     })
 }
 
-/// Mergeable per-column counts of slash dates partitioned by whether they
-/// already fell into `DATE_FORMAT_REGEXES[1]` (`^\d{2}/\d{2}/\d{4}$`) or into
-/// another slash form with a four-digit year that [`slash_reading`] recognizes
-/// (such as `%d/%m/%Y %H:%M:%S` or single-digit `D/M/YYYY`).
-///
-/// Keeping the two buckets separate lets `mixed_date_formats` penalize forced
-/// slash dates that contradict the column's majority forced order without
-/// double-counting values that already failed as a minority date format, and
-/// without growing `checked` for non-mixed columns (#1451).
+/// Forced slash readings by tracked format and for all untracked spellings.
+/// Subtract contradictions from their own format before choosing the dominant
+/// one, so a minority spelling cannot fail twice (#1451).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct SlashOrderCounts {
     /// `NN/NN/YYYY` (`date_formats[1]`) values that parse only day-first.
     pub day_only_fixed: usize,
     /// `NN/NN/YYYY` (`date_formats[1]`) values that parse only month-first.
     pub month_only_fixed: usize,
+    /// Forced readings in the two-digit year format, including times.
+    pub day_only_short: usize,
+    pub month_only_short: usize,
     /// Other slash dates (`date_formats` unmatched) that parse only day-first.
     pub day_only_other: usize,
     /// Other slash dates (`date_formats` unmatched) that parse only month-first.
@@ -253,6 +251,14 @@ impl SlashOrderCounts {
         match slash_reading(trimmed) {
             SlashReading::DayOnly => self.day_only_fixed += 1,
             SlashReading::MonthOnly => self.month_only_fixed += 1,
+            SlashReading::Ambiguous | SlashReading::None => {}
+        }
+    }
+
+    pub(crate) fn record_short(&mut self, trimmed: &str) {
+        match slash_reading(trimmed) {
+            SlashReading::DayOnly => self.day_only_short += 1,
+            SlashReading::MonthOnly => self.month_only_short += 1,
             SlashReading::Ambiguous | SlashReading::None => {}
         }
     }
@@ -281,18 +287,20 @@ impl SlashOrderCounts {
 
     pub(crate) fn merge(&mut self, other: &Self) {
         self.day_only_fixed += other.day_only_fixed;
+        self.day_only_short += other.day_only_short;
         self.month_only_fixed += other.month_only_fixed;
+        self.month_only_short += other.month_only_short;
         self.day_only_other += other.day_only_other;
         self.month_only_other += other.month_only_other;
         self.ambiguous_other += other.ambiguous_other;
     }
 
     pub(crate) fn total_day_only(&self) -> usize {
-        self.day_only_fixed + self.day_only_other
+        self.day_only_fixed + self.day_only_short + self.day_only_other
     }
 
     pub(crate) fn total_month_only(&self) -> usize {
-        self.month_only_fixed + self.month_only_other
+        self.month_only_fixed + self.month_only_short + self.month_only_other
     }
 
     pub(crate) fn other_total(&self) -> usize {
@@ -322,24 +330,38 @@ impl SlashOrderCounts {
         self.total_month_only() > self.total_day_only()
     }
 
-    /// `(contradicting_fixed, contradicting_other)` counts of forced slash
-    /// dates opposing the majority forced order (`(0, 0)` when not mixed).
-    pub(crate) fn contradicting(&self) -> (usize, usize) {
+    /// Remove forced readings against the majority from their format.
+    /// Return the contradictions outside the tracked formats.
+    pub(crate) fn discount_contradictions(
+        &self,
+        counts: &mut [usize; DATE_FORMAT_NAMES.len()],
+    ) -> usize {
         if !self.is_mixed() {
-            return (0, 0);
+            return 0;
         }
-        if self.total_day_only() >= self.total_month_only() {
-            (self.month_only_fixed, self.month_only_other)
+        let (fixed, short, other) = if self.is_month_first() {
+            (
+                self.day_only_fixed,
+                self.day_only_short,
+                self.day_only_other,
+            )
         } else {
-            (self.day_only_fixed, self.day_only_other)
-        }
+            (
+                self.month_only_fixed,
+                self.month_only_short,
+                self.month_only_other,
+            )
+        };
+        counts[1] -= fixed;
+        counts[TWO_DIGIT_FORMAT] -= short;
+        other
     }
 }
 
 /// Per-column quality counters fed beside type inference over every scanned
 /// non-null value (#788 steps 2–3).
 ///
-/// Tracks numeric, month-name and year-month formats, slash-date order
+/// Tracks numeric, month-name, year-month and two-digit year formats, slash-date order
 /// evidence, decimal separator usage, encoding issues, the decimal scale
 /// histogram for precision, the six accuracy rule-bound regions, and raw
 /// temporal-hint matches.
@@ -451,9 +473,8 @@ impl ValueQualityCounters {
     #[cfg(test)]
     fn format_violations(&self) -> usize {
         let date_sum: usize = self.date_formats.iter().sum();
-        let (contradicting_fixed, contradicting_other) = self.slash_order.contradicting();
         let mut effective = self.date_formats;
-        effective[1] = effective[1].saturating_sub(contradicting_fixed);
+        let contradicting_other = self.slash_order.discount_contradictions(&mut effective);
         let date_max = effective.iter().copied().max().unwrap_or(0);
         let mixed_dates = date_sum.saturating_sub(date_max) + contradicting_other;
 
@@ -628,6 +649,8 @@ impl LexicalTally {
                     self.quality.invalid_date_formats[index] += usize::from(!parsed);
                     if index == 1 {
                         self.quality.slash_order.record_fixed(trimmed);
+                    } else if index == TWO_DIGIT_FORMAT {
+                        self.quality.slash_order.record_short(trimmed);
                     }
                     if index < MONTH_NAME_FORMAT {
                         self.quality.record_encoding(trimmed);
@@ -762,7 +785,9 @@ impl LexicalTally {
         });
         let slash = SlashOrderCounts {
             day_only_fixed: self.quality.slash_order.day_only_fixed,
+            day_only_short: self.quality.slash_order.day_only_short,
             month_only_fixed: self.quality.slash_order.month_only_fixed,
+            month_only_short: self.quality.slash_order.month_only_short,
             ..self.quality.valid_other_slash_order
         };
         (formats, slash)
@@ -902,6 +927,7 @@ pub(crate) fn mostly_numeric(forms: &TypeHomogeneity) -> bool {
 /// one engine and a text column through the other.
 pub fn is_inferred_date_token(value: &str) -> bool {
     (may_be_numeric_date_token(value) && DATE_REGEXES.iter().any(|regex| regex.is_match(value)))
+        || is_two_digit_year_date(value)
         || is_month_name_date(value)
         || year_month(value).is_some()
 }
@@ -1139,6 +1165,7 @@ fn classify(value: &str) -> Classified {
     };
     let date_format = match inferred_date_index {
         Some(idx) => (idx < MONTH_NAME_FORMAT).then_some(idx),
+        None if is_two_digit_year_date(value) => Some(TWO_DIGIT_FORMAT),
         None if is_month_name_date(value) => Some(MONTH_NAME_FORMAT),
         None if year_month(value).is_some() => Some(YEAR_MONTH_FORMAT),
         None => None,
@@ -1902,9 +1929,9 @@ mod tests {
             "15.01.2024T10:30",
             "1/5/2024 8:3",
             "2024-01-15 8:30",
-            // A day or month has at most two digits, a year four.
+            // A day or month has at most two digits, a year two or four.
             "123/1/2024",
-            "1/2/24",
+            "1/2/234",
             "2024-1-5T10:30",
             "not a date",
         ] {
@@ -1969,7 +1996,7 @@ mod tests {
         let values = ["2024-01-15", "2024-01-16", "17 janvier 2024"];
         assert_eq!(
             LexicalTally::from_values(&values).date_format_counts(),
-            [2, 0, 0, 0, 1, 0]
+            [2, 0, 0, 0, 1, 0, 0]
         );
     }
 
@@ -2196,6 +2223,57 @@ mod tests {
     }
 
     #[test]
+    fn short_year_recognition() {
+        for v in [
+            "15/01/24",
+            "1/15/24",
+            "1/5/24",
+            "15-01-24",
+            "15.01.24",
+            "29/02/24",
+            "15/01/24 10:30",
+            "15.01.24 10:30:00",
+            "15 Jan 24",
+            "Jan 15, 24",
+            "15-Jan-24",
+            "15 gennaio 24",
+            "15. März 24",
+            "février 15, 24",
+        ] {
+            assert!(is_inferred_date_token(v) && is_date_token(v), "{v}");
+        }
+        for v in [
+            "1.10.12",
+            "4-12-10",
+            "13/2/5",
+            "13/02/026",
+            "09/26",
+            "Sep 26",
+            "15.01.24.",
+            "15/01/24/",
+            "31/02/24",
+            "29/02/23",
+            "Mon 15 Jan 24",
+            "31 Feb 24",
+            "15/01/24 24:00",
+            "32-01-15",
+            "99/01/15",
+        ] {
+            assert!(!is_inferred_date_token(v) && !is_date_token(v), "{v}");
+        }
+    }
+
+    #[test]
+    fn short_year_order_evidence() {
+        let tally = LexicalTally::from_values(&["13/02/26", "02/13/26", "2/14/26 10:30"]);
+        assert_eq!(
+            tally.slash_order_counts().majority_order(),
+            Some("month_first")
+        );
+        assert_eq!(tally.quality.format_violations(), 1);
+    }
+
+    #[test]
     fn slash_order_counts_merge_in_any_order_and_match_whole() {
         let values = [
             "13/02/2026",
@@ -2218,6 +2296,7 @@ mod tests {
         let whole = LexicalTally::from_values(&values);
         let slash = whole.slash_order_counts();
         assert_eq!(slash.day_only_fixed, 1);
+        assert_eq!(slash.day_only_short, 1);
         assert_eq!(slash.month_only_fixed, 1);
         // `13/02/2026 10:30` is a slash datetime too since #815.
         assert_eq!(slash.day_only_other, 4);

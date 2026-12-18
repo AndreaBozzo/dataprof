@@ -1,4 +1,4 @@
-use chrono::{Datelike, NaiveDate};
+use chrono::Datelike;
 use dataprof_core::{LexicalClass, SlashDateOrder};
 use twox_hash::XxHash3_128;
 
@@ -169,14 +169,15 @@ impl ColumnFingerprint {
             Some(SlashDateOrder::DayFirst) => self.day_first = true,
             Some(SlashDateOrder::MonthFirst) => self.month_first = true,
             // The date reader accepts forms beyond the lexical grammar (e.g.
-            // a short year). They can decide the order, but their pinned
+            // an internally padded year). They can decide the order, but their pinned
             // encoding remains text.
             Some(SlashDateOrder::AssumedDayFirst) if matches!(tag, DATE | NAIVE) => {
                 let day_first = XxHash3_128::oneshot(&self.encoded);
                 self.encoded.clear();
                 if tag == DATE {
-                    let date = NaiveDate::parse_from_str(value, "%m/%d/%Y")
-                        .expect("ambiguous slash date also parses month-first");
+                    let date = parse_local_date_or_datetime(value, true)
+                        .expect("ambiguous slash date also parses month-first")
+                        .0;
                     date_bytes(date.year(), date.month(), date.day(), &mut self.encoded);
                 } else {
                     let time = parse_local_date_or_datetime(value, true)

@@ -301,8 +301,17 @@ pub(crate) fn slash_reading(trimmed: &str) -> SlashReading {
     if !trimmed.contains('/') {
         return SlashReading::None;
     }
-    let day_first = parses_slash(trimmed, SLASH_DATE_DAY_FIRST, SLASH_DATETIMES_DAY_FIRST);
-    let month_first = parses_slash(trimmed, SLASH_DATE_MONTH_FIRST, SLASH_DATETIMES_MONTH_FIRST);
+    let (day_first, month_first) = if has_full_year(trimmed) {
+        (
+            parses_slash(trimmed, SLASH_DATE_DAY_FIRST, SLASH_DATETIMES_DAY_FIRST),
+            parses_slash(trimmed, SLASH_DATE_MONTH_FIRST, SLASH_DATETIMES_MONTH_FIRST),
+        )
+    } else {
+        (
+            short_numeric(trimmed, false).is_some(),
+            short_numeric(trimmed, true).is_some(),
+        )
+    };
     match (day_first, month_first) {
         (true, true) => SlashReading::Ambiguous,
         (true, false) => SlashReading::DayOnly,
@@ -875,9 +884,104 @@ pub(crate) fn year_month(value: &str) -> Option<NaiveDate> {
     NaiveDate::from_ymd_opt(year, month, 1)
 }
 
+// Chrono's %Y accepts even a single digit. Only let the legacy formats
+// read a numeric date when a full year is present in the first or last field.
+fn has_full_year(value: &str) -> bool {
+    let unsigned = value.trim_start_matches(['+', '-']);
+    let mut fields = unsigned.splitn(3, ['/', '.', '-']);
+    let first = fields.next().expect("split always yields a first field");
+    if first.trim_ascii_start().len() >= 4 {
+        return true;
+    }
+    fields.nth(1).is_some_and(|last| {
+        let year = last
+            .trim_ascii_start()
+            .trim_start_matches(['+', '-'])
+            .trim_ascii_start();
+        year.as_bytes()
+            .get(..4)
+            .is_some_and(|s| s.iter().all(u8::is_ascii_digit))
+    })
+}
+
+// Python/POSIX %y has a fixed pivot, independent of the profiling date.
+fn calendar_year(digits: &str) -> i32 {
+    let year = digits.parse::<i32>().expect("two or four ASCII digits");
+    if digits.len() == 4 {
+        year
+    } else {
+        year + if year <= 68 { 2000 } else { 1900 }
+    }
+}
+
+// Parse one order only, so the same calendar check supplies slash evidence.
+fn short_numeric(value: &str, month_first: bool) -> Option<ParsedDateTime> {
+    use std::sync::LazyLock;
+    static FORM: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"^([0-9]{1,2})([/.-])([0-9]{1,2})([/.-])([0-9]{2})(?: ([0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?))?$")
+            .expect("two-digit date regex")
+    });
+    let fields = FORM.captures(value)?;
+    let (a, sep, b) = (&fields[1], &fields[2], &fields[3]);
+    if sep != &fields[4] || (sep != "/" && (a.len() != 2 || b.len() != 2)) {
+        return None;
+    }
+    let (day, month) = if month_first && sep == "/" {
+        (b, a)
+    } else {
+        (a, b)
+    };
+    let date = NaiveDate::from_ymd_opt(
+        calendar_year(&fields[5]),
+        month.parse().expect("numeric month"),
+        day.parse().expect("numeric day"),
+    )?;
+    let datetime = if let Some(time) = fields.get(6) {
+        let time = time.as_str();
+        let fmt = if time.matches(':').count() == 2 {
+            "%H:%M:%S"
+        } else {
+            "%H:%M"
+        };
+        let Ok(time) = chrono::NaiveTime::parse_from_str(time, fmt) else {
+            return None;
+        };
+        Some(date.and_time(time))
+    } else {
+        None
+    };
+    Some(ParsedDateTime {
+        date,
+        datetime,
+        utc: false,
+    })
+}
+
+pub(crate) fn is_two_digit_year_date(value: &str) -> bool {
+    if value.len() < 6 {
+        return false;
+    }
+    if value.as_bytes()[0].is_ascii_digit()
+        && value.as_bytes()[1..3]
+            .iter()
+            .any(|b| matches!(b, b'/' | b'.' | b'-'))
+        && !has_full_year(value)
+        && (short_numeric(value, false).is_some()
+            || (value.contains('/') && short_numeric(value, true).is_some()))
+    {
+        return true;
+    }
+    // A named short year follows a space or dash. Keep ordinary text
+    // and full years off the month-name regex path here.
+    matches!(value.as_bytes()[value.len() - 3], b' ' | b'-')
+        && month_names::recognize(value).is_some_and(|named| named.calendar_date().is_some())
+}
+
 /// Lexical month-name date shape, before calendar validation.
 pub(crate) fn is_month_name_date(value: &str) -> bool {
-    month_names::recognize(value).is_some()
+    value.len() >= 10
+        && value.as_bytes()[value.len() - 3].is_ascii_digit()
+        && month_names::recognize(value).is_some()
 }
 
 /// A numeric date starts with a number (optionally signed), a separator
@@ -939,6 +1043,11 @@ fn parse_flexible_full(s: &str, month_first: bool) -> Option<ParsedDateTime> {
         });
     }
 
+    if !has_full_year(trimmed) {
+        return short_numeric(trimmed, month_first)
+            .or_else(|| short_numeric(trimmed, !month_first));
+    }
+
     // The column's order first, then the other one: a value that parses in
     // only one order is read in that order, which is what `resolve_slash_order`
     // counted it as.
@@ -954,7 +1063,7 @@ fn parse_flexible_full(s: &str, month_first: bool) -> Option<ParsedDateTime> {
         )
     };
 
-    // Every datetime format has a `:` and at least 9 bytes (`1-1-1 1:1`), so
+    // Every remaining datetime format has a `:` and at least 9 bytes, so
     // a plain date such as `2024-01-15` goes straight to the date formats.
     if trimmed.len() > 8 && trimmed.contains(':') {
         // An offset-bearing value is an instant, normalized to UTC before
@@ -1099,6 +1208,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pivot_and_clock() {
+        for (value, year) in [
+            ("1/1/00", 2000),
+            ("01/01/68", 2068),
+            ("01/01/69", 1969),
+            ("31.12.99", 1999),
+            ("15-Jan-69", 1969),
+        ] {
+            assert_eq!(parse_raw_datetime_year(value), Some(year), "{value}");
+        }
+        assert_eq!(
+            parse_local_date_or_datetime("15.01.24 10:30:01", false)
+                .unwrap()
+                .1
+                .unwrap()
+                .to_string(),
+            "2024-01-15 10:30:01"
+        );
+    }
+
+    #[test]
+    fn short_codes_are_never_calendar_readings() {
+        for v in [
+            "13/2/5",
+            "13/02/026",
+            "13/2/5 10:30",
+            "999-01-05",
+            "1.10.12",
+            "4-12-10",
+            "29/02/23",
+            "31/02/24",
+        ] {
+            assert_eq!(parse_date_value(v, None), None, "{v}");
+            assert_eq!(resolve_slash_order(&[v]), None, "{v}");
+        }
+    }
+
+    #[test]
     fn year_month_reader_uses_first_day() {
         for value in [
             "2026-09",
@@ -1235,8 +1382,8 @@ mod tests {
             "2024-01-15 10:30:00+00",
             "2024-01-15T10:30:00.5+0200",
             "2024-01-15T10:30-05",
-            // The shortest datetime chrono reads, through a hint.
-            "1-1-1 1:1",
+            // The shortest slash date.
+            "1/1/24",
         ] {
             assert!(parse_flexible_full(value, false).is_some(), "{value}");
             assert!(may_parse_as_date(value), "{value}");
@@ -1915,10 +2062,7 @@ mod tests {
                 d(2024, 1, 5),
                 "single-digit fields",
             ),
-            // Category C: signed or non-4-digit years — new reader (date statistics) wins
-            // because DateTimeAccumulator already parses chrono %Y directly (note 2-digit
-            // years like `24-01-01` and `01.01.24` parse as year 0024 AD in chrono %Y,
-            // matching DateTimeStats; flagged as a separate gap rather than changed silently).
+            // Category C: signed and extended years.
             ("+2024-01-15", false, d(2024, 1, 15), "signed year"),
             ("+2024-01-15", true, d(2024, 1, 15), "signed year"),
             ("-2024-01-15", false, d(-2024, 1, 15), "signed year"),
@@ -1929,24 +2073,10 @@ mod tests {
             ("05-01--2025", true, d(-2025, 1, 5), "signed year"),
             ("+12000-01-05", false, d(12000, 1, 5), "extended year"),
             ("+12000-01-05", true, d(12000, 1, 5), "extended year"),
-            ("999-01-05", false, d(999, 1, 5), "short year"),
-            ("999-01-05", true, d(999, 1, 5), "short year"),
-            ("01/05/999", false, d(999, 5, 1), "short year"),
-            ("01/05/999", true, d(999, 1, 5), "short year"),
-            (
-                "24-01-01",
-                false,
-                d(24, 1, 1),
-                "two-digit year in chrono %Y",
-            ),
-            ("24-01-01", true, d(24, 1, 1), "two-digit year in chrono %Y"),
-            (
-                "01.01.24",
-                false,
-                d(24, 1, 1),
-                "two-digit year in chrono %Y",
-            ),
-            ("01.01.24", true, d(24, 1, 1), "two-digit year in chrono %Y"),
+            ("24-01-01", false, d(2001, 1, 24), "day first"),
+            ("24-01-01", true, d(2001, 1, 24), "day first"),
+            ("01.01.24", false, d(2024, 1, 1), "short year"),
+            ("01.01.24", true, d(2024, 1, 1), "short year"),
             // Category D: internal whitespace before numeric fields — new reader wins,
             // removing the old fixed-offset split between 1 space and 2 spaces.
             ("2025-  1-01", false, d(2025, 1, 1), "internal whitespace"),
@@ -2055,7 +2185,7 @@ mod tests {
     /// Proves that numeric and boolean lexical classes can never parse as a
     /// date in either slash order, while `update_present_classified_returning_date`
     /// still increments `checked` and keeps parsing date and text-classified
-    /// values (such as padded dates or short years) identically (#1564).
+    /// values (such as padded dates) identically (#1564).
     #[test]
     fn numeric_and_boolean_classes_never_parse_as_dates_and_increment_checked() {
         use crate::analysis::inference::lexical_class;

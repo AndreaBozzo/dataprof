@@ -1171,6 +1171,9 @@ const MONTH_NAME_DATE_MIN_LENGTH: usize = 10;
 /// and `09/2026` have 7 characters (#815).
 const YEAR_MONTH_DATE_MIN_LENGTH: usize = 7;
 
+/// The shortest slash form is `1/5/24` (#815).
+const TWO_DIGIT_YEAR_MIN_LENGTH: usize = 6;
+
 /// Which columns two recorded `date_forms` may read differently, an
 /// unrecorded one included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1184,7 +1187,7 @@ pub(crate) struct DateFormsChange {
 
 /// The values one recorded `date_forms` reads differently from the one
 /// before it, an unrecorded definition first.
-const DATE_FORMS_STEPS: [DateFormsChange; 5] = [
+const DATE_FORMS_STEPS: [DateFormsChange; 6] = [
     // Unrecorded to `spaced_iso_datetimes` (#1340).
     DateFormsChange {
         min_text_length: SPACED_DATETIME_MIN_LENGTH,
@@ -1212,6 +1215,11 @@ const DATE_FORMS_STEPS: [DateFormsChange; 5] = [
         min_text_length: YEAR_MONTH_DATE_MIN_LENGTH,
         typed_columns: true,
     },
+    // Slash order and format checks run in every column.
+    DateFormsChange {
+        min_text_length: TWO_DIGIT_YEAR_MIN_LENGTH,
+        typed_columns: true,
+    },
 ];
 
 fn date_forms_rank(forms: Option<DateForms>) -> usize {
@@ -1222,6 +1230,7 @@ fn date_forms_rank(forms: Option<DateForms>) -> usize {
         Some(DateForms::SingleDigitDates) => 3,
         Some(DateForms::MonthNameDates) => 4,
         Some(DateForms::YearMonthDates) => 5,
+        Some(DateForms::TwoDigitYears) => 6,
     }
 }
 
@@ -2440,6 +2449,9 @@ mod tests {
         let monthly = Some(DateForms::YearMonthDates);
         assert_eq!(change(named, monthly), (7, true));
         assert_eq!(change(None, monthly), (7, true));
+        let short = Some(DateForms::TwoDigitYears);
+        assert_eq!(change(monthly, short), (6, true));
+        assert_eq!(change(short, None), (6, true));
     }
 
     fn complete() -> Sides<Evidence> {

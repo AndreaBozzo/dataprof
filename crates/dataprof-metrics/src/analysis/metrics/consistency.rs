@@ -4,7 +4,7 @@
 //! Key metrics: data type consistency, format violations, encoding issues.
 
 use super::utils::{
-    DATE_FORMAT_NAMES, DATE_FORMAT_REGEXES, MONTH_NAME_FORMAT, YEAR_MONTH_FORMAT,
+    DATE_FORMAT_NAMES, DATE_FORMAT_REGEXES, MONTH_NAME_FORMAT, TWO_DIGIT_FORMAT, YEAR_MONTH_FORMAT,
     is_likely_date_column,
 };
 use crate::analysis::inference::{
@@ -93,8 +93,9 @@ fn push_date_format_contribution(
     }
 
     let mut rule = BTreeMap::new();
+    let mut effective = date_formats;
+    let contradicting_other = slash.discount_contradictions(&mut effective);
     let (checked, failing) = if date_sum == 0 {
-        let (_, contradicting_other) = slash.contradicting();
         if let Some(order) = slash.majority_order() {
             rule.insert(
                 "dominant_slash_order".to_string(),
@@ -103,9 +104,6 @@ fn push_date_format_contribution(
         }
         (slash.other_total(), contradicting_other)
     } else {
-        let (contradicting_fixed, contradicting_other) = slash.contradicting();
-        let mut effective = date_formats;
-        effective[1] = effective[1].saturating_sub(contradicting_fixed);
         let mut dominant_idx = date_formats.iter().position(|&c| c > 0).unwrap_or(0);
         let mut dominant_count = effective[dominant_idx];
         for (idx, &count) in effective.iter().enumerate() {
@@ -124,7 +122,7 @@ fn push_date_format_contribution(
             ContributionRuleValue::Text(dominant_format.to_string()),
         );
         if let Some(order) = slash.majority_order()
-            && (dominant_idx == 1 || contradicting_other > 0)
+            && (matches!(dominant_idx, 1 | TWO_DIGIT_FORMAT) || contradicting_other > 0)
         {
             rule.insert(
                 "dominant_slash_order".to_string(),
@@ -729,7 +727,10 @@ impl ConsistencyCalculator {
                 }
             }
             if !matched_format {
-                if is_month_name_date(trimmed) {
+                if crate::stats::datetime::is_two_digit_year_date(trimmed) {
+                    counts[TWO_DIGIT_FORMAT] += 1;
+                    slash.record_short(trimmed);
+                } else if is_month_name_date(trimmed) {
                     counts[MONTH_NAME_FORMAT] += 1;
                 } else if year_month(trimmed).is_some() {
                     counts[YEAR_MONTH_FORMAT] += 1;
@@ -745,9 +746,8 @@ impl ConsistencyCalculator {
     fn count_mixed_date_formats(values: &[String]) -> usize {
         let (counts, slash) = Self::date_format_and_slash_counts(values);
         let sum: usize = counts.iter().sum();
-        let (contradicting_fixed, contradicting_other) = slash.contradicting();
         let mut effective = counts;
-        effective[1] = effective[1].saturating_sub(contradicting_fixed);
+        let contradicting_other = slash.discount_contradictions(&mut effective);
         let max = effective.iter().copied().max().unwrap_or(0);
         sum.saturating_sub(max) + contradicting_other
     }

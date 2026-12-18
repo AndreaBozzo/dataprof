@@ -1799,7 +1799,8 @@ per-value fallback and shared the single `DD/MM/YYYY` format bucket, so a
 mixed slash-date column scored full consistency with `mixed_date_formats`
 failing 0 and `invalid_dates` failing 0. Under `"majority_order"`, every slash
 form the order resolver reads (`%d/%m/%Y`, `%m/%d/%Y`, `%d/%m/%Y %H:%M:%S`,
-`%m/%d/%Y %H:%M:%S`) is counted per column when it has a four-digit year, and when both forced orders appear,
+`%m/%d/%Y %H:%M:%S`) is counted per column when it has a four-digit year
+or a two-digit year under `"two_digit_years"`. When both forced orders appear,
 values contradicting the majority forced order fail in `mixed_date_formats`
 with `rule.dominant_slash_order` recording `"day_first"` or `"month_first"`.
 Ambiguous values (`03/04/2026`) fit either order and never fail; values failing
@@ -1970,6 +1971,28 @@ The step reaches date columns, text from seven characters, and numeric or
 boolean columns containing text or dates. The gate uses this boundary for
 score comparisons. Fingerprints and text-date regression checks compare only
 under the same recorded grammar, so reprofile a baseline to compare them.
+
+## v1 additive value: `metric_semantics.date_forms` `"two_digit_years"`
+
+New reports record `"two_digit_years"`. This extends `"year_month_dates"`
+with a trailing two-digit year using the Python and POSIX `%y` pivot.
+Years `00` through `68` mean 2000 through 2068 (`01/01/68` is 2068-01-01).
+Years `69` through `99` mean 1969 through 1999 (`01/01/69` is 1969-01-01).
+
+Slash dates follow the column order and supply the same order evidence
+as four-digit dates. Dashed and dotted dates are day first and require
+two digits each for day and month. Numeric dates can include a time
+after a space (`1/5/24 8:30`, `15.01.24 10:30:00`). Month names in the
+four languages above work with the day before or after the name
+(`15-Jan-24`, `Jan 15, 24`, `15 gennaio 24`). The date must exist on the
+calendar. One- and three-digit years no longer supply a calendar reading.
+Leading years and dates without a day require four year digits.
+
+Consistency groups these spellings as `two_digit_year`, so `15/01/24`
+and `15/01/2024` count as mixed formats. The gate reaches date columns,
+text from six characters (`1/5/24`) and numeric or boolean columns that
+contain text or dates. Reprofile older baselines to compare fingerprints
+and text-date regressions under the same recorded grammar.
 
 ## Consistency counts a value in a date column once
 

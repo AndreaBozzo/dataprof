@@ -25,7 +25,6 @@ TEXT = (
     ["15 Janx 2024", "16 Janx 2024"],
     ["Mon, 15 Jan 2024", "Tue, 16 Jan 2024"],
     ["15 Jan 2024 10:30", "Jan 16, 2024T10:30"],
-    ["15 Jan 24", "Jan 16, 24"],
     ["May 5 people", "March 2024 report"],
     ["on 15 Jan 2024", "15 Jan 2024 shipped"],
 )
