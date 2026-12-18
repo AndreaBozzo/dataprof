@@ -235,12 +235,12 @@ fn column_analysis_types_them_as_dates() {
 }
 
 /// Forms just past the grammar stay text, so no date column counts every
-/// value invalid: a two-digit year, a three-digit day, a one-digit minute,
+/// value invalid: a three-digit year, a three-digit day, a one-digit minute,
 /// and a one-digit hour on an ISO date.
 #[test]
 fn forms_past_the_grammar_are_not_dates() {
     for values in [
-        ["1/2/24", "3/4/24"],
+        ["1/2/024", "3/4/024"],
         ["123/1/2026", "124/1/2026"],
         ["1/5/2026 8:3", "1/6/2026 9:4"],
         ["2026-06-01 8:30", "2026-06-02 9:30"],
@@ -270,7 +270,12 @@ fn fingerprints_under_another_date_grammar_are_not_compared() {
     let policy = QualityPolicy::new().forbid_value_changes(["d"]);
     let mut wrong = Vec::new();
     for (forms, status, definition) in [
-        ("year_month_dates", "passed", Value::Null),
+        ("two_digit_years", "passed", Value::Null),
+        (
+            "year_month_dates",
+            "not_evaluated",
+            Value::from("date_forms"),
+        ),
         (
             "single_digit_dates",
             "not_evaluated",
@@ -295,7 +300,7 @@ fn fingerprints_under_another_date_grammar_are_not_compared() {
             &dataprof::ReportSide::from_report(&report),
         );
         let changed = delta.columns[0].fingerprint_changed;
-        if changed != (forms == "year_month_dates").then_some(false) {
+        if changed != (forms == "two_digit_years").then_some(false) {
             wrong.push(format!("{forms}: fingerprint_changed {changed:?}"));
         }
     }

@@ -38,7 +38,7 @@ fn year_month_dates_are_dates_on_every_route() {
             continue;
         };
         let doc = serde_json::to_value(&report).unwrap();
-        if doc["metric_semantics"]["date_forms"] != "year_month_dates" {
+        if doc["metric_semantics"]["date_forms"] != "two_digit_years" {
             wrong.push(format!("{route}: {}", doc["metric_semantics"]));
         }
         for &(name, _) in DATES {

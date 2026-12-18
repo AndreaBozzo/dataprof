@@ -611,7 +611,7 @@ def test_every_input_path_records_the_same_metric_semantics(engine, tmp_path):
         "sampled_score_estimator": "population_weighted",
         "date_statistics": "every_value",
         "outlier_spread": "nonzero_iqr",
-        "date_forms": "year_month_dates",
+        "date_forms": "two_digit_years",
         "value_facts": "scan_tallies",
         "timeliness_staleness": "declared_only",
         "precision_scoring": "diagnostic_literal_scale",

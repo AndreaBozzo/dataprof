@@ -749,16 +749,12 @@ fn neighbouring_slash_forms_and_beyond_sample_boundary() {
         ));
     }
 
-    // Codes whose last field is no four-digit year are not dates.
+    // One- and three-digit years are codes.
     for (label, values) in [
         ("codes", ["13/2/5", "2/13/7", "14/3/9", "3/15/2"]),
         (
             "three_digits",
             ["13/2/500", "2/13/700", "14/3/900", "3/15/200"],
-        ),
-        (
-            "two_digit_years",
-            ["13/02/26", "02/13/26", "14/03/26", "03/15/26"],
         ),
     ] {
         let values: Vec<String> = values.iter().map(ToString::to_string).collect();

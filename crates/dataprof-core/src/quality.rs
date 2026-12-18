@@ -273,6 +273,8 @@ pub enum DateForms {
     MonthNameDates,
     /// Also reads a four-digit year and a numeric or named month as the first day of that month.
     YearMonthDates,
+    /// Also reads two-digit years in the range 1969 through 2068.
+    TwoDigitYears,
 }
 
 /// Which values are counted by column type inference and quality checks,

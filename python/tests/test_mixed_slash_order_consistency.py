@@ -318,11 +318,11 @@ def test_majority_tie_ambiguous_non_mixed_and_no_double_counting() -> None:
     "values",
     [
         ["13/2/5", "2/13/7", "14/3/9", "3/15/2"],
-        ["13/02/26", "02/13/26", "14/03/26", "03/15/26"],
+        ["13/02/026", "02/13/026", "14/03/026", "03/15/026"],
     ],
-    ids=["codes", "two_digit_years"],
+    ids=["codes", "three_digits"],
 )
-def test_values_without_a_four_digit_year_are_not_mixed_dates(
+def test_values_with_one_or_three_year_digits_are_not_mixed_dates(
     values: list[str], tmp_path: Path
 ) -> None:
     wrong = {}

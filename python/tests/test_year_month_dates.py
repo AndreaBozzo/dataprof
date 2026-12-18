@@ -55,7 +55,7 @@ def test_year_month_dates_on_every_route(tmp_path):
                     "2026-08-01",
                     "2026-09-01",
                     None,
-                    "year_month_dates",
+                    "two_digit_years",
                 ):
                     wrong.append(f"{route} {values} {dialect}: {observed}")
             for version in (report, dp.ProfileReport.from_json(report.to_json())):

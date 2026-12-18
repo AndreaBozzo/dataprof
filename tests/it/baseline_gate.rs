@@ -659,12 +659,12 @@ fn a_0_14_baseline_reaches_date_forms_where_a_minute_datetime_may_be_read() {
     // evidence, which `spaced_iso_datetimes` read as text, and the mixed slash
     // order count reads it in any column (#1451), a numeric one whose values
     // include text too. `single_digit_dates` types `1/2/2024` (8 characters) as
-    // a date. Year-month dates lower that threshold to 7 characters
+    // a date. Two-digit years lower that threshold to 6 characters
     // (#815).
     let floats = "1.5\n".repeat(11);
     let cases = [
         (
-            format!("id,status\n1,ok\n2,fail\n3,{}\n", "x".repeat(6)),
+            format!("id,status\n1,ok\n2,fail\n3,{}\n", "x".repeat(5)),
             false,
         ),
         (
@@ -700,19 +700,19 @@ fn a_0_14_baseline_reaches_date_forms_where_a_minute_datetime_may_be_read() {
 }
 
 #[test]
-fn year_month_date_forms_reach_text_from_seven_characters_and_mixed_typed_columns() {
+fn two_digit_years_reach_text_from_six_characters_and_mixed_typed_columns() {
     let floats = "1.5\n".repeat(11);
     let cases = [
-        ("v\nok\n123456\n".to_string(), false),
-        ("v\nok\n123456x\n".to_string(), true),
-        (format!("v\n{floats}2024-01\n2024-01-02\n"), true),
+        ("v\nok\n12345\n".to_string(), false),
+        ("v\nok\n12345x\n".to_string(), true),
+        (format!("v\n{floats}13/2/24\n2/13/24\n"), true),
         (format!("v\n{floats}"), false),
     ];
     let mut wrong = Vec::new();
     for (contents, held) in cases {
         let report = profile(&contents);
         let mut summary: Value = serde_json::from_str(&report.summary_json().unwrap()).unwrap();
-        summary["metric_semantics"]["date_forms"] = Value::from("month_name_dates");
+        summary["metric_semantics"]["date_forms"] = Value::from("year_month_dates");
         let baseline = ReportSide::from_summary_json(&summary.to_string()).unwrap();
         let result = QualityPolicy::new()
             .max_dimension_score_drop(QualityDimension::Consistency, 0.0)
