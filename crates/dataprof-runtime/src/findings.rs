@@ -1176,9 +1176,11 @@ fn ambiguous_dot_grouping(index: usize, column: &ColumnFacts, out: &mut Collecto
     );
 }
 
-/// Identifiers and native temporal and floating columns are ineligible.
-/// The tally excludes dense ID runs. Sparse IDs and phone numbers can
-/// still fit the epoch window, and a product code can spell a real day.
+/// Identifiers and native temporal and floating columns are ineligible, and
+/// so is a column with any value that is not a number (#815): a code column
+/// of `2023010419183` and `2023440JH0331` is not a timestamp column. The
+/// tally excludes dense ID runs. Sparse IDs and phone numbers can still fit
+/// the epoch window, and a product code can spell a real day.
 fn numeric_dates(index: usize, column: &ColumnFacts, non_null: usize, out: &mut Collector) {
     if !column.numeric_dates_applicable {
         return;
@@ -1198,6 +1200,7 @@ fn numeric_dates(index: usize, column: &ColumnFacts, non_null: usize, out: &mut 
     };
     if let Some(form) = column.numeric_date_form
         && count == forms.numeric
+        && forms.numeric == forms.classified_count()
     {
         out.column(
             code,
@@ -2040,12 +2043,18 @@ mod tests {
 
     #[test]
     fn numeric_dates_require_recorded_evidence() {
-        let mut candidate = classified("day", 2, 1, Some(0));
-        candidate.numeric_date_count = Some(2);
+        let mut candidate = classified("day", 3, 0, Some(0));
+        candidate.numeric_date_count = Some(3);
         candidate.numeric_date_form = Some(dataprof_core::NumericDateForm::CompactDate);
         let old = classified("old", 2, 1, Some(0));
-        let result = report(vec![candidate, old], ExecutionMetadata::new(3, 0, 3)).findings();
+        // A restored form on a column that also holds text is not reported.
+        let mut mixed = classified("mixed", 2, 1, Some(0));
+        mixed.numeric_date_count = Some(2);
+        mixed.numeric_date_form = Some(dataprof_core::NumericDateForm::CompactDate);
+        let result =
+            report(vec![candidate, old, mixed], ExecutionMetadata::new(3, 0, 3)).findings();
         assert!(codes(&result).contains(&(FindingCode::NumericDates, Some("day"))));
+        assert!(!codes(&result).contains(&(FindingCode::NumericDates, Some("mixed"))));
         assert_eq!(
             skipped(&result, FindingCode::NumericDates),
             Some(&NotEvaluatedReason::Unrecorded)

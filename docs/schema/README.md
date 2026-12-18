@@ -2006,8 +2006,10 @@ count leave the rule `unrecorded` where numeric values were present.
 
 The `numeric_dates` warning carries `form`, `numeric_date_count`,
 `numeric_count` and `non_null_count`. The column records `numeric_date_form`
-only when every numeric value shares one eligible reading. Mixed forms
-can contribute to the count without raising the warning.
+only when every value is a number and every one shares one eligible
+reading. Mixed forms, or values that are not numbers (a code column of
+`2023010419183` and `2023440JH0331`), can contribute to the count without
+raising the warning.
 
 * `compact_date` covers real calendar days in 1800 through 2199 written
   as `YYYYMMDD` or `YYYYMMDDHHMMSS`. A timestamp may end with a dot
