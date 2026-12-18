@@ -11,7 +11,9 @@ The resource yields one Arrow table per page, as a paginated API source does.
 dataprof profiles the pages as one stream, checks them against a policy file and
 the last accepted batch, and only a passing batch reaches the destination. The
 accepted report is kept in the pipeline's working directory, next to dlt's own
-state, so the next run compares against it.
+state, so the next batch compares against it. The demo runs in a temporary
+directory; a real pipeline keeps its working directory, and the report with it,
+between runs.
 """
 
 from __future__ import annotations

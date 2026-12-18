@@ -368,7 +368,9 @@ table. The rules live in [`dlt_orders_policy.json`](../../examples/dlt_orders_po
 which both dlt scripts share: at least one row, no null or repeated order IDs,
 and at most 25% fewer rows than the last accepted load. A passing load's report
 is saved in the pipeline's working directory, next to dlt's own state, and
-becomes the next run's baseline.
+becomes the baseline for the next load. The demo runs in a temporary
+directory, so each invocation starts without one; a real pipeline keeps its
+working directory, and the report with it, between runs.
 
 ```bash
 uv run examples/dlt_quality_checkpoint.py
