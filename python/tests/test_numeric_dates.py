@@ -175,3 +175,15 @@ def test_policy_and_old_summary():
     assert [r["reason"] for r in old.findings().not_evaluated if r["code"] == "numeric_dates"] == [
         "unrecorded"
     ]
+
+
+def test_rendered_flag_follows_the_finding_rule():
+    # A restored summary can carry a form whose count no longer covers every
+    # number; the rendered flag must then stay quiet, as the finding does.
+    report = dp.profile({"d": ["20240115", "20240116"]})
+    assert "every number could represent a date" in report.to_llm_context()
+    data = report.to_dict()
+    data["columns"][0]["numeric_date_count"] = 1
+    restored = dp.ProfileReport.from_dict(data)
+    assert not [f for f in restored.findings().findings if f.code == "numeric_dates"]
+    assert "every number could represent a date" not in restored.to_llm_context()

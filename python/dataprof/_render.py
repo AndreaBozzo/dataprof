@@ -231,6 +231,28 @@ def _dot_grouping_flag(col: ColumnProfile) -> tuple[float, str] | None:
     )
 
 
+def _numeric_date_flag(col: ColumnProfile) -> tuple[float, str] | None:
+    """Flag a column every number of which reads as one compact or epoch date.
+
+    The rule of the ``numeric_dates`` finding (#815): a recorded form, on a
+    string or integer column or a float column that also holds other values,
+    and a count that covers every numeric value.
+    """
+    form = col.numeric_date_form
+    counts = _homogeneity_counts(col.type_homogeneity)
+    if not form or counts is None:
+        return None
+    applies = col.data_type in ("string", "integer") or (
+        col.data_type == "float" and counts["numeric"] < sum(counts.values())
+    )
+    if not applies or not counts["numeric"] or col.numeric_date_count != counts["numeric"]:
+        return None
+    return (
+        70.0,
+        f"{_one_line(col.name)}: every number could represent a date ({form.replace('_', ' ')})",
+    )
+
+
 def _column_flags(col: ColumnProfile) -> list[tuple[float, str]]:
     """Derive ``(severity, text)`` quality flags for one column.
 
@@ -274,9 +296,9 @@ def _column_flags(col: ColumnProfile) -> list[tuple[float, str]]:
     dot_grouping = _dot_grouping_flag(col)
     if dot_grouping is not None:
         flags.append(dot_grouping)
-    if col.numeric_date_form:
-        form = col.numeric_date_form.replace("_", " ")
-        flags.append((70.0, f"{_one_line(col.name)}: every number could represent a date ({form})"))
+    numeric_dates = _numeric_date_flag(col)
+    if numeric_dates is not None:
+        flags.append(numeric_dates)
 
     return flags
 

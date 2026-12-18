@@ -80,6 +80,13 @@ ABSENT_STATS: dict[tuple[str, str], tuple[str, ...]] = {
     ("pandas", "n"): ("exact",),
 }
 
+# Column fields an engine leaves out for the same reason: (engine, column) ->
+# serialized fields absent there. A declared float column holding only numbers
+# gets no `numeric_date_count` (#815), and pandas declares `n` float.
+ABSENT_FIELDS: dict[tuple[str, str], tuple[str, ...]] = {
+    ("pandas", "n"): ("numeric_date_count",),
+}
+
 # Same mechanism for the quality block: (engine, dimension, field) -> value.
 QUALITY_EXCEPTIONS: dict[tuple[str, str, str], Any] = {
     # Downstream of the `n` widening above: four more values are numeric once
@@ -495,6 +502,9 @@ def assert_profiles_match(engine: str, report, reference, exceptions) -> None:
         for key in ABSENT_STATS.get((engine, column["name"]), ()):
             assert key in column["stats"], f"absence names an unknown statistic: {key}"
             del column["stats"][key]
+        for key in ABSENT_FIELDS.get((engine, column["name"]), ()):
+            assert key in column, f"absence names an unknown serialized field: {key}"
+            del column[key]
     # No approximation or post-export re-rounding here: consumers see these
     # exact numbers, including every optional statistic and absence marker.
     # Each route declares its own column types, or none (#906): provenance.
@@ -510,6 +520,8 @@ def assert_profiles_match(engine: str, report, reference, exceptions) -> None:
                 column[field] = value.capitalize() if field == "data_type" else value
         for key in ABSENT_STATS.get((engine, column["name"]), ()):
             del column["stats"]["Numeric"][key]
+        for key in ABSENT_FIELDS.get((engine, column["name"]), ()):
+            del column[key]
     assert without_native_type(
         json.loads(report.to_json())["column_profiles"]
     ) == without_native_type(canonical_columns), engine
