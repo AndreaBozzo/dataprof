@@ -352,8 +352,8 @@ impl SlashOrderCounts {
                 self.month_only_other,
             )
         };
-        counts[1] -= fixed;
-        counts[TWO_DIGIT_FORMAT] -= short;
+        counts[1] = counts[1].saturating_sub(fixed);
+        counts[TWO_DIGIT_FORMAT] = counts[TWO_DIGIT_FORMAT].saturating_sub(short);
         other
     }
 }
