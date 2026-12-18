@@ -327,11 +327,13 @@ pub fn build_column_profile<'a>(input: impl Into<ColumnProfileView<'a>>) -> Colu
         type_homogeneity,
         locale_number_count,
         zero_padded_count,
+        dot_grouped_count,
         pattern_values_checked,
         stats,
         patterns,
     ) = if input.data_type == DataType::Nested {
         (
+            None,
             None,
             None,
             None,
@@ -515,6 +517,21 @@ pub fn build_column_profile<'a>(input: impl Into<ColumnProfileView<'a>>) -> Colu
             Some(lexical.locale_number_count()),
             // Over the same values, a subset of `numeric` above.
             Some(lexical.zero_padded_count()),
+            // Over the same values written as text. A declared numeric, date
+            // or boolean type fixes what the value is, so none of its values
+            // is a dot group even when it arrives as text, as a database
+            // `NUMERIC` does (#433).
+            Some(
+                if input
+                    .native_type
+                    .as_ref()
+                    .is_some_and(declares_non_text_value_type)
+                {
+                    0
+                } else {
+                    lexical.dot_grouped_count()
+                },
+            ),
             // The values the patterns above were detected over: every value read,
             // from the same tally (#1444). Through 0.14 the patterns read the
             // retained sample on an engine that keeps one (#1399).
@@ -537,6 +554,7 @@ pub fn build_column_profile<'a>(input: impl Into<ColumnProfileView<'a>>) -> Colu
         type_homogeneity,
         locale_number_count,
         zero_padded_count,
+        dot_grouped_count,
         pattern_values_checked,
         native_type: input.native_type,
         stats,
@@ -602,9 +620,43 @@ pub fn mark_container_columns(
         .collect()
 }
 
+/// Whether `native` declares a value type other than text. A pandas `object`
+/// or `category` column names no value type, so it does not (#433). An Arrow
+/// extension type counts as one: a PostgreSQL `NUMERIC` can arrive through
+/// ADBC as `arrow.opaque` over strings (#1358).
+fn declares_non_text_value_type(native: &NativeType) -> bool {
+    let untyped = native.system == NativeType::PANDAS
+        && matches!(native.name.as_str(), "object" | "category");
+    !untyped && !native.declares_text()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a declaration that fixes a non-text value type zeroes the count
+    /// (#433): pandas `object` and `category` name none.
+    #[test]
+    fn dot_groups_are_zeroed_only_under_a_declared_non_text_type() {
+        let cases = [
+            (NativeType::PANDAS, "float64", true),
+            (NativeType::ARROW, "double", true),
+            (NativeType::POSTGRESQL, "NUMERIC", true),
+            (NativeType::PANDAS, "object", false),
+            (NativeType::PANDAS, "category", false),
+            (NativeType::PANDAS, "string", false),
+            (NativeType::ARROW, "string", false),
+            (NativeType::ARROW, "extension<arrow.opaque>", true),
+        ];
+        let wrong: Vec<String> = cases
+            .iter()
+            .filter(|(system, name, want)| {
+                declares_non_text_value_type(&NativeType::new(*system, *name)) != *want
+            })
+            .map(|(system, name, want)| format!("{system} {name}: expected {want}"))
+            .collect();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
 
     #[test]
     fn type_homogeneity_comes_from_the_engine_tally_not_the_sample() {

@@ -308,6 +308,10 @@ Numbers written with a decimal comma or digit grouping, such as `1.234,56` from
 a European spreadsheet export, are not parsed as numbers and land in `text`.
 `locale_number_count` says how many of the text values they are, and the
 `locale_numbers` finding names a column where they are at least half of them.
+A column of values such as `27.977` is the opposite case: it is read as
+decimals, while in a German or Italian export it holds thousands. The
+`ambiguous_dot_grouping` finding names a float column whose every number has
+that form (`dot_grouped_count`).
 
 ### Uniqueness
 

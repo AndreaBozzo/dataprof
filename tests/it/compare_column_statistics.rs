@@ -309,6 +309,7 @@ fn all_null_and_empty_numeric_stats_read_as_none_never_zero() {
             type_homogeneity: None,
             locale_number_count: None,
             zero_padded_count: None,
+            dot_grouped_count: None,
             pattern_values_checked: None,
             native_type: None,
             stats: ColumnStats::Numeric(NumericStats::empty()),

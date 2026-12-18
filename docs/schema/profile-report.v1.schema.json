@@ -187,6 +187,15 @@
         "data_type": {
           "$ref": "#/$defs/DataType"
         },
+        "dot_grouped_count": {
+          "description": "Of the values `type_homogeneity` counted as `numeric`, how many are\nwritten as one dot group: one to three digits, a dot and three digits,\nsuch as `27.977` (#433).\n\nThey read as decimals, while in a locale that groups thousands with a\ndot `27.977` is twenty-seven thousand. When every numeric value of a\n`float` column has this form, the `ambiguous_dot_grouping` finding\nnames the column, since its statistics may be a thousandth of the\nsource's values. A column whose source declared a type other than text,\nsuch as an Arrow `double`, records `Some(0)`; a pandas `object` or\n`category` column declares none. A value read from a typed array, such\nas a pandas `object` column of floats, is never counted.\n\nCounted over the same values as `type_homogeneity`, and present\nwhenever it is. `None` means the count did not run, including a report\nwritten before dataprof recorded it; `Some(0)` means none were found.",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "fingerprint": {
           "description": "Order-independent fingerprint of all column values, including nulls.\nAbsent when the values are unavailable or the read was incomplete.",
           "pattern": "^[0-9a-f]{32}$",
@@ -2392,6 +2401,14 @@
       "properties": {
         "data_type": {
           "$ref": "#/$defs/PythonDataType"
+        },
+        "dot_grouped_count": {
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "fingerprint": {
           "pattern": "^[0-9a-f]{32}$",

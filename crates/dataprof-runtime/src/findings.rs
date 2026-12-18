@@ -100,6 +100,10 @@ impl fmt::Display for Severity {
 pub enum FindingCode {
     /// Every value of a column is null.
     AllNull,
+    /// Every numeric value of a float column is written as one dot group,
+    /// such as `27.977`, which is a decimal in one convention and a thousand
+    /// times more where a dot groups thousands (#433).
+    AmbiguousDotGrouping,
     /// Every non-null value of a column is the same one.
     ConstantColumn,
     /// Delimiter detection found a second candidate that read the sampled CSV
@@ -141,8 +145,9 @@ impl FindingCode {
     /// Every code, in declared order. A new code is added here too: parsing
     /// a code name, and so `QualityPolicy::forbid_findings` from a binding,
     /// reads this list.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::AllNull,
+        Self::AmbiguousDotGrouping,
         Self::ConstantColumn,
         Self::DelimiterAmbiguous,
         Self::DuplicateRows,
@@ -164,6 +169,7 @@ impl FindingCode {
     pub fn severity(self) -> Severity {
         match self {
             Self::AllNull
+            | Self::AmbiguousDotGrouping
             | Self::DelimiterAmbiguous
             | Self::DuplicateRows
             | Self::FutureDates
@@ -187,6 +193,11 @@ impl FindingCode {
     fn summary(self) -> &'static str {
         match self {
             Self::AllNull => "every value in this column is null",
+            Self::AmbiguousDotGrouping => {
+                "every number in this column is written as one dot group, such as 27.977, \
+                 which was read as a decimal; where a dot groups thousands, each value is a \
+                 thousand times larger than its statistics say"
+            }
             Self::ConstantColumn => "every non-null value in this column is the same",
             Self::DelimiterAmbiguous => {
                 "another delimiter reads the sampled CSV records as well as the one detection \
@@ -230,6 +241,7 @@ impl fmt::Display for FindingCode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let name = match self {
             Self::AllNull => "all_null",
+            Self::AmbiguousDotGrouping => "ambiguous_dot_grouping",
             Self::ConstantColumn => "constant_column",
             Self::DelimiterAmbiguous => "delimiter_ambiguous",
             Self::DuplicateRows => "duplicate_rows",
@@ -486,6 +498,9 @@ struct ColumnFacts {
     name: String,
     /// Typed as an identifier, which `mixed_types` and `locale_numbers` exempt.
     identifier: bool,
+    /// Typed `float`, the only type `ambiguous_dot_grouping` reads.
+    #[serde(default)]
+    float: bool,
     total_count: usize,
     null_count: usize,
     unique_count: Option<usize>,
@@ -494,6 +509,9 @@ struct ColumnFacts {
     unique_count_is_approximate: Option<bool>,
     type_homogeneity: Option<TypeHomogeneity>,
     locale_number_count: Option<usize>,
+    /// Absent on a report written before dataprof counted it (#433).
+    #[serde(default)]
+    dot_grouped_count: Option<usize>,
     patterns: Option<Vec<PatternFacts>>,
     /// The values `patterns` were detected over; absent before #1399.
     #[serde(default)]
@@ -644,12 +662,14 @@ impl From<&ProfileReport> for FindingsInput {
                 .map(|column| ColumnFacts {
                     name: column.name.clone(),
                     identifier: column.data_type == DataType::Identifier,
+                    float: column.data_type == DataType::Float,
                     total_count: column.total_count,
                     null_count: column.null_count,
                     unique_count: column.unique_count,
                     unique_count_is_approximate: column.unique_count_is_approximate,
                     type_homogeneity: column.type_homogeneity,
                     locale_number_count: column.locale_number_count,
+                    dot_grouped_count: column.dot_grouped_count,
                     pattern_values_checked: column.pattern_values_checked,
                     patterns: column.patterns.as_ref().map(|patterns| {
                         patterns
@@ -736,12 +756,14 @@ impl TryFrom<&crate::flat_summary::FlatSummary> for FindingsInput {
                     Ok(ColumnFacts {
                         name: column.name.clone(),
                         identifier: column.data_type.as_deref() == Some("identifier"),
+                        float: column.data_type.as_deref() == Some("float"),
                         total_count: recorded(column.total_count, "total_count", &column.name)?,
                         null_count: recorded(column.null_count, "null_count", &column.name)?,
                         unique_count: column.unique_count,
                         unique_count_is_approximate: column.unique_count_is_approximate,
                         type_homogeneity: column.type_homogeneity,
                         locale_number_count: column.locale_number_count,
+                        dot_grouped_count: column.dot_grouped_count,
                         pattern_values_checked: column.pattern_values_checked,
                         patterns: column.patterns.as_ref().map(|patterns| {
                             patterns
@@ -950,6 +972,7 @@ impl FindingPolicy {
         }
 
         locale_numbers(index, column, out);
+        ambiguous_dot_grouping(index, column, out);
         self.mixed_types(index, column, non_null, out);
         sensitive_patterns(index, column, non_null, out);
     }
@@ -1064,6 +1087,56 @@ fn locale_numbers(index: usize, column: &ColumnFacts, out: &mut Collector) {
             // Counted over the values the profiler retained, as in
             // `mixed_types`.
             ("classified_count", EvidenceValue::Count(classified)),
+            (
+                "non_null_count",
+                EvidenceValue::Count(column.total_count.saturating_sub(column.null_count)),
+            ),
+        ],
+    );
+}
+
+/// Report a float column every numeric value of which is written as one dot
+/// group (#433).
+///
+/// `27.977` is a decimal where a dot marks the fraction and twenty-seven
+/// thousand where it groups thousands. Read as decimals, such a column's
+/// statistics are a thousandth of the source's values, and nothing else in
+/// the report shows it. Every numeric value, so that a column of measurements
+/// with other decimal places (`0.5`, `12.25`) or any value of four or more
+/// integer digits (`1234.567`) is not reported. A column of real three-place
+/// decimals between 1 and 999 (`1.500` kg) is reported too: the values alone
+/// cannot tell the two readings apart.
+fn ambiguous_dot_grouping(index: usize, column: &ColumnFacts, out: &mut Collector) {
+    let name = column.name.as_str();
+    if !column.float {
+        return;
+    }
+    let Some(homogeneity) = column.type_homogeneity.as_ref() else {
+        out.skip(
+            FindingCode::AmbiguousDotGrouping,
+            NotEvaluatedReason::NotComputed,
+            name,
+        );
+        return;
+    };
+    let Some(dot_grouped) = column.dot_grouped_count else {
+        out.skip(
+            FindingCode::AmbiguousDotGrouping,
+            NotEvaluatedReason::Unrecorded,
+            name,
+        );
+        return;
+    };
+    if dot_grouped == 0 || dot_grouped != homogeneity.numeric {
+        return;
+    }
+    out.column(
+        FindingCode::AmbiguousDotGrouping,
+        index,
+        name,
+        [
+            ("dot_grouped_count", EvidenceValue::Count(dot_grouped)),
+            ("numeric_count", EvidenceValue::Count(homogeneity.numeric)),
             (
                 "non_null_count",
                 EvidenceValue::Count(column.total_count.saturating_sub(column.null_count)),
@@ -1619,6 +1692,7 @@ mod tests {
             type_homogeneity: None,
             locale_number_count: None,
             zero_padded_count: None,
+            dot_grouped_count: None,
             pattern_values_checked: None,
             native_type: None,
             stats: ColumnStats::None,

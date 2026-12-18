@@ -524,6 +524,7 @@ impl ColumnState {
             rendered,
             self.plan.include_patterns,
             self.plan.include_value_quality,
+            false,
         );
         self.dates
             .update_present_classified_returning_date(rendered, classified.class);
@@ -555,6 +556,7 @@ impl ColumnState {
             sample_placeholder,
             self.plan.include_patterns,
             self.plan.include_value_quality,
+            false,
         );
         self.dates
             .update_present_classified_returning_date(sample_placeholder, classified.class);
@@ -638,6 +640,7 @@ impl ColumnState {
             value,
             self.plan.include_patterns,
             self.plan.include_value_quality,
+            true,
         );
 
         let parsed_date = if is_bounded || self.plan.timeliness_window.is_some() {

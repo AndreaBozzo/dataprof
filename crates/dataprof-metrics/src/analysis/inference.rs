@@ -506,6 +506,8 @@ pub struct LexicalTally {
     integers: usize,
     /// Numeric values written with a leading zero, such as `007` (#814).
     zero_padded: usize,
+    /// Numeric values written as one dot group, such as `27.977` (#433).
+    dot_grouped: usize,
     /// Numeric values that are an eight-digit `YYYYMMDD` calendar date.
     compact_dates: usize,
     /// Date values in a form [`is_inferred_date_token`] types a column by.
@@ -546,7 +548,7 @@ impl LexicalTally {
     /// Count one value that has already survived null classification.
     #[doc(hidden)]
     pub fn record_present(&mut self, value: &str) -> LexicalClass {
-        self.record_present_for_packs_classified(value, true, true)
+        self.record_present_for_packs_classified(value, true, true, true)
             .class
     }
 
@@ -555,17 +557,21 @@ impl LexicalTally {
     /// (#1564).
     #[doc(hidden)]
     pub fn record_present_classified<'a>(&mut self, value: &'a str) -> ClassifiedCell<'a> {
-        self.record_present_for_packs_classified(value, true, true)
+        self.record_present_for_packs_classified(value, true, true, true)
     }
 
     /// Classify a present value for the selected packs and return its parsed
     /// numeric token, so no accumulator parses the same text again (#1564).
     /// The caller must use the same selection throughout a scan.
+    ///
+    /// `written_as_text` is false for a value rendered from a typed array: a
+    /// float read as a float was never written as a dot group (#433).
     pub(crate) fn record_present_for_packs_classified<'a>(
         &mut self,
         value: &'a str,
         patterns: bool,
         quality: bool,
+        written_as_text: bool,
     ) -> ClassifiedCell<'a> {
         let trimmed = value.trim();
         let Classified {
@@ -590,6 +596,7 @@ impl LexicalTally {
                 if zero_padded {
                     self.zero_padded += 1;
                 }
+                self.dot_grouped += usize::from(written_as_text && is_dot_grouped_token(trimmed));
                 let compact_date = is_compact_date_token(trimmed);
                 if compact_date {
                     self.compact_dates += 1;
@@ -709,6 +716,7 @@ impl LexicalTally {
         self.forms.text += text;
         self.integers += other.integers;
         self.zero_padded += other.zero_padded;
+        self.dot_grouped += other.dot_grouped;
         self.compact_dates += other.compact_dates;
         self.inferred_dates += other.inferred_dates;
         self.locale_numbers += other.locale_numbers;
@@ -851,6 +859,12 @@ impl LexicalTally {
     /// a profile reports as `zero_padded_count`.
     pub fn zero_padded_count(&self) -> usize {
         self.zero_padded
+    }
+
+    /// Of the values counted as numeric, how many are written as one dot
+    /// group (`27.977`), which a profile reports as `dot_grouped_count`.
+    pub fn dot_grouped_count(&self) -> usize {
+        self.dot_grouped
     }
 
     /// The column's type, from the shares of the values counted.
@@ -1022,6 +1036,22 @@ fn digit_code_rule(numeric: usize, zero_padded: usize, compact_dates: usize) -> 
 /// without parsing it again.
 pub(crate) fn is_digit_code_token(value: &str) -> bool {
     is_zero_padded_digits(value) || is_compact_date_token(value)
+}
+
+/// One to three digits without a leading zero, a dot and exactly three
+/// digits, after an optional sign: `27.977`, `-1.500`, not `0.500`,
+/// `1234.567` or `27.97` (#433). A decimal reading and a thousands-group
+/// reading of these values differ by a factor of a thousand.
+pub(crate) fn is_dot_grouped_token(value: &str) -> bool {
+    let digits = value.strip_prefix(['+', '-']).unwrap_or(value).as_bytes();
+    let Some(dot) = digits.iter().position(|&b| b == b'.') else {
+        return false;
+    };
+    let (whole, fraction) = (&digits[..dot], &digits[dot + 1..]);
+    (1..=3).contains(&whole.len())
+        && whole[0] != b'0'
+        && fraction.len() == 3
+        && whole.iter().chain(fraction).all(u8::is_ascii_digit)
 }
 
 /// `0` followed by one or more ASCII digits, and nothing else.
@@ -1347,6 +1377,31 @@ mod tests {
         quantities.merge(&LexicalTally::from_values(&["007"]));
         assert_eq!(quantities.data_type(), DataType::String);
         assert_eq!(quantities.zero_padded_count(), 1);
+    }
+
+    #[test]
+    fn dot_grouped_tokens_are_one_to_three_digits_a_dot_and_three() {
+        for value in ["27.977", "1.500", "999.999", "-1.205", "+12.990"] {
+            assert!(is_dot_grouped_token(value), "{value}");
+        }
+        for value in [
+            "0.500",
+            "1234.567",
+            "27.97",
+            "27.9770",
+            "27977",
+            "1.205.000",
+            "-0.500",
+            ".977",
+            "27.",
+            "2a.977",
+            "27.97a",
+            "--1.500",
+        ] {
+            assert!(!is_dot_grouped_token(value), "{value}");
+        }
+        let tally = LexicalTally::from_values(&["27.977", "1.5", "0.500", "abc", "519.779"]);
+        assert_eq!(tally.dot_grouped_count(), 2);
     }
 
     #[test]

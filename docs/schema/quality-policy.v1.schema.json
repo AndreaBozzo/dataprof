@@ -125,6 +125,7 @@
       "description": "Stable identifier for a `findings()` rule (`FindingCode::ALL`).",
       "enum": [
         "all_null",
+        "ambiguous_dot_grouping",
         "constant_column",
         "delimiter_ambiguous",
         "duplicate_rows",

@@ -236,6 +236,7 @@ fn the_schema_keeps_every_published_name() {
             "FindingCode",
             &[
                 "all_null",
+                "ambiguous_dot_grouping",
                 "constant_column",
                 "delimiter_ambiguous",
                 "duplicate_rows",
