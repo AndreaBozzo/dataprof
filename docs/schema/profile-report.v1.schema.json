@@ -238,6 +238,26 @@
           "minimum": 0,
           "type": "integer"
         },
+        "numeric_date_count": {
+          "description": "Numeric values matching any compact or epoch form, including mixed forms.\nCounted on string, integer and mixed lexical float columns. Absent when unmeasured.",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "numeric_date_form": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NumericDateForm"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Shared candidate after excluding dense epoch runs. Absent without\na single plausible reading, or when the count did not run."
+        },
         "pattern_values_checked": {
           "description": "How many non-null values `patterns` were detected over (#1399): every\nvalue read, on every route, counted by the same scan as\n`type_homogeneity` (#1444).\n\nShort of `total_count - null_count`, the patterns describe a sample,\nand a pattern finding says nothing about the values outside it.\nPresent whenever `patterns` is; `None` means detection did not run,\nincluding a report written before dataprof recorded the count.",
           "format": "uint",
@@ -1923,6 +1943,17 @@
         }
       ]
     },
+    "NumericDateForm": {
+      "description": "A single plausible date reading shared by every numeric value (#815).",
+      "enum": [
+        "compact_date",
+        "epoch_seconds",
+        "epoch_milliseconds",
+        "epoch_microseconds",
+        "epoch_nanoseconds"
+      ],
+      "type": "string"
+    },
     "NumericNullRule": {
       "description": "How numeric null sentinels are parsed and matched.",
       "oneOf": [
@@ -2453,6 +2484,24 @@
           "type": [
             "number",
             "null"
+          ]
+        },
+        "numeric_date_count": {
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "numeric_date_form": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NumericDateForm"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "pattern_values_checked": {

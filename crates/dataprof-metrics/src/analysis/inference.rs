@@ -2,7 +2,7 @@ use regex::Regex;
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-use dataprof_core::{LexicalClass, TypeHomogeneity};
+use dataprof_core::{LexicalClass, NumericDateForm, TypeHomogeneity};
 
 use crate::analysis::metrics::accuracy::{
     RULE_REGION_COUNT, classify_rule_region_f64, classify_rule_region_i64, classify_rule_region_u64,
@@ -508,8 +508,10 @@ pub struct LexicalTally {
     zero_padded: usize,
     /// Numeric values written as one dot group, such as `27.977` (#433).
     dot_grouped: usize,
-    /// Numeric values that are an eight-digit `YYYYMMDD` calendar date.
+    /// Calendar days and timestamps written in compact form.
     compact_dates: usize,
+    epochs: usize,
+    epoch_range: Option<(i64, i64)>,
     /// Date values in a form [`is_inferred_date_token`] types a column by.
     inferred_dates: usize,
     /// Text values that are locale-formatted numbers.
@@ -600,6 +602,13 @@ impl LexicalTally {
                 let compact_date = is_compact_date_token(trimmed);
                 if compact_date {
                     self.compact_dates += 1;
+                }
+                if let NumericToken::IntegerI64 { value, .. } = numeric_token
+                    && !trimmed.starts_with(['+', '0'])
+                    && epoch_form(value).is_some()
+                {
+                    self.epochs += 1;
+                    self.extend_epoch_range(value, value);
                 }
                 is_digit_code = zero_padded || compact_date;
                 if !quality {
@@ -719,6 +728,10 @@ impl LexicalTally {
         self.zero_padded += other.zero_padded;
         self.dot_grouped += other.dot_grouped;
         self.compact_dates += other.compact_dates;
+        self.epochs += other.epochs;
+        if let Some((min, max)) = other.epoch_range {
+            self.extend_epoch_range(min, max);
+        }
         self.inferred_dates += other.inferred_dates;
         self.locale_numbers += other.locale_numbers;
         self.quality.merge(&other.quality);
@@ -868,6 +881,32 @@ impl LexicalTally {
         self.dot_grouped
     }
 
+    fn extend_epoch_range(&mut self, min: i64, max: i64) {
+        let (low, high) = self.epoch_range.get_or_insert((min, max));
+        *low = (*low).min(min);
+        *high = (*high).max(max);
+    }
+
+    /// Keep the count even for mixed readings. For ten or more values,
+    /// suppress a nonconstant epoch range packed into at most as many ticks
+    /// as rows. This excludes consecutive IDs, but also dense real samples.
+    /// Short runs, sparse IDs and phone numbers in range can still match.
+    pub(crate) fn numeric_dates(&self) -> (usize, Option<NumericDateForm>) {
+        let n = self.forms.numeric;
+        let form = if n > 0 && self.compact_dates == n {
+            Some(NumericDateForm::CompactDate)
+        } else if let Some((min, max)) = self.epoch_range
+            && self.epochs == n
+            && epoch_form(min) == epoch_form(max)
+            && (n < 10 || min == max || (max - min) as u64 >= n as u64)
+        {
+            epoch_form(min)
+        } else {
+            None
+        };
+        (self.compact_dates + self.epochs, form)
+    }
+
     /// The column's type, from the shares of the values counted.
     ///
     /// Numbers come first, unless the values are digit codes; then booleans
@@ -986,8 +1025,7 @@ pub(crate) fn is_date_token(value: &str) -> bool {
 ///   written that way, but one stray code among many quantities does not make
 ///   them codes (#788), so the rule is a share. `0` alone is a quantity and
 ///   does not count.
-/// - Every numeric value is an eight-digit `YYYYMMDD` calendar date, such as
-///   `20240115`. Recognizing these as dates is #815; until then they are text.
+/// - Every numeric value is a compact calendar day or timestamp (#815).
 ///
 /// Both inference paths, [`infer_type`] and the streaming one, ask this before
 /// typing a column numeric, so every engine and input path agrees. A column a
@@ -1060,13 +1098,33 @@ fn is_zero_padded_digits(value: &str) -> bool {
     value.len() > 1 && value.starts_with('0') && value.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// An eight-digit `YYYYMMDD` value naming a real calendar day in 1800-2199.
+/// Unix timestamps from 2000 inclusive to 2100 exclusive. The windows
+/// are disjoint, so the two endpoints suffice to check a shared scale.
+fn epoch_form(value: i64) -> Option<NumericDateForm> {
+    use NumericDateForm::*;
+    match value {
+        946_684_800..4_102_444_800 => Some(EpochSeconds),
+        946_684_800_000..4_102_444_800_000 => Some(EpochMilliseconds),
+        946_684_800_000_000..4_102_444_800_000_000 => Some(EpochMicroseconds),
+        946_684_800_000_000_000..4_102_444_800_000_000_000 => Some(EpochNanoseconds),
+        _ => None,
+    }
+}
+
+/// A real day in 1800-2199, optionally with HHMMSS and 1-9 fractional digits.
 ///
 /// The year window keeps arbitrary eight-digit numbers out: `10101010` is a
 /// valid date in year 1010, and no data this profiler reads dates from then.
 fn is_compact_date_token(value: &str) -> bool {
     let digits = value.as_bytes();
-    if digits.len() != 8 || !digits.iter().all(u8::is_ascii_digit) {
+    let digits = match digits.len() {
+        8 | 14 => digits,
+        16..=24 if digits[14] == b'.' && digits[15..].iter().all(u8::is_ascii_digit) => {
+            &digits[..14]
+        }
+        _ => return false,
+    };
+    if !digits.iter().all(u8::is_ascii_digit) {
         return false;
     }
     let number = |range: std::ops::Range<usize>| {
@@ -1076,6 +1134,7 @@ fn is_compact_date_token(value: &str) -> bool {
     };
     let year = number(0..4);
     (1800..=2199).contains(&year)
+        && (digits.len() == 8 || (number(8..10) < 24 && number(10..12) < 60 && number(12..14) < 60))
         && chrono::NaiveDate::from_ymd_opt(year as i32, number(4..6), number(6..8)).is_some()
 }
 
@@ -1315,6 +1374,56 @@ mod tests {
             ("N/A", LexicalClass::Text),
         ] {
             assert_eq!(lexical_class(value), expected, "{value}");
+        }
+    }
+
+    #[test]
+    fn compact_timestamp_tokens() {
+        for token in [
+            "18000101000000",
+            "21991231235959.1",
+            "20240229235959.123456789",
+        ] {
+            assert!(is_compact_date_token(token), "{token}");
+        }
+        for token in [
+            "20230229000000",
+            "20240101240000",
+            "20240101006000",
+            "20240101000060",
+            "20240101000000.",
+            "20240101000000.1234567890",
+            "20240101000000.1x",
+        ] {
+            assert!(!is_compact_date_token(token), "{token}");
+        }
+    }
+
+    #[test]
+    fn compact_counts_merge() {
+        let mut tally = LexicalTally::from_values(&["20240115"]);
+        tally.merge(&LexicalTally::from_values(&["20240229", "other"]));
+        assert_eq!(
+            tally.numeric_dates(),
+            (2, Some(NumericDateForm::CompactDate))
+        );
+    }
+
+    #[test]
+    fn epoch_counts_merge() {
+        let mut tally = LexicalTally::from_values(&["946684800"]);
+        tally.merge(&LexicalTally::from_values(&["4102444799"]));
+        assert_eq!(
+            tally.numeric_dates(),
+            (2, Some(NumericDateForm::EpochSeconds))
+        );
+        tally.merge(&LexicalTally::from_values(&["946684800000"]));
+        assert_eq!(tally.numeric_dates(), (3, None));
+        for start in [1_100_000_000, 2_000_000_000] {
+            let ids: Vec<_> = (start..start + 60).map(|id| id.to_string()).collect();
+            let mut tally = LexicalTally::from_values(&ids[30..]);
+            tally.merge(&LexicalTally::from_values(&ids[..30]));
+            assert_eq!(tally.numeric_dates(), (60, None));
         }
     }
 

@@ -127,6 +127,8 @@ pub enum FindingCode {
     MixedTypes,
     /// A column's null share is at or above the policy threshold.
     NullHeavy,
+    /// Every number in a column admits the same compact or epoch date reading.
+    NumericDates,
     /// The scan stopped early or sampled rows.
     PartialScan,
     /// Rows had a different field count from the header and were recovered.
@@ -145,7 +147,7 @@ impl FindingCode {
     /// Every code, in declared order. A new code is added here too: parsing
     /// a code name, and so `QualityPolicy::forbid_findings` from a binding,
     /// reads this list.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::AllNull,
         Self::AmbiguousDotGrouping,
         Self::ConstantColumn,
@@ -157,6 +159,7 @@ impl FindingCode {
         Self::LocaleNumbers,
         Self::MixedTypes,
         Self::NullHeavy,
+        Self::NumericDates,
         Self::PartialScan,
         Self::RaggedRows,
         Self::RecordsSkipped,
@@ -178,6 +181,7 @@ impl FindingCode {
             | Self::LocaleNumbers
             | Self::MixedTypes
             | Self::NullHeavy
+            | Self::NumericDates
             | Self::RaggedRows
             | Self::RecordsSkipped
             | Self::TemporalOrderViolations
@@ -219,6 +223,7 @@ impl FindingCode {
             }
             Self::MixedTypes => "this column's values are split across lexical types",
             Self::NullHeavy => "this column's null share is at or above the threshold",
+            Self::NumericDates => "every number in this column could represent a date or timestamp",
             Self::PartialScan => {
                 "only part of the source was read; findings describe the rows that were"
             }
@@ -251,6 +256,7 @@ impl fmt::Display for FindingCode {
             Self::LocaleNumbers => "locale_numbers",
             Self::MixedTypes => "mixed_types",
             Self::NullHeavy => "null_heavy",
+            Self::NumericDates => "numeric_dates",
             Self::PartialScan => "partial_scan",
             Self::RaggedRows => "ragged_rows",
             Self::RecordsSkipped => "records_skipped",
@@ -501,6 +507,8 @@ struct ColumnFacts {
     /// Typed `float`, the only type `ambiguous_dot_grouping` reads.
     #[serde(default)]
     float: bool,
+    #[serde(default)]
+    numeric_dates_applicable: bool,
     total_count: usize,
     null_count: usize,
     unique_count: Option<usize>,
@@ -512,6 +520,10 @@ struct ColumnFacts {
     /// Absent on a report written before dataprof counted it (#433).
     #[serde(default)]
     dot_grouped_count: Option<usize>,
+    #[serde(default)]
+    numeric_date_count: Option<usize>,
+    #[serde(default)]
+    numeric_date_form: Option<dataprof_core::NumericDateForm>,
     patterns: Option<Vec<PatternFacts>>,
     /// The values `patterns` were detected over; absent before #1399.
     #[serde(default)]
@@ -663,6 +675,10 @@ impl From<&ProfileReport> for FindingsInput {
                     name: column.name.clone(),
                     identifier: column.data_type == DataType::Identifier,
                     float: column.data_type == DataType::Float,
+                    numeric_dates_applicable: dataprof_core::NumericDateForm::applies_to(
+                        &column.data_type,
+                        column.type_homogeneity,
+                    ),
                     total_count: column.total_count,
                     null_count: column.null_count,
                     unique_count: column.unique_count,
@@ -670,6 +686,8 @@ impl From<&ProfileReport> for FindingsInput {
                     type_homogeneity: column.type_homogeneity,
                     locale_number_count: column.locale_number_count,
                     dot_grouped_count: column.dot_grouped_count,
+                    numeric_date_count: column.numeric_date_count,
+                    numeric_date_form: column.numeric_date_form,
                     pattern_values_checked: column.pattern_values_checked,
                     patterns: column.patterns.as_ref().map(|patterns| {
                         patterns
@@ -757,6 +775,16 @@ impl TryFrom<&crate::flat_summary::FlatSummary> for FindingsInput {
                         name: column.name.clone(),
                         identifier: column.data_type.as_deref() == Some("identifier"),
                         float: column.data_type.as_deref() == Some("float"),
+                        numeric_dates_applicable: column
+                            .data_type
+                            .as_deref()
+                            .and_then(DataType::from_name)
+                            .is_some_and(|ty| {
+                                dataprof_core::NumericDateForm::applies_to(
+                                    &ty,
+                                    column.type_homogeneity,
+                                )
+                            }),
                         total_count: recorded(column.total_count, "total_count", &column.name)?,
                         null_count: recorded(column.null_count, "null_count", &column.name)?,
                         unique_count: column.unique_count,
@@ -764,6 +792,8 @@ impl TryFrom<&crate::flat_summary::FlatSummary> for FindingsInput {
                         type_homogeneity: column.type_homogeneity,
                         locale_number_count: column.locale_number_count,
                         dot_grouped_count: column.dot_grouped_count,
+                        numeric_date_count: column.numeric_date_count,
+                        numeric_date_form: column.numeric_date_form,
                         pattern_values_checked: column.pattern_values_checked,
                         patterns: column.patterns.as_ref().map(|patterns| {
                             patterns
@@ -973,6 +1003,7 @@ impl FindingPolicy {
 
         locale_numbers(index, column, out);
         ambiguous_dot_grouping(index, column, out);
+        numeric_dates(index, column, non_null, out);
         self.mixed_types(index, column, non_null, out);
         sensitive_patterns(index, column, non_null, out);
     }
@@ -1143,6 +1174,43 @@ fn ambiguous_dot_grouping(index: usize, column: &ColumnFacts, out: &mut Collecto
             ),
         ],
     );
+}
+
+/// Identifiers and native temporal and floating columns are ineligible.
+/// The tally excludes dense ID runs. Sparse IDs and phone numbers can
+/// still fit the epoch window, and a product code can spell a real day.
+fn numeric_dates(index: usize, column: &ColumnFacts, non_null: usize, out: &mut Collector) {
+    if !column.numeric_dates_applicable {
+        return;
+    }
+    let code = FindingCode::NumericDates;
+    let name = column.name.as_str();
+    let Some(forms) = column.type_homogeneity.as_ref() else {
+        out.skip(code, NotEvaluatedReason::NotComputed, name);
+        return;
+    };
+    if forms.numeric == 0 {
+        return;
+    }
+    let Some(count) = column.numeric_date_count else {
+        out.skip(code, NotEvaluatedReason::Unrecorded, name);
+        return;
+    };
+    if let Some(form) = column.numeric_date_form
+        && count == forms.numeric
+    {
+        out.column(
+            code,
+            index,
+            name,
+            [
+                ("form", EvidenceValue::Text(form.name().to_owned())),
+                ("numeric_date_count", EvidenceValue::Count(count)),
+                ("numeric_count", EvidenceValue::Count(forms.numeric)),
+                ("non_null_count", EvidenceValue::Count(non_null)),
+            ],
+        );
+    }
 }
 
 impl ProfileReport {
@@ -1968,6 +2036,20 @@ mod tests {
             .filter(|finding| finding.code == FindingCode::LocaleNumbers)
             .filter_map(|finding| finding.column.as_deref())
             .collect()
+    }
+
+    #[test]
+    fn numeric_dates_require_recorded_evidence() {
+        let mut candidate = classified("day", 2, 1, Some(0));
+        candidate.numeric_date_count = Some(2);
+        candidate.numeric_date_form = Some(dataprof_core::NumericDateForm::CompactDate);
+        let old = classified("old", 2, 1, Some(0));
+        let result = report(vec![candidate, old], ExecutionMetadata::new(3, 0, 3)).findings();
+        assert!(codes(&result).contains(&(FindingCode::NumericDates, Some("day"))));
+        assert_eq!(
+            skipped(&result, FindingCode::NumericDates),
+            Some(&NotEvaluatedReason::Unrecorded)
+        );
     }
 
     #[test]

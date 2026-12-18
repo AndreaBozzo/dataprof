@@ -58,8 +58,8 @@ pub use null_tokens::{
 pub use pattern::{Pattern, PatternMatchCount};
 pub use profile::{
     BooleanStats, ColumnProfile, ColumnStats, DATE_GAP_YEAR_LIMIT, DateGap, DateTimeStats,
-    ExactNumericStats, FrequencyItem, NativeType, NumericStats, Quartiles, ShapeMomentEstimator,
-    SlashDateOrder, StatisticRounding, TextStats,
+    ExactNumericStats, FrequencyItem, NativeType, NumericDateForm, NumericStats, Quartiles,
+    ShapeMomentEstimator, SlashDateOrder, StatisticRounding, TextStats,
 };
 #[doc(hidden)]
 pub use progress::ProgressTracker;

@@ -246,6 +246,7 @@ fn the_schema_keeps_every_published_name() {
                 "locale_numbers",
                 "mixed_types",
                 "null_heavy",
+                "numeric_dates",
                 "partial_scan",
                 "ragged_rows",
                 "records_skipped",

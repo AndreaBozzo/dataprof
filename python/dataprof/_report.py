@@ -1412,7 +1412,7 @@ class ProfileReport:
                 scan but passes only a complete one; one about a share of
                 a column's values (``null_heavy``, ``all_null``,
                 ``constant_column``, ``mixed_types``, ``locale_numbers``,
-                ``ambiguous_dot_grouping``, ``sensitive_pattern``) is
+                ``ambiguous_dot_grouping``, ``numeric_dates``, ``sensitive_pattern``) is
                 decided only on a complete scan.
                 A rule :meth:`findings` lists in ``not_evaluated`` that
                 found nothing leaves the check ``finding_not_evaluated``,

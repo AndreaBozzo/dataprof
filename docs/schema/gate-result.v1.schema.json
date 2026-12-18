@@ -879,6 +879,11 @@
           "type": "string"
         },
         {
+          "const": "numeric_dates",
+          "description": "Every number in a column admits the same compact or epoch date reading.",
+          "type": "string"
+        },
+        {
           "const": "partial_scan",
           "description": "The scan stopped early or sampled rows.",
           "type": "string"

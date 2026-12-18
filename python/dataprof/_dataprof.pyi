@@ -203,6 +203,10 @@ class ColumnProfile:
     #: the count did not run, including a report written before dataprof
     #: recorded it.
     dot_grouped_count: int | None
+    #: Numeric values matching any compact or epoch form, or None if unmeasured.
+    numeric_date_count: int | None
+    #: The shared reading behind the numeric_dates finding, if any.
+    numeric_date_form: str | None
     #: How many non-null values ``patterns`` were detected over: every value on
     #: the in-memory routes, at most the retained sample on the file, Arrow and
     #: streaming routes. Short of ``total_count - null_count``, the patterns

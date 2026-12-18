@@ -127,6 +127,8 @@ _MATRIX_FIELDS: tuple[tuple[str | int, ...], ...] = (
     ("columns", 0, "type_homogeneity"),
     ("columns", 0, "locale_number_count"),
     ("columns", 0, "zero_padded_count"),
+    ("columns", 0, "numeric_date_count"),
+    ("columns", 0, "numeric_date_form"),
     ("columns", 0, "pattern_values_checked"),
     ("columns", 0, "native_type"),
     ("columns", 0, "stats"),

@@ -328,11 +328,13 @@ pub fn build_column_profile<'a>(input: impl Into<ColumnProfileView<'a>>) -> Colu
         locale_number_count,
         zero_padded_count,
         dot_grouped_count,
+        numeric_dates,
         pattern_values_checked,
         stats,
         patterns,
     ) = if input.data_type == DataType::Nested {
         (
+            None,
             None,
             None,
             None,
@@ -532,6 +534,11 @@ pub fn build_column_profile<'a>(input: impl Into<ColumnProfileView<'a>>) -> Colu
                     lexical.dot_grouped_count()
                 },
             ),
+            dataprof_core::NumericDateForm::applies_to(
+                &input.data_type,
+                Some(lexical.type_homogeneity()),
+            )
+            .then(|| lexical.numeric_dates()),
             // The values the patterns above were detected over: every value read,
             // from the same tally (#1444). Through 0.14 the patterns read the
             // retained sample on an engine that keeps one (#1399).
@@ -556,6 +563,10 @@ pub fn build_column_profile<'a>(input: impl Into<ColumnProfileView<'a>>) -> Colu
     profile.locale_number_count = locale_number_count;
     profile.zero_padded_count = zero_padded_count;
     profile.dot_grouped_count = dot_grouped_count;
+    if let Some((count, form)) = numeric_dates {
+        profile.numeric_date_count = Some(count);
+        profile.numeric_date_form = form;
+    }
     profile.pattern_values_checked = pattern_values_checked;
     profile.native_type = input.native_type;
     profile.stats = stats;

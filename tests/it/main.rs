@@ -106,6 +106,7 @@ mod null_count_increase_gate;
 mod null_markers;
 mod null_tokens_reader;
 mod null_values;
+mod numeric_dates;
 mod numeric_stability;
 mod numeric_token_handoff;
 mod observed_estimates;

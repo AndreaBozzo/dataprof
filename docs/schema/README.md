@@ -1994,6 +1994,39 @@ text from six characters (`1/5/24`) and numeric or boolean columns that
 contain text or dates. Reprofile older baselines to compare fingerprints
 and text-date regressions under the same recorded grammar.
 
+## Numeric date candidates in v1
+
+Both dialects add two optional fields (#815). On `string` and `integer`
+columns, `numeric_date_count` counts values in the `numeric` class that
+match any form below. The same count applies to a `float` column with
+other lexical classes, since integers mixed with a few words can infer
+as `float`. Zero means none matched. Other types, including
+identifiers and native dates, omit the count. Older reports without the
+count leave the rule `unrecorded` where numeric values were present.
+
+The `numeric_dates` warning carries `form`, `numeric_date_count`,
+`numeric_count` and `non_null_count`. The column records `numeric_date_form`
+only when every numeric value shares one eligible reading. Mixed forms
+can contribute to the count without raising the warning.
+
+* `compact_date` covers real calendar days in 1800 through 2199 written
+  as `YYYYMMDD` or `YYYYMMDDHHMMSS`. A timestamp may end with a dot
+  and one to nine fractional digits. Inference keeps these columns as
+  text, including timestamps that previously had numeric statistics.
+  Declared integers retain their statistics. Text inputs now fingerprint
+  compact timestamps by spelling, even among other numbers. Regenerate
+  baselines containing these tokens before comparing fingerprints.
+* `epoch_seconds`, `epoch_milliseconds`, `epoch_microseconds` and
+  `epoch_nanoseconds` cover unsigned digit strings without leading zeros
+  from 2000-01-01 inclusive to 2100-01-01 exclusive at one scale.
+  Epoch values keep their integer statistics. For ten or more numeric
+  values, a positive difference between largest and smallest below the
+  numeric count suppresses the warning. This excludes consecutive IDs
+  and can miss dense timestamps. Short runs, sparse IDs and phone
+  numbers can still match.
+
+These readings provide no date statistics or freshness assessment.
+
 ## v1 additive change: column `dot_grouped_count`
 
 Both dialects carry an optional integer `dot_grouped_count` on each column
