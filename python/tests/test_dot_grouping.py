@@ -70,6 +70,10 @@ def test_a_declared_numeric_type_is_not_read():
         import pandas as pd
 
         sources["pandas_float64"] = pd.DataFrame({NAME: [27.977, 519.779, 1.205]})
+        # Converted to an Arrow double: read as floats, though pandas names no type.
+        sources["pandas_object_floats"] = pd.DataFrame(
+            {NAME: pd.Series([27.977, 519.779, 1.205], dtype="object")}
+        )
     wrong = []
     for label, source in sources.items():
         report = dp.profile(source)
@@ -81,6 +85,20 @@ def test_a_declared_numeric_type_is_not_read():
         ):
             wrong.append(f"{label}: {column.get('dot_grouped_count')} {_named(report)}")
     assert not wrong, "\n".join(wrong)
+
+
+@pytest.mark.parametrize("dtype", ["object", "category"])
+def test_a_pandas_dtype_that_names_no_type_is_read(dtype):
+    """A pandas ``object`` or ``category`` column of text keeps its count."""
+    pd = pytest.importorskip("pandas")
+    values, count, named = CASES["single"]
+    report = dp.profile(pd.DataFrame({NAME: pd.Series(values, dtype=dtype)}))
+    column = report.to_dict()["columns"][0]
+    assert (column["data_type"], column["dot_grouped_count"], _named(report)) == (
+        "float",
+        count,
+        named,
+    )
 
 
 def test_a_summary_without_the_count_is_unrecorded():

@@ -517,14 +517,15 @@ pub fn build_column_profile<'a>(input: impl Into<ColumnProfileView<'a>>) -> Colu
             Some(lexical.locale_number_count()),
             // Over the same values, a subset of `numeric` above.
             Some(lexical.zero_padded_count()),
-            // Over the same values. A declared numeric, date or boolean type
-            // was read from typed values, never from text, so none of its
-            // values is a dot group in text (#433).
+            // Over the same values written as text. A declared numeric, date
+            // or boolean type fixes what the value is, so none of its values
+            // is a dot group even when it arrives as text, as a database
+            // `NUMERIC` does (#433).
             Some(
                 if input
                     .native_type
                     .as_ref()
-                    .is_some_and(|native| !native.declares_text())
+                    .is_some_and(declares_non_text_value_type)
                 {
                     0
                 } else {
@@ -619,9 +620,45 @@ pub fn mark_container_columns(
         .collect()
 }
 
+/// Whether `native` declares a value type other than text. A pandas `object`
+/// or `category` column and an Arrow extension type name no value type, so
+/// they do not (#433).
+fn declares_non_text_value_type(native: &NativeType) -> bool {
+    let untyped = match native.system.as_str() {
+        NativeType::PANDAS => matches!(native.name.as_str(), "object" | "category"),
+        NativeType::ARROW => native.name.starts_with("extension<"),
+        _ => false,
+    };
+    !untyped && !native.declares_text()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a declaration that fixes a non-text value type zeroes the count
+    /// (#433): pandas `object` and `category` and Arrow extensions name none.
+    #[test]
+    fn dot_groups_are_zeroed_only_under_a_declared_non_text_type() {
+        let cases = [
+            (NativeType::PANDAS, "float64", true),
+            (NativeType::ARROW, "double", true),
+            (NativeType::POSTGRESQL, "NUMERIC", true),
+            (NativeType::PANDAS, "object", false),
+            (NativeType::PANDAS, "category", false),
+            (NativeType::PANDAS, "string", false),
+            (NativeType::ARROW, "string", false),
+            (NativeType::ARROW, "extension<example.money>", false),
+        ];
+        let wrong: Vec<String> = cases
+            .iter()
+            .filter(|(system, name, want)| {
+                declares_non_text_value_type(&NativeType::new(*system, *name)) != *want
+            })
+            .map(|(system, name, want)| format!("{system} {name}: expected {want}"))
+            .collect();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
 
     #[test]
     fn type_homogeneity_comes_from_the_engine_tally_not_the_sample() {

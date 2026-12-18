@@ -198,7 +198,8 @@ class ColumnProfile:
     #: one dot group (``27.977``): a decimal in one convention, a thousand times
     #: more where a dot groups thousands. Every numeric value of a ``float``
     #: column in this form raises the ``ambiguous_dot_grouping`` finding. ``0``
-    #: for a column whose source declared a type other than text; ``None`` means
+    #: for a column whose source declared a type other than text (a pandas
+    #: ``object`` or ``category`` column declares none); ``None`` means
     #: the count did not run, including a report written before dataprof
     #: recorded it.
     dot_grouped_count: int | None

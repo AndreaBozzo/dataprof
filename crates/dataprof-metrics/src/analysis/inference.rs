@@ -548,7 +548,7 @@ impl LexicalTally {
     /// Count one value that has already survived null classification.
     #[doc(hidden)]
     pub fn record_present(&mut self, value: &str) -> LexicalClass {
-        self.record_present_for_packs_classified(value, true, true)
+        self.record_present_for_packs_classified(value, true, true, true)
             .class
     }
 
@@ -557,17 +557,21 @@ impl LexicalTally {
     /// (#1564).
     #[doc(hidden)]
     pub fn record_present_classified<'a>(&mut self, value: &'a str) -> ClassifiedCell<'a> {
-        self.record_present_for_packs_classified(value, true, true)
+        self.record_present_for_packs_classified(value, true, true, true)
     }
 
     /// Classify a present value for the selected packs and return its parsed
     /// numeric token, so no accumulator parses the same text again (#1564).
     /// The caller must use the same selection throughout a scan.
+    ///
+    /// `written_as_text` is false for a value rendered from a typed array: a
+    /// float read as a float was never written as a dot group (#433).
     pub(crate) fn record_present_for_packs_classified<'a>(
         &mut self,
         value: &'a str,
         patterns: bool,
         quality: bool,
+        written_as_text: bool,
     ) -> ClassifiedCell<'a> {
         let trimmed = value.trim();
         let Classified {
@@ -592,7 +596,7 @@ impl LexicalTally {
                 if zero_padded {
                     self.zero_padded += 1;
                 }
-                self.dot_grouped += usize::from(is_dot_grouped_token(trimmed));
+                self.dot_grouped += usize::from(written_as_text && is_dot_grouped_token(trimmed));
                 let compact_date = is_compact_date_token(trimmed);
                 if compact_date {
                     self.compact_dates += 1;

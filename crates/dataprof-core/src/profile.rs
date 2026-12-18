@@ -110,10 +110,12 @@ pub struct ColumnProfile {
     ///
     /// They read as decimals, while in a locale that groups thousands with a
     /// dot `27.977` is twenty-seven thousand. When every numeric value of a
-    /// column has this form, the `ambiguous_dot_grouping` finding names the
-    /// column, since its statistics may be a thousandth of the source's values.
-    /// A column whose source declared a type other than text, such as an
-    /// Arrow `double`, holds no text value and records `Some(0)`.
+    /// `float` column has this form, the `ambiguous_dot_grouping` finding
+    /// names the column, since its statistics may be a thousandth of the
+    /// source's values. A column whose source declared a type other than text,
+    /// such as an Arrow `double`, records `Some(0)`; a pandas `object` or
+    /// `category` column declares none. A value read from a typed array, such
+    /// as a pandas `object` column of floats, is never counted.
     ///
     /// Counted over the same values as `type_homogeneity`, and present
     /// whenever it is. `None` means the count did not run, including a report

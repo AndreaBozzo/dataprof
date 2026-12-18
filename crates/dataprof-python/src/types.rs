@@ -103,7 +103,8 @@ pub struct PyColumnProfile {
     /// Of the numeric values, how many are written as one dot group
     /// (`27.977`), a decimal in one convention and a thousand times more
     /// where a dot groups thousands (#433). `Some(0)` for a column whose
-    /// source declared a type other than text. `None` = the count did not
+    /// source declared a type other than text (a pandas `object` or
+    /// `category` column declares none). `None` = the count did not
     /// run (or the report predates it).
     #[pyo3(get)]
     pub dot_grouped_count: Option<usize>,
