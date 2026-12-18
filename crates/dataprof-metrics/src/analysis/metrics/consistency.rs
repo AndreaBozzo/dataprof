@@ -4,7 +4,8 @@
 //! Key metrics: data type consistency, format violations, encoding issues.
 
 use super::utils::{
-    DATE_FORMAT_NAMES, DATE_FORMAT_REGEXES, MONTH_NAME_FORMAT, is_likely_date_column,
+    DATE_FORMAT_NAMES, DATE_FORMAT_REGEXES, MONTH_NAME_FORMAT, YEAR_MONTH_FORMAT,
+    is_likely_date_column,
 };
 use crate::analysis::inference::{
     LexicalTally, SeparatorCounts, SlashOrderCounts, classify_lexical_forms, holds_digit_codes,
@@ -13,7 +14,7 @@ use crate::analysis::inference::{
 };
 use crate::core::errors::DataProfilerError;
 use crate::quality::{ContributionCoverage, ContributionRuleValue, QualityContribution};
-use crate::stats::datetime::is_month_name_date;
+use crate::stats::datetime::{is_month_name_date, year_month};
 use crate::types::{ColumnProfile, DataType, LexicalClass};
 use std::collections::{BTreeMap, HashMap};
 
@@ -730,6 +731,8 @@ impl ConsistencyCalculator {
             if !matched_format {
                 if is_month_name_date(trimmed) {
                     counts[MONTH_NAME_FORMAT] += 1;
+                } else if year_month(trimmed).is_some() {
+                    counts[YEAR_MONTH_FORMAT] += 1;
                 } else {
                     slash.record_other(trimmed);
                 }

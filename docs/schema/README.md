@@ -1952,6 +1952,25 @@ value. The step reaches date columns, text columns from 10 characters
 with missing type or length evidence. The length threshold is the shortest
 across the steps between the two recorded grammars.
 
+## v1 additive value: `metric_semantics.date_forms` `"year_month_dates"`
+
+New reports record `"year_month_dates"`. This extends `"month_name_dates"`
+with `YYYY-MM`, `YYYY/MM`, `MM/YYYY`, `MM-YYYY` and a month name followed by
+a four-digit year. Numeric months run from `01` to `12`. The month names
+above work case-insensitively with spaces (`Sep 2026`, `settembre 2026`,
+`März 2026`, `février 2026`). English names also take a dash (`Sep-2026`).
+
+Every such date denotes the **first day of the month** for statistics,
+freshness, gaps, timeliness and fingerprints. A slash without a day gives
+no evidence of day/month order. Consistency counts all these spellings as
+one format (`year_month_date`), so mixing `2026-09` with `2026-09-15` counts
+as mixed formats.
+
+The step reaches date columns, text from seven characters, and numeric or
+boolean columns containing text or dates. The gate uses this boundary for
+score comparisons. Fingerprints and text-date regression checks compare only
+under the same recorded grammar, so reprofile a baseline to compare them.
+
 ## Consistency counts a value in a date column once
 
 From the release that records `"month_name_dates"`, every value in a date

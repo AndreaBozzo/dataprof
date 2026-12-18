@@ -185,3 +185,4 @@ mod us_phone_pattern;
 mod value_bounds;
 mod wide_integer_stats;
 mod wildcard_rules_without_columns;
+mod year_month_dates;

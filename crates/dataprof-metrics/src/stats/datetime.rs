@@ -831,7 +831,48 @@ impl DateTally {
 /// A prefilter for [`parse_flexible_full`] over trimmed values. The accumulator
 /// sees every value, including integers, decimals, free text and codes.
 pub(crate) fn may_parse_as_date(trimmed: &str) -> bool {
-    month_names::may_match(trimmed) || may_parse_as_numeric_date(trimmed)
+    month_names::may_match(trimmed)
+        || may_parse_as_numeric_date(trimmed)
+        || year_month(trimmed).is_some()
+}
+
+/// A year and month without a day always denotes the first of that month.
+pub(crate) fn year_month(value: &str) -> Option<NaiveDate> {
+    if value.len() < 7 || !value.as_bytes().last()?.is_ascii_digit() {
+        return None;
+    }
+    let (year, month) = if value.len() == 7 {
+        let (left, right) = value.split_once(['-', '/'])?;
+        let (year, month) = match (left.len(), right.len()) {
+            (4, 2) => (left, right),
+            (2, 4) => (right, left),
+            _ => return None,
+        };
+        if !month.as_bytes().iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        (year, month.parse().expect("two ASCII digits"))
+    } else {
+        if !value.as_bytes()[0].is_ascii_alphabetic() {
+            return None;
+        }
+        let (name, year) = value.split_once([' ', '-'])?;
+        let dashed = value.as_bytes()[name.len()] == b'-';
+        let year = if dashed {
+            year
+        } else {
+            year.trim_start_matches(' ')
+        };
+        if year.len() != 4 {
+            return None;
+        }
+        (year, month_names::number(name, dashed)?)
+    };
+    if !year.as_bytes().iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let year = year.parse().expect("four ASCII digits");
+    NaiveDate::from_ymd_opt(year, month, 1)
 }
 
 /// Lexical month-name date shape, before calendar validation.
@@ -888,8 +929,10 @@ fn may_parse_as_numeric_date(trimmed: &str) -> bool {
 fn parse_flexible_full(s: &str, month_first: bool) -> Option<ParsedDateTime> {
     let trimmed = s.trim();
 
-    if let Some(named) = month_names::recognize(trimmed) {
-        return named.calendar_date().map(|date| ParsedDateTime {
+    if let Some(date) =
+        year_month(trimmed).or_else(|| month_names::recognize(trimmed)?.calendar_date())
+    {
+        return Some(ParsedDateTime {
             date,
             datetime: None,
             utc: false,
@@ -1054,6 +1097,40 @@ fn weekday_name(weekday: Weekday) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn year_month_reader_uses_first_day() {
+        for value in [
+            "2026-09",
+            "2026/09",
+            "09/2026",
+            "09-2026",
+            "Sep 2026",
+            "Sep-2026",
+            "SEPTEMBRE 2026",
+            "settembre 2026",
+            "September 2026",
+        ] {
+            assert_eq!(
+                parse_raw_datetime_date(value, None),
+                NaiveDate::from_ymd_opt(2026, 9, 1),
+                "{value}"
+            );
+        }
+        assert_eq!(
+            parse_raw_datetime_date("2026-09-15", None),
+            NaiveDate::from_ymd_opt(2026, 9, 15)
+        );
+    }
+
+    #[test]
+    fn year_month_has_no_slash_order() {
+        assert_eq!(resolve_slash_order(&["09/2026", "2026/09"]), None);
+        assert_eq!(
+            resolve_slash_order(&["09/2026", "09/2026", "31/12/2026"]),
+            resolve_slash_order(&["31/12/2026"])
+        );
+    }
 
     #[test]
     fn test_parse_iso_date() {

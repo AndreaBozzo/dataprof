@@ -75,8 +75,6 @@ const DATES: &[(&str, &[&str], &str, &str)] = &[
 
 const TEXT: &[(&str, &[&str])] = &[
     ("bad_name", &["15 Janx 2024", "16 Janx 2024"]),
-    ("month_no_day", &["Jan 2024", "September 2024"]),
-    ("year_month", &["2024-09", "2025-01"]),
     ("weekday", &["Mon, 15 Jan 2024", "Tue, 16 Jan 2024"]),
     ("clock", &["15 Jan 2024 10:30", "Jan 16, 2024T10:30"]),
     ("short_year", &["15 Jan 24", "Jan 16, 24"]),

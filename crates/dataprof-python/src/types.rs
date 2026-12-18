@@ -1981,6 +1981,7 @@ pub(crate) fn metric_semantics_py<'py>(
                 DateForms::MinuteDatetimes => "minute_datetimes",
                 DateForms::SingleDigitDates => "single_digit_dates",
                 DateForms::MonthNameDates => "month_name_dates",
+                DateForms::YearMonthDates => "year_month_dates",
             },
         )?;
     }

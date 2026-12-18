@@ -298,11 +298,9 @@ fn works_without_quality_pack_and_ignores_timeliness_clock() {
     assert!(wrong.is_empty(), "wrong clock outcomes: {wrong:?}");
 }
 
-/// Canonical `0.15.0` baselines decide immediately with zero re-baselining;
-/// pre-0.15 text-date baselines fail `date_forms` comparability; native date
-/// baselines bypass `date_forms`; flat summaries return `NotInBaseline`.
+/// Text dates need matching grammars. Native date columns bypass this check.
 #[test]
-fn release_0_15_0_baseline_decides_while_pre_0_15_text_and_flat_summary_are_inconclusive() {
+fn text_date_regression_needs_the_same_recorded_grammar() {
     let fixture_json =
         include_str!("../fixtures/release_baselines/spaced_datetimes.csv.report.json");
     let baseline_0_15_0: ProfileReport = serde_json::from_str(fixture_json).unwrap();
@@ -313,9 +311,9 @@ fn release_0_15_0_baseline_decides_while_pre_0_15_text_and_flat_summary_are_inco
             .map(|g| g.version.as_str()),
         Some("0.15.0")
     );
-    let base_side = ReportSide::from_report(&baseline_0_15_0);
-
-    // `logged_at` in the 0.15.0 fixture has max_datetime = 2026-06-03.
+    let baseline_csv = file(".csv", "logged_at\n2026-06-01\n2026-06-03\n");
+    let baseline = Profiler::new().analyze_file(baseline_csv.path()).unwrap();
+    let base_side = ReportSide::from_report(&baseline);
     let mut wrong = Vec::new();
     for (label, max_date, expected_verdict, expected_delta) in [
         ("equal", "2026-06-03", Verdict::Pass, 0_i64),
@@ -338,28 +336,22 @@ fn release_0_15_0_baseline_decides_while_pre_0_15_text_and_flat_summary_are_inco
     }
     assert!(
         wrong.is_empty(),
-        "0.15.0 fixture errors:\n{}",
+        "same-grammar errors:\n{}",
         wrong.join("\n")
     );
 
-    // Pre-0.15 text-inferred baseline (missing or older `date_forms`) -> DefinitionNotComparable.
+    // Older text-inferred baseline (missing or older `date_forms`) -> DefinitionNotComparable.
     let current_csv = file(".csv", "logged_at\n2026-06-01\n2026-06-10\n");
     let current = Profiler::new().analyze_file(current_csv.path()).unwrap();
-    for (label, override_forms) in [
-        ("missing date_forms", None),
-        ("single_digit_dates", Some(json!("single_digit_dates"))),
+    let mut missing = baseline_0_15_0.clone();
+    missing.metric_semantics.as_mut().unwrap().date_forms = None;
+    let mut older: Value = serde_json::from_str(fixture_json).unwrap();
+    older["metric_semantics"]["date_forms"] = json!("single_digit_dates");
+    for (label, legacy) in [
+        ("0.15.0", baseline_0_15_0),
+        ("missing date_forms", missing),
+        ("single_digit_dates", serde_json::from_value(older).unwrap()),
     ] {
-        let mut doc: Value = serde_json::from_str(fixture_json).unwrap();
-        let semantics = doc["metric_semantics"].as_object_mut().unwrap();
-        match override_forms {
-            None => {
-                semantics.remove("date_forms");
-            }
-            Some(val) => {
-                semantics.insert("date_forms".into(), val);
-            }
-        }
-        let legacy: ProfileReport = serde_json::from_value(doc).unwrap();
         let result = evaluate(
             &current,
             &ReportSide::from_report(&legacy),
@@ -381,7 +373,7 @@ fn release_0_15_0_baseline_decides_while_pre_0_15_text_and_flat_summary_are_inco
 
     // Current flat summary baseline carries DateTime stats and decides (#1526);
     // an older flat summary without `stats` returns NotInBaseline.
-    let summary_json = baseline_0_15_0.summary_json().unwrap();
+    let summary_json = baseline.summary_json().unwrap();
     let summary_side = ReportSide::from_summary_json(&summary_json).unwrap();
     let result = evaluate(
         &current,
@@ -697,16 +689,16 @@ fn unsettled_slash_date_order_on_partial_read_is_evidence_incomplete() {
     );
 }
 
-/// Text-typed columns (`YYYY-MM` #815), format migrations, absent columns,
+/// Text-typed columns (`YYYY-M` #815), format migrations, absent columns,
 /// all-null date columns, and malformed `max_datetime` values.
 #[test]
 fn text_typed_columns_format_migrations_absent_and_malformed_dates() {
-    let ym_csv = file(".csv", "published_at,x\n2025-01,1\n2025-02,2\n");
+    let ym_csv = file(".csv", "published_at,x\n2025-1,1\n2025-2,2\n");
     let iso_csv = file(".csv", "published_at,x\n2025-01-01,1\n2025-02-01,2\n");
     let ym_report = Profiler::new().analyze_file(ym_csv.path()).unwrap();
     let iso_report = Profiler::new().analyze_file(iso_csv.path()).unwrap();
 
-    // Current YYYY-MM (text) against YYYY-MM baseline -> NotAssessed.
+    // Current YYYY-M (text) against YYYY-M baseline -> NotAssessed.
     let res = evaluate(
         &ym_report,
         &ReportSide::from_report(&ym_report),
@@ -718,7 +710,7 @@ fn text_typed_columns_format_migrations_absent_and_malformed_dates() {
     assert_eq!(check.not_evaluated(), Some(&NotEvaluated::NotAssessed));
     assert!(check.message.contains("not typed as a date"));
 
-    // Format migration: current ISO Date against baseline YYYY-MM text -> NotInBaseline.
+    // Format migration: current ISO Date against baseline YYYY-M text -> NotInBaseline.
     let res = evaluate(
         &iso_report,
         &ReportSide::from_report(&ym_report),

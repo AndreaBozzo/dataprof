@@ -271,6 +271,8 @@ pub enum DateForms {
     SingleDigitDates,
     /// Also reads month-name dates in English, Italian, German and French.
     MonthNameDates,
+    /// Also reads a four-digit year and a numeric or named month as the first day of that month.
+    YearMonthDates,
 }
 
 /// Which values are counted by column type inference and quality checks,

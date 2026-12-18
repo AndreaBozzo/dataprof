@@ -1167,6 +1167,10 @@ const SINGLE_DIGIT_DATE_MIN_LENGTH: usize = 8;
 /// need two separators: `1 Jan 2024` has 10 characters (#815).
 const MONTH_NAME_DATE_MIN_LENGTH: usize = 10;
 
+/// A four-digit year and a two-digit month with one separator: `2026-09`
+/// and `09/2026` have 7 characters (#815).
+const YEAR_MONTH_DATE_MIN_LENGTH: usize = 7;
+
 /// Which columns two recorded `date_forms` may read differently, an
 /// unrecorded one included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1180,7 +1184,7 @@ pub(crate) struct DateFormsChange {
 
 /// The values one recorded `date_forms` reads differently from the one
 /// before it, an unrecorded definition first.
-const DATE_FORMS_STEPS: [DateFormsChange; 4] = [
+const DATE_FORMS_STEPS: [DateFormsChange; 5] = [
     // Unrecorded to `spaced_iso_datetimes` (#1340).
     DateFormsChange {
         min_text_length: SPACED_DATETIME_MIN_LENGTH,
@@ -1202,6 +1206,12 @@ const DATE_FORMS_STEPS: [DateFormsChange; 4] = [
         min_text_length: MONTH_NAME_DATE_MIN_LENGTH,
         typed_columns: true,
     },
+    // To `year_month_dates`. Format checks count year-month dates in
+    // numeric and boolean columns that also carry text.
+    DateFormsChange {
+        min_text_length: YEAR_MONTH_DATE_MIN_LENGTH,
+        typed_columns: true,
+    },
 ];
 
 fn date_forms_rank(forms: Option<DateForms>) -> usize {
@@ -1211,6 +1221,7 @@ fn date_forms_rank(forms: Option<DateForms>) -> usize {
         Some(DateForms::MinuteDatetimes) => 2,
         Some(DateForms::SingleDigitDates) => 3,
         Some(DateForms::MonthNameDates) => 4,
+        Some(DateForms::YearMonthDates) => 5,
     }
 }
 
@@ -2426,6 +2437,9 @@ mod tests {
         assert_eq!(change(minute, named), (8, true));
         assert_eq!(change(spaced, named), (8, true));
         assert_eq!(change(None, named), (8, true));
+        let monthly = Some(DateForms::YearMonthDates);
+        assert_eq!(change(named, monthly), (7, true));
+        assert_eq!(change(None, monthly), (7, true));
     }
 
     fn complete() -> Sides<Evidence> {
