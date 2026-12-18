@@ -152,6 +152,8 @@ class ColumnProfile(_View):
     locale_number_count = _Field[int | None]()
     zero_padded_count = _Field[int | None]()
     dot_grouped_count = _Field[int | None]()
+    numeric_date_count = _Field[int | None]()
+    numeric_date_form = _Field[str | None]()
     pattern_values_checked = _Field[int | None]()
     native_type = _Field[dict[str, str] | None]()
     fingerprint = _Field[str | None]()

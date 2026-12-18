@@ -545,6 +545,8 @@ Per-column profiling statistics.
 | `locale_number_count` | `int \| None` | Of the `text` values in `type_homogeneity`, how many are numbers written with a decimal comma or digit-group separators (`10,50`, `1.234,56`, `1,234.56`, `1'234.56`, `1 234,56`). dataprof does not parse them as numbers, so they are in no numeric statistic: a column of them is typed `string`, and a numeric column counts them in `invalid_count`. `None` = the count did not run (a `nested` column, or a report saved before 0.12); `0` = none found |
 | `zero_padded_count` | `int \| None` | Of the `numeric` values in `type_homogeneity`, how many keep a leading zero (`007`, `08001`). At least 1% of them types the column as digit codes, so `string` with no mean; fewer leave it numeric, read as the numbers they spell. `None` = the count did not run (a `nested` column, or a report saved before 0.15); `0` = none found |
 | `dot_grouped_count` | `int \| None` | Of the `numeric` values in `type_homogeneity`, how many are written as one dot group: an optional sign, one to three digits without a leading zero, a dot and three digits (`27.977`, `-1.500`; not `0.500`). They are read as decimals; where a dot groups thousands, each is a thousand times larger. When every numeric value of a `float` column has this form, the `ambiguous_dot_grouping` finding names it. `0` for a column whose source declared a type other than text (an Arrow `double`, a pandas `float64`); a pandas `object` or `category` column declares none. Values read from a typed array, such as a pandas `object` column of floats, are not counted. `None` = the count did not run (a `nested` column, or a report saved before 0.16) |
+| `numeric_date_count` | `int \| None` | Numbers matching any compact or epoch form, including mixed forms. Assessed on strings, integers and floats with mixed lexical classes. `None` means unmeasured or absent from an older report |
+| `numeric_date_form` | `str \| None` | Shared candidate behind `numeric_dates`, absent when no warning applies |
 | `pattern_values_checked` | `int \| None` | How many non-null values `patterns` were detected over: every value read, on every route. Short of `total_count - null_count`, the patterns and their `match_count` describe a sample. `None` = detection did not run, or a report saved before 0.15 |
 | `native_type` | `dict[str, str] \| None` | The type the source declared, as `{"system": ..., "name": ...}`: `arrow` with the name pyarrow prints (`decimal128(12, 2)`, `timestamp[us, tz=UTC]`) for Arrow, polars and Parquet, `pandas` with the dtype for pandas, `postgresql` or `mysql` with the server's type name for databases. Provenance, not a measurement: `data_type` is what dataprof profiled the column as. A column declared as text is profiled as numeric only when every value is a number. `None` = the source declares no type (CSV, JSON, JSONL, dicts, lists of records, SQLite), or the report predates 0.14 |
 | `null_percentage` | `float \| None` | Null ratio (0.0--100.0); `None` when no rows were read |
@@ -861,7 +863,8 @@ table = report.to_arrow()
 
 Columns included: `name`, `data_type`, `total_count`, `null_count`, `null_percentage`,
 `unique_count`, `unique_count_is_approximate`, `uniqueness_ratio`, `invalid_count`,
-`locale_number_count`, `zero_padded_count`, `dot_grouped_count`, `pattern_values_checked`,
+`locale_number_count`, `zero_padded_count`, `dot_grouped_count`, `numeric_date_count`,
+`numeric_date_form`, `pattern_values_checked`,
 `dominant_type`, `dominant_type_share`,
 `min`, `max`, `mean`, `std_dev`, `variance`,
 `median`, `mode`, `skewness`, `kurtosis`, `coefficient_of_variation`, `q1`, `q2`,
@@ -1016,6 +1019,7 @@ names; no finding carries a raw cell value.
 | `mixed_types` | warning | Values outside a column's dominant lexical type are at least `mixed_types_percentage` (default 5) of those classified. `dominant_type` in the evidence says which way the mix leans. Identifier columns are exempt |
 | `locale_numbers` | warning | At least half of a column's text values are numbers written with a decimal comma or digit grouping (`locale_number_count`), which no numeric statistic includes. Identifier columns are exempt |
 | `ambiguous_dot_grouping` | warning | Every numeric value of a `float` column is written as one dot group, such as `27.977` (`dot_grouped_count`). The column was read as decimals; where a dot groups thousands, its statistics are a thousandth of the source's values. Real three-place decimals between 1 and 999 (`1.500` kg) raise it too: the values cannot tell the two readings apart. A column with a declared type other than text is not read |
+| `numeric_dates` | warning | Every number could be a compact day or timestamp (`compact_date`), or a Unix timestamp in 2000 through 2099 at one scale (`epoch_seconds`, `epoch_milliseconds`, `epoch_microseconds`, `epoch_nanoseconds`). Inferred compact timestamps become text. Declared integers and epochs retain numeric statistics. Dense ID runs are excluded, but other IDs can match. See the [evidence rule](../schema/README.md#numeric-date-candidates-in-v1) |
 | `duplicate_rows` | warning | The source holds exact duplicate rows |
 | `key_duplicates` | warning | The declared key column (the first `identifier_columns` entry the source has) holds a non-null value more than once. `repeated_values` is the key's non-null values minus its distinct values, so it sees a key repeated on rows that differ elsewhere, which `duplicate_rows` does not. Nulls are not repeats. Without a declared key the rule is listed as `not_assessed` |
 | `future_dates` | warning | Date values fall after the timeliness reference date recorded in `quality.timeliness["clock"]` |
@@ -1877,9 +1881,9 @@ on what the finding is about:
 | --- | --- |
 | How the source was read: `partial_scan`, `delimiter_ambiguous`, `header_not_split` | Decided either way |
 | Something rows witness: `duplicate_rows`, `key_duplicates`, `future_dates`, `temporal_order_violations`, `ragged_rows`, `records_skipped`, `unterminated_quote` | A finding fails; no finding is `evidence_incomplete` |
-| A share of a column's values: `null_heavy`, `all_null`, `constant_column`, `mixed_types`, `locale_numbers`, `ambiguous_dot_grouping`, `sensitive_pattern` | `evidence_incomplete` either way |
+| A share of a column's values: `null_heavy`, `all_null`, `constant_column`, `mixed_types`, `locale_numbers`, `ambiguous_dot_grouping`, `numeric_dates`, `sensitive_pattern` | `evidence_incomplete` either way |
 
-`mixed_types`, `locale_numbers` and `ambiguous_dot_grouping` count every value
+`mixed_types`, `locale_numbers`, `ambiguous_dot_grouping` and `numeric_dates` count every value
 read, so a scan of every row decides them on any source. `sensitive_pattern` reads the patterns, which
 also count every value read: it is decided when each column's
 `pattern_values_checked` reaches its non-null count, and stays

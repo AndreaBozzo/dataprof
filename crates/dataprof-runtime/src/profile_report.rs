@@ -1371,6 +1371,10 @@ struct PythonColumnDocument {
     #[serde(skip_serializing_if = "Option::is_none")]
     dot_grouped_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    numeric_date_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    numeric_date_form: Option<dataprof_core::NumericDateForm>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pattern_values_checked: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     native_type: Option<dataprof_core::NativeType>,
@@ -1714,6 +1718,8 @@ impl PythonProfileReportDocument {
                     locale_number_count: column.locale_number_count,
                     zero_padded_count: column.zero_padded_count,
                     dot_grouped_count: column.dot_grouped_count,
+                    numeric_date_count: column.numeric_date_count,
+                    numeric_date_form: column.numeric_date_form,
                     pattern_values_checked: column.pattern_values_checked,
                     native_type: column.native_type.clone(),
                     stats,

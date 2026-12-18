@@ -5,6 +5,38 @@ use serde::{Deserialize, Serialize};
 use crate::classification::{DataType, TypeHomogeneity};
 use crate::pattern::Pattern;
 
+/// A single plausible date reading shared by every numeric value (#815).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum NumericDateForm {
+    CompactDate,
+    EpochSeconds,
+    EpochMilliseconds,
+    EpochMicroseconds,
+    EpochNanoseconds,
+}
+
+impl NumericDateForm {
+    /// Untyped input can infer float from integers mixed with a few words.
+    /// The same values in a declared text column stay string (#1551).
+    pub fn applies_to(data_type: &DataType, forms: Option<TypeHomogeneity>) -> bool {
+        matches!(data_type, DataType::String | DataType::Integer)
+            || (*data_type == DataType::Float
+                && forms.is_some_and(|f| f.numeric < f.classified_count()))
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::CompactDate => "compact_date",
+            Self::EpochSeconds => "epoch_seconds",
+            Self::EpochMilliseconds => "epoch_milliseconds",
+            Self::EpochMicroseconds => "epoch_microseconds",
+            Self::EpochNanoseconds => "epoch_nanoseconds",
+        }
+    }
+}
+
 /// Profiling statistics for a single column.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[non_exhaustive]
@@ -123,6 +155,14 @@ pub struct ColumnProfile {
     /// written before dataprof recorded it; `Some(0)` means none were found.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dot_grouped_count: Option<usize>,
+    /// Numeric values matching any compact or epoch form, including mixed forms.
+    /// Counted on string, integer and mixed lexical float columns. Absent when unmeasured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub numeric_date_count: Option<usize>,
+    /// Shared candidate after excluding dense epoch runs. Absent without
+    /// a single plausible reading, or when the count did not run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub numeric_date_form: Option<NumericDateForm>,
     /// How many non-null values `patterns` were detected over (#1399): every
     /// value read, on every route, counted by the same scan as
     /// `type_homogeneity` (#1444).
@@ -182,6 +222,8 @@ impl ColumnProfile {
             locale_number_count: None,
             zero_padded_count: None,
             dot_grouped_count: None,
+            numeric_date_count: None,
+            numeric_date_form: None,
             pattern_values_checked: None,
             native_type: None,
             stats: ColumnStats::None,
@@ -1199,6 +1241,8 @@ mod tests {
             locale_number_count: None,
             zero_padded_count: None,
             dot_grouped_count: None,
+            numeric_date_count: None,
+            numeric_date_form: None,
             pattern_values_checked: None,
             native_type: None,
             stats: ColumnStats::Numeric(NumericStats {
@@ -1261,6 +1305,8 @@ mod tests {
             locale_number_count: None,
             zero_padded_count: None,
             dot_grouped_count: None,
+            numeric_date_count: None,
+            numeric_date_form: None,
             pattern_values_checked: None,
             native_type: None,
             stats: ColumnStats::Text(TextStats {
@@ -1301,6 +1347,8 @@ mod tests {
             locale_number_count: None,
             zero_padded_count: None,
             dot_grouped_count: None,
+            numeric_date_count: None,
+            numeric_date_form: None,
             pattern_values_checked: None,
             native_type: None,
             stats: ColumnStats::None,

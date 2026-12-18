@@ -135,6 +135,7 @@
         "locale_numbers",
         "mixed_types",
         "null_heavy",
+        "numeric_dates",
         "partial_scan",
         "ragged_rows",
         "records_skipped",

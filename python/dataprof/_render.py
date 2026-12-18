@@ -274,6 +274,9 @@ def _column_flags(col: ColumnProfile) -> list[tuple[float, str]]:
     dot_grouping = _dot_grouping_flag(col)
     if dot_grouping is not None:
         flags.append(dot_grouping)
+    if col.numeric_date_form:
+        form = col.numeric_date_form.replace("_", " ")
+        flags.append((70.0, f"{_one_line(col.name)}: every number could represent a date ({form})"))
 
     return flags
 

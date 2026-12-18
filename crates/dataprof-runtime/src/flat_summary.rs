@@ -1249,6 +1249,8 @@ pub struct FlatColumn {
     pub locale_number_count: Option<usize>,
     pub zero_padded_count: Option<usize>,
     pub dot_grouped_count: Option<usize>,
+    pub numeric_date_count: Option<usize>,
+    pub numeric_date_form: Option<dataprof_core::NumericDateForm>,
     pub pattern_values_checked: Option<usize>,
     pub native_type: Option<NativeType>,
     pub stats: Option<FlatColumnStats>,
@@ -1677,6 +1679,10 @@ fn decode_column(raw: &RawValue, path: &str) -> Result<FlatColumn, FlatSummaryEr
         reader.opt_nullable("zero_padded_count", "a non-negative integer or null")?;
     let dot_grouped_count: Option<usize> =
         reader.opt_nullable("dot_grouped_count", "a non-negative integer or null")?;
+    let numeric_date_count =
+        reader.opt_nullable("numeric_date_count", "a non-negative integer or null")?;
+    let numeric_date_form =
+        reader.opt_nullable("numeric_date_form", "a numeric date form or null")?;
     let pattern_values_checked: Option<usize> =
         reader.opt_nullable("pattern_values_checked", "a non-negative integer or null")?;
     let native_type: Option<NativeType> = reader.opt_nullable(
@@ -1707,6 +1713,8 @@ fn decode_column(raw: &RawValue, path: &str) -> Result<FlatColumn, FlatSummaryEr
         locale_number_count,
         zero_padded_count,
         dot_grouped_count,
+        numeric_date_count,
+        numeric_date_form,
         pattern_values_checked,
         native_type,
         stats,

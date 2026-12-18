@@ -355,6 +355,7 @@ def test_all_null_flag_requires_exact_counts():
     """A rounded 100.0% null percentage is not proof that every value is null."""
     almost_all_null = SimpleNamespace(
         name="almost",
+        numeric_date_form=None,
         data_type="string",
         null_percentage=99.996,
         null_count=24_999,
@@ -371,6 +372,7 @@ def test_all_null_flag_requires_exact_counts():
 
     genuinely_all_null = SimpleNamespace(
         name="empty",
+        numeric_date_form=None,
         data_type="string",
         null_percentage=100.0,
         null_count=25_000,

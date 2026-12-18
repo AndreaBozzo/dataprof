@@ -108,6 +108,10 @@ pub struct PyColumnProfile {
     /// run (or the report predates it).
     #[pyo3(get)]
     pub dot_grouped_count: Option<usize>,
+    #[pyo3(get)]
+    pub numeric_date_count: Option<usize>,
+    #[pyo3(get)]
+    pub numeric_date_form: Option<String>,
     /// How many non-null values `patterns` were detected over: every value
     /// read, on every route. Short of `total_count - null_count`, the
     /// patterns describe a sample. `None` = detection did not run (or the
@@ -380,6 +384,8 @@ impl From<&ColumnProfile> for PyColumnProfile {
             locale_number_count: profile.locale_number_count,
             zero_padded_count: profile.zero_padded_count,
             dot_grouped_count: profile.dot_grouped_count,
+            numeric_date_count: profile.numeric_date_count,
+            numeric_date_form: profile.numeric_date_form.map(|form| form.name().to_owned()),
             pattern_values_checked: profile.pattern_values_checked,
             native_type: profile.native_type.as_ref().map(|native_type| {
                 std::collections::BTreeMap::from([
