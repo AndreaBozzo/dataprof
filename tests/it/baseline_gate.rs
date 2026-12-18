@@ -731,19 +731,6 @@ fn year_month_date_forms_reach_text_from_seven_characters_and_mixed_typed_column
 }
 
 #[test]
-fn year_month_fingerprints_compare_only_unaffected_columns() {
-    let report = profile("Date,id\n2026-08,1\n2026-09,2\n");
-    let mut summary: Value = serde_json::from_str(&report.summary_json().unwrap()).unwrap();
-    summary["metric_semantics"]["date_forms"] = json!("month_name_dates");
-    let baseline = ReportSide::from_summary_json(&summary.to_string()).unwrap();
-    let delta = dataprof::ReportDelta::between_sides(&baseline, &ReportSide::from_report(&report));
-    for (name, expected) in [("Date", None), ("id", Some(false))] {
-        let change = delta.columns.iter().find(|c| c.name == name).unwrap();
-        assert_eq!(change.fingerprint_changed, expected, "{name}");
-    }
-}
-
-#[test]
 fn short_text_does_not_reach_date_forms() {
     // A text column whose longest value is shorter than any spaced datetime
     // `date_forms` reads differently holds none, so a baseline without the

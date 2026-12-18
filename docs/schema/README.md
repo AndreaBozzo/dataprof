@@ -1649,9 +1649,7 @@ binary placeholders also leave the field absent. Older reports can omit
 both fields.
 
 A value read as a date encodes as its date, so two reports compare their
-fingerprints under the same recorded `metric_semantics.date_forms`, with one
-exception. Across the step from `month_name_dates` to `year_month_dates`, they
-also compare a column when both sides rule out the new forms.
+fingerprints only when they also record the same `metric_semantics.date_forms`.
 A value one grammar reads as a date and the other as text would otherwise show
 an unchanged column as changed.
 
@@ -1970,8 +1968,8 @@ as mixed formats.
 
 The step reaches date columns, text from seven characters, and numeric or
 boolean columns containing text or dates. The gate uses this boundary for
-score comparisons and for fingerprints against `"month_name_dates"`.
-Reprofile affected baselines to compare under the same grammar.
+score comparisons. Fingerprints and text-date regression checks compare only
+under the same recorded grammar, so reprofile a baseline to compare them.
 
 ## Consistency counts a value in a date column once
 

@@ -475,7 +475,8 @@ pub struct ColumnChange {
     pub native_type_b: Option<NativeType>,
     /// Whether the canonical column values differ, ignoring row order.
     /// `None` unless both sides record fingerprints under the same definition
-    /// and their recorded date grammars agree on the column.
+    /// and record the same `date_forms`, which decides how a text value
+    /// encodes.
     /// Detects accidental change. A producer can evade it with crafted rows.
     pub fingerprint_changed: Option<bool>,
     /// Per-statistic changes for this column, keyed by [`ColumnStatistic`] in
@@ -799,7 +800,9 @@ impl ReportDelta {
         // under the same algorithm (#815). An unrecorded grammar is unknown,
         // so two of them are not the same grammar.
         let fingerprints_comparable = fingerprint_definition_a.is_some()
-            && fingerprint_definition_a == fingerprint_definition_b;
+            && fingerprint_definition_a == fingerprint_definition_b
+            && a.date_forms().is_some()
+            && a.date_forms() == b.date_forms();
         let columns = a
             .columns
             .iter()
@@ -831,13 +834,6 @@ impl ReportDelta {
                     native_type_b: side_b.and_then(|column| column.native_type.clone()),
                     fingerprint_changed: (fingerprints_comparable && nulls_comparable)
                         .then(|| {
-                            if !side_a?.compatible_date_encoding(
-                                side_b?,
-                                a.date_forms(),
-                                b.date_forms(),
-                            ) {
-                                return None;
-                            }
                             let a = side_a?.fingerprint.as_ref()?;
                             let b = side_b?.fingerprint.as_ref()?;
                             Some(a != b)
@@ -1171,6 +1167,10 @@ const SINGLE_DIGIT_DATE_MIN_LENGTH: usize = 8;
 /// need two separators: `1 Jan 2024` has 10 characters (#815).
 const MONTH_NAME_DATE_MIN_LENGTH: usize = 10;
 
+/// A four-digit year and a two-digit month with one separator: `2026-09`
+/// and `09/2026` have 7 characters (#815).
+const YEAR_MONTH_DATE_MIN_LENGTH: usize = 7;
+
 /// Which columns two recorded `date_forms` may read differently, an
 /// unrecorded one included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1206,9 +1206,10 @@ const DATE_FORMS_STEPS: [DateFormsChange; 5] = [
         min_text_length: MONTH_NAME_DATE_MIN_LENGTH,
         typed_columns: true,
     },
-    // Year-month formats also count on mixed numeric and boolean columns.
+    // To `year_month_dates`. Format checks count year-month dates in
+    // numeric and boolean columns that also carry text.
     DateFormsChange {
-        min_text_length: 7, // 2026-09
+        min_text_length: YEAR_MONTH_DATE_MIN_LENGTH,
         typed_columns: true,
     },
 ];
@@ -1274,25 +1275,6 @@ impl ColumnSide {
     /// counts were not recorded.
     pub(crate) fn populated(&self) -> Option<bool> {
         self.counts.map(|(total, nulls)| nulls < total)
-    }
-
-    /// Only relax the earlier same-grammar requirement across the year-month
-    /// step, where both sides can exclude every newly recognized form.
-    pub(crate) fn compatible_date_encoding(
-        &self,
-        other: &Self,
-        a: Option<DateForms>,
-        b: Option<DateForms>,
-    ) -> bool {
-        use DateForms::{MonthNameDates, YearMonthDates};
-        match (a, b) {
-            (Some(MonthNameDates), Some(YearMonthDates))
-            | (Some(YearMonthDates), Some(MonthNameDates)) => {
-                let change = date_forms_change(a, b);
-                !self.may_hold_changed_datetime(change) && !other.may_hold_changed_datetime(change)
-            }
-            _ => a.is_some() && a == b,
-        }
     }
 
     /// Whether the column may hold a value that two `date_forms` read

@@ -398,21 +398,6 @@ def test_year_month_date_forms_reach_text_from_seven_characters_and_mixed_typed_
     assert not wrong, "\n".join(wrong)
 
 
-def test_year_month_fingerprints_compare_only_unaffected_columns():
-    report = dp.profile({"Date": ["2026-08", "2026-09"], "id": [1, 2]})
-    summary = report.to_dict()
-    summary["metric_semantics"]["date_forms"] = "month_name_dates"
-    result = report.check(
-        baseline=dp.ProfileReport.from_dict(summary), forbid_value_changes=["Date", "id"]
-    )
-    checks = {c.column: c for c in result.checks}
-    assert checks["Date"].reason == {
-        "reason": "definition_not_comparable",
-        "definition": "date_forms",
-    }
-    assert checks["id"].status == "passed"
-
-
 def test_short_text_does_not_reach_date_forms():
     # A text column whose longest value is shorter than any spaced datetime
     # `date_forms` reads differently holds none, so a baseline without the

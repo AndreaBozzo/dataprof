@@ -1691,8 +1691,6 @@ binary columns and types without a fingerprint encoding can all leave the
 fingerprint absent. Incompatible definitions give `definition_not_comparable`,
 naming `column_fingerprint`, or `date_forms` when the two reports read dates
 with different grammars, since a value read as a date encodes as one.
-Across `month_name_dates` and `year_month_dates`, fingerprints still compare
-when both reports rule out year-month values in that column.
 The gate is `inconclusive` if no other check fails. On a first run with
 `allow_missing_baseline=True`, the rule is `not_applicable`.
 
@@ -2387,8 +2385,7 @@ delta["reports"]["same_build"]          # True, False, or None when it cannot te
 - **Value fingerprints.** `fingerprint_changed` is `True` when the fingerprints
   differ, `False` when they match and `None` when either is absent or the reports
   lack an identical `metric_semantics.column_fingerprint` definition or an
-  identical recorded `date_forms` (except for columns unaffected by the
-  year-month step as described above). This
+  identical recorded `date_forms`, which decides whether a text value encodes as a date. This
   field detects accidental changes to canonical values and their multiplicities,
   including nulls. Reordering rows or changing only a decimal's written scale
   leaves it `False`. A producer can craft rows to evade this check.

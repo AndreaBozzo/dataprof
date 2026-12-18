@@ -6192,7 +6192,7 @@ fn fingerprint_gap(
     } else if definition_a.zip(definition_b).is_some_and(|(a, b)| a != b) {
         not_comparable("column_fingerprint")
     } else if definition_a.is_some()
-        && !a.compatible_date_encoding(b, sides.a.date_forms(), sides.b.date_forms())
+        && (sides.a.date_forms().is_none() || sides.a.date_forms() != sides.b.date_forms())
     {
         // The canonical encoding reads a value by its lexical class, so the
         // date grammar is part of the fingerprint's definition (#815). An
