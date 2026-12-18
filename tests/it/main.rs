@@ -72,6 +72,7 @@ mod exact_set_budget;
 mod exact_timeliness;
 mod exact_type_counters;
 mod execution_controls;
+mod facade_non_exhaustive;
 mod findings_parity;
 mod findings_unrecorded_facts;
 mod flat_date_stats;

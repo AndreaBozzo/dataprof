@@ -456,11 +456,11 @@ pub fn build_column_profile<'a>(input: impl Into<ColumnProfileView<'a>>) -> Colu
                         .unwrap_or_else(|| lexical.boolean_counts());
                     let total = true_count + false_count;
                     if total > 0 {
-                        ColumnStats::Boolean(BooleanStats {
+                        ColumnStats::Boolean(BooleanStats::new(
                             true_count,
                             false_count,
-                            true_ratio: true_count as f64 / total as f64,
-                        })
+                            true_count as f64 / total as f64,
+                        ))
                     } else {
                         ColumnStats::None
                     }
@@ -541,25 +541,26 @@ pub fn build_column_profile<'a>(input: impl Into<ColumnProfileView<'a>>) -> Colu
         )
     };
 
-    ColumnProfile {
-        name: input.name,
-        data_type: input.data_type,
-        null_count: input.null_count,
-        total_count: input.total_count,
-        unique_count,
-        unique_count_is_approximate,
-        fingerprint,
-        unique_count_lower_bound,
-        invalid_count,
-        type_homogeneity,
-        locale_number_count,
-        zero_padded_count,
-        dot_grouped_count,
-        pattern_values_checked,
-        native_type: input.native_type,
-        stats,
-        patterns,
-    }
+    let mut profile = ColumnProfile::new(
+        input.name,
+        input.data_type,
+        input.total_count,
+        input.null_count,
+    );
+    profile.unique_count = unique_count;
+    profile.unique_count_is_approximate = unique_count_is_approximate;
+    profile.fingerprint = fingerprint;
+    profile.unique_count_lower_bound = unique_count_lower_bound;
+    profile.invalid_count = invalid_count;
+    profile.type_homogeneity = type_homogeneity;
+    profile.locale_number_count = locale_number_count;
+    profile.zero_padded_count = zero_padded_count;
+    profile.dot_grouped_count = dot_grouped_count;
+    profile.pattern_values_checked = pattern_values_checked;
+    profile.native_type = input.native_type;
+    profile.stats = stats;
+    profile.patterns = patterns;
+    profile
 }
 
 /// Build the profile of a container column: structs, lists and maps.

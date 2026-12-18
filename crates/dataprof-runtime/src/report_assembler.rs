@@ -394,13 +394,13 @@ impl ReportAssembler {
                 } else {
                     0
                 };
-                bindings.push(SemanticHintBinding {
-                    column: column.to_string(),
-                    kind: SemanticHintKind::Identifier,
-                    checked_values: checked,
-                    matched_values: matched,
-                    exact: full_coverage,
-                });
+                bindings.push(SemanticHintBinding::new(
+                    column,
+                    SemanticHintKind::Identifier,
+                    checked,
+                    matched,
+                    full_coverage,
+                ));
             }
         }
 
@@ -955,25 +955,7 @@ mod tests {
     fn test_streaming_produces_mixed_confidence() {
         let mut data = HashMap::new();
         data.insert("col".to_string(), vec!["a".to_string(), "b".to_string()]);
-        let col = dataprof_core::ColumnProfile {
-            name: "col".to_string(),
-            data_type: DataType::String,
-            null_count: 0,
-            total_count: 1000,
-            unique_count: None,
-            unique_count_is_approximate: None,
-            fingerprint: None,
-            unique_count_lower_bound: None,
-            invalid_count: None,
-            type_homogeneity: None,
-            locale_number_count: None,
-            zero_padded_count: None,
-            dot_grouped_count: None,
-            pattern_values_checked: None,
-            native_type: None,
-            stats: ColumnStats::None,
-            patterns: None,
-        };
+        let col = dataprof_core::ColumnProfile::new("col", DataType::String, 1000, 0);
 
         let report = ReportAssembler::new(test_source(), ExecutionMetadata::new(1000, 1, 50))
             .columns(vec![col])
@@ -1007,25 +989,7 @@ mod tests {
 
     #[test]
     fn value_facts_is_unrecorded_without_both_scan_tallies() {
-        let column = || dataprof_core::ColumnProfile {
-            name: "col".to_string(),
-            data_type: DataType::Float,
-            null_count: 0,
-            total_count: 1000,
-            unique_count: None,
-            unique_count_is_approximate: None,
-            fingerprint: None,
-            unique_count_lower_bound: None,
-            invalid_count: None,
-            type_homogeneity: None,
-            locale_number_count: None,
-            zero_padded_count: None,
-            dot_grouped_count: None,
-            pattern_values_checked: None,
-            native_type: None,
-            stats: ColumnStats::None,
-            patterns: None,
-        };
+        let column = || dataprof_core::ColumnProfile::new("col", DataType::Float, 1000, 0);
         let data = || HashMap::from([("col".to_string(), vec!["1.2".to_string()])]);
         let value_facts = |tallied: bool| {
             let mut assembler =
@@ -1057,25 +1021,7 @@ mod tests {
             "col".to_string(),
             LexicalTally::from_values(&["1.2", "3.4", "5.67"]),
         )]);
-        let col = dataprof_core::ColumnProfile {
-            name: "col".to_string(),
-            data_type: DataType::Float,
-            null_count: 0,
-            total_count: 1000,
-            unique_count: None,
-            unique_count_is_approximate: None,
-            fingerprint: None,
-            unique_count_lower_bound: None,
-            invalid_count: None,
-            type_homogeneity: None,
-            locale_number_count: None,
-            zero_padded_count: None,
-            dot_grouped_count: None,
-            pattern_values_checked: None,
-            native_type: None,
-            stats: ColumnStats::None,
-            patterns: None,
-        };
+        let col = dataprof_core::ColumnProfile::new("col", DataType::Float, 1000, 0);
 
         let report = ReportAssembler::new(test_source(), ExecutionMetadata::new(1000, 1, 50))
             .columns(vec![col])
@@ -1199,13 +1145,7 @@ mod tests {
     }
 
     fn positive_binding() -> SemanticHintBinding {
-        SemanticHintBinding {
-            column: "col".to_string(),
-            kind: SemanticHintKind::Positive,
-            checked_values: 2,
-            matched_values: 0,
-            exact: true,
-        }
+        SemanticHintBinding::new("col", SemanticHintKind::Positive, 2, 0, true)
     }
 
     #[test]
@@ -1268,25 +1208,7 @@ mod tests {
         }
         mixed_tally.record("-5");
 
-        let col = dataprof_core::ColumnProfile {
-            name: "mixed_amount".to_string(),
-            data_type: DataType::String,
-            null_count: 0,
-            total_count: 1000,
-            unique_count: None,
-            unique_count_is_approximate: None,
-            fingerprint: None,
-            unique_count_lower_bound: None,
-            invalid_count: None,
-            type_homogeneity: None,
-            locale_number_count: None,
-            zero_padded_count: None,
-            dot_grouped_count: None,
-            pattern_values_checked: None,
-            native_type: None,
-            stats: ColumnStats::None,
-            patterns: None,
-        };
+        let col = dataprof_core::ColumnProfile::new("mixed_amount", DataType::String, 1000, 0);
         let data = HashMap::from([(
             "mixed_amount".to_string(),
             vec!["not-a-number".to_string(), "not-a-number".to_string()],

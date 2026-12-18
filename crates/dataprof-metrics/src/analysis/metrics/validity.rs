@@ -175,28 +175,14 @@ impl ValidityCalculator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{ColumnStats, DataType, Pattern, PatternCategory};
+    use crate::types::{DataType, Pattern, PatternCategory};
 
     fn profile(patterns: Option<Vec<Pattern>>) -> ColumnProfile {
-        ColumnProfile {
-            name: "email".to_string(),
-            data_type: DataType::String,
-            null_count: 0,
-            total_count: 4,
-            unique_count: Some(4),
-            unique_count_is_approximate: Some(false),
-            fingerprint: None,
-            unique_count_lower_bound: None,
-            invalid_count: None,
-            type_homogeneity: None,
-            locale_number_count: None,
-            zero_padded_count: None,
-            dot_grouped_count: None,
-            pattern_values_checked: None,
-            native_type: None,
-            stats: ColumnStats::None,
-            patterns,
-        }
+        let mut profile = ColumnProfile::new("email", DataType::String, 4, 0);
+        profile.unique_count = Some(4);
+        profile.unique_count_is_approximate = Some(false);
+        profile.patterns = patterns;
+        profile
     }
 
     #[test]
@@ -210,14 +196,14 @@ mod tests {
                 "".to_string(),
             ],
         )]);
-        let patterns = vec![Pattern {
-            name: "Email".to_string(),
-            regex: String::new(),
-            match_count: 2,
-            match_percentage: 66.67,
-            category: PatternCategory::Contact,
-            confidence: 0.9,
-        }];
+        let patterns = vec![Pattern::new(
+            "Email",
+            "",
+            2,
+            66.67,
+            PatternCategory::Contact,
+            0.9,
+        )];
 
         let metrics = ValidityCalculator::calculate(&data, &[profile(Some(patterns))]);
 
@@ -261,14 +247,7 @@ mod tests {
     #[test]
     fn missing_or_weak_pattern_is_not_assessed() {
         let data = HashMap::from([("email".to_string(), vec!["x".to_string()])]);
-        let weak = Pattern {
-            name: "Email".to_string(),
-            regex: String::new(),
-            match_count: 1,
-            match_percentage: 10.0,
-            category: PatternCategory::Contact,
-            confidence: 0.2,
-        };
+        let weak = Pattern::new("Email", "", 1, 10.0, PatternCategory::Contact, 0.2);
 
         assert_eq!(
             ValidityCalculator::calculate(&data, &[profile(None)]).values_checked,

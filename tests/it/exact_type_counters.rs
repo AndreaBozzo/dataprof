@@ -48,12 +48,12 @@ struct Expected {
 }
 
 fn forms(numeric: usize, date: usize, boolean: usize, text: usize) -> TypeHomogeneity {
-    TypeHomogeneity {
-        numeric,
-        date,
-        boolean,
-        text,
-    }
+    let mut homogeneity = TypeHomogeneity::default();
+    homogeneity.numeric = numeric;
+    homogeneity.date = date;
+    homogeneity.boolean = boolean;
+    homogeneity.text = text;
+    homogeneity
 }
 
 /// The columns and what every value of each makes it.

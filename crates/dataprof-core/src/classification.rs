@@ -130,6 +130,7 @@ impl std::fmt::Display for LexicalClass {
     serde::Deserialize,
     schemars::JsonSchema,
 )]
+#[non_exhaustive]
 pub struct TypeHomogeneity {
     pub numeric: usize,
     pub date: usize,
@@ -214,6 +215,7 @@ impl TypeHomogeneity {
     Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum PatternCategory {
     /// Email addresses, phone numbers.
     Contact,

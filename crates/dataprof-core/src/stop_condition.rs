@@ -15,6 +15,7 @@ use crate::execution::TruncationReason;
 /// built on them were removed in 0.16 with the incremental CSV engine, the only
 /// engine that evaluated them. Use [`StopCondition::MaxRows`] for a preview.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub enum StopCondition {
     /// Stop after processing this many rows.
     MaxRows(u64),

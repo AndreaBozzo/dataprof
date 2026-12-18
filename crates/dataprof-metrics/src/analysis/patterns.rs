@@ -23,6 +23,7 @@ struct PatternDef {
 
 /// Public metadata for a pattern detector.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct PatternMetadata {
     /// Pattern name (e.g. "Email", "Phone (US)", "UUID").
     pub name: String,
@@ -919,14 +920,14 @@ impl PatternTallies {
                 // This unsuppressed candidate itself supplies at least one locale.
                 confidence *= 0.75 / locales as f64;
             }
-            results.push(Pattern {
-                name: pm.def.name.into(),
-                regex: pm.def.regex.as_str().into(),
-                match_count: pm.match_count,
-                match_percentage: pm.match_percentage,
-                category: pm.def.category.clone(),
+            results.push(Pattern::new(
+                pm.def.name,
+                pm.def.regex.as_str(),
+                pm.match_count,
+                pm.match_percentage,
+                pm.def.category.clone(),
                 confidence,
-            });
+            ));
         }
         results.sort_by(|a, b| b.confidence.total_cmp(&a.confidence));
         results

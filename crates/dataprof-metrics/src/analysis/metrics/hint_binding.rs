@@ -86,13 +86,7 @@ fn binding(
     matched_values: usize,
     exact: bool,
 ) -> SemanticHintBinding {
-    SemanticHintBinding {
-        column: column.to_string(),
-        kind,
-        checked_values,
-        matched_values,
-        exact,
-    }
+    SemanticHintBinding::new(column, kind, checked_values, matched_values, exact)
 }
 
 /// Apply the exact value predicate used by the quality calculator for `kind`.

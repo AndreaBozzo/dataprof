@@ -403,16 +403,7 @@ fn uniqueness_interval(
 }
 
 fn dimension_weight(metrics: &QualityMetrics, dimension: QualityDimension) -> f64 {
-    let weights = metrics.score_weights;
-    match dimension {
-        QualityDimension::Completeness => weights.completeness,
-        QualityDimension::Consistency => weights.consistency,
-        QualityDimension::Uniqueness => weights.uniqueness,
-        QualityDimension::Accuracy => weights.accuracy,
-        QualityDimension::Timeliness => weights.timeliness,
-        QualityDimension::Validity => weights.validity,
-        QualityDimension::Precision => weights.precision,
-    }
+    metrics.score_weights.weight(dimension)
 }
 
 /// Round an interval outward to the report's two decimals, so the saved
@@ -948,14 +939,14 @@ mod tests {
             ("code".to_string(), code),
         ]);
         let mut email_profile = profile("email", DataType::String, 300, 0);
-        email_profile.patterns = Some(vec![Pattern {
-            name: "Email".to_string(),
-            regex: String::new(),
-            match_count: 298,
-            match_percentage: 99.33,
-            category: PatternCategory::Contact,
-            confidence: 0.9,
-        }]);
+        email_profile.patterns = Some(vec![Pattern::new(
+            "Email",
+            "",
+            298,
+            99.33,
+            PatternCategory::Contact,
+            0.9,
+        )]);
         let profiles = vec![
             profile("amount", DataType::Float, 300, 0),
             profile("age", DataType::Integer, 300, 0),
@@ -1014,14 +1005,14 @@ mod tests {
         let matched = sample.iter().filter(|value| value.contains('@')).count();
         let non_null = sample.len().max(1);
         let mut p = profile(name, DataType::String, total, nulls);
-        p.patterns = Some(vec![Pattern {
-            name: "Email".to_string(),
-            regex: String::new(),
-            match_count: matched,
-            match_percentage: matched as f64 / non_null as f64 * 100.0,
-            category: PatternCategory::Contact,
-            confidence: 0.9,
-        }]);
+        p.patterns = Some(vec![Pattern::new(
+            "Email",
+            "",
+            matched,
+            matched as f64 / non_null as f64 * 100.0,
+            PatternCategory::Contact,
+            0.9,
+        )]);
         p
     }
 

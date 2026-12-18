@@ -7,6 +7,7 @@ use crate::pattern::Pattern;
 
 /// Profiling statistics for a single column.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[non_exhaustive]
 pub struct ColumnProfile {
     pub name: String,
     pub data_type: DataType,
@@ -159,6 +160,35 @@ pub struct ColumnProfile {
 }
 
 impl ColumnProfile {
+    /// Create a column profile with the given counts and no computed
+    /// statistics, patterns, or optional provenance fields.
+    pub fn new(
+        name: impl Into<String>,
+        data_type: DataType,
+        total_count: usize,
+        null_count: usize,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            data_type,
+            null_count,
+            total_count,
+            fingerprint: None,
+            unique_count: None,
+            unique_count_is_approximate: None,
+            unique_count_lower_bound: None,
+            invalid_count: None,
+            type_homogeneity: None,
+            locale_number_count: None,
+            zero_padded_count: None,
+            dot_grouped_count: None,
+            pattern_values_checked: None,
+            native_type: None,
+            stats: ColumnStats::None,
+            patterns: None,
+        }
+    }
+
     /// Distinct values as a fraction of the column's non-null values (`0.0..=1.0`).
     ///
     /// Returns `None` when distinct values were not counted (`unique_count` is
@@ -468,6 +498,7 @@ impl NativeType {
 
 /// Quartile statistics for numeric distributions.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[non_exhaustive]
 pub struct Quartiles {
     pub q1: f64,
     pub q2: f64,
@@ -477,6 +508,13 @@ pub struct Quartiles {
     /// give `Some(0.0)`, so `None` never means "no spread".
     #[serde(deserialize_with = "crate::serde_helpers::required_nullable")]
     pub iqr: Option<f64>,
+}
+
+impl Quartiles {
+    /// Create quartile statistics.
+    pub fn new(q1: f64, q2: f64, q3: f64, iqr: Option<f64>) -> Self {
+        Self { q1, q2, q3, iqr }
+    }
 }
 
 /// The order statistics of an integer or decimal column, exactly, as
@@ -489,6 +527,7 @@ pub struct Quartiles {
 /// covers: `min` and `max` every value, the others the same sample, and each
 /// is present exactly when that field is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[non_exhaustive]
 pub struct ExactNumericStats {
     pub min: String,
     pub max: String,
@@ -504,13 +543,41 @@ pub struct ExactNumericStats {
     pub mode: Option<String>,
 }
 
+impl ExactNumericStats {
+    /// Create exact order statistics with the given minimum and maximum and no
+    /// optional sample order statistics.
+    pub fn new(min: impl Into<String>, max: impl Into<String>) -> Self {
+        Self {
+            min: min.into(),
+            max: max.into(),
+            median: None,
+            q1: None,
+            q2: None,
+            q3: None,
+            mode: None,
+        }
+    }
+}
+
 /// A value and its frequency count within a column.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[non_exhaustive]
 pub struct FrequencyItem {
     pub value: String,
     pub count: usize,
     #[serde(serialize_with = "crate::serde_helpers::round_2")]
     pub percentage: f64,
+}
+
+impl FrequencyItem {
+    /// Create a frequency item.
+    pub fn new(value: impl Into<String>, count: usize, percentage: f64) -> Self {
+        Self {
+            value: value.into(),
+            count,
+            percentage,
+        }
+    }
 }
 
 /// How a report's moment statistics (`mean`, `std_dev`, `variance`,
@@ -544,6 +611,7 @@ pub enum ShapeMomentEstimator {
 
 /// Statistics for numeric (integer or float) columns.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[non_exhaustive]
 pub struct NumericStats {
     // min/max/median/mode are data values, not summary percentages: they are
     // rounded at the statistics precision so a column whose values carry more
@@ -644,6 +712,7 @@ impl NumericStats {
 /// spellings of the same word report different lengths. The `text_units` module
 /// carries the reasoning.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[non_exhaustive]
 pub struct TextStats {
     /// Shortest value, in Unicode scalar values.
     pub min_length: usize,
@@ -687,6 +756,7 @@ impl TextStats {
 
 /// Statistics for date/datetime columns.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[non_exhaustive]
 pub struct DateTimeStats {
     pub min_datetime: String,
     pub max_datetime: String,
@@ -803,6 +873,7 @@ impl DateTimeStats {
 
 /// Statistics for boolean columns.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[non_exhaustive]
 pub struct BooleanStats {
     pub true_count: usize,
     pub false_count: usize,
@@ -810,8 +881,20 @@ pub struct BooleanStats {
     pub true_ratio: f64,
 }
 
+impl BooleanStats {
+    /// Create boolean column statistics.
+    pub fn new(true_count: usize, false_count: usize, true_ratio: f64) -> Self {
+        Self {
+            true_count,
+            false_count,
+            true_ratio,
+        }
+    }
+}
+
 /// Type-specific statistics for a column, determined by the inferred data type.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[non_exhaustive]
 pub enum ColumnStats {
     Numeric(NumericStats),
     Text(TextStats),

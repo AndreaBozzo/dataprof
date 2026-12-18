@@ -661,14 +661,14 @@ fn analyze_parquet_chunks<R: ChunkReader + 'static>(
     let (scan, finished) = analyzer.finish(true)?;
     let scan_time_ms = start.elapsed().as_millis();
 
-    let parquet_metadata = Some(ParquetMetadata {
+    let parquet_metadata = Some(ParquetMetadata::new(
         num_row_groups,
         compression,
         version,
         schema_summary,
         compressed_size_bytes,
-        uncompressed_size_bytes: None,
-    });
+        None,
+    ));
 
     let mut execution = scan
         .execution(finished.column_count(), scan_time_ms)

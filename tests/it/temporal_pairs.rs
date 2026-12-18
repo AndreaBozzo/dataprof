@@ -85,24 +85,10 @@ fn whole_columns_with_nulls_in_place_are_still_compared() {
         ),
         column("end_date", &["2023-01-01", "", "2023-06-01", ""]),
     ]);
-    let profile = |name: &str, nulls: usize| ColumnProfile {
-        name: name.to_string(),
-        data_type: DataType::Date,
-        null_count: nulls,
-        total_count: 4,
-        unique_count: None,
-        unique_count_is_approximate: None,
-        fingerprint: None,
-        unique_count_lower_bound: None,
-        invalid_count: None,
-        type_homogeneity: None,
-        locale_number_count: None,
-        zero_padded_count: None,
-        dot_grouped_count: None,
-        pattern_values_checked: None,
-        native_type: None,
-        stats: ColumnStats::Text(TextStats::from_lengths(10, 10, 10.0)),
-        patterns: None,
+    let profile = |name: &str, nulls: usize| {
+        let mut col = ColumnProfile::new(name, DataType::Date, 4, nulls);
+        col.stats = ColumnStats::Text(TextStats::from_lengths(10, 10, 10.0));
+        col
     };
     let metrics = QualityMetrics::calculate_from_data(
         &data,

@@ -179,6 +179,14 @@ fn not_evaluated_reasons_for_missing_and_non_numeric_columns() {
     );
 
     // Synthetic non-finite NumericStats must never pass.
+    let mut bad_stats = NumericStats::empty();
+    bad_stats.min = f64::NEG_INFINITY;
+    bad_stats.max = f64::INFINITY;
+    let mut bad_col = ColumnProfile::new("x", DataType::Float, 2, 0);
+    bad_col.unique_count = Some(2);
+    bad_col.unique_count_is_approximate = Some(false);
+    bad_col.invalid_count = Some(0);
+    bad_col.stats = ColumnStats::Numeric(bad_stats);
     let bad_stats_report = ReportAssembler::new(
         dataprof::DataSource::File {
             path: "synthetic.csv".to_string(),
@@ -190,29 +198,7 @@ fn not_evaluated_reasons_for_missing_and_non_numeric_columns() {
         },
         ExecutionMetadata::new(2, 1, 1),
     )
-    .columns(vec![ColumnProfile {
-        name: "x".to_string(),
-        data_type: DataType::Float,
-        null_count: 0,
-        total_count: 2,
-        fingerprint: None,
-        unique_count: Some(2),
-        unique_count_is_approximate: Some(false),
-        unique_count_lower_bound: None,
-        invalid_count: Some(0),
-        type_homogeneity: None,
-        locale_number_count: None,
-        zero_padded_count: None,
-        dot_grouped_count: None,
-        pattern_values_checked: None,
-        native_type: None,
-        stats: ColumnStats::Numeric(NumericStats {
-            min: f64::NEG_INFINITY,
-            max: f64::INFINITY,
-            ..NumericStats::empty()
-        }),
-        patterns: None,
-    }])
+    .columns(vec![bad_col])
     .build();
     let non_finite = QualityPolicy::new()
         .min_value("x", 0.0)

@@ -243,34 +243,16 @@ fn all_route_reports(cols: &FixtureColumns) -> Vec<(String, ProfileReport)> {
 fn every_route_counts_accuracy_rules_and_hint_bindings_over_every_value() {
     let cols = fixture_columns();
     let expected_bindings = vec![
-        SemanticHintBinding {
-            column: "discount_percent".to_string(),
-            kind: SemanticHintKind::Positive,
-            checked_values: ROWS,
-            matched_values: ROWS,
-            exact: true,
-        },
-        SemanticHintBinding {
-            column: "balance".to_string(),
-            kind: SemanticHintKind::Positive,
-            checked_values: ROWS,
-            matched_values: ROWS,
-            exact: true,
-        },
-        SemanticHintBinding {
-            column: "mixed_positive".to_string(),
-            kind: SemanticHintKind::Positive,
-            checked_values: ROWS,
-            matched_values: 5,
-            exact: true,
-        },
-        SemanticHintBinding {
-            column: "event_when".to_string(),
-            kind: SemanticHintKind::Temporal,
-            checked_values: ROWS,
-            matched_values: 5,
-            exact: true,
-        },
+        SemanticHintBinding::new(
+            "discount_percent",
+            SemanticHintKind::Positive,
+            ROWS,
+            ROWS,
+            true,
+        ),
+        SemanticHintBinding::new("balance", SemanticHintKind::Positive, ROWS, ROWS, true),
+        SemanticHintBinding::new("mixed_positive", SemanticHintKind::Positive, ROWS, 5, true),
+        SemanticHintBinding::new("event_when", SemanticHintKind::Temporal, ROWS, 5, true),
     ];
 
     let mut wrong = Vec::new();

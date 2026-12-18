@@ -22,6 +22,7 @@ const LENGTH_BYTES: usize = size_of::<u64>();
 #[derive(
     Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize, schemars::JsonSchema,
 )]
+#[non_exhaustive]
 pub struct CompositeKeySummary {
     /// Column names in tuple order.
     pub columns: Vec<String>,
@@ -498,6 +499,7 @@ fn read_sample(mut frame: &[u8]) -> Vec<Option<String>> {
 #[derive(
     Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize, schemars::JsonSchema,
 )]
+#[non_exhaustive]
 pub struct UniqueKeySettings {
     /// Requested ordered groups.
     pub groups: Vec<Vec<String>>,

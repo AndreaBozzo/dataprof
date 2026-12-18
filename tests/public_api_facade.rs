@@ -2,9 +2,10 @@ use std::time::Duration;
 
 use dataprof::{
     CsvParserConfig, DataSource, DataType, FileFormat, JsonFormat, JsonParserConfig, LexicalClass,
-    Locale, MetricPack, Profiler, ProfilerConfig, ProgressSink, QualityDimension, StopCondition,
-    TypeHomogeneity, analyze_column, analyze_column_fast, calculate_numeric_stats,
-    calculate_text_stats, classify_lexical_forms, detect_patterns, infer_type, lexical_class,
+    Locale, MetricPack, Profiler, ProfilerConfig, ProgressSink, QualityDimension, ScoreBounds,
+    ScoreInterval, StopCondition, TypeHomogeneity, analyze_column, analyze_column_fast,
+    calculate_numeric_stats, calculate_text_stats, classify_lexical_forms, detect_patterns,
+    infer_type, lexical_class,
 };
 
 #[test]
@@ -39,18 +40,31 @@ fn recovery_field_types_are_available_through_the_facade() {
     use dataprof::{ExecutionMetadata, RecoveryEvent, RecoveryKind};
 
     let mut execution = ExecutionMetadata::new(1, 1, 0);
-    execution.recovery_events = Some(vec![RecoveryEvent {
-        kind: RecoveryKind::EngineFallback,
-        attempted: "columnar".into(),
-        retry: "columnar".into(),
-        error: "primary failed".into(),
-    }]);
+    execution.recovery_events = Some(vec![RecoveryEvent::new(
+        RecoveryKind::EngineFallback,
+        "columnar",
+        "columnar",
+        "primary failed",
+    )]);
     let event = &execution.recovery_events.as_ref().unwrap()[0];
     let kind = match event.kind {
         RecoveryKind::EngineFallback => "engine_fallback",
         RecoveryKind::CsvAutoRecovery => "csv_auto_recovery",
+        _ => "other",
     };
     assert_eq!(kind, "engine_fallback");
+}
+
+/// `ScoreInterval` is `#[non_exhaustive]`, so `ScoreBounds::new` needs its
+/// constructor to be callable outside the crate (#1162).
+#[test]
+fn score_bounds_can_be_built_through_the_facade() {
+    let bounds = ScoreBounds::new(
+        0.95,
+        Some(ScoreInterval::new(80.0, 90.0)),
+        Default::default(),
+    );
+    assert!(bounds.is_valid());
 }
 
 #[test]

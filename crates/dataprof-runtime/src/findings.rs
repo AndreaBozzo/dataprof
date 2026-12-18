@@ -1658,8 +1658,8 @@ impl Collector {
 #[cfg(test)]
 mod tests {
     use dataprof_core::{
-        ColumnProfile, ColumnStats, CsvSourceMetadata, DataSource, ExecutionMetadata, FileFormat,
-        Pattern, TruncationReason, TypeHomogeneity,
+        ColumnProfile, CsvSourceMetadata, DataSource, ExecutionMetadata, FileFormat, Pattern,
+        TruncationReason, TypeHomogeneity,
     };
     use dataprof_metrics::{
         MetricConfidence, QualityAssessment, QualityMetrics, TimelinessMetrics, UniquenessMetrics,
@@ -1679,36 +1679,11 @@ mod tests {
     }
 
     fn column(name: &str, total: usize, nulls: usize) -> ColumnProfile {
-        ColumnProfile {
-            name: name.to_string(),
-            data_type: DataType::String,
-            null_count: nulls,
-            total_count: total,
-            unique_count: None,
-            unique_count_is_approximate: None,
-            fingerprint: None,
-            unique_count_lower_bound: None,
-            invalid_count: None,
-            type_homogeneity: None,
-            locale_number_count: None,
-            zero_padded_count: None,
-            dot_grouped_count: None,
-            pattern_values_checked: None,
-            native_type: None,
-            stats: ColumnStats::None,
-            patterns: None,
-        }
+        ColumnProfile::new(name, DataType::String, total, nulls)
     }
 
     fn pattern(name: &str, category: PatternCategory, confidence: f64) -> Pattern {
-        Pattern {
-            name: name.to_string(),
-            regex: String::new(),
-            match_count: 10,
-            match_percentage: 100.0,
-            category,
-            confidence,
-        }
+        Pattern::new(name, "", 10, 100.0, category, confidence)
     }
 
     fn report(columns: Vec<ColumnProfile>, execution: ExecutionMetadata) -> ProfileReport {
@@ -1725,20 +1700,12 @@ mod tests {
 
     #[test]
     fn an_estimated_duplicate_count_witnesses_nothing() {
-        let metrics = QualityMetrics {
-            uniqueness: Some(UniquenessMetrics {
-                duplicate_rows: 1_200,
-                key_uniqueness: None,
-                high_cardinality_warning: false,
-                rows_checked: 5_000_000,
-                key_column: None,
-                key_values_checked: None,
-                duplicate_rows_approximate: true,
-                duplicate_rows_exact_limit: None,
-                contributions: None,
-            }),
-            ..QualityMetrics::default()
-        };
+        let mut uniqueness = UniquenessMetrics::default();
+        uniqueness.duplicate_rows = 1_200;
+        uniqueness.rows_checked = 5_000_000;
+        uniqueness.duplicate_rows_approximate = true;
+        let mut metrics = QualityMetrics::default();
+        metrics.uniqueness = Some(uniqueness);
         let report = ProfileReport::new(
             source(),
             vec![],
@@ -1816,12 +1783,10 @@ mod tests {
         // the way out would make two findings that serialize identically
         // compare unequal, depending on who wrote the document they came from.
         let mut profile = column("email", 3, 0);
-        profile.type_homogeneity = Some(TypeHomogeneity {
-            numeric: 1,
-            date: 0,
-            boolean: 0,
-            text: 2,
-        });
+        let mut homogeneity = TypeHomogeneity::default();
+        homogeneity.numeric = 1;
+        homogeneity.text = 2;
+        profile.type_homogeneity = Some(homogeneity);
         let mut email = pattern("Email", PatternCategory::Contact, 0.8);
         email.match_percentage = 200.0 / 3.0;
         profile.patterns = Some(vec![email]);
@@ -1848,32 +1813,15 @@ mod tests {
     }
 
     fn quality_report(future_dates: usize, confidence: MetricConfidence) -> ProfileReport {
-        let metrics = QualityMetrics {
-            uniqueness: Some(UniquenessMetrics {
-                duplicate_rows: 0,
-                key_uniqueness: None,
-                high_cardinality_warning: false,
-                rows_checked: 60_000,
-                key_column: None,
-                key_values_checked: None,
-                duplicate_rows_approximate: false,
-                duplicate_rows_exact_limit: None,
-                contributions: None,
-            }),
-            timeliness: Some(TimelinessMetrics {
-                future_dates_count: future_dates,
-                future_dates_survive_slash_order: None,
-                stale_data_ratio: 0.0,
-                temporal_violations: 0,
-                temporal_violations_survive_slash_order: None,
-                invalid_date_values: 0,
-                date_values_checked: 10_000,
-                temporal_pairs_checked: 10_000,
-                clock: None,
-                contributions: None,
-            }),
-            ..QualityMetrics::default()
-        };
+        let mut uniqueness = UniquenessMetrics::default();
+        uniqueness.rows_checked = 60_000;
+        let mut timeliness = TimelinessMetrics::default();
+        timeliness.future_dates_count = future_dates;
+        timeliness.date_values_checked = 10_000;
+        timeliness.temporal_pairs_checked = 10_000;
+        let mut metrics = QualityMetrics::default();
+        metrics.uniqueness = Some(uniqueness);
+        metrics.timeliness = Some(timeliness);
         ProfileReport::new(
             source(),
             vec![],
@@ -2005,12 +1953,10 @@ mod tests {
     /// `locale` of them locale-formatted numbers.
     fn classified(name: &str, numeric: usize, text: usize, locale: Option<usize>) -> ColumnProfile {
         let mut profile = column(name, numeric + text, 0);
-        profile.type_homogeneity = Some(TypeHomogeneity {
-            numeric,
-            date: 0,
-            boolean: 0,
-            text,
-        });
+        let mut homogeneity = TypeHomogeneity::default();
+        homogeneity.numeric = numeric;
+        homogeneity.text = text;
+        profile.type_homogeneity = Some(homogeneity);
         profile.locale_number_count = locale;
         profile
     }
@@ -2199,20 +2145,13 @@ mod tests {
         key.data_type = DataType::Identifier;
         key.unique_count = Some(unique);
         key.unique_count_is_approximate = approximate;
-        let metrics = QualityMetrics {
-            uniqueness: Some(UniquenessMetrics {
-                duplicate_rows: 0,
-                key_uniqueness: Some(unique as f64 / values as f64 * 100.0),
-                high_cardinality_warning: false,
-                rows_checked: values + 1,
-                key_column: Some("order_id".to_string()),
-                key_values_checked: Some(values),
-                duplicate_rows_approximate: false,
-                duplicate_rows_exact_limit: None,
-                contributions: None,
-            }),
-            ..QualityMetrics::default()
-        };
+        let mut uniqueness = UniquenessMetrics::default();
+        uniqueness.key_uniqueness = Some(unique as f64 / values as f64 * 100.0);
+        uniqueness.rows_checked = values + 1;
+        uniqueness.key_column = Some("order_id".to_string());
+        uniqueness.key_values_checked = Some(values);
+        let mut metrics = QualityMetrics::default();
+        metrics.uniqueness = Some(uniqueness);
         ProfileReport::new(
             source(),
             vec![column("amount", values + 1, 0), key],
@@ -2351,12 +2290,10 @@ mod tests {
         let mut constant = column("z_constant", 5, 0);
         constant.unique_count = Some(1);
         let mut mixed = column("a_mixed", 5, 0);
-        mixed.type_homogeneity = Some(TypeHomogeneity {
-            numeric: 3,
-            date: 0,
-            boolean: 0,
-            text: 2,
-        });
+        let mut homogeneity = TypeHomogeneity::default();
+        homogeneity.numeric = 3;
+        homogeneity.text = 2;
+        mixed.type_homogeneity = Some(homogeneity);
         let result = report(
             vec![
                 constant,

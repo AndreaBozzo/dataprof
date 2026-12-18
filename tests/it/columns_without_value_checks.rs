@@ -69,10 +69,7 @@ fn parquet() -> NamedTempFile {
 fn expected() -> Vec<ColumnWithoutValueChecks> {
     ["props", "geom"]
         .into_iter()
-        .map(|column| ColumnWithoutValueChecks {
-            column: column.to_string(),
-            reason: ValueChecksSkipReason::Nested,
-        })
+        .map(|column| ColumnWithoutValueChecks::new(column, ValueChecksSkipReason::Nested))
         .collect()
 }
 

@@ -49,6 +49,7 @@ pub type ErrorSource = Box<dyn std::error::Error + Send + Sync + 'static>;
 /// originating errors (`std::io::Error`, `csv::Error`, ...) are not cloneable
 /// themselves.
 #[derive(Error, Debug)]
+#[non_exhaustive]
 pub enum DataProfilerError {
     #[error("CSV parsing failed: {message}\nSuggestion: {suggestion}")]
     #[non_exhaustive]
