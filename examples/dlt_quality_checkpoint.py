@@ -19,7 +19,6 @@ To check an Arrow batch before it loads, run uv run examples/dlt_preload_checkpo
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import sys
 from pathlib import Path
@@ -27,7 +26,7 @@ from tempfile import TemporaryDirectory
 
 import dataprof as dp
 
-POLICY = json.loads(Path(__file__).with_name("dlt_orders_policy.json").read_text())
+POLICY = Path(__file__).with_name("dlt_orders_policy.json")
 
 
 def api_orders(first_id: int, rows: int):
@@ -52,7 +51,7 @@ def load_and_check(
 
     accepted = Path(pipeline.working_dir) / "orders.accepted.json"
     baseline = dp.ProfileReport.load(accepted) if accepted.exists() else None
-    result = report.check(**POLICY, baseline=baseline, allow_missing_baseline=baseline is None)
+    result = report.check(policy=POLICY, baseline=baseline, allow_missing_baseline=baseline is None)
     if result.verdict == "pass":
         report.save(accepted)
 

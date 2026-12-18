@@ -365,7 +365,8 @@ API-style JSON orders to a temporary DuckDB database. After each load it reads
 back only that load's rows, filtered on dlt's `_dlt_load_id` and streamed in
 chunks with `iter_arrow()`, so the check costs the size of the load, not of the
 table. The rules live in [`dlt_orders_policy.json`](../../examples/dlt_orders_policy.json),
-which both dlt scripts share: at least one row, no null or repeated order IDs,
+which both dlt scripts pass to `check(policy=...)`, the same strict loader as
+`python -m dataprof.check --policy`: at least one row, no null or repeated order IDs,
 and at most 25% fewer rows than the last accepted load. A passing load's report
 is saved in the pipeline's working directory, next to dlt's own state, and
 becomes the baseline for the next load. The demo runs in a temporary

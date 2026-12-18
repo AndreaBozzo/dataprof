@@ -19,7 +19,6 @@ between runs.
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import sys
 from pathlib import Path
@@ -28,7 +27,7 @@ from tempfile import TemporaryDirectory
 import dataprof as dp
 import pyarrow as pa
 
-POLICY = json.loads(Path(__file__).with_name("dlt_orders_policy.json").read_text())
+POLICY = Path(__file__).with_name("dlt_orders_policy.json")
 
 
 def orders_pages(first_id: int, rows: int, page_size: int = 2):
@@ -46,7 +45,7 @@ def gate_and_load(
 
     accepted = Path(pipeline.working_dir) / "orders.accepted.json"
     baseline = dp.ProfileReport.load(accepted) if accepted.exists() else None
-    result = report.check(**POLICY, baseline=baseline, allow_missing_baseline=baseline is None)
+    result = report.check(policy=POLICY, baseline=baseline, allow_missing_baseline=baseline is None)
 
     if result.verdict == "pass":
         pipeline.run(pages, table_name="orders", write_disposition="replace").raise_on_failed_jobs()
