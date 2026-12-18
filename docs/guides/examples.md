@@ -360,11 +360,17 @@ and `--allow-missing-baseline --promote baseline.json` replaces the rename.
 
 ### Check a dlt load in local DuckDB
 
-The [dlt checkpoint](../../examples/dlt_quality_checkpoint.py) loads generated
-orders into a temporary DuckDB database. After each load, it reads the orders
-back through `pipeline.dataset()` as an Arrow table. The first load supplies a
-known-good baseline. The candidate must have no null order IDs and lose at most
-25% of the baseline's rows.
+The [dlt checkpoint](../../examples/dlt_quality_checkpoint.py) appends
+API-style JSON orders to a temporary DuckDB database. After each load it reads
+back only that load's rows, filtered on dlt's `_dlt_load_id` and streamed in
+chunks with `iter_arrow()`, so the check costs the size of the load, not of the
+table. The rules live in [`dlt_orders_policy.json`](../../examples/dlt_orders_policy.json),
+which both dlt scripts share: at least one row, no null or repeated order IDs,
+and at most 25% fewer rows than the last accepted load. A passing load's report
+is saved in the pipeline's working directory, next to dlt's own state, and
+becomes the baseline for the next load. The demo runs in a temporary
+directory, so each invocation starts without one; a real pipeline keeps its
+working directory, and the report with it, between runs.
 
 ```bash
 uv run examples/dlt_quality_checkpoint.py
@@ -379,8 +385,8 @@ after the load, so use a staging dataset if downstream publication depends on
 the verdict. To keep a rejected batch out of DuckDB, see the
 [pre-load checkpoint below](#gate-an-arrow-batch-before-loading-it-with-dlt).
 
-The script uses Python 3.11–3.14 and pins dlt 1.32.0, which supports Python
-3.10–3.14. The pipeline runs locally with telemetry disabled. The first `uv run`
+The script uses Python 3.11–3.14 and pins dlt 1.33.0, which supports Python
+3.10–3.14. Streaming `iter_arrow()` needs dataprof 0.16. The pipeline runs locally with telemetry disabled. The first `uv run`
 may fetch Python and packages. With those cached, use `uv run --offline`.
 
 For other pipeline frameworks, use the same pattern. Put generated input and
@@ -391,11 +397,12 @@ run and smoke-test the script in CI with isolated framework dependencies.
 
 ### Gate an Arrow batch before loading it with dlt
 
-The [pre-load checkpoint](../../examples/dlt_preload_checkpoint.py) profiles
-the Arrow table it will hand to dlt. It loads the first passing batch and keeps
-its report as the baseline. Each candidate must have no null order IDs and
-lose at most 25% of the baseline's rows. Only a pass calls `pipeline.run()`
-for that candidate.
+The [pre-load checkpoint](../../examples/dlt_preload_checkpoint.py) wraps a
+paginated source as a dlt resource that yields one Arrow table per page.
+dataprof profiles the pages as one stream (`dp.profile(pages)`), checks them
+against the shared policy file and the last accepted batch, and only a pass
+calls `pipeline.run()` with the same pages. The accepted report is kept in the
+pipeline's working directory.
 
 ```bash
 uv run examples/dlt_preload_checkpoint.py
@@ -409,7 +416,8 @@ exits `2` because it cannot establish the full row count. Both nonzero exits
 leave the previous orders in DuckDB. The script reads the table back and
 prints the order IDs so you can see which batch reached it.
 
-This example pins dlt 1.32.0 and uses Python 3.11–3.14. It runs locally with
+This example pins dlt 1.33.0, uses Python 3.11–3.14 and needs dataprof 0.16
+to profile the pages directly. It runs locally with
 telemetry disabled. Once the interpreter and packages are cached, run it with
 `uv run --offline`.
 

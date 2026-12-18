@@ -1,35 +1,65 @@
 # /// script
 # requires-python = ">=3.11,<3.15"
-# dependencies = ["dataprof>=0.14.1", "dlt[duckdb,parquet]==1.32.0"]
+# dependencies = ["dataprof>=0.15.1", "dlt[duckdb,parquet]==1.33.0"]
 # ///
-# dlt 1.32.0 supports Python 3.10–3.14; dataprof 0.14.1 starts at 3.11.
-"""Run a post-load quality checkpoint with uv run examples/dlt_quality_checkpoint.py.
+# dlt 1.33.0 supports Python 3.10-3.14; dataprof starts at 3.11. Streaming a
+# relation's iter_arrow() needs dataprof 0.16; CI runs this script against the
+# checkout's own build.
+"""Check each dlt load after it lands: uv run examples/dlt_quality_checkpoint.py.
 
-To check the Arrow batch before loading it, run uv run examples/dlt_preload_checkpoint.py.
+An API-style resource appends JSON rows on every run. After a load, dataprof
+streams only that load's rows out of the destination (filtered on dlt's
+`_dlt_load_id`, read in chunks with `iter_arrow`) and checks them against a
+policy file and the last accepted load. A failing load stays in the
+destination, so the verdict decides whether downstream work runs.
+
+To check an Arrow batch before it loads, run uv run examples/dlt_preload_checkpoint.py.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING
 
 import dataprof as dp
 
-if TYPE_CHECKING:
-    import dlt
+POLICY = json.loads(Path(__file__).with_name("dlt_orders_policy.json").read_text())
 
 
-def load_and_profile(
-    pipeline: dlt.Pipeline, rows: int, *, max_rows: int | None = None
-) -> dp.ProfileReport:
-    orders = [{"order_id": i, "amount_cents": i * 100} for i in range(1, rows + 1)]
-    pipeline.run(orders, table_name="orders", write_disposition="replace").raise_on_failed_jobs()
-    table = pipeline.dataset().table("orders").select("order_id", "amount_cents").arrow()
-    return dp.profile(table, max_rows=max_rows)
+def api_orders(first_id: int, rows: int):
+    """An API source: JSON records, which dlt normalizes and stamps with a load id."""
+    yield [{"order_id": i, "amount_cents": i * 100} for i in range(first_id, first_id + rows)]
+
+
+def load_and_check(
+    pipeline, resource, label: str, *, max_rows: int | None = None
+) -> dp.QualityGateResult:
+    info = pipeline.run(resource)
+    info.raise_on_failed_jobs()
+
+    # Only this load's rows, in chunks: the destination table may be far larger.
+    this_load = (
+        pipeline.dataset()
+        .table("orders")
+        .where("_dlt_load_id", "eq", info.loads_ids[-1])
+        .select("order_id", "amount_cents")
+    )
+    report = dp.profile(this_load.iter_arrow(chunk_size=2), max_rows=max_rows)
+
+    accepted = Path(pipeline.working_dir) / "orders.accepted.json"
+    baseline = dp.ProfileReport.load(accepted) if accepted.exists() else None
+    result = report.check(**POLICY, baseline=baseline, allow_missing_baseline=baseline is None)
+    if result.verdict == "pass":
+        report.save(accepted)
+
+    print(f"{label}: {result.verdict} (rows profiled: {report.rows})")
+    for check in [*result.violations, *result.unevaluated]:
+        print(f"  {check.code}: observed={check.observed}, {check.message}")
+    return result
 
 
 def main() -> int:
@@ -51,32 +81,25 @@ def main() -> int:
             destination=dlt.destinations.duckdb(str(workdir / "orders.duckdb")),
             dataset_name="staging",
         )
-        baseline_path = workdir / "baseline.json"
-        load_and_profile(pipeline, 4).save(baseline_path)
-        baseline = dp.ProfileReport.load(baseline_path)
-        report = load_and_profile(
+        orders = dlt.resource(api_orders, name="orders", write_disposition="append")
+
+        # Yesterday's load: no accepted report yet, so only the absolute rules apply.
+        if load_and_check(pipeline, orders(1, 4), "first load").verdict != "pass":
+            raise RuntimeError("The generated first load did not pass.")
+
+        # Today's load, compared with yesterday's accepted one.
+        result = load_and_check(
             pipeline,
-            2 if scenario == "short-load" else 4,
+            orders(101, 2 if scenario == "short-load" else 4),
+            "verdict",
             max_rows=2 if scenario == "partial-scan" else None,
         )
-        result = report.check(
-            max_null_count={"order_id": 0},
-            baseline=baseline,
-            max_row_count_drop=25,
-            scope="full_source",
-        )
-
-    print(
-        f"verdict: {result.verdict} (baseline rows: {baseline.rows}, rows profiled: {report.rows})"
-    )
-    for check in [*result.violations, *result.unevaluated]:
-        print(f"  {check.code}: observed={check.observed}, {check.message}")
 
     if result.verdict == "fail":
+        print("Stop downstream work: today's load violated the policy.")
         return 1
     if result.verdict == "inconclusive":
-        # A partial scan cannot establish the loaded batch's row count.
-        # Stop downstream work until the full dataset can be checked.
+        print("Stop downstream work: a partial scan cannot establish the load's row count.")
         return 2
     return 0
 
