@@ -2008,8 +2008,7 @@ two readings apart, so real three-place decimals raise it too.
 
 A column whose source declared a type other than text (an Arrow `double`, a
 pandas `float64`) records `0`: its values were never text. A pandas `object`
-or `category` column and an Arrow extension type declare no value type, so
-their text values are counted, while values read from a typed Arrow array,
+or `category` column declares no value type, so its text values are counted, while values read from a typed Arrow array,
 such as a pandas `object` column of floats, are not. JSON numbers and Python
 floats in a dict or list carry no declared type and are counted.
 

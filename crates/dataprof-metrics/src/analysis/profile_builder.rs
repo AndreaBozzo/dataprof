@@ -621,14 +621,12 @@ pub fn mark_container_columns(
 }
 
 /// Whether `native` declares a value type other than text. A pandas `object`
-/// or `category` column and an Arrow extension type name no value type, so
-/// they do not (#433).
+/// or `category` column names no value type, so it does not (#433). An Arrow
+/// extension type counts as one: a PostgreSQL `NUMERIC` can arrive through
+/// ADBC as `arrow.opaque` over strings (#1358).
 fn declares_non_text_value_type(native: &NativeType) -> bool {
-    let untyped = match native.system.as_str() {
-        NativeType::PANDAS => matches!(native.name.as_str(), "object" | "category"),
-        NativeType::ARROW => native.name.starts_with("extension<"),
-        _ => false,
-    };
+    let untyped = native.system == NativeType::PANDAS
+        && matches!(native.name.as_str(), "object" | "category");
     !untyped && !native.declares_text()
 }
 
@@ -637,7 +635,7 @@ mod tests {
     use super::*;
 
     /// Only a declaration that fixes a non-text value type zeroes the count
-    /// (#433): pandas `object` and `category` and Arrow extensions name none.
+    /// (#433): pandas `object` and `category` name none.
     #[test]
     fn dot_groups_are_zeroed_only_under_a_declared_non_text_type() {
         let cases = [
@@ -648,7 +646,7 @@ mod tests {
             (NativeType::PANDAS, "category", false),
             (NativeType::PANDAS, "string", false),
             (NativeType::ARROW, "string", false),
-            (NativeType::ARROW, "extension<example.money>", false),
+            (NativeType::ARROW, "extension<arrow.opaque>", true),
         ];
         let wrong: Vec<String> = cases
             .iter()
