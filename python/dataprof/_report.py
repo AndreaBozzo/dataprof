@@ -29,6 +29,7 @@ from ._columns import _column_record, _dominant_pattern, column_to_dict
 from ._dataprof import (
     FlatSummary as _FlatSummary,
     ProfileReport as _RustProfileReport,
+    policy_file_keywords as _policy_file_keywords,
     report_delta_json as _report_delta_json,
 )
 from ._findings import FindingsResult as _FindingsResult, _evaluate as _evaluate_findings
@@ -246,6 +247,70 @@ def _check_source_version(source_version: object) -> None:
             "source_version must not be empty: an empty version identifies no data. "
             "Pass None to record no version."
         )
+
+
+_CHECK_POLICY_DEFAULTS: dict[str, _Any] = {
+    "min_rows": None,
+    "min_quality_score": None,
+    "min_dimension_scores": None,
+    "max_null_percentage": None,
+    "max_null_count": None,
+    "max_invalid_percentage": None,
+    "max_invalid_count": None,
+    "max_duplicate_rows": None,
+    "unique_columns": None,
+    "max_date_age": None,
+    "max_date_gap": None,
+    "min_value": None,
+    "max_value": None,
+    "column_types": None,
+    "require_metrics": None,
+    "scope": "full_source",
+    "allow_missing_baseline": False,
+    "max_quality_score_drop": None,
+    "max_dimension_score_drops": None,
+    "max_null_percentage_increase": None,
+    "max_null_count_increase": None,
+    "forbid_value_changes": None,
+    "forbid_date_regression": None,
+    "max_date_lag_increase": None,
+    "max_unchanged_days": None,
+    "max_distinct_drop": None,
+    "max_row_count_drop": None,
+    "max_row_count_growth": None,
+    "require_columns": None,
+    "forbid_removed_columns": False,
+    "forbid_added_columns": False,
+    "forbid_findings": None,
+    "timeliness_clock": "fixed",
+}
+
+
+def _is_default_check_value(value: object, default: object) -> bool:
+    """Return True when a ``check()`` keyword still holds its signature default."""
+    if default is None or isinstance(default, bool):
+        return value is default
+    return isinstance(value, str) and value == default
+
+
+def _load_policy_file(policy_path: str) -> dict[str, _Any]:
+    """Read a JSON policy file through the Rust strict loader."""
+    try:
+        with open(policy_path, "rb") as handle:
+            raw_bytes = handle.read()
+    except OSError as exc:
+        detail = exc.strerror or str(exc)
+        raise ValueError(f"cannot read policy file {policy_path}: {detail}") from exc
+    # A file name need not be valid Unicode, and here it is only shown.
+    shown = policy_path.encode("utf-8", "backslashreplace").decode()
+    return _policy_file_keywords(raw_bytes, shown)
+
+
+def _error_from_override(key: str, overridden: set[str]) -> bool:
+    """Return True when a field error came from a caller override rather than the policy file."""
+    if key == "value_bounds":
+        return "min_value" in overridden or "max_value" in overridden
+    return key in overridden
 
 
 class ProfileReport:
@@ -1096,6 +1161,7 @@ class ProfileReport:
     def check(
         self,
         *,
+        policy: str | _os.PathLike[str] | None = None,
         min_rows: int | None = None,
         min_quality_score: float | None = None,
         min_dimension_scores: _Mapping[str, float] | None = None,
@@ -1154,6 +1220,19 @@ class ProfileReport:
         unanswerable gate never reads as a green one.
 
         Args:
+            policy: Path (``str`` or :class:`os.PathLike`) to a UTF-8 JSON
+                policy file (with an optional leading BOM), read through the
+                same strict loader as ``python -m dataprof.check --policy``:
+                unknown keys, duplicate keys, and quoted thresholds are
+                refused, and errors name the file. Any keyword passed
+                alongside ``policy`` with a value other than its default
+                replaces the file's value for that key in full; keywords the
+                file cannot set (``baseline``) combine with it. Passing a
+                keyword with its default value (such as
+                ``scope="full_source"`` or ``allow_missing_baseline=False``)
+                does not override the file. A file that sets the CLI
+                ``promote`` checkpoint option raises ``ValueError``; save the
+                passing report with :meth:`save` instead.
             min_rows: Floor for the number of rows the scan read, so an empty
                 or truncated extract fails instead of passing every other
                 check. A scan that read this many rows passes even when it
@@ -1464,58 +1543,91 @@ class ProfileReport:
                 outside 0-100, an unknown dimension name, a rule about change
                 without a baseline (unless ``allow_missing_baseline`` is
                 True), or no requirement at all. A misconfigured
-                gate is not a failing dataset. Also raised for a report loaded
-                from a flat ``to_dict()`` summary, which the Rust gate cannot
-                read; the baseline may be one. An unknown findings code in
-                ``forbid_findings``.
-            TypeError: ``baseline`` is not a :class:`ProfileReport`.
+                gate is not a failing dataset. Also raised when ``policy``
+                cannot be read, fails the strict policy-file loader (invalid
+                UTF-8 or JSON, unknown or duplicate keys, quoted thresholds),
+                or sets the CLI ``promote`` checkpoint option; for a report
+                loaded from a flat ``to_dict()`` summary, which the Rust gate
+                cannot read (the baseline may be one); or for an unknown
+                findings code in ``forbid_findings``.
+            TypeError: ``policy`` is not a ``str`` or ``os.PathLike[str]``, or
+                ``baseline`` is not a :class:`ProfileReport`.
         """
         if baseline is not None and not isinstance(baseline, ProfileReport):
             raise TypeError(
                 f"baseline must be a dataprof ProfileReport, got {type(baseline).__name__}"
             )
+        keywords: dict[str, _Any] = {
+            "min_rows": min_rows,
+            "min_quality_score": min_quality_score,
+            "min_dimension_scores": min_dimension_scores,
+            "max_null_percentage": max_null_percentage,
+            "max_null_count": max_null_count,
+            "max_invalid_percentage": max_invalid_percentage,
+            "max_invalid_count": max_invalid_count,
+            "max_duplicate_rows": max_duplicate_rows,
+            "unique_columns": unique_columns,
+            "max_date_age": max_date_age,
+            "max_date_gap": max_date_gap,
+            "min_value": min_value,
+            "max_value": max_value,
+            "column_types": column_types,
+            "require_metrics": require_metrics,
+            "scope": scope,
+            "allow_missing_baseline": allow_missing_baseline,
+            "max_quality_score_drop": max_quality_score_drop,
+            "max_dimension_score_drops": max_dimension_score_drops,
+            "max_null_percentage_increase": max_null_percentage_increase,
+            "max_null_count_increase": max_null_count_increase,
+            "forbid_value_changes": forbid_value_changes,
+            "forbid_date_regression": forbid_date_regression,
+            "max_date_lag_increase": max_date_lag_increase,
+            "max_unchanged_days": max_unchanged_days,
+            "max_distinct_drop": max_distinct_drop,
+            "max_row_count_drop": max_row_count_drop,
+            "max_row_count_growth": max_row_count_growth,
+            "require_columns": require_columns,
+            "forbid_removed_columns": forbid_removed_columns,
+            "forbid_added_columns": forbid_added_columns,
+            "forbid_findings": forbid_findings,
+            "timeliness_clock": timeliness_clock,
+        }
+        policy_path: str | None = None
+        overridden: set[str] = set()
+        if policy is not None:
+            policy_path = _normalize_pathlike(policy, arg_name="policy")
+            file_keywords = _load_policy_file(policy_path)
+            if file_keywords.pop("promote", None) is not None:
+                raise ValueError(
+                    f"policy file {policy_path}: 'promote' is a python -m dataprof.check "
+                    "checkpoint option; check() does not write files. Save the passing report "
+                    "with report.save(path) instead."
+                )
+            merged = dict(_CHECK_POLICY_DEFAULTS)
+            merged.update(file_keywords)
+            for key, value in keywords.items():
+                if not _is_default_check_value(value, _CHECK_POLICY_DEFAULTS[key]):
+                    merged[key] = value
+                    overridden.add(key)
+            keywords = merged
         try:
-            policy = _Policy(
-                min_rows=min_rows,
-                min_quality_score=min_quality_score,
-                min_dimension_scores=min_dimension_scores,
-                max_null_percentage=max_null_percentage,
-                max_null_count=max_null_count,
-                max_invalid_percentage=max_invalid_percentage,
-                max_invalid_count=max_invalid_count,
-                max_duplicate_rows=max_duplicate_rows,
-                unique_columns=unique_columns,
-                max_date_age=max_date_age,
-                max_date_gap=max_date_gap,
-                min_value=min_value,
-                max_value=max_value,
-                column_types=column_types,
-                require_metrics=require_metrics,
-                scope=scope,
+            gate_policy = _Policy(
+                **keywords,
                 baseline=None if baseline is None else baseline._delta_input(),
-                allow_missing_baseline=allow_missing_baseline,
-                max_quality_score_drop=max_quality_score_drop,
-                max_dimension_score_drops=max_dimension_score_drops,
-                max_null_percentage_increase=max_null_percentage_increase,
-                max_null_count_increase=max_null_count_increase,
-                forbid_value_changes=forbid_value_changes,
-                forbid_date_regression=forbid_date_regression,
-                max_date_lag_increase=max_date_lag_increase,
-                max_unchanged_days=max_unchanged_days,
-                max_distinct_drop=max_distinct_drop,
-                max_row_count_drop=max_row_count_drop,
-                max_row_count_growth=max_row_count_growth,
-                require_columns=require_columns,
-                forbid_removed_columns=forbid_removed_columns,
-                forbid_added_columns=forbid_added_columns,
-                forbid_findings=forbid_findings,
-                timeliness_clock=timeliness_clock,
             )
         except _PolicyFieldError as exc:
-            if exc.key != "baseline":
-                raise
-            raise ValueError(f"{exc}: pass baseline=ProfileReport.load('baseline.json')") from None
-        return policy.evaluate(self._native_report)
+            if exc.key == "baseline":
+                raise ValueError(
+                    f"{exc}: pass baseline=ProfileReport.load('baseline.json')"
+                ) from None
+            if policy_path is not None and not _error_from_override(exc.key, overridden):
+                raise ValueError(f"policy file {policy_path}: {exc}") from None
+            raise
+        except ValueError as exc:
+            if policy_path is not None and not overridden:
+                raise ValueError(f"policy file {policy_path}: {exc}") from None
+            raise
+        return gate_policy.evaluate(self._native_report)
 
     def findings(
         self,
