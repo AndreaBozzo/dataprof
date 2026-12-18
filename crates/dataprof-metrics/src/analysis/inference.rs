@@ -511,6 +511,9 @@ pub struct LexicalTally {
     /// Calendar days and timestamps written in compact form.
     compact_dates: usize,
     epochs: usize,
+    /// Values that are both a compact date and in an epoch window, such as
+    /// `2024011512`, counted once in `numeric_dates` (#815).
+    compact_epochs: usize,
     epoch_range: Option<(i64, i64)>,
     /// Date values in a form [`is_inferred_date_token`] types a column by.
     inferred_dates: usize,
@@ -608,6 +611,7 @@ impl LexicalTally {
                     && epoch_form(value).is_some()
                 {
                     self.epochs += 1;
+                    self.compact_epochs += usize::from(compact_date);
                     self.extend_epoch_range(value, value);
                 }
                 is_digit_code = zero_padded || compact_date;
@@ -729,6 +733,7 @@ impl LexicalTally {
         self.dot_grouped += other.dot_grouped;
         self.compact_dates += other.compact_dates;
         self.epochs += other.epochs;
+        self.compact_epochs += other.compact_epochs;
         if let Some((min, max)) = other.epoch_range {
             self.extend_epoch_range(min, max);
         }
@@ -893,7 +898,10 @@ impl LexicalTally {
     /// values, suppress a nonconstant epoch range packed into at most as many
     /// ticks as rows. This excludes consecutive IDs, but also dense real
     /// samples. Short runs, sparse IDs and phone numbers in range can still
-    /// match.
+    /// match. A column whose every value is a compact date reads as one even
+    /// where the values also fit an epoch window: `2024011512` is a day and
+    /// an hour (`YYYYMMDDHH`), and a real epoch column passes the month, day
+    /// and hour checks on every value only by chance.
     pub(crate) fn numeric_dates(&self) -> (usize, Option<NumericDateForm>) {
         let n = self.forms.numeric;
         let fully_numeric = n > 0 && n == self.forms.classified_count();
@@ -910,7 +918,7 @@ impl LexicalTally {
         } else {
             None
         };
-        (self.compact_dates + self.epochs, form)
+        (self.compact_dates + self.epochs - self.compact_epochs, form)
     }
 
     /// The column's type, from the shares of the values counted.
@@ -1117,14 +1125,16 @@ fn epoch_form(value: i64) -> Option<NumericDateForm> {
     }
 }
 
-/// A real day in 1800-2199, optionally with HHMMSS and 1-9 fractional digits.
+/// A real day in 1800-2199 as `YYYYMMDD`, optionally followed by the hour
+/// (`YYYYMMDDHH`), hour and minute (`YYYYMMDDHHMM`), or hour, minute and
+/// second (`YYYYMMDDHHMMSS`, which alone may end with 1-9 fractional digits).
 ///
 /// The year window keeps arbitrary eight-digit numbers out: `10101010` is a
 /// valid date in year 1010, and no data this profiler reads dates from then.
 fn is_compact_date_token(value: &str) -> bool {
     let digits = value.as_bytes();
     let digits = match digits.len() {
-        8 | 14 => digits,
+        8 | 10 | 12 | 14 => digits,
         16..=24 if digits[14] == b'.' && digits[15..].iter().all(u8::is_ascii_digit) => {
             &digits[..14]
         }
@@ -1140,7 +1150,9 @@ fn is_compact_date_token(value: &str) -> bool {
     };
     let year = number(0..4);
     (1800..=2199).contains(&year)
-        && (digits.len() == 8 || (number(8..10) < 24 && number(10..12) < 60 && number(12..14) < 60))
+        && (digits.len() < 10 || number(8..10) < 24)
+        && (digits.len() < 12 || number(10..12) < 60)
+        && (digits.len() < 14 || number(12..14) < 60)
         && chrono::NaiveDate::from_ymd_opt(year as i32, number(4..6), number(6..8)).is_some()
 }
 
@@ -1403,6 +1415,32 @@ mod tests {
         ] {
             assert!(!is_compact_date_token(token), "{token}");
         }
+    }
+
+    #[test]
+    fn compact_hour_and_minute_tokens() {
+        for token in ["2024011500", "2024011523", "202401152359", "180001010000"] {
+            assert!(is_compact_date_token(token), "{token}");
+        }
+        for token in [
+            "2024011524",
+            "202401152360",
+            "2024013100x",
+            "1705312200",
+            "17991231235",
+            "20240115.5",
+            "2024011500.5",
+        ] {
+            assert!(!is_compact_date_token(token), "{token}");
+        }
+        // Hourly stamps are in the epoch-seconds window too: read as compact,
+        // counted once.
+        let hours: Vec<String> = (0..24).map(|h| format!("20240115{h:02}")).collect();
+        let tally = LexicalTally::from_values(&hours);
+        assert_eq!(
+            tally.numeric_dates(),
+            (24, Some(NumericDateForm::CompactDate))
+        );
     }
 
     #[test]
