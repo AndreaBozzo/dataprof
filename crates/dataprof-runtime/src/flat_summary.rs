@@ -1248,6 +1248,7 @@ pub struct FlatColumn {
     pub type_homogeneity: Option<TypeHomogeneity>,
     pub locale_number_count: Option<usize>,
     pub zero_padded_count: Option<usize>,
+    pub dot_grouped_count: Option<usize>,
     pub pattern_values_checked: Option<usize>,
     pub native_type: Option<NativeType>,
     pub stats: Option<FlatColumnStats>,
@@ -1674,6 +1675,8 @@ fn decode_column(raw: &RawValue, path: &str) -> Result<FlatColumn, FlatSummaryEr
         reader.opt_nullable("locale_number_count", "a non-negative integer or null")?;
     let zero_padded_count: Option<usize> =
         reader.opt_nullable("zero_padded_count", "a non-negative integer or null")?;
+    let dot_grouped_count: Option<usize> =
+        reader.opt_nullable("dot_grouped_count", "a non-negative integer or null")?;
     let pattern_values_checked: Option<usize> =
         reader.opt_nullable("pattern_values_checked", "a non-negative integer or null")?;
     let native_type: Option<NativeType> = reader.opt_nullable(
@@ -1703,6 +1706,7 @@ fn decode_column(raw: &RawValue, path: &str) -> Result<FlatColumn, FlatSummaryEr
         type_homogeneity,
         locale_number_count,
         zero_padded_count,
+        dot_grouped_count,
         pattern_values_checked,
         native_type,
         stats,

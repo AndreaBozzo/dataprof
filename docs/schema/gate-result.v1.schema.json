@@ -829,6 +829,11 @@
           "type": "string"
         },
         {
+          "const": "ambiguous_dot_grouping",
+          "description": "Every numeric value of a float column is written as one dot group,\nsuch as `27.977`, which is a decimal in one convention and a thousand\ntimes more where a dot groups thousands (#433).",
+          "type": "string"
+        },
+        {
           "const": "constant_column",
           "description": "Every non-null value of a column is the same one.",
           "type": "string"

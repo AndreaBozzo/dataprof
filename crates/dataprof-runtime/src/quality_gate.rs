@@ -6125,6 +6125,7 @@ impl FindingReach {
             | FindingCode::RecordsSkipped
             | FindingCode::UnterminatedQuote => Self::Witness,
             FindingCode::AllNull
+            | FindingCode::AmbiguousDotGrouping
             | FindingCode::ConstantColumn
             | FindingCode::LocaleNumbers
             | FindingCode::MixedTypes

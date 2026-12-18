@@ -124,6 +124,8 @@ def column_to_dict(col: ColumnProfile | _NativeColumn) -> dict[str, _Any]:
         col_data["locale_number_count"] = col.locale_number_count
     if col.zero_padded_count is not None:
         col_data["zero_padded_count"] = col.zero_padded_count
+    if col.dot_grouped_count is not None:
+        col_data["dot_grouped_count"] = col.dot_grouped_count
     if col.pattern_values_checked is not None:
         col_data["pattern_values_checked"] = col.pattern_values_checked
     if col.fingerprint is not None:
@@ -263,6 +265,7 @@ def _column_record(col: ColumnProfile) -> dict[str, _Any]:
         "invalid_count": col.invalid_count,
         "locale_number_count": col.locale_number_count,
         "zero_padded_count": col.zero_padded_count,
+        "dot_grouped_count": col.dot_grouped_count,
         "pattern_values_checked": col.pattern_values_checked,
         "dominant_type": dominant_type,
         "dominant_type_share": dominant_type_share,

@@ -327,11 +327,13 @@ pub fn build_column_profile<'a>(input: impl Into<ColumnProfileView<'a>>) -> Colu
         type_homogeneity,
         locale_number_count,
         zero_padded_count,
+        dot_grouped_count,
         pattern_values_checked,
         stats,
         patterns,
     ) = if input.data_type == DataType::Nested {
         (
+            None,
             None,
             None,
             None,
@@ -515,6 +517,20 @@ pub fn build_column_profile<'a>(input: impl Into<ColumnProfileView<'a>>) -> Colu
             Some(lexical.locale_number_count()),
             // Over the same values, a subset of `numeric` above.
             Some(lexical.zero_padded_count()),
+            // Over the same values. A declared numeric, date or boolean type
+            // was read from typed values, never from text, so none of its
+            // values is a dot group in text (#433).
+            Some(
+                if input
+                    .native_type
+                    .as_ref()
+                    .is_some_and(|native| !native.declares_text())
+                {
+                    0
+                } else {
+                    lexical.dot_grouped_count()
+                },
+            ),
             // The values the patterns above were detected over: every value read,
             // from the same tally (#1444). Through 0.14 the patterns read the
             // retained sample on an engine that keeps one (#1399).
@@ -537,6 +553,7 @@ pub fn build_column_profile<'a>(input: impl Into<ColumnProfileView<'a>>) -> Colu
         type_homogeneity,
         locale_number_count,
         zero_padded_count,
+        dot_grouped_count,
         pattern_values_checked,
         native_type: input.native_type,
         stats,

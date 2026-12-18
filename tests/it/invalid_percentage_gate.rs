@@ -391,6 +391,7 @@ fn none_invalid_count_is_inconclusive_never_pass_and_some_zero_passes() {
         type_homogeneity: None,
         locale_number_count: None,
         zero_padded_count: None,
+        dot_grouped_count: None,
         pattern_values_checked: None,
         native_type: None,
         stats: ColumnStats::Numeric(NumericStats {
@@ -442,6 +443,7 @@ fn none_invalid_count_is_inconclusive_never_pass_and_some_zero_passes() {
         type_homogeneity: None,
         locale_number_count: None,
         zero_padded_count: None,
+        dot_grouped_count: None,
         pattern_values_checked: None,
         native_type: None,
         stats: ColumnStats::None,

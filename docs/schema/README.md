@@ -1994,6 +1994,28 @@ text from six characters (`1/5/24`) and numeric or boolean columns that
 contain text or dates. Reprofile older baselines to compare fingerprints
 and text-date regressions under the same recorded grammar.
 
+## v1 additive change: column `dot_grouped_count`
+
+Both dialects carry an optional integer `dot_grouped_count` on each column
+(#433). Of the values `type_homogeneity` counted as `numeric`, it is how many
+are written as one dot group: one to three digits without a leading zero, a
+dot and exactly three digits, after an optional sign (`27.977`, `-1.500`; not
+`0.500`, `1234.567` or `27.97`). dataprof reads them as decimals. Where a dot
+groups thousands, as in German or Italian exports, each is a thousand times
+larger. When every numeric value of a `float` column has this form, the
+`ambiguous_dot_grouping` finding names the column; the values cannot tell the
+two readings apart, so real three-place decimals raise it too.
+
+A column whose source declared a type other than text (an Arrow `double`, a
+pandas `float64`) records `0`: its values were never text. JSON numbers and
+Python floats carry no declared type and are counted.
+
+It is counted over the same values as `type_homogeneity` and is present
+whenever it is. Absent means the count did not run: a `nested` column, or a
+report written before 0.16, on which the finding is `unrecorded` rather than
+clean. The field is additive and not `required`, so stored v1 reports remain
+valid.
+
 ## Consistency counts a value in a date column once
 
 From the release that records `"month_name_dates"`, every value in a date

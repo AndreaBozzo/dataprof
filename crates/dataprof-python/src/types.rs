@@ -100,6 +100,13 @@ pub struct PyColumnProfile {
     /// `Some(0)` = none.
     #[pyo3(get)]
     pub zero_padded_count: Option<usize>,
+    /// Of the numeric values, how many are written as one dot group
+    /// (`27.977`), a decimal in one convention and a thousand times more
+    /// where a dot groups thousands (#433). `Some(0)` for a column whose
+    /// source declared a type other than text. `None` = the count did not
+    /// run (or the report predates it).
+    #[pyo3(get)]
+    pub dot_grouped_count: Option<usize>,
     /// How many non-null values `patterns` were detected over: every value
     /// read, on every route. Short of `total_count - null_count`, the
     /// patterns describe a sample. `None` = detection did not run (or the
@@ -371,6 +378,7 @@ impl From<&ColumnProfile> for PyColumnProfile {
             type_homogeneity,
             locale_number_count: profile.locale_number_count,
             zero_padded_count: profile.zero_padded_count,
+            dot_grouped_count: profile.dot_grouped_count,
             pattern_values_checked: profile.pattern_values_checked,
             native_type: profile.native_type.as_ref().map(|native_type| {
                 std::collections::BTreeMap::from([

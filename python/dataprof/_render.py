@@ -211,6 +211,26 @@ def _locale_number_flag(col: ColumnProfile) -> tuple[float, str] | None:
     )
 
 
+def _dot_grouping_flag(col: ColumnProfile) -> tuple[float, str] | None:
+    """Flag a float column every number of which is written as one dot group.
+
+    The rule of the ``ambiguous_dot_grouping`` finding (#433): ``27.977`` was
+    read as a decimal, and where a dot groups thousands each value is a
+    thousand times larger than its statistics say.
+    """
+    if col.data_type != "float":
+        return None
+    counts = _homogeneity_counts(col.type_homogeneity)
+    dot_grouped = col.dot_grouped_count
+    if counts is None or not dot_grouped or dot_grouped != counts["numeric"]:
+        return None
+    return (
+        70.0,
+        f"{_one_line(col.name)}: every number is written like 27.977, read as a decimal; "
+        "where a dot groups thousands, stats are 1,000 times too small",
+    )
+
+
 def _column_flags(col: ColumnProfile) -> list[tuple[float, str]]:
     """Derive ``(severity, text)`` quality flags for one column.
 
@@ -250,6 +270,10 @@ def _column_flags(col: ColumnProfile) -> list[tuple[float, str]]:
     locale_numbers = _locale_number_flag(col)
     if locale_numbers is not None:
         flags.append(locale_numbers)
+
+    dot_grouping = _dot_grouping_flag(col)
+    if dot_grouping is not None:
+        flags.append(dot_grouping)
 
     return flags
 

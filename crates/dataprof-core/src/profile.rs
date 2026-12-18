@@ -104,6 +104,22 @@ pub struct ColumnProfile {
     /// written before dataprof recorded it; `Some(0)` means none were found.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zero_padded_count: Option<usize>,
+    /// Of the values `type_homogeneity` counted as `numeric`, how many are
+    /// written as one dot group: one to three digits, a dot and three digits,
+    /// such as `27.977` (#433).
+    ///
+    /// They read as decimals, while in a locale that groups thousands with a
+    /// dot `27.977` is twenty-seven thousand. When every numeric value of a
+    /// column has this form, the `ambiguous_dot_grouping` finding names the
+    /// column, since its statistics may be a thousandth of the source's values.
+    /// A column whose source declared a type other than text, such as an
+    /// Arrow `double`, holds no text value and records `Some(0)`.
+    ///
+    /// Counted over the same values as `type_homogeneity`, and present
+    /// whenever it is. `None` means the count did not run, including a report
+    /// written before dataprof recorded it; `Some(0)` means none were found.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dot_grouped_count: Option<usize>,
     /// How many non-null values `patterns` were detected over (#1399): every
     /// value read, on every route, counted by the same scan as
     /// `type_homogeneity` (#1444).
@@ -1097,6 +1113,7 @@ mod tests {
             type_homogeneity: None,
             locale_number_count: None,
             zero_padded_count: None,
+            dot_grouped_count: None,
             pattern_values_checked: None,
             native_type: None,
             stats: ColumnStats::Numeric(NumericStats {
@@ -1158,6 +1175,7 @@ mod tests {
             type_homogeneity: None,
             locale_number_count: None,
             zero_padded_count: None,
+            dot_grouped_count: None,
             pattern_values_checked: None,
             native_type: None,
             stats: ColumnStats::Text(TextStats {
@@ -1197,6 +1215,7 @@ mod tests {
             type_homogeneity: None,
             locale_number_count: None,
             zero_padded_count: None,
+            dot_grouped_count: None,
             pattern_values_checked: None,
             native_type: None,
             stats: ColumnStats::None,

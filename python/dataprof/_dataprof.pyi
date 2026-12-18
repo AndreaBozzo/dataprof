@@ -194,6 +194,14 @@ class ColumnProfile:
     #: spell. ``None`` means the count did not run, including a report written
     #: before dataprof recorded it; ``0`` means none were found.
     zero_padded_count: int | None
+    #: Of the ``numeric`` values in ``type_homogeneity``, how many are written as
+    #: one dot group (``27.977``): a decimal in one convention, a thousand times
+    #: more where a dot groups thousands. Every numeric value of a ``float``
+    #: column in this form raises the ``ambiguous_dot_grouping`` finding. ``0``
+    #: for a column whose source declared a type other than text; ``None`` means
+    #: the count did not run, including a report written before dataprof
+    #: recorded it.
+    dot_grouped_count: int | None
     #: How many non-null values ``patterns`` were detected over: every value on
     #: the in-memory routes, at most the retained sample on the file, Arrow and
     #: streaming routes. Short of ``total_count - null_count``, the patterns
