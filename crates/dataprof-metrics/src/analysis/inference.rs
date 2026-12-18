@@ -10,8 +10,10 @@ use crate::analysis::metrics::accuracy::{
 use crate::analysis::metrics::consistency::has_encoding_issue;
 use crate::analysis::metrics::precision::decimal_scale;
 use crate::analysis::metrics::utils::extract_year;
-use crate::analysis::metrics::utils::{DATE_FORMAT_NAMES, MONTH_NAME_FORMAT};
-use crate::stats::datetime::{SlashReading, is_month_name_date, may_parse_as_date, slash_reading};
+use crate::analysis::metrics::utils::{DATE_FORMAT_NAMES, MONTH_NAME_FORMAT, YEAR_MONTH_FORMAT};
+use crate::stats::datetime::{
+    SlashReading, is_month_name_date, may_parse_as_date, slash_reading, year_month,
+};
 use crate::types::DataType;
 
 // Date grammar shared by type inference and the date patterns in `patterns.rs`,
@@ -337,7 +339,7 @@ impl SlashOrderCounts {
 /// Per-column quality counters fed beside type inference over every scanned
 /// non-null value (#788 steps 2–3).
 ///
-/// Tracks the four fixed numeric formats and month-name dates, slash-date order
+/// Tracks numeric, month-name and year-month formats, slash-date order
 /// evidence, decimal separator usage, encoding issues, the decimal scale
 /// histogram for precision, the six accuracy rule-bound regions, and raw
 /// temporal-hint matches.
@@ -627,7 +629,7 @@ impl LexicalTally {
                     if index == 1 {
                         self.quality.slash_order.record_fixed(trimmed);
                     }
-                    if index != MONTH_NAME_FORMAT {
+                    if index < MONTH_NAME_FORMAT {
                         self.quality.record_encoding(trimmed);
                     }
                 } else {
@@ -901,9 +903,10 @@ pub(crate) fn mostly_numeric(forms: &TypeHomogeneity) -> bool {
 pub fn is_inferred_date_token(value: &str) -> bool {
     (may_be_numeric_date_token(value) && DATE_REGEXES.iter().any(|regex| regex.is_match(value)))
         || is_month_name_date(value)
+        || year_month(value).is_some()
 }
 
-/// A cheap necessary condition for every date form, so the regular
+/// A cheap necessary condition for the numeric regexes, so the regular
 /// expressions run only on values that could match one (#788 counts every
 /// value). Every pattern in [`DATE_REGEXES`] and in the validation set starts
 /// with `\d`, which is Unicode-aware here and lies inside
@@ -1134,13 +1137,13 @@ fn classify(value: &str) -> Classified {
     } else {
         None
     };
-    let named_date = inferred_date_index.is_none() && is_month_name_date(value);
-    let inferred_date = inferred_date_index.is_some() || named_date;
-    let date_format = if named_date {
-        Some(MONTH_NAME_FORMAT)
-    } else {
-        inferred_date_index.filter(|&idx| idx < MONTH_NAME_FORMAT)
+    let date_format = match inferred_date_index {
+        Some(idx) => (idx < MONTH_NAME_FORMAT).then_some(idx),
+        None if is_month_name_date(value) => Some(MONTH_NAME_FORMAT),
+        None if year_month(value).is_some() => Some(YEAR_MONTH_FORMAT),
+        None => None,
     };
+    let inferred_date = inferred_date_index.is_some() || date_format.is_some();
     let class = if inferred_date
         || (may_be_numeric_date_token(value)
             && crate::analysis::metrics::utils::is_valid_date_format(value))
@@ -1764,6 +1767,48 @@ mod tests {
     }
 
     #[test]
+    fn year_month_recognition_agrees_with_classification() {
+        for value in [
+            "2026-09",
+            "2026/09",
+            "09/2026",
+            "09-2026",
+            "Sep-2026",
+            "MÄRZ 2026",
+            "FÉVR. 2026",
+            "settembre 2026",
+        ] {
+            assert!(is_inferred_date_token(value), "{value}");
+            assert_eq!(classify_lexical_forms(&[value]).date, 1, "{value}");
+        }
+        for value in [
+            "2026-9",
+            "9/2026",
+            "09.2026",
+            "2026.09",
+            "00/2026",
+            "2026-00",
+            "2019-20",
+            "2026-09-",
+            "09/2026/",
+            "202609",
+            "2026",
+            "12026-09",
+            "+2026-09",
+            "-2026-09",
+            "Sep- 2026",
+            "Sep 26",
+            "09/26",
+        ] {
+            assert!(!is_date_token(value), "{value}");
+            assert_eq!(classify_lexical_forms(&[value]).date, 0, "{value}");
+        }
+        for month in 13..=99 {
+            assert!(!is_date_token(&format!("2026-{month}")));
+        }
+    }
+
+    #[test]
     fn test_is_inferred_date_token() {
         // Test various date formats
         assert!(is_inferred_date_token("2024-01-15"));
@@ -1924,7 +1969,7 @@ mod tests {
         let values = ["2024-01-15", "2024-01-16", "17 janvier 2024"];
         assert_eq!(
             LexicalTally::from_values(&values).date_format_counts(),
-            [2, 0, 0, 0, 1]
+            [2, 0, 0, 0, 1, 0]
         );
     }
 

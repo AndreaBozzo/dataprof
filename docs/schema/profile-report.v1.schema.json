@@ -1083,6 +1083,11 @@
           "const": "month_name_dates",
           "description": "Also reads month-name dates in English, Italian, German and French.",
           "type": "string"
+        },
+        {
+          "const": "year_month_dates",
+          "description": "Also reads a four-digit year and a numeric or named month as the first day of that month.",
+          "type": "string"
         }
       ]
     },

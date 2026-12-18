@@ -116,7 +116,7 @@ def test_rust_and_python_serialized_checks_match_across_every_status(
     base = dp.profile(_csv(["2026-06-01", "2026-06-10"]), format="csv")
     later = dp.profile(_csv(["2026-06-01", "2026-06-12"]), format="csv")
     earlier = dp.profile(_csv(["2026-06-01", "2026-06-05"]), format="csv")
-    ym_text = dp.profile(_csv(["2026-05", "2026-06"]), format="csv")
+    ym_text = dp.profile(_csv(["2026-5", "2026-6"]), format="csv")
     capped = dp.profile(_csv(["2026-06-12", "2026-06-01"]), format="csv", max_rows=1)
     flat_base = dp.ProfileReport.from_dict(base.to_dict())
     legacy_flat_doc = base.to_dict()

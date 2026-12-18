@@ -127,6 +127,11 @@ impl MonthNameDate<'_> {
     }
 }
 
+pub(super) fn number(name: &str, dashed: bool) -> Option<u32> {
+    let &(month, languages) = MONTHS.get(name.to_lowercase().as_str())?;
+    (!dashed || languages & ENGLISH != 0).then_some(month)
+}
+
 pub(super) fn may_match(value: &str) -> bool {
     let bytes = value.as_bytes();
     // At least the length of "1 Jan 2024". A space or a dash must appear

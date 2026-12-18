@@ -1649,7 +1649,9 @@ binary placeholders also leave the field absent. Older reports can omit
 both fields.
 
 A value read as a date encodes as its date, so two reports compare their
-fingerprints only when they also record the same `metric_semantics.date_forms`.
+fingerprints under the same recorded `metric_semantics.date_forms`, with one
+exception. Across the step from `month_name_dates` to `year_month_dates`, they
+also compare a column when both sides rule out the new forms.
 A value one grammar reads as a date and the other as text would otherwise show
 an unchanged column as changed.
 
@@ -1951,6 +1953,25 @@ value. The step reaches date columns, text columns from 10 characters
 (`1 Jan 2024`), numeric and boolean columns with text or date forms, and columns
 with missing type or length evidence. The length threshold is the shortest
 across the steps between the two recorded grammars.
+
+## v1 additive value: `metric_semantics.date_forms` `"year_month_dates"`
+
+New reports record `"year_month_dates"`. This extends `"month_name_dates"`
+with `YYYY-MM`, `YYYY/MM`, `MM/YYYY`, `MM-YYYY` and a month name followed by
+a four-digit year. Numeric months run from `01` to `12`. The month names
+above work case-insensitively with spaces (`Sep 2026`, `settembre 2026`,
+`März 2026`, `février 2026`). English names also take a dash (`Sep-2026`).
+
+Every such date denotes the **first day of the month** for statistics,
+freshness, gaps, timeliness and fingerprints. A slash without a day gives
+no evidence of day/month order. Consistency counts all these spellings as
+one format (`year_month_date`), so mixing `2026-09` with `2026-09-15` counts
+as mixed formats.
+
+The step reaches date columns, text from seven characters, and numeric or
+boolean columns containing text or dates. The gate uses this boundary for
+score comparisons and for fingerprints against `"month_name_dates"`.
+Reprofile affected baselines to compare under the same grammar.
 
 ## Consistency counts a value in a date column once
 

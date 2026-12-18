@@ -351,11 +351,11 @@ def test_a_0_14_baseline_reaches_date_forms_where_a_minute_datetime_may_be_read(
     # evidence, which `spaced_iso_datetimes` read as text, and the mixed slash
     # order count reads it in any column (#1451), a numeric one whose values
     # include text too. `single_digit_dates` types `1/2/2024` (8 characters) as
-    # a date. So a 0.14 baseline holds consistency open from 8 characters
+    # a date. Year-month dates lower that threshold to 7 characters
     # (#815).
     slash = ["13/2/2026 10:30", "2/13/2026 10:30"]
     cases = (
-        (["ok", "fail", "x" * 7], False),
+        (["ok", "fail", "x" * 6], False),
         (["ok", "fail", "x" * 8], True),
         ([*slash, "abc", "def"], True),
         (["1.5"] * 11 + slash, True),
@@ -373,18 +373,18 @@ def test_a_0_14_baseline_reaches_date_forms_where_a_minute_datetime_may_be_read(
         assert (reason is not None) == held, (values, reason)
 
 
-def test_month_name_date_forms_reach_text_from_ten_characters_and_mixed_typed_columns():
+def test_year_month_date_forms_reach_text_from_seven_characters_and_mixed_typed_columns():
     cases = (
-        (["ok", "123456789"], False),
-        (["ok", "123456789x"], True),
-        (["1.5"] * 11 + ["1 Jan 2024", "2024-01-02"], True),
+        (["ok", "123456"], False),
+        (["ok", "123456x"], True),
+        (["1.5"] * 11 + ["2024-01", "2024-01-02"], True),
         (["1.5"] * 11, False),
     )
     wrong = []
     for values, held in cases:
         report = dp.profile({"v": values})
         summary = report.to_dict()
-        summary["metric_semantics"]["date_forms"] = "single_digit_dates"
+        summary["metric_semantics"]["date_forms"] = "month_name_dates"
         result = report.check(
             baseline=dp.ProfileReport.from_dict(summary),
             max_dimension_score_drops={"consistency": 0},
@@ -396,6 +396,21 @@ def test_month_name_date_forms_reach_text_from_ten_characters_and_mixed_typed_co
         if reason != expected:
             wrong.append(f"{values}: {reason}")
     assert not wrong, "\n".join(wrong)
+
+
+def test_year_month_fingerprints_compare_only_unaffected_columns():
+    report = dp.profile({"Date": ["2026-08", "2026-09"], "id": [1, 2]})
+    summary = report.to_dict()
+    summary["metric_semantics"]["date_forms"] = "month_name_dates"
+    result = report.check(
+        baseline=dp.ProfileReport.from_dict(summary), forbid_value_changes=["Date", "id"]
+    )
+    checks = {c.column: c for c in result.checks}
+    assert checks["Date"].reason == {
+        "reason": "definition_not_comparable",
+        "definition": "date_forms",
+    }
+    assert checks["id"].status == "passed"
 
 
 def test_short_text_does_not_reach_date_forms():
