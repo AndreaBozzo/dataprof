@@ -628,17 +628,17 @@ impl DateTimeAccumulator {
             .filter(|(count, _)| **count > 0)
             .map(|(count, day)| (weekday_name(day).to_string(), *count))
             .collect();
-        DateTimeStats {
-            min_datetime: min_date.format("%Y-%m-%d").to_string(),
-            max_datetime: max_date.format("%Y-%m-%d").to_string(),
-            duration_days: (max_date - min_date).num_days() as f64,
-            month_distribution: present(&tally.months, 1),
-            hour_distribution: (tally.datetimes > 0).then(|| present(&tally.hours, 0)),
-            year_distribution: tally.years,
-            day_of_week_distribution,
-            slash_date_order,
-            largest_gap: tally.days.largest_gap(),
-        }
+        let mut stats = DateTimeStats::empty();
+        stats.min_datetime = min_date.format("%Y-%m-%d").to_string();
+        stats.max_datetime = max_date.format("%Y-%m-%d").to_string();
+        stats.duration_days = (max_date - min_date).num_days() as f64;
+        stats.month_distribution = present(&tally.months, 1);
+        stats.hour_distribution = (tally.datetimes > 0).then(|| present(&tally.hours, 0));
+        stats.year_distribution = tally.years;
+        stats.day_of_week_distribution = day_of_week_distribution;
+        stats.slash_date_order = slash_date_order;
+        stats.largest_gap = tally.days.largest_gap();
+        stats
     }
 }
 

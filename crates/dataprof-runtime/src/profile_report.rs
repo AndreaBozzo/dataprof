@@ -75,6 +75,7 @@ pub enum QualityAnalysisStatus {
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
 )]
+#[non_exhaustive]
 pub enum ColumnFingerprintAlgorithm {
     /// XXH3-128 per canonical cell, summed modulo 2^128.
     #[serde(rename = "xxh3_128_sum_v1")]
@@ -1104,6 +1105,7 @@ impl ContentSeen {
 /// Quality assessment informed by ISO 8000/25012 concepts. This is the primary output of all
 /// profiling operations (`Profiler::analyze_file`, `Profiler::analyze_source`, etc.).
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+#[non_exhaustive]
 pub struct ProfileReport {
     /// Version of the serialized report schema (see [`REPORT_SCHEMA_VERSION`]).
     ///

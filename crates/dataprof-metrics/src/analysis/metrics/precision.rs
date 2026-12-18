@@ -179,28 +179,13 @@ pub(crate) fn decimal_scale(value: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::ColumnStats;
 
     fn float_profile() -> ColumnProfile {
-        ColumnProfile {
-            name: "amount".to_string(),
-            data_type: DataType::Float,
-            null_count: 0,
-            total_count: 4,
-            unique_count: Some(4),
-            unique_count_is_approximate: Some(false),
-            fingerprint: None,
-            unique_count_lower_bound: None,
-            invalid_count: None,
-            type_homogeneity: None,
-            locale_number_count: None,
-            zero_padded_count: None,
-            dot_grouped_count: None,
-            pattern_values_checked: None,
-            native_type: None,
-            stats: ColumnStats::None,
-            patterns: Some(vec![]),
-        }
+        let mut profile = ColumnProfile::new("amount", DataType::Float, 4, 0);
+        profile.unique_count = Some(4);
+        profile.unique_count_is_approximate = Some(false);
+        profile.patterns = Some(vec![]);
+        profile
     }
 
     #[test]

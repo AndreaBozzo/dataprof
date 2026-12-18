@@ -636,27 +636,25 @@ fn recompute_sampled_mixed_population_from_contributions_alone() {
     // Also verify population-weighted recomputation on scored mixed-population entries directly
     // (using `validity` with one complete sparse column and one sampled dense column).
     let mixed_validity = vec![
-        QualityContribution {
-            column: Some("sparse_email".to_string()),
-            component: "pattern_mismatch".to_string(),
-            checked: 1_000,
-            failing: 150,
-            scored: true,
-            rule: Default::default(),
-            coverage: dataprof::ContributionCoverage::Complete,
-        },
-        QualityContribution {
-            column: Some("dense_email".to_string()),
-            component: "pattern_mismatch".to_string(),
-            checked: 10_000,
-            failing: 100,
-            scored: true,
-            rule: Default::default(),
-            coverage: dataprof::ContributionCoverage::Sampled {
+        QualityContribution::new(
+            Some("sparse_email".to_string()),
+            "pattern_mismatch",
+            1_000,
+            150,
+            true,
+            dataprof::ContributionCoverage::Complete,
+        ),
+        QualityContribution::new(
+            Some("dense_email".to_string()),
+            "pattern_mismatch",
+            10_000,
+            100,
+            true,
+            dataprof::ContributionCoverage::Sampled {
                 sample_size: 10_000,
                 population: 30_000,
             },
-        },
+        ),
     ];
     let mixed_json: Vec<Value> = mixed_validity
         .iter()

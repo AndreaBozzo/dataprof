@@ -2647,24 +2647,10 @@ mod tests {
         use crate::ReportAssembler;
         use dataprof_core::{DateStatistics, DateTimeStats, ExecutionMetadata};
 
-        let make_col = |name: &str, total: usize, nulls: usize, stats: ColumnStats| ColumnProfile {
-            name: name.into(),
-            data_type: DataType::Date,
-            null_count: nulls,
-            total_count: total,
-            unique_count: None,
-            unique_count_is_approximate: None,
-            fingerprint: None,
-            unique_count_lower_bound: None,
-            invalid_count: None,
-            type_homogeneity: None,
-            locale_number_count: None,
-            zero_padded_count: None,
-            dot_grouped_count: None,
-            pattern_values_checked: None,
-            native_type: None,
-            stats,
-            patterns: None,
+        let make_col = |name: &str, total: usize, nulls: usize, stats: ColumnStats| {
+            let mut col = ColumnProfile::new(name, DataType::Date, total, nulls);
+            col.stats = stats;
+            col
         };
 
         let mut dt = DateTimeStats::empty();
@@ -2740,10 +2726,9 @@ mod tests {
             semantics.value_facts = None;
         }
         legacy.column_profiles[0].total_count = 20_000;
-        legacy.column_profiles[0].type_homogeneity = Some(TypeHomogeneity {
-            date: 10_000,
-            ..TypeHomogeneity::default()
-        });
+        let mut homogeneity = TypeHomogeneity::default();
+        homogeneity.date = 10_000;
+        legacy.column_profiles[0].type_homogeneity = Some(homogeneity);
         let legacy_side = ReportSide::from_report(&legacy);
         assert_eq!(
             legacy_side.columns()[0]

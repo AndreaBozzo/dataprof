@@ -94,6 +94,7 @@ impl ContributionRuleValue {
 /// contribution with `scored: false` is reported for visibility without
 /// affecting the dimension score.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[non_exhaustive]
 pub struct QualityContribution {
     /// Column this contribution describes, or `None` (`null` in JSON) for a
     /// table-wide component such as `incomplete_rows`, `duplicate_rows`, or a
@@ -116,6 +117,28 @@ pub struct QualityContribution {
     pub coverage: ContributionCoverage,
 }
 
+impl QualityContribution {
+    /// Create a quality contribution with an empty rule parameter map.
+    pub fn new(
+        column: Option<String>,
+        component: impl Into<String>,
+        checked: usize,
+        failing: usize,
+        scored: bool,
+        coverage: ContributionCoverage,
+    ) -> Self {
+        Self {
+            column,
+            component: component.into(),
+            checked,
+            failing,
+            scored,
+            rule: BTreeMap::new(),
+            coverage,
+        }
+    }
+}
+
 /// Only an absent `contributions` field means the report did not record them;
 /// an explicit `null` is malformed.
 fn present_contributions<'de, D>(
@@ -129,6 +152,7 @@ where
 
 /// Completeness metrics (ISO 8000-8).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[non_exhaustive]
 pub struct CompletenessMetrics {
     #[serde(serialize_with = "crate::serde_helpers::round_2")]
     pub missing_values_ratio: f64,
@@ -156,6 +180,7 @@ pub struct CompletenessMetrics {
 
 /// Consistency metrics (ISO 8000-61).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[non_exhaustive]
 pub struct ConsistencyMetrics {
     #[serde(serialize_with = "crate::serde_helpers::round_2")]
     pub data_type_consistency: f64,
@@ -178,6 +203,7 @@ pub struct ConsistencyMetrics {
 
 /// Uniqueness metrics (ISO 8000-110).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, schemars::JsonSchema)]
+#[non_exhaustive]
 pub struct UniquenessMetrics {
     pub duplicate_rows: usize,
     /// Distinct non-null values of `key_column` as a percentage of
@@ -320,6 +346,7 @@ pub struct RowCompletenessSummary {
     "if" = {"required": ["rule_values_checked"], "properties": {"rule_values_checked": {"minimum": 1}}},
     "then" = {"required": ["rule_violating_values"]}
 ))]
+#[non_exhaustive]
 pub struct AccuracyMetrics {
     /// Values outside the Tukey fences, as a percentage of
     /// `outlier_values_checked`. Carries no signal, and takes nothing off
@@ -415,6 +442,7 @@ impl<'de> Deserialize<'de> for AccuracyMetrics {
 
 /// Timeliness metrics (ISO 8000-8).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, schemars::JsonSchema)]
+#[non_exhaustive]
 pub struct TimelinessMetrics {
     pub future_dates_count: usize,
     /// Whether a future date is witnessed under every possible extension of
@@ -608,6 +636,7 @@ impl TimelinessClock {
 
 /// Validity metrics derived from confidently detected semantic patterns.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[non_exhaustive]
 pub struct ValidityMetrics {
     #[serde(serialize_with = "crate::serde_helpers::round_2")]
     pub valid_values_ratio: f64,
@@ -628,6 +657,7 @@ pub struct ValidityMetrics {
 
 /// Precision metrics for effective decimal-scale consistency.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[non_exhaustive]
 pub struct PrecisionMetrics {
     #[serde(serialize_with = "crate::serde_helpers::round_2")]
     pub decimal_places_consistency: f64,
@@ -765,6 +795,7 @@ impl_assessed!(
 
 /// Comprehensive data quality metrics following industry standards.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[non_exhaustive]
 pub struct QualityMetrics {
     #[serde(skip_serializing_if = "is_unassessed")]
     pub completeness: Option<CompletenessMetrics>,
@@ -1579,6 +1610,7 @@ impl QualityMetrics {
 /// [`QualityAssessment::exact_dimensions`] and
 /// [`QualityAssessment::sampled_dimensions`].
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[non_exhaustive]
 pub enum MetricConfidence {
     Exact,
     Approximate {
@@ -1638,6 +1670,7 @@ impl MetricConfidence {
 /// Aggregate scores retained alongside rounded metric inputs in saved reports.
 /// Recomputing these from rounded ratios can change a threshold decision.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[non_exhaustive]
 pub struct QualityScores {
     #[serde(serialize_with = "dataprof_core::serde_helpers::round_2_opt")]
     pub overall_score: Option<f64>,
@@ -1690,6 +1723,7 @@ impl QualityScores {
 
 /// A range a score lies in, on the 0-100 scale.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[non_exhaustive]
 pub struct ScoreInterval {
     #[serde(serialize_with = "dataprof_core::serde_helpers::round_2")]
     pub lower: f64,
@@ -1698,6 +1732,12 @@ pub struct ScoreInterval {
 }
 
 impl ScoreInterval {
+    /// The range `lower..=upper` on the 0-100 scale, for
+    /// [`ScoreBounds::new`]. [`ScoreBounds::is_valid`] checks it.
+    pub fn new(lower: f64, upper: f64) -> Self {
+        Self { lower, upper }
+    }
+
     fn is_valid(&self) -> bool {
         self.lower.is_finite()
             && self.upper.is_finite()
@@ -1809,9 +1849,20 @@ impl ValueChecksSkipReason {
 /// whole-row duplicate count, but consistency, validity, accuracy,
 /// precision, timeliness and key uniqueness never read them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[non_exhaustive]
 pub struct ColumnWithoutValueChecks {
     pub column: String,
     pub reason: ValueChecksSkipReason,
+}
+
+impl ColumnWithoutValueChecks {
+    /// Create a record of a column skipped by value-level quality checks.
+    pub fn new(column: impl Into<String>, reason: ValueChecksSkipReason) -> Self {
+        Self {
+            column: column.into(),
+            reason,
+        }
+    }
 }
 
 /// The columns of `profiles` that the value-level checks skip, in profile

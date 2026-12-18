@@ -1393,32 +1393,32 @@ impl FlatQuality {
     }
 
     fn signal_metrics(&self) -> QualityMetrics {
-        QualityMetrics {
-            completeness: self
-                .completeness
-                .as_ref()
-                .map(|_| CompletenessMetrics::default()),
-            consistency: self
-                .consistency
-                .as_ref()
-                .map(|_| ConsistencyMetrics::default()),
-            uniqueness: self.uniqueness.as_ref().map(|u| UniquenessMetrics {
-                rows_checked: u.rows_checked,
-                key_column: u.key_column.clone(),
-                key_values_checked: u.key_values_checked,
-                key_uniqueness: (u.key_column.is_some() && u.key_values_checked != Some(0))
-                    .then_some(0.0),
-                ..UniquenessMetrics::default()
-            }),
-            accuracy: self.accuracy.as_ref().map(|_| AccuracyMetrics::default()),
-            timeliness: self
-                .timeliness
-                .as_ref()
-                .map(|_| TimelinessMetrics::default()),
-            validity: self.validity.as_ref().map(|_| ValidityMetrics::default()),
-            precision: self.precision.as_ref().map(|_| PrecisionMetrics::default()),
-            ..QualityMetrics::default()
-        }
+        let mut metrics = QualityMetrics::default();
+        metrics.completeness = self
+            .completeness
+            .as_ref()
+            .map(|_| CompletenessMetrics::default());
+        metrics.consistency = self
+            .consistency
+            .as_ref()
+            .map(|_| ConsistencyMetrics::default());
+        metrics.uniqueness = self.uniqueness.as_ref().map(|u| {
+            let mut uniqueness = UniquenessMetrics::default();
+            uniqueness.rows_checked = u.rows_checked;
+            uniqueness.key_column = u.key_column.clone();
+            uniqueness.key_values_checked = u.key_values_checked;
+            uniqueness.key_uniqueness =
+                (u.key_column.is_some() && u.key_values_checked != Some(0)).then_some(0.0);
+            uniqueness
+        });
+        metrics.accuracy = self.accuracy.as_ref().map(|_| AccuracyMetrics::default());
+        metrics.timeliness = self
+            .timeliness
+            .as_ref()
+            .map(|_| TimelinessMetrics::default());
+        metrics.validity = self.validity.as_ref().map(|_| ValidityMetrics::default());
+        metrics.precision = self.precision.as_ref().map(|_| PrecisionMetrics::default());
+        metrics
     }
 
     pub(crate) fn dimension_score(&self, dimension: QualityDimension) -> Option<f64> {

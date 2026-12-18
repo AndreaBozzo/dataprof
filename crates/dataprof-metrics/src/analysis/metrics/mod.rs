@@ -1265,7 +1265,7 @@ fn sample_coverage(
 mod tests {
     use super::testing::string_profile;
     use super::*;
-    use crate::types::{ColumnStats, DataType};
+    use crate::types::DataType;
     use dataprof_core::QualityScoreWeights;
 
     #[test]
@@ -1274,25 +1274,11 @@ mod tests {
             "city".to_string(),
             vec!["Rome".to_string(), "Milan".to_string()],
         )]);
-        let profiles = vec![ColumnProfile {
-            name: "city".to_string(),
-            data_type: DataType::String,
-            null_count: 0,
-            total_count: 1_000,
-            unique_count: Some(100),
-            unique_count_is_approximate: Some(false),
-            fingerprint: None,
-            unique_count_lower_bound: None,
-            invalid_count: None,
-            type_homogeneity: None,
-            locale_number_count: None,
-            zero_padded_count: None,
-            dot_grouped_count: None,
-            pattern_values_checked: None,
-            native_type: None,
-            stats: ColumnStats::None,
-            patterns: Some(vec![]),
-        }];
+        let mut city = ColumnProfile::new("city", DataType::String, 1_000, 0);
+        city.unique_count = Some(100);
+        city.unique_count_is_approximate = Some(false);
+        city.patterns = Some(vec![]);
+        let profiles = vec![city];
         let requested = [QualityDimension::Uniqueness];
 
         let metrics =
@@ -1323,24 +1309,12 @@ mod tests {
 
     #[test]
     fn an_estimated_key_count_is_filed_as_sampled() {
-        let key = |approximate: bool| ColumnProfile {
-            name: "order_id".to_string(),
-            data_type: DataType::String,
-            null_count: 0,
-            total_count: 5_000_000,
-            unique_count: Some(4_990_000),
-            unique_count_is_approximate: Some(approximate),
-            fingerprint: None,
-            unique_count_lower_bound: None,
-            invalid_count: None,
-            type_homogeneity: None,
-            locale_number_count: None,
-            zero_padded_count: None,
-            dot_grouped_count: None,
-            pattern_values_checked: None,
-            native_type: None,
-            stats: ColumnStats::None,
-            patterns: Some(vec![]),
+        let key = |approximate: bool| {
+            let mut profile = ColumnProfile::new("order_id", DataType::String, 5_000_000, 0);
+            profile.unique_count = Some(4_990_000);
+            profile.unique_count_is_approximate = Some(approximate);
+            profile.patterns = Some(vec![]);
+            profile
         };
         let data = HashMap::from([("order_id".to_string(), vec!["A-1".to_string()])]);
         let requested = [QualityDimension::Uniqueness];
@@ -1376,12 +1350,9 @@ mod tests {
     fn a_key_holding_no_value_claims_no_provenance() {
         // The key was identified but every value was null: it measured
         // nothing, so neither list may say how it was measured (#1005).
-        let key = ColumnProfile {
-            null_count: 5_000,
-            unique_count: Some(0),
-            unique_count_is_approximate: Some(false),
-            ..string_profile("order_id", 5_000, 5_000)
-        };
+        let mut key = string_profile("order_id", 5_000, 5_000);
+        key.unique_count = Some(0);
+        key.unique_count_is_approximate = Some(false);
         let result =
             MetricsCalculator::for_retained_values(IsoQualityConfig::default(), None, None)
                 .calculate_bifurcated_metrics_with_hints(
@@ -1417,25 +1388,11 @@ mod tests {
             ..IsoQualityConfig::default()
         };
         let data = HashMap::from([("value".to_string(), vec!["x".to_string()])]);
-        let profiles = vec![ColumnProfile {
-            name: "value".to_string(),
-            data_type: DataType::String,
-            null_count: 0,
-            total_count: 1,
-            unique_count: Some(1),
-            unique_count_is_approximate: Some(false),
-            fingerprint: None,
-            unique_count_lower_bound: None,
-            invalid_count: None,
-            type_homogeneity: None,
-            locale_number_count: None,
-            zero_padded_count: None,
-            dot_grouped_count: None,
-            pattern_values_checked: None,
-            native_type: None,
-            stats: ColumnStats::None,
-            patterns: Some(vec![]),
-        }];
+        let mut value_profile = ColumnProfile::new("value", DataType::String, 1, 0);
+        value_profile.unique_count = Some(1);
+        value_profile.unique_count_is_approximate = Some(false);
+        value_profile.patterns = Some(vec![]);
+        let profiles = vec![value_profile];
 
         let metrics = MetricsCalculator::for_retained_values(config, None, None)
             .calculate_comprehensive_metrics(&data, &profiles, None)
@@ -1467,25 +1424,11 @@ mod tests {
 
     #[test]
     fn empty_bifurcated_sample_keeps_new_dimensions_neutral_and_unassessed() {
-        let profiles = vec![ColumnProfile {
-            name: "amount".to_string(),
-            data_type: DataType::Float,
-            null_count: 0,
-            total_count: 100,
-            unique_count: Some(10),
-            unique_count_is_approximate: Some(false),
-            fingerprint: None,
-            unique_count_lower_bound: None,
-            invalid_count: None,
-            type_homogeneity: None,
-            locale_number_count: None,
-            zero_padded_count: None,
-            dot_grouped_count: None,
-            pattern_values_checked: None,
-            native_type: None,
-            stats: ColumnStats::None,
-            patterns: Some(vec![]),
-        }];
+        let mut amount = ColumnProfile::new("amount", DataType::Float, 100, 0);
+        amount.unique_count = Some(10);
+        amount.unique_count_is_approximate = Some(false);
+        amount.patterns = Some(vec![]);
+        let profiles = vec![amount];
         let requested = [QualityDimension::Validity, QualityDimension::Precision];
 
         let result =

@@ -5,6 +5,7 @@
 #[derive(
     Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
 )]
+#[non_exhaustive]
 pub struct RecoveryEvent {
     pub kind: RecoveryKind,
     /// Engine or parse strategy that failed.
@@ -14,11 +15,29 @@ pub struct RecoveryEvent {
     pub error: String,
 }
 
+impl RecoveryEvent {
+    /// Create a recovery event record.
+    pub fn new(
+        kind: RecoveryKind,
+        attempted: impl Into<String>,
+        retry: impl Into<String>,
+        error: impl Into<String>,
+    ) -> Self {
+        Self {
+            kind,
+            attempted: attempted.into(),
+            retry: retry.into(),
+            error: error.into(),
+        }
+    }
+}
+
 /// Recovery boundaries recorded by dataprof.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum RecoveryKind {
     EngineFallback,
     CsvAutoRecovery,
@@ -53,6 +72,7 @@ pub enum TruncationReason {
 
 /// Metadata about the profiling execution.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[non_exhaustive]
 pub struct ExecutionMetadata {
     /// Engine or parser that actually produced the report.
     #[serde(default, skip_serializing_if = "Option::is_none")]

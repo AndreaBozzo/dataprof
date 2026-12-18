@@ -66,6 +66,7 @@ pub enum JsonErrorPolicy {
     Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
 )]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum QueryEngine {
     Postgres,
     MySql,
@@ -118,6 +119,7 @@ impl std::fmt::Display for DataFrameLibrary {
     Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
 )]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum StreamSourceSystem {
     Kafka,
     Kinesis,
@@ -150,7 +152,8 @@ impl std::fmt::Display for StreamSourceSystem {
 }
 
 /// Metadata specific to Parquet files
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[non_exhaustive]
 pub struct ParquetMetadata {
     /// Number of row groups in the Parquet file
     pub num_row_groups: usize,
@@ -166,6 +169,27 @@ pub struct ParquetMetadata {
     pub uncompressed_size_bytes: Option<u64>,
 }
 
+impl ParquetMetadata {
+    /// Create Parquet file metadata.
+    pub fn new(
+        num_row_groups: usize,
+        compression: impl Into<String>,
+        version: i32,
+        schema_summary: impl Into<String>,
+        compressed_size_bytes: u64,
+        uncompressed_size_bytes: Option<u64>,
+    ) -> Self {
+        Self {
+            num_row_groups,
+            compression: compression.into(),
+            version,
+            schema_summary: schema_summary.into(),
+            compressed_size_bytes,
+            uncompressed_size_bytes,
+        }
+    }
+}
+
 /// A caller-selected CSV encoding. UTF-8 also remains the implicit default.
 #[derive(
     Clone,
@@ -178,6 +202,7 @@ pub struct ParquetMetadata {
     serde::Deserialize,
     schemars::JsonSchema,
 )]
+#[non_exhaustive]
 pub enum CsvEncoding {
     #[default]
     #[serde(rename = "utf-8")]
@@ -319,8 +344,13 @@ impl DelimiterDetection {
 }
 
 /// Source-agnostic data source metadata.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+///
+/// Equality compares the recorded metadata fields. Equal sources do not mean
+/// the same run or the same data: two runs over one stream can record the
+/// same `batch_id`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[schemars(description = "Source-agnostic data source metadata.")]
 pub enum DataSource {
     /// File-based data source (CSV, JSON, Parquet, etc.)
     File {
@@ -687,8 +717,8 @@ mod tests {
         assert_eq!(ds.identifier(), "stream[events]-batch:b1");
         let json = serde_json::to_value(&ds).unwrap();
         assert!(json.get("source_system").is_none(), "{json}");
-        let reloaded: DataSource = serde_json::from_value(json.clone()).unwrap();
-        assert_eq!(serde_json::to_value(&reloaded).unwrap(), json);
+        let reloaded: DataSource = serde_json::from_value(json).unwrap();
+        assert_eq!(reloaded, ds);
     }
 
     #[test]

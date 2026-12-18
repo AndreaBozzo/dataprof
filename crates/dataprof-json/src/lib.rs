@@ -48,6 +48,7 @@ use serde_json::Value;
 /// valid under both readings and mean the same thing. Callers pick with
 /// `format="json"` / `format="jsonl"`, or by file extension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum JsonFormat {
     /// A standard JSON document, in either of the two shapes that carry
     /// records: an array of objects (`[{...}, {...}]`), or a single object

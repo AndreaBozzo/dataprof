@@ -786,7 +786,6 @@ impl ConsistencyCalculator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::ColumnStats;
 
     #[test]
     fn encoding_artifacts_share_prefilter_prefix() {
@@ -818,25 +817,9 @@ mod tests {
     }
 
     fn string_profile(name: &str) -> ColumnProfile {
-        ColumnProfile {
-            name: name.to_string(),
-            data_type: DataType::String,
-            null_count: 0,
-            total_count: 0,
-            unique_count: None,
-            unique_count_is_approximate: None,
-            fingerprint: None,
-            unique_count_lower_bound: None,
-            invalid_count: None,
-            type_homogeneity: None,
-            locale_number_count: None,
-            zero_padded_count: None,
-            dot_grouped_count: None,
-            pattern_values_checked: None,
-            native_type: None,
-            stats: ColumnStats::None,
-            patterns: Some(vec![]),
-        }
+        let mut profile = ColumnProfile::new(name, DataType::String, 0, 0);
+        profile.patterns = Some(vec![]);
+        profile
     }
 
     /// `data_type_consistency` for one string column of `values`.
@@ -1201,11 +1184,9 @@ mod tests {
     #[test]
     fn date_column_failure_components_are_disjoint_in_both_paths() {
         let name = "date_col".to_string();
-        let profile = ColumnProfile {
-            data_type: DataType::Date,
-            total_count: 7,
-            ..string_profile(&name)
-        };
+        let mut profile = string_profile(&name);
+        profile.data_type = DataType::Date;
+        profile.total_count = 7;
         let values = [
             "2024-01-15",
             "2024-01-16",
@@ -1243,10 +1224,10 @@ mod tests {
 
     #[test]
     fn tally_consistency_matches_sample_calculator_under_ten_thousand_values() {
-        let profile = |name: &str, data_type: DataType| ColumnProfile {
-            name: name.to_string(),
-            data_type,
-            ..string_profile(name)
+        let profile = |name: &str, data_type: DataType| {
+            let mut p = string_profile(name);
+            p.data_type = data_type;
+            p
         };
         let columns: Vec<(ColumnProfile, Vec<String>)> = vec![
             (

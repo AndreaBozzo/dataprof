@@ -786,28 +786,11 @@ impl RuleCounts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::ColumnStats;
 
     fn numeric_profile(name: &str) -> ColumnProfile {
-        ColumnProfile {
-            name: name.to_string(),
-            data_type: DataType::Float,
-            null_count: 0,
-            total_count: 0,
-            unique_count: None,
-            unique_count_is_approximate: None,
-            fingerprint: None,
-            unique_count_lower_bound: None,
-            invalid_count: None,
-            type_homogeneity: None,
-            locale_number_count: None,
-            zero_padded_count: None,
-            dot_grouped_count: None,
-            pattern_values_checked: None,
-            native_type: None,
-            stats: ColumnStats::None,
-            patterns: Some(vec![]),
-        }
+        let mut profile = ColumnProfile::new(name, DataType::Float, 0, 0);
+        profile.patterns = Some(vec![]);
+        profile
     }
 
     #[test]

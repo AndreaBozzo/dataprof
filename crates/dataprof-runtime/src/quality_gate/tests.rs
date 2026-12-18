@@ -93,25 +93,7 @@ fn source() -> DataSource {
 }
 
 fn column(name: &str, total: usize, nulls: usize) -> ColumnProfile {
-    ColumnProfile {
-        name: name.to_string(),
-        data_type: DataType::String,
-        null_count: nulls,
-        total_count: total,
-        unique_count: None,
-        unique_count_is_approximate: None,
-        fingerprint: None,
-        unique_count_lower_bound: None,
-        invalid_count: None,
-        type_homogeneity: None,
-        locale_number_count: None,
-        zero_padded_count: None,
-        dot_grouped_count: None,
-        pattern_values_checked: None,
-        native_type: None,
-        stats: ColumnStats::None,
-        patterns: None,
-    }
+    ColumnProfile::new(name, DataType::String, total, nulls)
 }
 
 /// Two columns: `id` clean, `note` one-fifth null.
@@ -339,20 +321,12 @@ fn first_run_records_every_change_rule_without_deciding_it() {
 /// A report whose uniqueness dimension witnessed `duplicates` duplicate
 /// rows, truncated so the evidence behind it is partial.
 fn duplicate_report(duplicates: usize, approximate: bool) -> ProfileReport {
-    let metrics = QualityMetrics {
-        uniqueness: Some(UniquenessMetrics {
-            duplicate_rows: duplicates,
-            key_uniqueness: None,
-            high_cardinality_warning: false,
-            rows_checked: 5,
-            key_column: None,
-            key_values_checked: None,
-            duplicate_rows_approximate: approximate,
-            duplicate_rows_exact_limit: None,
-            contributions: None,
-        }),
-        ..QualityMetrics::default()
-    };
+    let mut uniqueness = UniquenessMetrics::default();
+    uniqueness.duplicate_rows = duplicates;
+    uniqueness.rows_checked = 5;
+    uniqueness.duplicate_rows_approximate = approximate;
+    let mut metrics = QualityMetrics::default();
+    metrics.uniqueness = Some(uniqueness);
     ProfileReport::new(
         source(),
         vec![column("id", 5, 0)],
@@ -387,14 +361,14 @@ fn column_check<'a>(result: &'a GateResult, name: &str) -> &'a Check {
 /// `sampling_applied` both say the scan covered everything.
 fn reservoir_report() -> ProfileReport {
     let mut note = column("note", 100, 20);
-    note.patterns = Some(vec![dataprof_core::Pattern {
-        name: "Email".to_string(),
-        regex: String::new(),
-        match_count: 3,
-        match_percentage: 75.0,
-        category: dataprof_core::PatternCategory::Contact,
-        confidence: 0.9,
-    }]);
+    note.patterns = Some(vec![dataprof_core::Pattern::new(
+        "Email",
+        "",
+        3,
+        75.0,
+        dataprof_core::PatternCategory::Contact,
+        0.9,
+    )]);
     let data = sample_data();
     let tallies = data
         .iter()
@@ -1368,40 +1342,22 @@ fn numeric_report(
     stats: dataprof_core::NumericStats,
     execution: ExecutionMetadata,
 ) -> ProfileReport {
+    let mut col = ColumnProfile::new("x", data_type, 2, 0);
+    col.unique_count = Some(2);
+    col.unique_count_is_approximate = Some(false);
+    col.invalid_count = Some(0);
+    col.stats = ColumnStats::Numeric(stats);
     ReportAssembler::new(source(), execution)
-        .columns(vec![ColumnProfile {
-            name: "x".to_string(),
-            data_type,
-            null_count: 0,
-            total_count: 2,
-            fingerprint: None,
-            unique_count: Some(2),
-            unique_count_is_approximate: Some(false),
-            unique_count_lower_bound: None,
-            invalid_count: Some(0),
-            type_homogeneity: None,
-            locale_number_count: None,
-            zero_padded_count: None,
-            dot_grouped_count: None,
-            pattern_values_checked: None,
-            native_type: None,
-            stats: ColumnStats::Numeric(stats),
-            patterns: None,
-        }])
+        .columns(vec![col])
         .build()
 }
 
 #[test]
 fn value_bounds_fail_on_witnessed_violation() {
-    let report = numeric_report(
-        DataType::Float,
-        dataprof_core::NumericStats {
-            min: -999.99,
-            max: 425.0,
-            ..dataprof_core::NumericStats::empty()
-        },
-        ExecutionMetadata::new(2, 1, 1),
-    );
+    let mut stats = dataprof_core::NumericStats::empty();
+    stats.min = -999.99;
+    stats.max = 425.0;
+    let report = numeric_report(DataType::Float, stats, ExecutionMetadata::new(2, 1, 1));
     let res = QualityPolicy::new()
         .min_value("x", 0.0)
         .max_value("x", 100.0)
@@ -1414,24 +1370,14 @@ fn value_bounds_fail_on_witnessed_violation() {
 
 #[test]
 fn value_bounds_compare_exact_strings_past_f64_precision() {
-    let report = numeric_report(
-        DataType::Integer,
-        dataprof_core::NumericStats {
-            min: 9_007_199_254_740_992.0,
-            max: 9_007_199_254_740_992.0,
-            exact: Some(dataprof_core::ExactNumericStats {
-                min: "9007199254740992".into(),
-                max: "9007199254740993".into(),
-                median: None,
-                q1: None,
-                q2: None,
-                q3: None,
-                mode: None,
-            }),
-            ..dataprof_core::NumericStats::empty()
-        },
-        ExecutionMetadata::new(2, 1, 1),
-    );
+    let mut stats = dataprof_core::NumericStats::empty();
+    stats.min = 9_007_199_254_740_992.0;
+    stats.max = 9_007_199_254_740_992.0;
+    stats.exact = Some(dataprof_core::ExactNumericStats::new(
+        "9007199254740992",
+        "9007199254740993",
+    ));
+    let report = numeric_report(DataType::Integer, stats, ExecutionMetadata::new(2, 1, 1));
     let res = QualityPolicy::new()
         .max_value("x", 9_007_199_254_740_992.0)
         .evaluate(&report)
@@ -1442,15 +1388,10 @@ fn value_bounds_compare_exact_strings_past_f64_precision() {
 
 #[test]
 fn value_bounds_round_float_extremes_at_round_4() {
-    let report = numeric_report(
-        DataType::Float,
-        dataprof_core::NumericStats {
-            min: -0.00001,
-            max: 1.0,
-            ..dataprof_core::NumericStats::empty()
-        },
-        ExecutionMetadata::new(2, 1, 1),
-    );
+    let mut stats = dataprof_core::NumericStats::empty();
+    stats.min = -0.00001;
+    stats.max = 1.0;
+    let report = numeric_report(DataType::Float, stats, ExecutionMetadata::new(2, 1, 1));
     let loaded: ProfileReport =
         serde_json::from_str(&serde_json::to_string(&report).unwrap()).unwrap();
     let live_res = QualityPolicy::new()
@@ -1467,13 +1408,12 @@ fn value_bounds_round_float_extremes_at_round_4() {
 
 #[test]
 fn value_bounds_partial_scan_within_bound_is_evidence_incomplete() {
+    let mut stats = dataprof_core::NumericStats::empty();
+    stats.min = 10.0;
+    stats.max = 50.0;
     let report = numeric_report(
         DataType::Float,
-        dataprof_core::NumericStats {
-            min: 10.0,
-            max: 50.0,
-            ..dataprof_core::NumericStats::empty()
-        },
+        stats,
         ExecutionMetadata::new(2, 1, 1)
             .with_truncation(dataprof_core::TruncationReason::MaxRows(2)),
     );
@@ -1536,12 +1476,9 @@ fn column_type_pre_015_sampled_classification_is_quality_sampled_under_full_sour
         ExecutionMetadata::new(20_000, 1, 1),
     );
     report.column_profiles[0].total_count = 20_000;
-    report.column_profiles[0].type_homogeneity = Some(dataprof_core::TypeHomogeneity {
-        numeric: 10_000,
-        date: 0,
-        boolean: 0,
-        text: 0,
-    });
+    let mut homogeneity = dataprof_core::TypeHomogeneity::default();
+    homogeneity.numeric = 10_000;
+    report.column_profiles[0].type_homogeneity = Some(homogeneity);
     report.metric_semantics = None;
 
     let full = QualityPolicy::new()

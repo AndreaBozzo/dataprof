@@ -224,25 +224,22 @@ fn compute_parsed_stats<S: AsRef<str>>(
         }
     }
 
-    (
-        NumericStats {
-            min,
-            max,
-            mean,
-            std_dev,
-            variance,
-            median,
-            quartiles,
-            mode,
-            coefficient_of_variation,
-            skewness,
-            kurtosis,
-            is_approximate,
-            outlier_count,
-            exact: if exact { order } else { None },
-        },
-        parsed_count,
-    )
+    let mut stats = NumericStats::empty();
+    stats.min = min;
+    stats.max = max;
+    stats.mean = mean;
+    stats.std_dev = std_dev;
+    stats.variance = variance;
+    stats.median = median;
+    stats.quartiles = quartiles;
+    stats.mode = mode;
+    stats.coefficient_of_variation = coefficient_of_variation;
+    stats.skewness = skewness;
+    stats.kurtosis = kurtosis;
+    stats.is_approximate = is_approximate;
+    stats.outlier_count = outlier_count;
+    stats.exact = if exact { order } else { None };
+    (stats, parsed_count)
 }
 
 /// The `f64` nearest an exact order statistic. The text is a canonical
@@ -285,18 +282,17 @@ fn exact_order_stats(
         base.interpolated(values[lower + 1], weight)
     };
     let quartiles = values.len() >= 4;
-    Some(ExactNumericStats {
-        min: extremes.0?.exact_string()?,
-        max: extremes.1?.exact_string()?,
-        median: quartile(2),
-        q1: quartiles.then(|| quartile(1)).flatten(),
-        q2: quartiles.then(|| quartile(2)).flatten(),
-        q3: quartiles.then(|| quartile(3)).flatten(),
-        mode: match mode {
-            Some(number) => Some(number.exact_value()?.canonical()),
-            None => None,
-        },
-    })
+    let mut exact =
+        ExactNumericStats::new(extremes.0?.exact_string()?, extremes.1?.exact_string()?);
+    exact.median = quartile(2);
+    exact.q1 = quartiles.then(|| quartile(1)).flatten();
+    exact.q2 = quartiles.then(|| quartile(2)).flatten();
+    exact.q3 = quartiles.then(|| quartile(3)).flatten();
+    exact.mode = match mode {
+        Some(number) => Some(number.exact_value()?.canonical()),
+        None => None,
+    };
+    Some(exact)
 }
 
 /// Count IQR outliers given pre-computed quartiles. Returns `None` when the
@@ -353,12 +349,7 @@ pub fn calculate_quartiles(sorted_data: &[f64]) -> Option<Quartiles> {
 
     let iqr = q3 - q1;
 
-    Some(Quartiles {
-        q1,
-        q2,
-        q3,
-        iqr: iqr.is_finite().then_some(iqr),
-    })
+    Some(Quartiles::new(q1, q2, q3, iqr.is_finite().then_some(iqr)))
 }
 
 /// Calculate percentile using Type 7 linear interpolation (R/Excel/pandas default)

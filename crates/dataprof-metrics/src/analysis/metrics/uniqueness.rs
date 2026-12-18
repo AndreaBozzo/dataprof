@@ -310,28 +310,14 @@ impl<'a> UniquenessCalculator<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{ColumnStats, DataType};
+    use crate::types::DataType;
 
     fn profile(name: &str, total: usize, unique: Option<usize>) -> ColumnProfile {
-        ColumnProfile {
-            name: name.to_string(),
-            data_type: DataType::String,
-            null_count: 0,
-            total_count: total,
-            unique_count: unique,
-            unique_count_is_approximate: unique.map(|_| false),
-            fingerprint: None,
-            unique_count_lower_bound: None,
-            invalid_count: None,
-            type_homogeneity: None,
-            locale_number_count: None,
-            zero_padded_count: None,
-            dot_grouped_count: None,
-            pattern_values_checked: None,
-            native_type: None,
-            stats: ColumnStats::None,
-            patterns: Some(vec![]),
-        }
+        let mut profile = ColumnProfile::new(name, DataType::String, total, 0);
+        profile.unique_count = unique;
+        profile.unique_count_is_approximate = unique.map(|_| false);
+        profile.patterns = Some(vec![]);
+        profile
     }
 
     fn column(values: &[&str]) -> Vec<String> {

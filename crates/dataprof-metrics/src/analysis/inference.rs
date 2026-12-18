@@ -708,6 +708,7 @@ impl LexicalTally {
             date,
             boolean,
             text,
+            ..
         } = other.forms;
         self.forms.numeric += numeric;
         self.forms.date += date;

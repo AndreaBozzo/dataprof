@@ -40,6 +40,7 @@ impl SemanticHintKind {
 /// covers every row. A sampled zero is recorded but never treated as an error,
 /// because absence in a sample is not proof of absence in the data.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[non_exhaustive]
 pub struct SemanticHintBinding {
     /// The hinted column this evidence is for.
     pub column: String,
@@ -54,6 +55,23 @@ pub struct SemanticHintBinding {
 }
 
 impl SemanticHintBinding {
+    /// Create a semantic hint binding record.
+    pub fn new(
+        column: impl Into<String>,
+        kind: SemanticHintKind,
+        checked_values: usize,
+        matched_values: usize,
+        exact: bool,
+    ) -> Self {
+        Self {
+            column: column.into(),
+            kind,
+            checked_values,
+            matched_values,
+            exact,
+        }
+    }
+
     /// Whether this hint is *proven* inert: it was assessed over the full data
     /// (`exact`), had values to consider (`checked_values > 0`), yet matched
     /// none of them.

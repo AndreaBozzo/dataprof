@@ -379,6 +379,7 @@ impl schemars::JsonSchema for NullTokenDefinition {
 }
 
 /// Three-way comparison of two recorded null vocabularies.
+// Deliberately exhaustive: a three-valued comparison (equal, unequal, unknown) has no fourth outcome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NullTokensComparison {
     /// Both sides recorded the vocabulary and their effective rules agree.

@@ -196,10 +196,8 @@ fn build_frequency_map(data: &[&String]) -> HashMap<String, usize> {
 /// Convert frequency map to FrequencyItem vector
 fn frequency_map_to_items(map: HashMap<String, usize>, total: usize) -> Vec<FrequencyItem> {
     map.into_iter()
-        .map(|(value, count)| FrequencyItem {
-            value,
-            count,
-            percentage: (count as f64 / total as f64) * 100.0,
+        .map(|(value, count)| {
+            FrequencyItem::new(value, count, (count as f64 / total as f64) * 100.0)
         })
         .collect()
 }

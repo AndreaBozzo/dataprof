@@ -26,25 +26,12 @@ pub(super) fn string_profile(name: &str, total: usize, nulls: usize) -> ColumnPr
         panic!("profile `{name}` has {nulls} nulls but only {total} total values")
     });
 
-    ColumnProfile {
-        name: name.to_string(),
-        data_type: DataType::String,
-        null_count: nulls,
-        total_count: total,
-        unique_count: Some(unique_count),
-        unique_count_is_approximate: Some(false),
-        fingerprint: None,
-        unique_count_lower_bound: None,
-        invalid_count: None,
-        type_homogeneity: None,
-        locale_number_count: None,
-        zero_padded_count: None,
-        dot_grouped_count: None,
-        pattern_values_checked: None,
-        native_type: None,
-        stats: ColumnStats::Text(TextStats::from_lengths(1, 10, 5.0)),
-        patterns: Some(vec![]),
-    }
+    let mut profile = ColumnProfile::new(name, DataType::String, total, nulls);
+    profile.unique_count = Some(unique_count);
+    profile.unique_count_is_approximate = Some(false);
+    profile.stats = ColumnStats::Text(TextStats::from_lengths(1, 10, 5.0));
+    profile.patterns = Some(vec![]);
+    profile
 }
 
 pub(super) fn null_threshold(max_null_percentage: f64) -> IsoQualityConfig {

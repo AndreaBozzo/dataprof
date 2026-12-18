@@ -36,6 +36,7 @@ pub enum ProgressEvent {
 ///
 /// All variants are cheaply cloneable (`Arc`).
 #[derive(Clone, Default)]
+#[non_exhaustive]
 pub enum ProgressSink {
     /// No progress reporting.
     #[default]

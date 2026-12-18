@@ -167,15 +167,13 @@ fn strings(
     quartiles: [&str; 3],
     mode: Option<&str>,
 ) -> ExactNumericStats {
-    ExactNumericStats {
-        min: min.to_string(),
-        max: max.to_string(),
-        median: Some(median.to_string()),
-        q1: Some(quartiles[0].to_string()),
-        q2: Some(quartiles[1].to_string()),
-        q3: Some(quartiles[2].to_string()),
-        mode: mode.map(str::to_string),
-    }
+    let mut stats = ExactNumericStats::new(min, max);
+    stats.median = Some(median.to_string());
+    stats.q1 = Some(quartiles[0].to_string());
+    stats.q2 = Some(quartiles[1].to_string());
+    stats.q3 = Some(quartiles[2].to_string());
+    stats.mode = mode.map(str::to_string);
+    stats
 }
 
 #[test]

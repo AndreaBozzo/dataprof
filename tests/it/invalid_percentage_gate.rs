@@ -367,6 +367,13 @@ fn none_invalid_count_is_inconclusive_never_pass_and_some_zero_passes() {
 
     // Synthetic report with NumericStats and invalid_count: None (legacy pre-#437 shape)
     // must not pass value bounds, but still fails a witnessed violation.
+    let mut legacy_stats = NumericStats::empty();
+    legacy_stats.min = 1.0;
+    legacy_stats.max = 10.0;
+    let mut legacy_col = ColumnProfile::new("x", DataType::Float, 2, 0);
+    legacy_col.unique_count = Some(2);
+    legacy_col.unique_count_is_approximate = Some(false);
+    legacy_col.stats = ColumnStats::Numeric(legacy_stats);
     let legacy_numeric = ReportAssembler::new(
         dataprof::DataSource::File {
             path: "legacy.csv".to_string(),
@@ -378,29 +385,7 @@ fn none_invalid_count_is_inconclusive_never_pass_and_some_zero_passes() {
         },
         ExecutionMetadata::new(2, 1, 1),
     )
-    .columns(vec![ColumnProfile {
-        name: "x".to_string(),
-        data_type: DataType::Float,
-        null_count: 0,
-        total_count: 2,
-        fingerprint: None,
-        unique_count: Some(2),
-        unique_count_is_approximate: Some(false),
-        unique_count_lower_bound: None,
-        invalid_count: None,
-        type_homogeneity: None,
-        locale_number_count: None,
-        zero_padded_count: None,
-        dot_grouped_count: None,
-        pattern_values_checked: None,
-        native_type: None,
-        stats: ColumnStats::Numeric(NumericStats {
-            min: 1.0,
-            max: 10.0,
-            ..NumericStats::empty()
-        }),
-        patterns: None,
-    }])
+    .columns(vec![legacy_col])
     .build();
     let legacy_within = QualityPolicy::new()
         .min_value("x", 0.0)
@@ -419,6 +404,10 @@ fn none_invalid_count_is_inconclusive_never_pass_and_some_zero_passes() {
     assert_eq!(legacy_fail.verdict, Verdict::Fail);
 
     // Zero non-null rows with Some(0) invalid_count gives NotAssessed (0/0 undefined).
+    let mut zero_col = ColumnProfile::new("x", DataType::Integer, 3, 3);
+    zero_col.unique_count = Some(0);
+    zero_col.unique_count_is_approximate = Some(false);
+    zero_col.invalid_count = Some(0);
     let zero_non_null = ReportAssembler::new(
         dataprof::DataSource::File {
             path: "all_null.parquet".to_string(),
@@ -430,25 +419,7 @@ fn none_invalid_count_is_inconclusive_never_pass_and_some_zero_passes() {
         },
         ExecutionMetadata::new(3, 1, 1),
     )
-    .columns(vec![ColumnProfile {
-        name: "x".to_string(),
-        data_type: DataType::Integer,
-        null_count: 3,
-        total_count: 3,
-        fingerprint: None,
-        unique_count: Some(0),
-        unique_count_is_approximate: Some(false),
-        unique_count_lower_bound: None,
-        invalid_count: Some(0),
-        type_homogeneity: None,
-        locale_number_count: None,
-        zero_padded_count: None,
-        dot_grouped_count: None,
-        pattern_values_checked: None,
-        native_type: None,
-        stats: ColumnStats::None,
-        patterns: None,
-    }])
+    .columns(vec![zero_col])
     .build();
     let all_null_res = QualityPolicy::new()
         .max_invalid_percentage("x", 0.0)

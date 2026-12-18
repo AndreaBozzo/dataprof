@@ -287,6 +287,10 @@ fn all_null_and_empty_numeric_stats_read_as_none_never_zero() {
 
     // Synthetic report carrying NumericStats::empty() (which has min: 0.0) on
     // a column with no non-null values must still read as None, never 0.0.
+    let mut col = ColumnProfile::new("x", DataType::Float, 3, 3);
+    col.unique_count = Some(0);
+    col.unique_count_is_approximate = Some(false);
+    col.stats = ColumnStats::Numeric(NumericStats::empty());
     let synthetic = ProfileReport::new(
         DataSource::DataFrame {
             name: "empty".into(),
@@ -296,25 +300,7 @@ fn all_null_and_empty_numeric_stats_read_as_none_never_zero() {
             memory_bytes: None,
             columns_declared: Some(true),
         },
-        vec![ColumnProfile {
-            name: "x".into(),
-            data_type: DataType::Float,
-            null_count: 3,
-            total_count: 3,
-            unique_count: Some(0),
-            unique_count_is_approximate: Some(false),
-            unique_count_lower_bound: None,
-            fingerprint: None,
-            invalid_count: None,
-            type_homogeneity: None,
-            locale_number_count: None,
-            zero_padded_count: None,
-            dot_grouped_count: None,
-            pattern_values_checked: None,
-            native_type: None,
-            stats: ColumnStats::Numeric(NumericStats::empty()),
-            patterns: None,
-        }],
+        vec![col],
         ExecutionMetadata::new(3, 1, 0),
         None,
     );

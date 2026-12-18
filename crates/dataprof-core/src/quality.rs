@@ -441,6 +441,7 @@ pub enum TemporalPairOrder {
     schemars::JsonSchema,
 )]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum MetricPack {
     /// Column names, data types, null counts — always included.
     Schema,
