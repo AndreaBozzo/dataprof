@@ -1102,6 +1102,7 @@ if not result.passed:
 
 | Keyword | Type | Meaning |
 |---|---|---|
+| `policy` | `str \| os.PathLike[str]` | Path to a UTF-8 JSON policy file read through the same strict loader as `python -m dataprof.check --policy`; non-default keywords override matching keys, and `baseline` combines with it |
 | `min_rows` | `int` | Floor for the number of rows the scan read |
 | `min_quality_score` | `float` | Floor for the overall score, 0--100. When it fails, `check.message` names up to the three worst failing scored contributions |
 | `min_dimension_scores` | `dict[str, float]` | Floor per ISO 25012 dimension, 0--100. When a dimension fails, `check.message` names up to its three worst failing scored contributions |
@@ -2042,6 +2043,22 @@ Thresholds are JSON numbers; a quoted one such as `"90"` is a policy error
   "require_metrics": ["quality"],
   "scope": "full_source"
 }
+```
+
+Python code can gate on the same file in-process with `report.check(policy=...)`,
+which reads it through the same strict loader (unknown keys, duplicate keys, and
+quoted thresholds raise `ValueError` naming the file, and a leading BOM is
+accepted). Any keyword passed alongside `policy=` with a value other than its
+default replaces the file's value for that key, and `baseline=` combines with
+it. A file that sets the CLI `promote` checkpoint option raises `ValueError`;
+save the passing report with `report.save(path)` instead:
+
+```python
+report = dp.profile("daily_drop.csv")
+baseline = dp.ProfileReport.load("baseline.json")
+result = report.check(policy="quality-policy.json", baseline=baseline, min_rows=10)
+if result.passed:
+    report.for_promotion(baseline).save("baseline.json")
 ```
 
 Because unknown keys are refused (exit 3), a `"$schema"` key inside the policy

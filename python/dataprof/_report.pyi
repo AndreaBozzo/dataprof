@@ -12,6 +12,8 @@ from ._gate import QualityGateResult, _UniqueColumns
 
 def _check_source_version(source_version: object) -> None: ...
 
+_CHECK_POLICY_DEFAULTS: dict[str, Any]
+
 class ProfileReport:
     """High-level profiling report with export methods.
 
@@ -169,6 +171,7 @@ class ProfileReport:
     def check(
         self,
         *,
+        policy: str | PathLike[str] | None = ...,
         min_rows: int | None = ...,
         min_quality_score: float | None = ...,
         min_dimension_scores: Mapping[str, float] | None = ...,
