@@ -419,14 +419,18 @@ def test_non_arrow_items_raise_type_error_naming_index_and_type():
     with pytest.raises(TypeError, match=r"builtins\.dict.*item 0") as err:
         dp.profile(d for d in [{"a": 1}])
     assert "__arrow_c_stream__" in str(err.value)
+    assert "pass list(rows)" in str(err.value)
 
     # Number in a tuple (item 0)
-    with pytest.raises(TypeError, match=r"builtins\.int.*item 0"):
+    with pytest.raises(TypeError, match=r"builtins\.int.*item 0") as err:
         dp.profile((42,))
+    # The first item decides the source kind, so every accepted input is named.
+    assert "a file path (str/Path)" in str(err.value)
 
     # Number after a valid table in a list (item 1)
-    with pytest.raises(TypeError, match=r"builtins\.int.*item 1"):
+    with pytest.raises(TypeError, match=r"builtins\.int.*item 1") as err:
         dp.profile([t0, 42])
+    assert "file path" not in str(err.value)
 
     # Pandas-like object without Arrow protocol (item 0 in generator, item 1 in list)
     with pytest.raises(TypeError, match=r"FakePandasFrame.*item 0"):
