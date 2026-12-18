@@ -64,18 +64,21 @@ def test_text_routes(tmp_path):
     assert not wrong, "\n".join(wrong)
 
 
-def test_non_numeric_values_do_not_change_the_epoch_evidence(tmp_path):
-    # A stray word makes a mostly numeric column float on untyped routes,
-    # string on declared text routes. The numeric values are the same.
-    values = ["1705312200"] * 9 + ["other"]
+def test_a_value_that_is_not_a_number_drops_the_form(tmp_path):
+    # Year-prefixed codes such as a collision index: the all-digit ones fit
+    # the epoch-millisecond window, the others hold letters. Not timestamps.
+    cases = {
+        "codes": ["2023010419183", "2023010419184", "2023440JH0331"],
+        "epoch_and_word": ["1705312200"] * 9 + ["other"],
+        "compact_and_word": ["20240115", "20240116", "pending"],
+    }
     wrong = []
     for route, profile in _routes(tmp_path).items():
-        report = profile("mixed_text", values)
-        forms = [
-            f.evidence["form"] for f in report.findings().findings if f.code == "numeric_dates"
-        ]
-        if forms != ["epoch_seconds"]:
-            wrong.append(f"{route} {report[NAME].data_type} {forms}")
+        for label, values in cases.items():
+            report = profile(label, values)
+            forms = [f for f in report.findings().findings if f.code == "numeric_dates"]
+            if forms or report[NAME].numeric_date_form is not None:
+                wrong.append(f"{route} {label} {report[NAME].data_type} {forms}")
     assert not wrong, "\n".join(wrong)
 
 
@@ -184,6 +187,18 @@ def test_rendered_flag_follows_the_finding_rule():
     assert "every number could represent a date" in report.to_llm_context()
     data = report.to_dict()
     data["columns"][0]["numeric_date_count"] = 1
+    restored = dp.ProfileReport.from_dict(data)
+    assert not [f for f in restored.findings().findings if f.code == "numeric_dates"]
+    assert "every number could represent a date" not in restored.to_llm_context()
+
+
+def test_rendered_flag_needs_a_fully_numeric_column():
+    # A restored form on a column that also holds a word stays quiet in both
+    # the findings and the rendered context.
+    data = dp.profile({"d": ["20240115", "20240116", "pending"]}).to_dict()
+    column = data["columns"][0]
+    assert column["numeric_date_count"] == 2 and "numeric_date_form" not in column
+    column["numeric_date_form"] = "compact_date"
     restored = dp.ProfileReport.from_dict(data)
     assert not [f for f in restored.findings().findings if f.code == "numeric_dates"]
     assert "every number could represent a date" not in restored.to_llm_context()

@@ -313,7 +313,7 @@ decimals, while in a German or Italian export it holds thousands. The
 `ambiguous_dot_grouping` finding names a float column whose every number has
 that form (`dot_grouped_count`).
 
-The `numeric_dates` warning names columns where every number could be a
+The `numeric_dates` warning names columns of numbers only, where every one could be a
 compact date or timestamp (`20240115`, `20261201003000.125`) or a Unix
 timestamp at one scale. Check `numeric_date_form` before using the values
 as dates. IDs can have the same shape.

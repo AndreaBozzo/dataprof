@@ -887,13 +887,19 @@ impl LexicalTally {
         *high = (*high).max(max);
     }
 
-    /// Keep the count even for mixed readings. For ten or more values,
-    /// suppress a nonconstant epoch range packed into at most as many ticks
-    /// as rows. This excludes consecutive IDs, but also dense real samples.
-    /// Short runs, sparse IDs and phone numbers in range can still match.
+    /// Keep the count even for mixed readings. A form needs every value of
+    /// the column to be a number: an identifier such as `2023010419183`
+    /// beside `2023440JH0331` is a code, not a timestamp. For ten or more
+    /// values, suppress a nonconstant epoch range packed into at most as many
+    /// ticks as rows. This excludes consecutive IDs, but also dense real
+    /// samples. Short runs, sparse IDs and phone numbers in range can still
+    /// match.
     pub(crate) fn numeric_dates(&self) -> (usize, Option<NumericDateForm>) {
         let n = self.forms.numeric;
-        let form = if n > 0 && self.compact_dates == n {
+        let fully_numeric = n > 0 && n == self.forms.classified_count();
+        let form = if !fully_numeric {
+            None
+        } else if self.compact_dates == n {
             Some(NumericDateForm::CompactDate)
         } else if let Some((min, max)) = self.epoch_range
             && self.epochs == n
@@ -1402,7 +1408,7 @@ mod tests {
     #[test]
     fn compact_counts_merge() {
         let mut tally = LexicalTally::from_values(&["20240115"]);
-        tally.merge(&LexicalTally::from_values(&["20240229", "other"]));
+        tally.merge(&LexicalTally::from_values(&["20240229"]));
         assert_eq!(
             tally.numeric_dates(),
             (2, Some(NumericDateForm::CompactDate))
@@ -1419,6 +1425,11 @@ mod tests {
         );
         tally.merge(&LexicalTally::from_values(&["946684800000"]));
         assert_eq!(tally.numeric_dates(), (3, None));
+        // One value that is not a number keeps the count and drops the form.
+        let mut mixed = LexicalTally::from_values(&["1705312200", "2023440JH0331"]);
+        assert_eq!(mixed.numeric_dates(), (1, None));
+        mixed = LexicalTally::from_values(&["20240115", "20240116", "pending"]);
+        assert_eq!(mixed.numeric_dates(), (2, None));
         for start in [1_100_000_000, 2_000_000_000] {
             let ids: Vec<_> = (start..start + 60).map(|id| id.to_string()).collect();
             let mut tally = LexicalTally::from_values(&ids[30..]);

@@ -236,7 +236,7 @@ def _numeric_date_flag(col: ColumnProfile) -> tuple[float, str] | None:
 
     The rule of the ``numeric_dates`` finding (#815): a recorded form, on a
     string or integer column or a float column that also holds other values,
-    and a count that covers every numeric value.
+    a count that covers every numeric value, and no value that is not a number.
     """
     form = col.numeric_date_form
     counts = _homogeneity_counts(col.type_homogeneity)
@@ -245,7 +245,12 @@ def _numeric_date_flag(col: ColumnProfile) -> tuple[float, str] | None:
     applies = col.data_type in ("string", "integer") or (
         col.data_type == "float" and counts["numeric"] < sum(counts.values())
     )
-    if not applies or not counts["numeric"] or col.numeric_date_count != counts["numeric"]:
+    if (
+        not applies
+        or not counts["numeric"]
+        or counts["numeric"] != sum(counts.values())
+        or col.numeric_date_count != counts["numeric"]
+    ):
         return None
     return (
         70.0,
