@@ -303,8 +303,9 @@ uv run --no-sync python python/examples/freshness_guardrail.py
 
 ### 7. dlt post-load checkpoint
 
-Python. Profile the table loaded into DuckDB and check its row count against
-the accepted report.
+Python. After each load, stream only that load's rows out of DuckDB
+(`_dlt_load_id`, `iter_arrow`) and check them against a policy file and the last
+accepted load.
 
 ```bash
 uv run examples/dlt_quality_checkpoint.py
@@ -312,8 +313,8 @@ uv run examples/dlt_quality_checkpoint.py
 
 ### 8. dlt pre-load checkpoint
 
-Python. Check an Arrow batch against the last accepted report before loading
-it into DuckDB.
+Python. Profile a resource's Arrow pages as one stream and check them against
+the same policy file and the last accepted batch; only a pass reaches DuckDB.
 
 ```bash
 uv run examples/dlt_preload_checkpoint.py
