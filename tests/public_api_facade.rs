@@ -70,9 +70,11 @@ fn score_bounds_can_be_built_through_the_facade() {
 #[test]
 fn metrics_request_can_be_built_through_the_facade() {
     use dataprof::{
-        BifurcatedResult, MetricsCalculator, MetricsMode, MetricsRequest, RowDuplicateSummary,
-        SemanticHints,
+        BifurcatedResult, MetricsCalculator, MetricsMode, MetricsRequest, SemanticHints,
     };
+    // Row duplicate counts come from an engine; the type stays in its owning
+    // crate, so it is not part of the facade.
+    use dataprof_metrics::RowDuplicateSummary;
 
     let calculator = MetricsCalculator::for_retained_values(Default::default(), None, None);
     let rows: Option<RowDuplicateSummary> = None;

@@ -2,8 +2,9 @@ use std::collections::HashMap;
 
 use dataprof::{
     ColumnProfile, DataType, IsoQualityConfig, MetricsCalculator, MetricsMode, MetricsRequest,
-    NaiveDate, QualityDimension, RowDuplicateSummary, SemanticHints,
+    NaiveDate, QualityDimension, SemanticHints,
 };
+use dataprof_metrics::RowDuplicateSummary;
 
 fn inputs() -> (
     HashMap<String, Vec<String>>,
