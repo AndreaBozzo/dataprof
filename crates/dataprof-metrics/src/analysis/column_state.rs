@@ -9,7 +9,7 @@
 
 use std::fmt;
 
-use dataprof_core::ingested::IngestedCell;
+use dataprof_core::ingested::{CellKind, IngestedCell};
 use dataprof_core::{
     AnalysisOptions, ColumnNullMatcher, ColumnProfile, DataType, Locale, NativeType, char_len,
 };
@@ -466,6 +466,19 @@ impl ColumnState {
         self.observe_classified(IngestedCell::present_text(value), Some(value))
     }
 
+    /// Observe one effective non-null cell that arrived as text on a fallback
+    /// string array but originated from a typed non-text value (such as a
+    /// Python number in a mixed pandas object column), without re-running the
+    /// column's null matcher (#1634).
+    #[doc(hidden)]
+    #[inline]
+    pub fn observe_preclassified_present_non_text(&mut self, value: &str) -> Option<DualDate> {
+        self.observe_classified(
+            IngestedCell::present(value, CellKind::OtherScalar),
+            Some(value),
+        )
+    }
+
     /// Count `total` pre-classified cells of one array without observing a
     /// value, with `effective_nulls` total nulls and
     /// `source_missing` source-missing cells (#886).
@@ -634,13 +647,21 @@ impl ColumnState {
             self.text_lengths.update(char_len(value));
         }
 
+        let written_as_text = matches!(
+            cell,
+            IngestedCell::Present {
+                kind: CellKind::Text,
+                ..
+            }
+        );
+
         // The tally classifies the value once; dates, fingerprint and numeric
         // accumulators reuse the class and parsed numeric token (#1564).
         let classified = self.lexical.record_present_for_packs_classified(
             value,
             self.plan.include_patterns,
             self.plan.include_value_quality,
-            true,
+            written_as_text,
         );
 
         let parsed_date = if is_bounded || self.plan.timeliness_window.is_some() {

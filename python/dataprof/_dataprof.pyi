@@ -449,7 +449,10 @@ def profile_arrow_iterable(
     null_values: _NullValuesInput | None = None,
 ) -> ProfileReport: ...
 def profile_columns(
-    columns: list[tuple[str, list[str | None], list[int], list[int]]],
+    columns: Sequence[
+        tuple[str, list[str | None], list[int], list[int]]
+        | tuple[str, list[str | None], list[int], list[int], list[int]]
+    ],
     name: str,
     max_rows: int | None,
     config: ProfilerConfig | None,

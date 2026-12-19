@@ -81,6 +81,8 @@ pub struct BatchInput {
     pub container_markers: HashMap<usize, Vec<bool>>,
     /// The same layout for cells that were typed scalars.
     pub scalar_markers: HashMap<usize, Vec<bool>>,
+    /// The same layout for cells that were finite typed numbers.
+    pub number_markers: HashMap<usize, Vec<bool>>,
     pub started: Instant,
 }
 
@@ -92,6 +94,7 @@ impl BatchInput {
             native_types: None,
             container_markers: HashMap::new(),
             scalar_markers: HashMap::new(),
+            number_markers: HashMap::new(),
             started: Instant::now(),
         }
     }
@@ -211,6 +214,7 @@ impl Profiler {
                 native_types,
                 container_markers,
                 scalar_markers,
+                number_markers,
                 started,
             } = input;
             let include_quality = options.include_quality();
@@ -233,6 +237,7 @@ impl Profiler {
             )?;
             let containers = ordered_markers(container_markers, &selected);
             let scalars = ordered_markers(scalar_markers, &selected);
+            let numbers = ordered_markers(number_markers, &selected);
 
             let mut analyzer = RecordBatchAnalyzer::new()
                 .with_analysis_options(options)
@@ -284,6 +289,7 @@ impl Profiler {
                         &batch,
                         &slice_markers(&containers, start..start + rows),
                         &slice_markers(&scalars, start..start + rows),
+                        &slice_markers(&numbers, start..start + rows),
                     )
                     .map_err(|e| source.stage_error(BatchStage::Analyze, e))?;
                 if truncated {
