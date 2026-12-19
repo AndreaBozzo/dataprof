@@ -20,15 +20,15 @@ pub mod types;
 #[doc(hidden)]
 pub use analysis::analyze_declared_ingested_column;
 pub use analysis::{
-    CellObservation, ClassifiedCell, ColumnCounters, ColumnPlan, ColumnProfileInput,
-    ColumnProfileView, ColumnRetention, ColumnState, ColumnStateMergeError, ExactNumericAggregates,
-    FinishedColumn, LexicalTally, MetricsCalculator, NumericToken, PairOrderCounts,
-    PatternMetadata, TemporalPairTracker, TextLengths, TimelinessTallies, analyze_column,
-    analyze_column_fast, analyze_column_with_analysis_options, analyze_declared_column,
-    build_column_profile, classify_lexical_forms, compute_value_hint_bindings,
-    compute_value_hint_bindings_from_tallies, detect_patterns, infer_type,
-    is_accuracy_ruled_column, is_null_like_token, lexical_class, list_patterns,
-    mark_container_columns, nested_column_profile, value_matches_hint,
+    BifurcatedResult, CellObservation, ClassifiedCell, ColumnCounters, ColumnPlan,
+    ColumnProfileInput, ColumnProfileView, ColumnRetention, ColumnState, ColumnStateMergeError,
+    ExactNumericAggregates, FinishedColumn, LexicalTally, MetricsCalculator, MetricsMode,
+    MetricsRequest, NumericToken, PairOrderCounts, PatternMetadata, TemporalPairTracker,
+    TextLengths, TimelinessTallies, analyze_column, analyze_column_fast,
+    analyze_column_with_analysis_options, analyze_declared_column, build_column_profile,
+    classify_lexical_forms, compute_value_hint_bindings, compute_value_hint_bindings_from_tallies,
+    detect_patterns, infer_type, is_accuracy_ruled_column, is_null_like_token, lexical_class,
+    list_patterns, mark_container_columns, nested_column_profile, value_matches_hint,
 };
 pub use quality::{
     AccuracyMetrics, ColumnWithoutValueChecks, CompletenessMetrics, ConsistencyMetrics,

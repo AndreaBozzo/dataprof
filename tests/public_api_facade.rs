@@ -68,6 +68,29 @@ fn score_bounds_can_be_built_through_the_facade() {
 }
 
 #[test]
+fn metrics_request_can_be_built_through_the_facade() {
+    use dataprof::{
+        BifurcatedResult, MetricsCalculator, MetricsMode, MetricsRequest, SemanticHints,
+    };
+    // Row duplicate counts come from an engine; the type stays in its owning
+    // crate, so it is not part of the facade.
+    use dataprof_metrics::RowDuplicateSummary;
+
+    let calculator = MetricsCalculator::for_retained_values(Default::default(), None, None);
+    let rows: Option<RowDuplicateSummary> = None;
+    let hints = SemanticHints::default();
+    let request = MetricsRequest::default()
+        .with_dimensions(Some(&[QualityDimension::Completeness]))
+        .with_hints(&hints)
+        .with_row_duplicates(rows)
+        .with_mode(MetricsMode::Bifurcated);
+    let result: BifurcatedResult = calculator
+        .calculate(&Default::default(), &[], request)
+        .unwrap();
+    assert!(result.metrics.completeness.is_some());
+}
+
+#[test]
 fn parser_and_metrics_reexports_compile() {
     let numeric_values = vec!["1".to_string(), "2".to_string(), "3".to_string()];
     let text_values = vec![

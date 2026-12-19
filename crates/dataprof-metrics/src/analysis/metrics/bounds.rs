@@ -827,8 +827,8 @@ fn temporal_pairs(
 
 #[cfg(test)]
 mod tests {
-    use super::super::MetricsCalculator;
     use super::super::testing::string_profile;
+    use super::super::{MetricsCalculator, MetricsMode, MetricsRequest};
     use super::*;
     use crate::types::{DataType, Pattern, PatternCategory};
     use rand::SeedableRng;
@@ -846,12 +846,10 @@ mod tests {
         profiles: &[ColumnProfile],
     ) -> super::super::BifurcatedResult {
         MetricsCalculator::for_retained_values(IsoQualityConfig::default(), None, None)
-            .calculate_bifurcated_metrics_with_hints(
+            .calculate(
                 data,
                 profiles,
-                None,
-                &SemanticHints::default(),
-                None,
+                MetricsRequest::default().with_mode(MetricsMode::Bifurcated),
             )
             .unwrap()
     }
@@ -979,12 +977,10 @@ mod tests {
             Some(tallies_for(data)),
             None,
         )
-        .calculate_bifurcated_metrics_with_hints(
+        .calculate(
             data,
             profiles,
-            None,
-            &SemanticHints::default(),
-            None,
+            MetricsRequest::default().with_mode(MetricsMode::Bifurcated),
         )
         .unwrap()
     }
@@ -1089,12 +1085,10 @@ mod tests {
             Some(tallies_for(&data)),
             None,
         )
-        .calculate_bifurcated_metrics_with_hints(
+        .calculate(
             &data,
             &profiles,
-            None,
-            &SemanticHints::default(),
-            None,
+            MetricsRequest::default().with_mode(MetricsMode::Bifurcated),
         )
         .unwrap();
         let timeliness = TimelinessCalculator::new(&thresholds, None);
@@ -1203,12 +1197,10 @@ mod tests {
         let calculator = MetricsCalculator::for_retained_values(thresholds, None, None);
         let run = |data: &HashMap<String, Vec<String>>| {
             calculator
-                .calculate_bifurcated_metrics_with_hints(
+                .calculate(
                     data,
                     &profiles,
-                    None,
-                    &SemanticHints::default(),
-                    None,
+                    MetricsRequest::default().with_mode(MetricsMode::Bifurcated),
                 )
                 .unwrap()
         };
@@ -1391,7 +1383,13 @@ mod tests {
         ]);
         let result =
             MetricsCalculator::for_retained_values(IsoQualityConfig::default(), None, None)
-                .calculate_bifurcated_metrics_with_hints(&retained, &profiles, None, &hints, None)
+                .calculate(
+                    &retained,
+                    &profiles,
+                    MetricsRequest::default()
+                        .with_mode(MetricsMode::Bifurcated)
+                        .with_hints(&hints),
+                )
                 .unwrap();
         let timeliness = result.metrics.timeliness.as_ref().unwrap();
         assert_eq!(timeliness.temporal_violations, 2_001);
@@ -1818,12 +1816,10 @@ mod tests {
             Some(tallies),
             None,
         )
-        .calculate_bifurcated_metrics_with_hints(
+        .calculate(
             &data,
             &profiles,
-            None,
-            &SemanticHints::default(),
-            None,
+            MetricsRequest::default().with_mode(MetricsMode::Bifurcated),
         )
         .unwrap();
         // Every value in `reading` was retained (20 <= 10,000) and rules came

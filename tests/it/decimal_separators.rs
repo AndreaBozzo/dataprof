@@ -12,8 +12,8 @@ use std::io::Write;
 
 use dataprof::{
     CheckStatus, ConsistencyMetrics, CsvParserConfig, IsoQualityConfig, MetricsCalculator,
-    NotEvaluated, ProfileReport, Profiler, QualityDimension, QualityPolicy, ReportSide,
-    analyze_column, analyze_csv_file,
+    MetricsRequest, NotEvaluated, ProfileReport, Profiler, QualityDimension, QualityPolicy,
+    ReportSide, analyze_column, analyze_csv_file,
 };
 use serde_json::Value;
 use tempfile::NamedTempFile;
@@ -114,12 +114,13 @@ fn consistency(values: &[&str]) -> Vec<(&'static str, ConsistencyMetrics)> {
     let values: Vec<String> = values.iter().map(|v| v.to_string()).collect();
     let profile = analyze_column(COL, &values);
     let retained = MetricsCalculator::for_retained_values(IsoQualityConfig::default(), None, None)
-        .calculate_comprehensive_metrics(
+        .calculate(
             &HashMap::from([(COL.to_string(), values)]),
             &[profile],
-            Some(&[QualityDimension::Consistency]),
+            MetricsRequest::default().with_dimensions(Some(&[QualityDimension::Consistency])),
         )
-        .unwrap();
+        .unwrap()
+        .metrics;
     found.push(("retained values", retained.consistency.unwrap()));
     found
 }

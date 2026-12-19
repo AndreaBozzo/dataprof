@@ -910,7 +910,9 @@ impl QualityMetrics {
             None,
             None,
         );
-        calculator.calculate_comprehensive_metrics(data, column_profiles, None)
+        Ok(calculator
+            .calculate(data, column_profiles, crate::MetricsRequest::default())?
+            .metrics)
     }
 
     /// Recompute a dimension's reported score (0-100) from its serialized

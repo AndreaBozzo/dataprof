@@ -41,7 +41,7 @@
 //! 1. Create `metrics/{dimension}.rs` with `{Dimension}Metrics` struct + `{Dimension}Calculator`
 //! 2. Add `mod {dimension};` and `use {dimension}::...;` in this file
 //! 3. Extend `QualityMetrics` in `dataprof-metrics` with new fields
-//! 4. Call the calculator in `calculate_comprehensive_metrics()` and map fields
+//! 4. Call the calculator in both modes of [`MetricsCalculator::calculate`] and map fields
 //! 5. Update `IsoQualityConfig` in `dataprof-core` if configurable thresholds are needed
 //!
 //! ### References
@@ -94,7 +94,63 @@ use crate::types::{
 use dataprof_core::{Locale, SemanticHintKind, SemanticHints};
 use std::collections::HashMap;
 
-/// Engine for calculating comprehensive data quality metrics.
+/// How the supplied values relate to the profiled population.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MetricsMode {
+    /// Assess the supplied column data together, using scan tallies when
+    /// available. Timeliness falls back to retained values for uncovered
+    /// columns, pairs or a different date window.
+    #[default]
+    Uniform,
+    /// Combine full-stream counters with a bounded sample. Scan tallies
+    /// cover completeness, consistency, precision, validity, accuracy rules
+    /// and timeliness. Outlier fences and wide-table temporal pair fallbacks
+    /// use retained values. Without scan tallies, checks such as validity
+    /// also rely on the sample. Distinct counts past the exact limit use estimates.
+    /// The result records which components were exact or sampled.
+    Bifurcated,
+}
+
+/// Options for [`MetricsCalculator::calculate`]. By default, assess all
+/// dimensions in uniform mode without hints or a duplicate tracker.
+#[derive(Clone, Copy, Debug, Default)]
+#[non_exhaustive]
+#[must_use]
+pub struct MetricsRequest<'a> {
+    dimensions: Option<&'a [QualityDimension]>,
+    hints: Option<&'a SemanticHints>,
+    row_duplicates: Option<RowDuplicateSummary>,
+    mode: MetricsMode,
+}
+
+impl<'a> MetricsRequest<'a> {
+    /// Compute only the listed dimensions, leaving others absent. `None` selects all.
+    pub fn with_dimensions(mut self, dimensions: Option<&'a [QualityDimension]>) -> Self {
+        self.dimensions = dimensions;
+        self
+    }
+
+    /// Supply semantic column hints for this calculation.
+    pub fn with_hints(mut self, hints: &'a SemanticHints) -> Self {
+        self.hints = Some(hints);
+        self
+    }
+
+    /// Use full-stream duplicate counts in place of the sample scan when available.
+    pub fn with_row_duplicates(mut self, rows: Option<RowDuplicateSummary>) -> Self {
+        self.row_duplicates = rows;
+        self
+    }
+
+    /// Choose how to combine scan counters and retained values.
+    pub fn with_mode(mut self, mode: MetricsMode) -> Self {
+        self.mode = mode;
+        self
+    }
+}
+
+/// Engine for calculating data quality metrics.
 pub struct MetricsCalculator {
     validity: SampleValidity,
     /// Configurable quality thresholds and score weights.
@@ -306,33 +362,34 @@ impl MetricsCalculator {
         columns
     }
 
-    /// Calculate comprehensive data quality metrics from column data.
-    ///
-    /// Timeliness reads retained values when its tallies cannot cover a chosen
-    /// column or pair, or were counted against a different date window.
-    ///
-    /// When `requested_dimensions` is `None`, all dimensions are computed
-    /// (backward-compatible default). When `Some(&[...])`, only the listed
-    /// dimensions are computed; the rest are `None` in the returned struct.
-    pub fn calculate_comprehensive_metrics(
+    /// Calculate the requested metrics and, in bifurcated mode, their provenance.
+    pub fn calculate(
         &self,
         data: &HashMap<String, Vec<String>>,
         column_profiles: &[ColumnProfile],
-        requested_dimensions: Option<&[QualityDimension]>,
-    ) -> Result<QualityMetrics, DataProfilerError> {
-        self.calculate_comprehensive_metrics_with_hints(
-            data,
-            column_profiles,
-            requested_dimensions,
-            &SemanticHints::default(),
-            None,
-        )
+        request: MetricsRequest<'_>,
+    ) -> Result<BifurcatedResult, DataProfilerError> {
+        let MetricsRequest {
+            dimensions,
+            hints,
+            row_duplicates,
+            mode,
+        } = request;
+        let empty = SemanticHints::default();
+        let hints = hints.unwrap_or(&empty);
+        match mode {
+            MetricsMode::Uniform => {
+                let metrics =
+                    self.uniform(data, column_profiles, dimensions, hints, row_duplicates)?;
+                Ok(BifurcatedResult::metrics_only(metrics))
+            }
+            MetricsMode::Bifurcated => {
+                self.bifurcated(data, column_profiles, dimensions, hints, row_duplicates)
+            }
+        }
     }
 
-    /// Calculate comprehensive metrics with explicit semantic column hints and,
-    /// when the engine tracked whole rows, full-stream duplicate counts that
-    /// supersede the sample-based duplicate scan.
-    pub fn calculate_comprehensive_metrics_with_hints(
+    fn uniform(
         &self,
         data: &HashMap<String, Vec<String>>,
         column_profiles: &[ColumnProfile],
@@ -644,39 +701,7 @@ impl MetricsCalculator {
         }
     }
 
-    /// Calculate quality metrics with bifurcated computation for streaming.
-    ///
-    /// **Phase A (exact over every value read)**: Completeness, consistency,
-    /// precision, validity, accuracy range/sign rules, timeliness (outside the
-    /// wide-table start/end pair cap fallback), and uniqueness within its
-    /// exact distinct-count limit are computed from full-stream counters.
-    ///
-    /// **Phase B (sampled)**: Accuracy's outlier fences, approximate uniqueness
-    /// past the distinct-count limit and the timeliness wide-table pair
-    /// fallback use the bounded reservoir or estimator state. Retained-value
-    /// mode also uses its sample for validity when scan tallies are absent.
-    ///
-    /// Returns a [`BifurcatedResult`] containing the metrics plus provenance
-    /// for which assessed components are exact vs sampled.
-    pub fn calculate_bifurcated_metrics(
-        &self,
-        data: &HashMap<String, Vec<String>>,
-        column_profiles: &[ColumnProfile],
-        requested_dimensions: Option<&[QualityDimension]>,
-    ) -> Result<BifurcatedResult, DataProfilerError> {
-        self.calculate_bifurcated_metrics_with_hints(
-            data,
-            column_profiles,
-            requested_dimensions,
-            &SemanticHints::default(),
-            None,
-        )
-    }
-
-    /// Calculate bifurcated metrics with explicit semantic column hints and,
-    /// when the engine tracked whole rows, full-stream duplicate counts that
-    /// supersede the sample-based duplicate scan.
-    pub fn calculate_bifurcated_metrics_with_hints(
+    fn bifurcated(
         &self,
         data: &HashMap<String, Vec<String>>,
         column_profiles: &[ColumnProfile],
@@ -685,18 +710,13 @@ impl MetricsCalculator {
         row_duplicates: Option<RowDuplicateSummary>,
     ) -> Result<BifurcatedResult, DataProfilerError> {
         if data.is_empty() && column_profiles.is_empty() {
-            return Ok(BifurcatedResult {
-                metrics: Self::default_metrics_for_empty_dataset(
+            return Ok(BifurcatedResult::metrics_only(
+                Self::default_metrics_for_empty_dataset(
                     &requested_dimensions,
                     self.thresholds.score_weights,
                     self.timeliness_calculator().clock(),
                 ),
-                exact_dimensions: vec![],
-                sampled_dimensions: vec![],
-                sample_size: 0,
-                score_bounds: None,
-                estimated_scores: None,
-            });
+            ));
         }
 
         let total_rows = column_profiles.first().map(|p| p.total_count).unwrap_or(0);
@@ -1218,11 +1238,12 @@ impl MetricsCalculator {
     }
 }
 
-/// Result of bifurcated quality metric calculation.
+/// Quality metrics with optional bifurcated provenance.
 ///
-/// Contains the computed metrics plus provenance information about which
-/// dimensions were computed exactly (from global streaming counters) and
-/// which were computed from a bounded sample.
+/// [`MetricsMode::Uniform`] returns only `metrics`. Both dimension lists are
+/// empty, `sample_size` is zero, and `score_bounds` and `estimated_scores` are
+/// `None`. The report assembler determines uniform confidence and bounds
+/// separately because the caller can override confidence.
 ///
 /// Only the calculator builds one, and later releases add fields.
 #[non_exhaustive]
@@ -1243,6 +1264,19 @@ pub struct BifurcatedResult {
     /// as many values as the column holds, not as many as its sample kept
     /// (#1293). `None` when no sample left a column out.
     pub estimated_scores: Option<crate::quality::QualityScores>,
+}
+
+impl BifurcatedResult {
+    fn metrics_only(metrics: QualityMetrics) -> Self {
+        Self {
+            metrics,
+            exact_dimensions: vec![],
+            sampled_dimensions: vec![],
+            sample_size: 0,
+            score_bounds: None,
+            estimated_scores: None,
+        }
+    }
 }
 
 /// A column's non-null count, the values the sample kept for it, and the
@@ -1283,20 +1317,21 @@ mod tests {
 
         let metrics =
             MetricsCalculator::for_retained_values(IsoQualityConfig::default(), None, None)
-                .calculate_comprehensive_metrics_with_hints(
+                .calculate(
                     &data,
                     &profiles,
-                    Some(&requested),
-                    &SemanticHints::default(),
-                    Some(RowDuplicateSummary {
-                        duplicate_rows: 0,
-                        rows_checked: 1_000,
-                        approximate: false,
-                        exact_limit: crate::EXACT_CARDINALITY_THRESHOLD,
-                        max_duplicate_rows: 0,
-                    }),
+                    MetricsRequest::default()
+                        .with_dimensions(Some(&requested))
+                        .with_row_duplicates(Some(RowDuplicateSummary {
+                            duplicate_rows: 0,
+                            rows_checked: 1_000,
+                            approximate: false,
+                            exact_limit: crate::EXACT_CARDINALITY_THRESHOLD,
+                            max_duplicate_rows: 0,
+                        })),
                 )
-                .expect("quality metrics");
+                .expect("quality metrics")
+                .metrics;
 
         assert!(
             !metrics
@@ -1322,12 +1357,16 @@ mod tests {
         for (approximate, filed_as_sampled) in [(true, true), (false, false)] {
             let result =
                 MetricsCalculator::for_retained_values(IsoQualityConfig::default(), None, None)
-                    .calculate_bifurcated_metrics_with_hints(
+                    .calculate(
                         &data,
                         &[key(approximate)],
-                        Some(&requested),
-                        &SemanticHints::new(Vec::new(), vec!["order_id".to_string()]),
-                        None,
+                        MetricsRequest::default()
+                            .with_mode(MetricsMode::Bifurcated)
+                            .with_dimensions(Some(&requested))
+                            .with_hints(&SemanticHints::new(
+                                Vec::new(),
+                                vec!["order_id".to_string()],
+                            )),
                     )
                     .expect("quality metrics");
             assert_eq!(
@@ -1355,12 +1394,16 @@ mod tests {
         key.unique_count_is_approximate = Some(false);
         let result =
             MetricsCalculator::for_retained_values(IsoQualityConfig::default(), None, None)
-                .calculate_bifurcated_metrics_with_hints(
+                .calculate(
                     &HashMap::from([("order_id".to_string(), vec![])]),
                     &[key],
-                    Some(&[QualityDimension::Uniqueness]),
-                    &SemanticHints::new(Vec::new(), vec!["order_id".to_string()]),
-                    None,
+                    MetricsRequest::default()
+                        .with_mode(MetricsMode::Bifurcated)
+                        .with_dimensions(Some(&[QualityDimension::Uniqueness]))
+                        .with_hints(&SemanticHints::new(
+                            Vec::new(),
+                            vec!["order_id".to_string()],
+                        )),
                 )
                 .expect("quality metrics");
         let uniqueness = result.metrics.uniqueness.expect("uniqueness metrics");
@@ -1395,8 +1438,9 @@ mod tests {
         let profiles = vec![value_profile];
 
         let metrics = MetricsCalculator::for_retained_values(config, None, None)
-            .calculate_comprehensive_metrics(&data, &profiles, None)
-            .expect("quality metrics");
+            .calculate(&data, &profiles, MetricsRequest::default())
+            .expect("quality metrics")
+            .metrics;
 
         assert_eq!(metrics.score_weights, weights);
     }
@@ -1409,8 +1453,13 @@ mod tests {
 
         let metrics =
             MetricsCalculator::for_retained_values(IsoQualityConfig::default(), None, None)
-                .calculate_comprehensive_metrics(&data, &profiles, Some(&requested))
-                .expect("quality metrics");
+                .calculate(
+                    &data,
+                    &profiles,
+                    MetricsRequest::default().with_dimensions(Some(&requested)),
+                )
+                .expect("quality metrics")
+                .metrics;
 
         assert!(
             metrics.completeness.is_none(),
@@ -1433,7 +1482,13 @@ mod tests {
 
         let result =
             MetricsCalculator::for_retained_values(IsoQualityConfig::default(), None, None)
-                .calculate_bifurcated_metrics(&HashMap::new(), &profiles, Some(&requested))
+                .calculate(
+                    &HashMap::new(),
+                    &profiles,
+                    MetricsRequest::default()
+                        .with_mode(MetricsMode::Bifurcated)
+                        .with_dimensions(Some(&requested)),
+                )
                 .expect("bifurcated quality metrics");
         let validity = result.metrics.validity.as_ref().expect("validity metrics");
         let precision = result
@@ -1476,7 +1531,13 @@ mod tests {
             MetricsCalculator::new(HashMap::from([("email".to_string(), tally)]), timeliness);
         let requested = [QualityDimension::Validity];
         let result = calculator
-            .calculate_bifurcated_metrics(&data, &profiles, Some(&requested))
+            .calculate(
+                &data,
+                &profiles,
+                MetricsRequest::default()
+                    .with_mode(MetricsMode::Bifurcated)
+                    .with_dimensions(Some(&requested)),
+            )
             .unwrap();
 
         let validity = result.metrics.validity.as_ref().unwrap();
@@ -1487,8 +1548,13 @@ mod tests {
         assert!(result.score_bounds.is_none());
 
         let comprehensive = calculator
-            .calculate_comprehensive_metrics(&data, &profiles, Some(&requested))
-            .unwrap();
+            .calculate(
+                &data,
+                &profiles,
+                MetricsRequest::default().with_dimensions(Some(&requested)),
+            )
+            .unwrap()
+            .metrics;
         assert_eq!(comprehensive.validity.as_ref().unwrap().invalid_values, 1);
         assert!(
             calculator
