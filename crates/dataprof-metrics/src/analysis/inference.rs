@@ -1125,6 +1125,20 @@ fn epoch_form(value: i64) -> Option<NumericDateForm> {
     }
 }
 
+const COMPACT_DATE_YEARS: std::ops::Range<u32> = 1800..2200;
+
+/// Whether numeric extrema overlap the magnitude of a compact day or
+/// timestamp, including timestamps with fractional seconds.
+#[doc(hidden)]
+pub fn may_hold_compact_date(min: f64, max: f64) -> bool {
+    [10_000.0, 1_000_000.0, 100_000_000.0, 10_000_000_000.0]
+        .into_iter()
+        .any(|scale| {
+            max >= f64::from(COMPACT_DATE_YEARS.start) * scale
+                && min < f64::from(COMPACT_DATE_YEARS.end) * scale
+        })
+}
+
 /// A real day in 1800-2199 as `YYYYMMDD`, optionally followed by the hour
 /// (`YYYYMMDDHH`), hour and minute (`YYYYMMDDHHMM`), or hour, minute and
 /// second (`YYYYMMDDHHMMSS`, which alone may end with 1-9 fractional digits).
@@ -1149,7 +1163,7 @@ fn is_compact_date_token(value: &str) -> bool {
             .fold(0u32, |n, digit| n * 10 + u32::from(digit - b'0'))
     };
     let year = number(0..4);
-    (1800..=2199).contains(&year)
+    COMPACT_DATE_YEARS.contains(&year)
         && (digits.len() < 10 || number(8..10) < 24)
         && (digits.len() < 12 || number(10..12) < 60)
         && (digits.len() < 14 || number(12..14) < 60)

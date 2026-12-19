@@ -3,7 +3,8 @@
 
 use super::{
     BaselineReading, Check, CheckCode, CheckStatus, Expectation, MetricValue, NotEvaluated,
-    QualityPolicy, columns_by_name, fingerprint_gap, not_evaluated_change, unenumerated_columns,
+    QualityPolicy, columns_by_name, fingerprint_gap, not_evaluated_change,
+    pair_fingerprint_changed, unenumerated_columns,
 };
 use crate::report_delta::{ReportDelta, ReportSide, Sides};
 
@@ -46,12 +47,25 @@ pub(crate) fn content_change(delta: &ReportDelta, sides: &Sides<&ReportSide>) ->
     // column its source has.
     let columns_differ = (!delta.schema.added.is_empty() && hidden_a.is_none())
         || (!delta.schema.removed.is_empty() && hidden_b.is_none());
-    let values_differ = delta
-        .columns
-        .iter()
-        .any(|column| column.fingerprint_changed == Some(true));
-    if rows_differ || columns_differ || values_differ {
+    if rows_differ || columns_differ {
         return ContentChange::Changed;
+    }
+    let columns = Sides {
+        a: columns_by_name(sides.a),
+        b: columns_by_name(sides.b),
+    };
+    let mut missing = None;
+    for column in &delta.columns {
+        let name = column.name.as_str();
+        if let (Some(a), Some(b)) = (columns.a.get(name), columns.b.get(name)) {
+            match pair_fingerprint_changed(delta, sides, name, name, a, b) {
+                Some(true) => return ContentChange::Changed,
+                Some(false) => (),
+                None => {
+                    missing.get_or_insert((name, a, b));
+                }
+            }
+        }
     }
     let undecided = |reason, column| ContentChange::Undecided { reason, column };
     if let Some(gap) = gap {
@@ -60,20 +74,11 @@ pub(crate) fn content_change(delta: &ReportDelta, sides: &Sides<&ReportSide>) ->
     if let Some(reason) = hidden_b.or(hidden_a) {
         return undecided(reason, None);
     }
-    let columns = Sides {
-        a: columns_by_name(sides.a),
-        b: columns_by_name(sides.b),
-    };
-    for column in &delta.columns {
-        let name = column.name.as_str();
-        if column.fingerprint_changed.is_none()
-            && let (Some(a), Some(b)) = (columns.a.get(name), columns.b.get(name))
-        {
-            return undecided(
-                fingerprint_gap(delta, sides, name, name, a, b),
-                Some(name.to_string()),
-            );
-        }
+    if let Some((name, a, b)) = missing {
+        return undecided(
+            fingerprint_gap(delta, sides, name, name, a, b),
+            Some(name.to_string()),
+        );
     }
     ContentChange::Unchanged
 }
