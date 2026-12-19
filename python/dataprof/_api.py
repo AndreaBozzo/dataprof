@@ -23,7 +23,12 @@ from ._dataprof import (
     profile_columns as _profile_columns,
     profile_dataframe as _profile_dataframe,
 )
-from ._inputs import _Column, _columns_from_dict, _columns_from_records
+from ._inputs import (
+    _Column,
+    _columns_from_dict,
+    _columns_from_records,
+    _pandas_to_pyarrow_table,
+)
 from ._paths import _normalize_existing_file
 from ._report import ProfileReport, _check_source_version
 
@@ -46,6 +51,64 @@ def _is_pandas_dataframe(source: object, *, module_is_pandas: bool = False) -> b
         if isinstance(df_type, type):
             return isinstance(source, df_type)
     return module_is_pandas and type(source).__name__ == "DataFrame"
+
+
+def _unwrap_narwhals_dataframe(source: object) -> object:
+    """Unwrap an eager Narwhals DataFrame backed by pandas or polars.
+
+    Other Narwhals backends (such as PyArrow) and Narwhals LazyFrames stay
+    untouched so they keep their existing routes.
+    """
+    source_module = type(source).__module__ or ""
+    if source_module.startswith("narwhals") and type(source).__name__ == "DataFrame":
+        to_native = getattr(source, "to_native", None)
+        if callable(to_native):
+            native = to_native()
+            native_module = type(native).__module__ or ""
+            if _is_pandas_dataframe(
+                native, module_is_pandas=native_module.startswith("pandas")
+            ) or (native_module.startswith("polars") and hasattr(native, "to_arrow")):
+                return native
+    return source
+
+
+def _is_arrow_iterable_item(item: object) -> bool:
+    """Return True if ``item`` can start an Arrow/frame iterable passed as a list."""
+    if _has_arrow_protocol(item):
+        return True
+    unwrapped = _unwrap_narwhals_dataframe(item)
+    module = type(unwrapped).__module__ or ""
+    return _is_pandas_dataframe(unwrapped, module_is_pandas=module.startswith("pandas"))
+
+
+def _prepare_arrow_iterable(source: _Iterable[_Any]) -> _Iterable[_Any]:
+    """Lazily normalize pandas/Narwhals frames inside an iterable to Arrow tables.
+
+    Pandas frames go through ``_pandas_to_pyarrow_table`` (``preserve_index=False``
+    and mixed-object fallback) one item at a time. Other items pass through
+    unchanged. References to each yielded item are cleared before pulling the
+    next so peak memory stays bounded.
+    """
+    pyarrow = None
+    for item in source:
+        unwrapped = _unwrap_narwhals_dataframe(item)
+        module = type(unwrapped).__module__ or ""
+        if _is_pandas_dataframe(unwrapped, module_is_pandas=module.startswith("pandas")):
+            if pyarrow is None:
+                try:
+                    import pyarrow
+                except ImportError as exc:
+                    raise RuntimeError(
+                        "pyarrow required for pandas DataFrames. Install with: pip install pyarrow"
+                    ) from exc
+            table = _pandas_to_pyarrow_table(unwrapped, pyarrow)
+            del item, unwrapped
+            yield table
+            del table
+        else:
+            del item
+            yield unwrapped
+            del unwrapped
 
 
 def profile_file(
@@ -594,10 +657,12 @@ def profile(
 
     invalid_row_type = None
     if isinstance(source, list):
-        if source and not isinstance(source[0], dict) and _has_arrow_protocol(source[0]):
+        if source and not isinstance(source[0], dict) and _is_arrow_iterable_item(source[0]):
             _check_stream_controls()
             return ProfileReport(
-                _profile_arrow_iterable(source, name or "arrow_stream", max_rows, memory_config)
+                _profile_arrow_iterable(
+                    _prepare_arrow_iterable(source), name or "arrow_stream", max_rows, memory_config
+                )
             )._record_source_version(source_version)
         invalid_row_type = next((type(row) for row in source if not isinstance(row, dict)), None)
         if invalid_row_type is None:
@@ -607,10 +672,11 @@ def profile(
                 record_columns, "dataframe", row_count=record_rows, columns_declared=False
             )
 
+    source = _unwrap_narwhals_dataframe(source)
+
     # DataFrame detection via module name. A polars or pandas object that is not
-    # a DataFrame (e.g. polars LazyFrame.collect_batches()) falls through to the
-    # Arrow protocol checks below when it exposes __arrow_c_stream__ and no
-    # to_arrow().
+    # a DataFrame (e.g. polars LazyFrame.collect_batches(), pandas TextFileReader)
+    # falls through to the Arrow protocol or iterable checks below.
     source_module = type(source).__module__ or ""
     is_arrow_c_stream_only = (
         hasattr(source, "__arrow_c_stream__")
@@ -619,9 +685,7 @@ def profile(
     )
 
     is_pandas_module = source_module.startswith("pandas")
-    if _is_pandas_dataframe(source, module_is_pandas=is_pandas_module) or (
-        is_pandas_module and not is_arrow_c_stream_only
-    ):
+    if _is_pandas_dataframe(source, module_is_pandas=is_pandas_module):
         _warn_if_config_ignored()
         return _profile_python_dataframe(source, "dataframe")
 
@@ -661,7 +725,9 @@ def profile(
     ):
         _check_stream_controls()
         return ProfileReport(
-            _profile_arrow_iterable(source, name or "arrow_stream", max_rows, memory_config)
+            _profile_arrow_iterable(
+                _prepare_arrow_iterable(source), name or "arrow_stream", max_rows, memory_config
+            )
         )._record_source_version(source_version)
 
     # A dataset that only exports through a scanner (lance.dataset(), for

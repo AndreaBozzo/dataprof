@@ -30,10 +30,11 @@ def test_missing_cells(cells, route):
     assert dp.profile(source).to_dict()["columns"][0]["null_count"] == 1
 
     if route == "dict":
-        _, values, containers, scalars = _column("a", cells)
+        _, values, containers, scalars, numbers = _column("a", cells)
         assert values[0] is None
         assert 0 not in containers
         assert 0 not in scalars
+        assert 0 not in numbers
 
 
 def test_datetime_frame_to_dict():
