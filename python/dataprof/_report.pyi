@@ -171,7 +171,7 @@ class ProfileReport:
     def check(
         self,
         *,
-        policy: str | PathLike[str] | None = ...,
+        policy: str | PathLike[str] | Mapping[str, Any] | None = ...,
         min_rows: int | None = ...,
         min_quality_score: float | None = ...,
         min_dimension_scores: Mapping[str, float] | None = ...,

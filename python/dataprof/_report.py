@@ -286,11 +286,25 @@ _CHECK_POLICY_DEFAULTS: dict[str, _Any] = {
 }
 
 
-def _is_default_check_value(value: object, default: object) -> bool:
-    """Return True when a ``check()`` keyword still holds its signature default."""
-    if default is None or isinstance(default, bool):
-        return value is default
-    return isinstance(value, str) and value == default
+class _Unset:
+    """Default of a ``check()`` keyword that has a non-None default.
+
+    Tells "not passed" apart from "passed with the default value", so an
+    explicit ``scope="full_source"`` still overrides a policy file (#1635).
+    """
+
+    def __init__(self, default: object) -> None:
+        self.default = default
+
+    def __repr__(self) -> str:
+        return repr(self.default)
+
+
+_SCOPE_UNSET: _Any = _Unset("full_source")
+_ALLOW_MISSING_BASELINE_UNSET: _Any = _Unset(False)
+_FORBID_REMOVED_COLUMNS_UNSET: _Any = _Unset(False)
+_FORBID_ADDED_COLUMNS_UNSET: _Any = _Unset(False)
+_TIMELINESS_CLOCK_UNSET: _Any = _Unset("fixed")
 
 
 def _load_policy_file(policy_path: str) -> dict[str, _Any]:
@@ -304,6 +318,41 @@ def _load_policy_file(policy_path: str) -> dict[str, _Any]:
     # A file name need not be valid Unicode, and here it is only shown.
     shown = policy_path.encode("utf-8", "backslashreplace").decode()
     return _policy_file_keywords(raw_bytes, shown)
+
+
+def _non_string_key_path(value: object, path: str = "policy") -> str | None:
+    """The path of the first mapping key that is not a string, which JSON cannot hold."""
+    if isinstance(value, _Mapping):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                return f"{path}[{key!r}]"
+            found = _non_string_key_path(item, f"{path}[{key!r}]")
+            if found is not None:
+                return found
+    elif isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            found = _non_string_key_path(item, f"{path}[{index}]")
+            if found is not None:
+                return found
+    return None
+
+
+def _load_policy_mapping(policy: _Mapping[str, _Any]) -> dict[str, _Any]:
+    """Read a policy given as a mapping through the same strict loader as a file."""
+    # json.dumps would turn a key such as 1 or True into "1" or "true", a
+    # column name a policy file could only spell as text.
+    bad_key = _non_string_key_path(policy)
+    if bad_key is not None:
+        raise TypeError(
+            f"policy mapping keys must be strings, as in a policy file: {bad_key} is not"
+        )
+    try:
+        raw_bytes = _json.dumps(dict(policy), allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise TypeError(
+            f"policy mapping must hold JSON values, as a policy file does: {exc}"
+        ) from None
+    return _policy_file_keywords(raw_bytes, "<policy mapping>")
 
 
 def _error_from_override(key: str, overridden: set[str]) -> bool:
@@ -1161,7 +1210,7 @@ class ProfileReport:
     def check(
         self,
         *,
-        policy: str | _os.PathLike[str] | None = None,
+        policy: str | _os.PathLike[str] | _Mapping[str, _Any] | None = None,
         min_rows: int | None = None,
         min_quality_score: float | None = None,
         min_dimension_scores: _Mapping[str, float] | None = None,
@@ -1177,9 +1226,9 @@ class ProfileReport:
         max_value: _Mapping[str, float] | None = None,
         column_types: _Mapping[str, str] | None = None,
         require_metrics: _Sequence[str] | None = None,
-        scope: str = "full_source",
+        scope: str = _SCOPE_UNSET,
         baseline: ProfileReport | None = None,
-        allow_missing_baseline: bool = False,
+        allow_missing_baseline: bool = _ALLOW_MISSING_BASELINE_UNSET,
         max_quality_score_drop: float | None = None,
         max_dimension_score_drops: _Mapping[str, float] | None = None,
         max_null_percentage_increase: _Mapping[str, float] | float | None = None,
@@ -1192,10 +1241,10 @@ class ProfileReport:
         max_row_count_drop: float | None = None,
         max_row_count_growth: float | None = None,
         require_columns: _Sequence[str] | None = None,
-        forbid_removed_columns: bool = False,
-        forbid_added_columns: bool = False,
+        forbid_removed_columns: bool = _FORBID_REMOVED_COLUMNS_UNSET,
+        forbid_added_columns: bool = _FORBID_ADDED_COLUMNS_UNSET,
         forbid_findings: _Sequence[str] | None = None,
-        timeliness_clock: str = "fixed",
+        timeliness_clock: str = _TIMELINESS_CLOCK_UNSET,
     ) -> _QualityGateResult:
         """Evaluate a quality policy against this report.
 
@@ -1221,16 +1270,18 @@ class ProfileReport:
 
         Args:
             policy: Path (``str`` or :class:`os.PathLike`) to a UTF-8 JSON
-                policy file (with an optional leading BOM), read through the
-                same strict loader as ``python -m dataprof.check --policy``:
+                policy file (with an optional leading BOM), or a mapping with
+                the same keys and JSON values (such as
+                :meth:`starter_policy`'s result), read through the same
+                strict loader as ``python -m dataprof.check --policy``:
                 unknown keys, duplicate keys, and quoted thresholds are
-                refused, and errors name the file. Any keyword passed
-                alongside ``policy`` with a value other than its default
-                replaces the file's value for that key in full; keywords the
-                file cannot set (``baseline``) combine with it. Passing a
-                keyword with its default value (such as
-                ``scope="full_source"`` or ``allow_missing_baseline=False``)
-                does not override the file. A file that sets the CLI
+                refused, and errors name the file. Every keyword passed
+                alongside ``policy`` replaces the file's value for that key in
+                full, including a keyword passed with its default value (such
+                as ``scope="full_source"`` or
+                ``allow_missing_baseline=False``); a keyword passed as
+                ``None`` leaves the file's value. Keywords the file cannot set
+                (``baseline``) combine with it. A file that sets the CLI
                 ``promote`` checkpoint option raises ``ValueError``; save the
                 passing report with :meth:`save` instead.
             min_rows: Floor for the number of rows the scan read, so an empty
@@ -1595,8 +1646,12 @@ class ProfileReport:
         policy_path: str | None = None
         overridden: set[str] = set()
         if policy is not None:
-            policy_path = _normalize_pathlike(policy, arg_name="policy")
-            file_keywords = _load_policy_file(policy_path)
+            if isinstance(policy, _Mapping):
+                policy_path = "<policy mapping>"
+                file_keywords = _load_policy_mapping(policy)
+            else:
+                policy_path = _normalize_pathlike(policy, arg_name="policy")
+                file_keywords = _load_policy_file(policy_path)
             if file_keywords.pop("promote", None) is not None:
                 raise ValueError(
                     f"policy file {policy_path}: 'promote' is a python -m dataprof.check "
@@ -1606,10 +1661,15 @@ class ProfileReport:
             merged = dict(_CHECK_POLICY_DEFAULTS)
             merged.update(file_keywords)
             for key, value in keywords.items():
-                if not _is_default_check_value(value, _CHECK_POLICY_DEFAULTS[key]):
+                if value is not None and not isinstance(value, _Unset):
                     merged[key] = value
                     overridden.add(key)
             keywords = merged
+        else:
+            keywords = {
+                key: value.default if isinstance(value, _Unset) else value
+                for key, value in keywords.items()
+            }
         try:
             gate_policy = _Policy(
                 **keywords,

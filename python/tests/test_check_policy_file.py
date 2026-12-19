@@ -503,7 +503,7 @@ def test_policy_accepts_str_path_pathlike_and_non_utf8_filename(
     assert report.check(policy=CustomPath()).to_dict() == expected
 
     with pytest.raises(TypeError, match="argument 'policy'"):
-        report.check(policy={"min_rows": 1})  # ty: ignore[invalid-argument-type]
+        report.check(policy=42)  # ty: ignore[invalid-argument-type]
 
     name = os.fsdecode(b"p-\xff") if os.name != "nt" else "p-\udcff"
     odd_path = tmp_path / f"{name}.json"
@@ -671,18 +671,120 @@ def test_keywords_combine_with_policy_file_and_defaults_do_not_override(
 
 def test_check_signature_defaults_and_docstring_match_policy_table() -> None:
     sig = inspect.signature(dp.ProfileReport.check)
+
+    # A keyword with a non-None default carries it in a sentinel, so check()
+    # can tell an explicit default from an omitted keyword (#1635).
+    def default(name: str) -> object:
+        value = sig.parameters[name].default
+        return getattr(value, "default", value)
+
     assert "policy" in sig.parameters
     assert sig.parameters["policy"].default is None
-    assert sig.parameters["scope"].default == "full_source"
-    assert sig.parameters["timeliness_clock"].default == "fixed"
-    assert sig.parameters["allow_missing_baseline"].default is False
+    assert default("scope") == "full_source"
+    assert default("timeliness_clock") == "fixed"
+    assert default("allow_missing_baseline") is False
+    assert repr(sig.parameters["scope"].default) == "'full_source'"
 
     policy_params = {
-        name: param.default
-        for name, param in sig.parameters.items()
-        if name not in ("self", "policy", "baseline")
+        name: default(name) for name in sig.parameters if name not in ("self", "policy", "baseline")
     }
     assert policy_params == _CHECK_POLICY_DEFAULTS
     assert dp.ProfileReport.check.__doc__ is not None
     assert "policy:" in dp.ProfileReport.check.__doc__
     assert "default value" in dp.ProfileReport.check.__doc__
+
+
+def test_explicit_keywords_override_policy_file_even_at_their_default(
+    sample_csv: Path, rich_datasets: dict[str, Path], tmp_path: Path
+) -> None:
+    """Every keyword the caller passes wins over the file, whatever its value (#1635)."""
+    path = tmp_path / "policy.json"
+    wrong: list[str] = []
+
+    # scope: a truncated scan passes under the file's "observed", and is
+    # inconclusive under an explicit "full_source".
+    capped = dp.profile_file(sample_csv, max_rows=2)
+    path.write_text('{"max_null_count": {"id": 0}, "scope": "observed"}', encoding="utf-8")
+    explicit = capped.check(policy=path, scope="full_source")
+    if (explicit.scope, explicit.verdict) != ("full_source", "inconclusive"):
+        wrong.append(f"scope: {explicit.scope} {explicit.verdict}")
+
+    # allow_missing_baseline: an explicit False refuses a first run the file allows.
+    report = dp.profile_file(sample_csv)
+    path.write_text(
+        '{"min_rows": 1, "max_null_count_increase": {"amount": 0}, "allow_missing_baseline": true}',
+        encoding="utf-8",
+    )
+    try:
+        report.check(policy=path, allow_missing_baseline=False)
+        wrong.append("allow_missing_baseline: no error without a baseline")
+    except ValueError as exc:
+        if "pass baseline=ProfileReport.load" not in str(exc):
+            wrong.append(f"allow_missing_baseline: {exc}")
+
+    # forbid_removed_columns / forbid_added_columns: an explicit False drops
+    # the file's column-set rule.
+    narrow = dp.profile({"a": [1, 2]})
+    wide = dp.profile({"a": [1, 2], "b": [1, 2]})
+    path.write_text('{"min_rows": 1, "forbid_removed_columns": true}', encoding="utf-8")
+    removed = (
+        narrow.check(policy=path, baseline=wide).verdict,
+        narrow.check(policy=path, baseline=wide, forbid_removed_columns=False).verdict,
+    )
+    if removed != ("fail", "pass"):
+        wrong.append(f"forbid_removed_columns: file, explicit False = {removed}")
+    path.write_text('{"min_rows": 1, "forbid_added_columns": true}', encoding="utf-8")
+    added = (
+        wide.check(policy=path, baseline=narrow).verdict,
+        wide.check(policy=path, baseline=narrow, forbid_added_columns=False).verdict,
+    )
+    if added != ("fail", "pass"):
+        wrong.append(f"forbid_added_columns: file, explicit False = {added}")
+
+    # timeliness_clock: an explicit "fixed" replaces the file's "rolling".
+    rolling_today = dp.profile_file(rich_datasets["rich_current"], temporal_columns=["event_date"])
+    earlier_doc = json.loads(rolling_today.to_json())
+    earlier_doc["quality"]["metrics"]["timeliness"]["clock"]["reference_date"] = "2026-01-01"
+    rolling_yesterday = dp.ProfileReport.from_dict(earlier_doc)
+    path.write_text(
+        '{"max_quality_score_drop": 100, "timeliness_clock": "rolling"}', encoding="utf-8"
+    )
+    clock = rolling_today.check(policy=path, baseline=rolling_yesterday, timeliness_clock="fixed")
+    if clock.verdict != "inconclusive":
+        wrong.append(f"timeliness_clock: {clock.verdict}")
+
+    # None still means "not passed": the file's value stays.
+    path.write_text('{"min_rows": 1000000}', encoding="utf-8")
+    if report.check(policy=path, min_rows=None).verdict != "fail":
+        wrong.append("min_rows=None replaced the file's value")
+
+    assert wrong == []
+
+
+def test_policy_mapping_reads_through_the_strict_loader(sample_csv: Path, tmp_path: Path) -> None:
+    """policy= takes a mapping, such as starter_policy(), with a file's rules (#1635)."""
+    report = dp.profile_file(sample_csv)
+    capped = dp.profile_file(sample_csv, max_rows=2)
+    rules = {"max_null_count": {"id": 0}, "scope": "observed"}
+    path = tmp_path / "policy.json"
+    path.write_text(json.dumps(rules), encoding="utf-8")
+    assert capped.check(policy=rules).to_dict() == capped.check(policy=path).to_dict()
+    assert capped.check(policy=rules, scope="full_source").verdict == "inconclusive"
+
+    starter = report.starter_policy()
+    assert report.check(policy=starter, baseline=report).verdict == "pass"
+
+    with pytest.raises(ValueError, match="<policy mapping>.*min_rowz"):
+        report.check(policy={"min_rowz": 1})
+    with pytest.raises(ValueError, match="<policy mapping>.*promote"):
+        report.check(policy={"min_rows": 1, "promote": "accepted.json"})
+    for bad in ({"min_rows": Path("x")}, {"max_quality_score_drop": float("nan")}):
+        with pytest.raises(TypeError, match="policy mapping must hold JSON values"):
+            report.check(policy=bad)
+    for bad_keys, where in (
+        ({"max_null_count": {1: 0}}, r"policy\['max_null_count'\]\[1\]"),
+        ({"max_null_count": {True: 0}}, r"policy\['max_null_count'\]\[True\]"),
+        ({"unique_columns": [{None: 1}]}, r"policy\['unique_columns'\]\[0\]\[None\]"),
+    ):
+        with pytest.raises(TypeError, match=rf"keys must be strings.*{where}"):
+            report.check(policy=bad_keys)
