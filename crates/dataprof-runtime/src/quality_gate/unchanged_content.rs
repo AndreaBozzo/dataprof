@@ -70,7 +70,7 @@ pub(crate) fn content_change(delta: &ReportDelta, sides: &Sides<&ReportSide>) ->
             && let (Some(a), Some(b)) = (columns.a.get(name), columns.b.get(name))
         {
             return undecided(
-                fingerprint_gap(delta, sides, name, a, b),
+                fingerprint_gap(delta, sides, name, name, a, b),
                 Some(name.to_string()),
             );
         }
@@ -98,6 +98,7 @@ impl QualityPolicy {
         let mut check = Check {
             code: CheckCode::MaxUnchangedDays,
             column: None,
+            baseline_column: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),

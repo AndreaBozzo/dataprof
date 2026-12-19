@@ -8,6 +8,7 @@ mod analysis_option_parity;
 mod arrow_map_duplicate_rows;
 mod arrow_stream_format;
 mod baseline_gate;
+mod baseline_trimmed_names;
 mod benchmark_fixtures;
 mod binary_input;
 mod boolean_columns;

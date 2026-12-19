@@ -70,6 +70,10 @@ class QualityCheck:
     message: str
     #: The column the requirement concerns, when it concerns one.
     column: str | None = None
+    #: The baseline column name read when it differed from ``column`` (after
+    #: trimming header whitespace). ``None`` when names matched exactly or
+    #: when no baseline column was paired.
+    baseline_column: str | None = None
     #: The quality dimension the requirement concerns, when it concerns one.
     dimension: str | None = None
     #: The value read from the report, ``None`` when nothing was read.
@@ -109,6 +113,8 @@ class QualityCheck:
         document: dict[str, _Any] = {"code": self.code}
         if self.column is not None:
             document["column"] = self.column
+        if self.baseline_column is not None:
+            document["baseline_column"] = self.baseline_column
         if self.dimension is not None:
             document["dimension"] = self.dimension
         if self.finding is not None:
@@ -399,6 +405,7 @@ class _Policy:
 _CHECK_FIELDS = (
     "code",
     "column",
+    "baseline_column",
     "dimension",
     "expected",
     "observed",
@@ -419,6 +426,7 @@ def _check_from_document(document: dict[str, _Any]) -> QualityCheck:
     return QualityCheck(
         code=document["code"],
         column=document.get("column"),
+        baseline_column=document.get("baseline_column"),
         dimension=document.get("dimension"),
         expected=document["expected"],
         observed=document.get("observed"),

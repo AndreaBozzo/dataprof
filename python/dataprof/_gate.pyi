@@ -18,6 +18,7 @@ class QualityCheck:
     status: Literal["passed", "failed", "not_evaluated", "not_applicable"]
     message: str
     column: str | None
+    baseline_column: str | None
     dimension: str | None
     observed: float | int | str | None
     reason: dict[str, Any] | None
@@ -36,6 +37,7 @@ class QualityCheck:
         status: Literal["passed", "failed", "not_evaluated", "not_applicable"],
         message: str,
         column: str | None = ...,
+        baseline_column: str | None = ...,
         dimension: str | None = ...,
         observed: float | int | str | None = ...,
         reason: dict[str, Any] | None = ...,
