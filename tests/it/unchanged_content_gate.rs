@@ -39,7 +39,7 @@ fn profile(body: &str, on: &str) -> ProfileReport {
 }
 
 /// A report with no digest, as every route but a local file or buffer records.
-fn undigested(body: &str, on: &str) -> ProfileReport {
+pub(super) fn undigested(body: &str, on: &str) -> ProfileReport {
     profile_with(body, ".csv", on, |profiler| profiler.content_digest(false))
 }
 
@@ -47,7 +47,7 @@ fn saved(report: &ProfileReport) -> ProfileReport {
     serde_json::from_str(&report.to_json().unwrap()).unwrap()
 }
 
-fn without(report: &ProfileReport, pointer: &str, key: &str) -> ProfileReport {
+pub(super) fn without(report: &ProfileReport, pointer: &str, key: &str) -> ProfileReport {
     let mut document = serde_json::to_value(report).unwrap();
     let removed = document
         .pointer_mut(pointer)
@@ -57,7 +57,7 @@ fn without(report: &ProfileReport, pointer: &str, key: &str) -> ProfileReport {
     serde_json::from_value(document).unwrap()
 }
 
-fn evaluate(current: &ProfileReport, baseline: &ProfileReport, days: u32) -> GateResult {
+pub(super) fn evaluate(current: &ProfileReport, baseline: &ProfileReport, days: u32) -> GateResult {
     QualityPolicy::new()
         .max_unchanged_days(days)
         .evaluate_against(current, &ReportSide::from_report(baseline))

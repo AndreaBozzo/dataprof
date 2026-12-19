@@ -372,9 +372,9 @@ enum RetentionState {
 /// Per-column accumulator shared across bounded streaming and materialized paths.
 #[derive(Debug, Clone)]
 pub struct ColumnState {
-    plan: ColumnPlan,
+    pub(crate) plan: ColumnPlan,
     counters: ColumnCounters,
-    fingerprint: ColumnFingerprint,
+    pub(crate) fingerprint: ColumnFingerprint,
     numeric: NumericAccumulator,
     retention: RetentionState,
     text_lengths: TextLengthStats,

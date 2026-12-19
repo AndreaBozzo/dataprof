@@ -303,3 +303,102 @@ def test_baseline_column_is_the_last_positional_field() -> None:
     )
     assert check.dimension == "completeness"
     assert check.baseline_column is None
+
+
+def test_current_ambiguity_is_not_evaluated() -> None:
+    wrong = []
+    for rule in _RULES:
+        for old, left, right in [
+            ("sku  ", "sku", " sku"),
+            ("sku", " sku", "sku "),
+            (" sku ", " sku", "sku "),
+            ("  ", " ", "\t"),
+        ]:
+            baseline = dp.profile({old: [1, 2]})
+            current = dp.profile({left: [1, 2], right: [1, None]})
+            names = [left, right]
+            if rule.code in {
+                "max_null_count_increase",
+                "max_null_percentage_increase",
+                "max_distinct_drop",
+            }:
+                names.append("*")
+            for name in names:
+                result = current.check(baseline=baseline, **rule.policy_kwargs(name))
+                if (
+                    result.verdict != "inconclusive"
+                    or len(result.checks) != (2 if name == "*" else 1)
+                    or any(
+                        c.status != "not_evaluated"
+                        or c.reason != {"reason": "not_in_baseline"}
+                        or c.baseline_column is not None
+                        or any(json.dumps(n) not in c.message for n in (left, right))
+                        for c in result.checks
+                    )
+                ):
+                    wrong.append((rule.code, old, name, result.checks))
+    assert not wrong, wrong
+
+
+def test_command_line_ambiguous_current_headers(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from dataprof.check import __main__ as entrypoint
+
+    baseline = tmp_path / "old.json"
+    dp.profile({"sku  ": [1, 2]}).save(baseline)
+    path = tmp_path / "new.csv"
+    path.write_text("sku, sku\n1,1\n2,\n", encoding="utf-8")
+    code = entrypoint.main(
+        [str(path), "--baseline", str(baseline), "--max-null-count-increase", "*=0", "--json"]
+    )
+    result = json.loads(capsys.readouterr().out)
+    assert code == 2 and result["verdict"] == "inconclusive"
+    assert [c["status"] for c in result["checks"]] == ["not_evaluated"] * 2
+
+
+def test_exact_name_keeps_its_pair_and_other_candidate_is_disclosed() -> None:
+    baseline = dp.profile({"sku": [1, 2]})
+    current = dp.profile({"sku": [1, 2], " sku": [1, None]})
+    result = current.check(baseline=baseline, max_null_count_increase={"*": 0})
+    assert [(c.column, c.status) for c in result.checks] == [
+        ("sku", "passed"),
+        (" sku", "not_evaluated"),
+    ]
+
+
+def test_single_padded_candidate_on_both_sides() -> None:
+    wrong = []
+    for rule in _RULES:
+        baseline = dp.profile({" sku": ["2026-01-03", "2026-01-04"]}, reference_date="2026-01-05")
+        current = dp.profile({"sku ": ["2026-01-03", "2026-01-04"]}, reference_date="2026-01-05")
+        names = ["sku "]
+        if rule.code in {
+            "max_null_count_increase",
+            "max_null_percentage_increase",
+            "max_distinct_drop",
+        }:
+            names.append("*")
+        for name in names:
+            result = current.check(baseline=baseline, **rule.policy_kwargs(name))
+            if result.verdict != "pass" or [c.baseline_column for c in result.checks] != [" sku"]:
+                wrong.append((rule.code, name, result.checks))
+    assert not wrong, wrong
+
+
+def test_both_ambiguous_sides_are_named() -> None:
+    baseline = dp.profile({"sku  ": [1, 2], "  sku": [1, 2]})
+    current = dp.profile({"sku": [1, 2], " sku": [1, None]})
+    result = current.check(baseline=baseline, max_null_count_increase={"*": 0})
+    assert result.verdict == "inconclusive" and len(result.checks) == 2
+    for check in result.checks:
+        assert check.reason == {"reason": "not_in_baseline"}
+        assert all(json.dumps(name) in check.message for name in ("sku  ", "  sku", "sku", " sku"))
+
+
+def test_ambiguous_names_do_not_carry_date_lag() -> None:
+    dates = ["2026-01-01", "2026-01-02"]
+    baseline = dp.profile({"day  ": dates}, reference_date="2026-01-03")
+    current = dp.profile({"day": dates, " day": dates}, reference_date="2026-01-06")
+    promoted = current.for_promotion(baseline)
+    assert json.loads(promoted.to_json())["date_lag_days"] == {"day": 4, " day": 4}

@@ -26,9 +26,8 @@ pub(crate) enum ContentChange {
 ///
 /// An equal `content_sha256` settles it alone: the bytes are the same,
 /// whatever each run read of them. A different one settles nothing, since
-/// the same rows can be written again as different bytes. The column
-/// fingerprints decide then, as on every route that records no digest.
-/// They ignore row order.
+/// the same rows can be written again as different bytes. A column can
+/// prove a change, but only whole rows can establish equality (#1636).
 pub(crate) fn content_change(delta: &ReportDelta, sides: &Sides<&ReportSide>) -> ContentChange {
     if let (Some(a), Some(b)) = (sides.a.content_sha256(), sides.b.content_sha256())
         && a == b
@@ -75,7 +74,43 @@ pub(crate) fn content_change(delta: &ReportDelta, sides: &Sides<&ReportSide>) ->
             );
         }
     }
-    ContentChange::Unchanged
+    let (Some(left), Some(right)) = (&sides.a.row_fingerprint, &sides.b.row_fingerprint) else {
+        let missing = |side: &ReportSide| {
+            side.row_fingerprint
+                .is_none()
+                .then_some("the report did not record a whole-row fingerprint")
+        };
+        return undecided(
+            NotEvaluated::FingerprintUnavailable {
+                baseline_cause: missing(sides.a),
+                current_cause: missing(sides.b),
+            },
+            None,
+        );
+    };
+    let left_def = delta
+        .metric_semantics
+        .a
+        .as_ref()
+        .and_then(|s| s.row_fingerprint);
+    let right_def = delta
+        .metric_semantics
+        .b
+        .as_ref()
+        .and_then(|s| s.row_fingerprint);
+    if left_def.is_none() || left_def != right_def {
+        return undecided(
+            NotEvaluated::DefinitionNotComparable {
+                definition: "row_fingerprint".into(),
+            },
+            None,
+        );
+    }
+    if left == right {
+        ContentChange::Unchanged
+    } else {
+        ContentChange::Changed
+    }
 }
 
 impl QualityPolicy {
@@ -174,6 +209,12 @@ fn undecided_check(mut check: Check, reason: NotEvaluated, column: Option<&str>)
         return check;
     }
     check.message = match &reason {
+        NotEvaluated::FingerprintUnavailable { .. } => {
+            "the column values match, but at least one report lacks a whole-row fingerprint"
+        }
+        NotEvaluated::DefinitionNotComparable { .. } => {
+            "the reports do not record the same whole-row fingerprint definition"
+        }
         NotEvaluated::EvidenceIncomplete { .. } => {
             "nothing read differs from the baseline, and part of the source was not read on at \
              least one side"

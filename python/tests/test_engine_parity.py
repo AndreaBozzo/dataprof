@@ -630,6 +630,7 @@ def test_every_input_path_records_the_same_metric_semantics(engine, tmp_path):
         "accuracy_scoring": "rules_only",
         "completeness_scoring": "cell_share",
         "column_fingerprint": "xxh3_128_sum_v1",
+        "row_fingerprint": "xxh3_128_row_sum_v1",
         "slash_date_consistency": "majority_order",
         "temporal_pair_order": "timestamp",
         "decimal_separator_values": "numbers",

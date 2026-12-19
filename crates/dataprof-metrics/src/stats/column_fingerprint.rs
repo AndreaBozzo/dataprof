@@ -15,10 +15,13 @@ use crate::analysis::inference::{ClassifiedCell, NumericToken};
 #[derive(Clone, Debug, Default)]
 pub struct ColumnFingerprint {
     cells: CellFingerprint,
+    pub(crate) last_hash: u128,
+    pub(crate) alternate: Option<u128>,
+    pub(crate) batch: Option<Vec<(u128, Option<u128>)>>,
     encoded: Vec<u8>,
     unavailable: bool,
     day_first: bool,
-    month_first: bool,
+    pub(crate) month_first: bool,
     /// The sum of (month-first hash minus day-first hash) for ambiguous dates.
     /// A later row or another partition can decide how to read them.
     month_first_delta: u128,
@@ -192,6 +195,12 @@ impl ColumnFingerprint {
                     );
                 }
                 let month_first = XxHash3_128::oneshot(&self.encoded);
+                if day_first != month_first {
+                    self.alternate = Some(month_first);
+                    if let Some(last) = self.batch.as_mut().and_then(|b| b.last_mut()) {
+                        last.1 = self.alternate;
+                    }
+                }
                 self.month_first_delta = self
                     .month_first_delta
                     .wrapping_add(month_first.wrapping_sub(day_first));
@@ -230,7 +239,14 @@ impl ColumnFingerprint {
         match self.encoded[0] {
             NULL_TAG => {} // folded in from the column's null count at finish
             WIDE_DECIMAL => self.withhold(),
-            _ => self.cells.update(&self.encoded),
+            _ => {
+                self.last_hash = XxHash3_128::oneshot(&self.encoded);
+                self.alternate = None;
+                self.cells.add_hash(self.last_hash);
+                if let Some(batch) = &mut self.batch {
+                    batch.push((self.last_hash, None));
+                }
+            }
         }
     }
 

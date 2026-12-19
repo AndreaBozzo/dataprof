@@ -1936,8 +1936,8 @@ impl QualityPolicy {
     /// [`evaluate_against`](Self::evaluate_against).
     ///
     /// The content is the same when both reports record the same
-    /// `content_sha256`, or the same row count, columns and column
-    /// fingerprints, whatever the row order. The days run from
+    /// `content_sha256`, or the same row count, columns and whole-row
+    /// fingerprint, whatever the row order. The days run from
     /// [`ContentSeen::first`](crate::ContentSeen::first), which
     /// [`ProfileReport::for_promotion`] carries while the content stays the
     /// same, to the date of the report checked.
@@ -2522,22 +2522,27 @@ impl QualityPolicy {
                 let Some(b) = current.get(name).copied() else {
                     return not_evaluated_change(check, NotEvaluated::ColumnNotProfiled, subject);
                 };
-                let (a, baseline_name) = match find_baseline_column(sides.a, &baseline, name) {
-                    BaselineColumnMatch::Exact(col) => (col, name),
-                    BaselineColumnMatch::Trimmed {
-                        column: col,
-                        name: matched,
-                    } => {
-                        check.baseline_column = Some(matched.to_string());
-                        (col, matched)
-                    }
-                    BaselineColumnMatch::Ambiguous(candidates) => {
-                        return ambiguous_baseline_check(check, &candidates);
-                    }
-                    BaselineColumnMatch::Missing => {
-                        return not_evaluated_change(check, NotEvaluated::NotInBaseline, subject);
-                    }
-                };
+                let (a, baseline_name) =
+                    match find_baseline_column(sides.a, &baseline, current.keys().copied(), name) {
+                        BaselineColumnMatch::Exact(col) => (col, name),
+                        BaselineColumnMatch::Trimmed {
+                            column: col,
+                            name: matched,
+                        } => {
+                            check.baseline_column = Some(matched.to_string());
+                            (col, matched)
+                        }
+                        BaselineColumnMatch::Ambiguous(candidates) => {
+                            return ambiguous_baseline_check(check, candidates);
+                        }
+                        BaselineColumnMatch::Missing => {
+                            return not_evaluated_change(
+                                check,
+                                NotEvaluated::NotInBaseline,
+                                subject,
+                            );
+                        }
+                    };
                 if let Some(changed) =
                     pair_fingerprint_changed(delta, sides, baseline_name, name, a, b)
                 {
@@ -2629,19 +2634,20 @@ impl QualityPolicy {
             });
             return not_evaluated_change(check, NotEvaluated::ColumnNotProfiled, subject);
         };
-        let (a, baseline_name) = match find_baseline_column(sides.a, &columns.a, column) {
-            BaselineColumnMatch::Exact(col) => (col, column),
-            BaselineColumnMatch::Trimmed { column: col, name } => {
-                check.baseline_column = Some(name.to_string());
-                (col, name)
-            }
-            BaselineColumnMatch::Ambiguous(candidates) => {
-                return ambiguous_baseline_check(check, &candidates);
-            }
-            BaselineColumnMatch::Missing => {
-                return not_evaluated_change(check, NotEvaluated::NotInBaseline, subject);
-            }
-        };
+        let (a, baseline_name) =
+            match find_baseline_column(sides.a, &columns.a, columns.b.keys().copied(), column) {
+                BaselineColumnMatch::Exact(col) => (col, column),
+                BaselineColumnMatch::Trimmed { column: col, name } => {
+                    check.baseline_column = Some(name.to_string());
+                    (col, name)
+                }
+                BaselineColumnMatch::Ambiguous(candidates) => {
+                    return ambiguous_baseline_check(check, candidates);
+                }
+                BaselineColumnMatch::Missing => {
+                    return not_evaluated_change(check, NotEvaluated::NotInBaseline, subject);
+                }
+            };
         let date_a = a.date_stats.as_ref();
         let newest_a = date_a.and_then(|stats| stats.max_datetime);
         let struct_ok = sides
@@ -2906,19 +2912,20 @@ impl QualityPolicy {
             });
             return not_evaluated_change(check, NotEvaluated::ColumnNotProfiled, subject);
         };
-        let (a, baseline_name) = match find_baseline_column(sides.a, &columns.a, column) {
-            BaselineColumnMatch::Exact(col) => (col, column),
-            BaselineColumnMatch::Trimmed { column: col, name } => {
-                check.baseline_column = Some(name.to_string());
-                (col, name)
-            }
-            BaselineColumnMatch::Ambiguous(candidates) => {
-                return ambiguous_baseline_check(check, &candidates);
-            }
-            BaselineColumnMatch::Missing => {
-                return not_evaluated_change(check, NotEvaluated::NotInBaseline, subject);
-            }
-        };
+        let (a, baseline_name) =
+            match find_baseline_column(sides.a, &columns.a, columns.b.keys().copied(), column) {
+                BaselineColumnMatch::Exact(col) => (col, column),
+                BaselineColumnMatch::Trimmed { column: col, name } => {
+                    check.baseline_column = Some(name.to_string());
+                    (col, name)
+                }
+                BaselineColumnMatch::Ambiguous(candidates) => {
+                    return ambiguous_baseline_check(check, candidates);
+                }
+                BaselineColumnMatch::Missing => {
+                    return not_evaluated_change(check, NotEvaluated::NotInBaseline, subject);
+                }
+            };
         let date_a = a.date_stats.as_ref();
         let newest_a = date_a.and_then(|stats| stats.max_datetime);
         let baseline_lag = date_a.and_then(|stats| stats.carried_lag_days);
@@ -5092,7 +5099,7 @@ impl QualityPolicy {
                 .push(self.null_increase_check(delta, baseline, current, &sides, column, *points));
         }
         if let Some(points) = self.max_null_percentage_increase_any {
-            let wildcard = wildcard_columns(delta, baseline, &sides.a);
+            let wildcard = wildcard_columns(delta, baseline, &sides);
             if wildcard.is_empty() {
                 checks.push(self.no_shared_columns_check(
                     CheckCode::MaxNullPercentageIncrease,
@@ -5163,19 +5170,20 @@ impl QualityPolicy {
             ));
             return not_evaluated_change(check, NotEvaluated::ColumnNotProfiled, subject);
         };
-        let (a, baseline_name) = match find_baseline_column(baseline, &sides.a, column) {
-            BaselineColumnMatch::Exact(col) => (col, column),
-            BaselineColumnMatch::Trimmed { column: col, name } => {
-                check.baseline_column = Some(name.to_string());
-                (col, name)
-            }
-            BaselineColumnMatch::Ambiguous(candidates) => {
-                return ambiguous_baseline_check(check, &candidates);
-            }
-            BaselineColumnMatch::Missing => {
-                return not_evaluated_change(check, NotEvaluated::NotInBaseline, subject);
-            }
-        };
+        let (a, baseline_name) =
+            match find_baseline_column(baseline, &sides.a, sides.b.keys().copied(), column) {
+                BaselineColumnMatch::Exact(col) => (col, column),
+                BaselineColumnMatch::Trimmed { column: col, name } => {
+                    check.baseline_column = Some(name.to_string());
+                    (col, name)
+                }
+                BaselineColumnMatch::Ambiguous(candidates) => {
+                    return ambiguous_baseline_check(check, candidates);
+                }
+                BaselineColumnMatch::Missing => {
+                    return not_evaluated_change(check, NotEvaluated::NotInBaseline, subject);
+                }
+            };
         let null_pct_a = a.null_pct;
         let null_pct_b = b.null_pct;
         let struct_ok = baseline.struct_parent_nulls_comparable(baseline_name, current, column);
@@ -5237,7 +5245,7 @@ impl QualityPolicy {
             );
         }
         if let Some(nulls) = self.max_null_count_increase_any {
-            let wildcard = wildcard_columns(delta, baseline, &sides.a);
+            let wildcard = wildcard_columns(delta, baseline, &sides);
             if wildcard.is_empty() {
                 checks.push(self.no_shared_columns_check(
                     CheckCode::MaxNullCountIncrease,
@@ -5318,19 +5326,20 @@ impl QualityPolicy {
             });
             return not_evaluated_change(check, NotEvaluated::ColumnNotProfiled, subject);
         };
-        let (a, baseline_name) = match find_baseline_column(baseline, &sides.a, column) {
-            BaselineColumnMatch::Exact(col) => (col, column),
-            BaselineColumnMatch::Trimmed { column: col, name } => {
-                check.baseline_column = Some(name.to_string());
-                (col, name)
-            }
-            BaselineColumnMatch::Ambiguous(candidates) => {
-                return ambiguous_baseline_check(check, &candidates);
-            }
-            BaselineColumnMatch::Missing => {
-                return not_evaluated_change(check, NotEvaluated::NotInBaseline, subject);
-            }
-        };
+        let (a, baseline_name) =
+            match find_baseline_column(baseline, &sides.a, sides.b.keys().copied(), column) {
+                BaselineColumnMatch::Exact(col) => (col, column),
+                BaselineColumnMatch::Trimmed { column: col, name } => {
+                    check.baseline_column = Some(name.to_string());
+                    (col, name)
+                }
+                BaselineColumnMatch::Ambiguous(candidates) => {
+                    return ambiguous_baseline_check(check, candidates);
+                }
+                BaselineColumnMatch::Missing => {
+                    return not_evaluated_change(check, NotEvaluated::NotInBaseline, subject);
+                }
+            };
         let count_a = null_count(Some(a));
         let struct_ok = baseline.struct_parent_nulls_comparable(baseline_name, current, column);
         let tokens_ok = delta.paired_column_null_tokens_comparable(baseline_name, column);
@@ -5530,7 +5539,7 @@ impl QualityPolicy {
             );
         }
         if let Some(percent) = self.max_distinct_drop_any {
-            let wildcard = wildcard_columns(delta, baseline, &sides.a);
+            let wildcard = wildcard_columns(delta, baseline, &sides);
             if wildcard.is_empty() {
                 checks.push(self.no_shared_columns_check(
                     CheckCode::MaxDistinctDrop,
@@ -5609,19 +5618,20 @@ impl QualityPolicy {
             });
             return not_evaluated_change(check, NotEvaluated::ColumnNotProfiled, subject);
         };
-        let (baseline_col, baseline_name) = match find_baseline_column(baseline, &sides.a, column) {
-            BaselineColumnMatch::Exact(col) => (col, column),
-            BaselineColumnMatch::Trimmed { column: col, name } => {
-                check.baseline_column = Some(name.to_string());
-                (col, name)
-            }
-            BaselineColumnMatch::Ambiguous(candidates) => {
-                return ambiguous_baseline_check(check, &candidates);
-            }
-            BaselineColumnMatch::Missing => {
-                return not_evaluated_change(check, NotEvaluated::NotInBaseline, subject);
-            }
-        };
+        let (baseline_col, baseline_name) =
+            match find_baseline_column(baseline, &sides.a, sides.b.keys().copied(), column) {
+                BaselineColumnMatch::Exact(col) => (col, column),
+                BaselineColumnMatch::Trimmed { column: col, name } => {
+                    check.baseline_column = Some(name.to_string());
+                    (col, name)
+                }
+                BaselineColumnMatch::Ambiguous(candidates) => {
+                    return ambiguous_baseline_check(check, candidates);
+                }
+                BaselineColumnMatch::Missing => {
+                    return not_evaluated_change(check, NotEvaluated::NotInBaseline, subject);
+                }
+            };
         let a = Some(DistinctReading::of(baseline_col));
         let b = Some(b);
         let count_a = counted(a);
@@ -6225,11 +6235,11 @@ pub(crate) fn count_change(a: usize, b: usize) -> i64 {
 fn wildcard_columns<'d>(
     delta: &'d ReportDelta,
     baseline: &ReportSide,
-    baseline_by_name: &HashMap<&str, &ColumnSide>,
+    sides: &Sides<HashMap<&str, &ColumnSide>>,
 ) -> Vec<&'d String> {
     let mut columns: Vec<&String> = delta.schema.common.iter().collect();
     columns.extend(delta.schema.added.iter().filter(|added| {
-        match find_baseline_column(baseline, baseline_by_name, added) {
+        match find_baseline_column(baseline, &sides.a, sides.b.keys().copied(), added) {
             BaselineColumnMatch::Trimmed { name, .. } => {
                 delta.schema.removed.iter().any(|removed| removed == name)
             }
@@ -6258,56 +6268,69 @@ pub(crate) enum BaselineColumnMatch<'a> {
         column: &'a ColumnSide,
         name: &'a str,
     },
-    /// No exact match, and two or more baseline columns match after
-    /// `str::trim`. Names are sorted for deterministic output.
-    Ambiguous(Vec<&'a str>),
+    /// Trimming would pair a column more than once.
+    Ambiguous(String),
     /// Neither an exact match nor a trimmed match exists in the baseline.
     Missing,
 }
 
 /// Find the baseline column for `column`: exact name first, otherwise the
-/// single baseline column whose name matches after `str::trim` (Rust
-/// whitespace). Never pairs when the exact name exists or when two or more
-/// baseline names trim to the same name.
-pub(crate) fn find_baseline_column<'a>(
+/// trimmed name must be unique on both sides.
+pub(crate) fn find_baseline_column<'a, 'b>(
     baseline: &'a ReportSide,
     baseline_by_name: &HashMap<&'a str, &'a ColumnSide>,
+    current: impl Iterator<Item = &'b str>,
     column: &str,
 ) -> BaselineColumnMatch<'a> {
     if let Some(exact) = baseline_by_name.get(column).copied() {
         return BaselineColumnMatch::Exact(exact);
     }
     let target = column.trim();
-    let mut matches: Vec<(&'a str, &'a ColumnSide)> = baseline
+    let mut matches = baseline
         .columns()
         .iter()
-        .filter(|candidate| candidate.name.trim() == target)
-        .map(|candidate| (candidate.name.as_str(), candidate))
-        .collect();
-    match matches.len() {
-        0 => BaselineColumnMatch::Missing,
-        1 => {
-            let (name, column) = matches.pop().expect("len is 1");
-            BaselineColumnMatch::Trimmed { column, name }
-        }
-        _ => {
-            let mut names: Vec<&'a str> = matches.into_iter().map(|(name, _)| name).collect();
-            names.sort_unstable();
-            BaselineColumnMatch::Ambiguous(names)
-        }
+        .filter(|c| c.name.trim() == target);
+    let Some(candidate) = matches.next() else {
+        return BaselineColumnMatch::Missing;
+    };
+    let mut conflicts = Vec::new();
+    if matches.next().is_some() {
+        conflicts.push(ambiguous_names(
+            "baseline",
+            baseline
+                .columns()
+                .iter()
+                .map(|c| c.name.as_str())
+                .filter(|name| name.trim() == target),
+        ));
+    }
+    let names: Vec<_> = current.filter(|name| name.trim() == target).collect();
+    if names.len() > 1 {
+        conflicts.push(ambiguous_names("current report", names.into_iter()));
+    }
+    if !conflicts.is_empty() {
+        return BaselineColumnMatch::Ambiguous(conflicts.join(". "));
+    }
+    BaselineColumnMatch::Trimmed {
+        column: candidate,
+        name: &candidate.name,
     }
 }
 
-fn ambiguous_baseline_check(mut check: Check, candidates: &[&str]) -> Check {
-    let list = candidates
+fn ambiguous_names<'a>(side: &str, names: impl Iterator<Item = &'a str>) -> String {
+    let mut names: Vec<_> = names.collect();
+    names.sort_unstable();
+    let list = names
         .iter()
         .map(|name| format!("{name:?}"))
         .collect::<Vec<_>>()
         .join(", ");
+    format!("the {side} has multiple columns whose names match after trimming whitespace: {list}")
+}
+
+fn ambiguous_baseline_check(mut check: Check, message: String) -> Check {
     check.status = CheckStatus::NotEvaluated(NotEvaluated::NotInBaseline);
-    check.message = format!(
-        "the baseline has multiple columns whose names match after trimming whitespace: {list}"
-    );
+    check.message = message;
     check
 }
 

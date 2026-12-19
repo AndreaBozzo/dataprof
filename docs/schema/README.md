@@ -1656,6 +1656,32 @@ an unchanged column as changed.
 Use the fingerprint to detect accidental changes to the values in a column.
 The additive hash is unsuitable for verifying adversarial input.
 
+## v1 additive change: `row_fingerprint`
+
+The saved report and flat summary record `row_fingerprint` as 32 lowercase
+hexadecimal digits. `metric_semantics.row_fingerprint` identifies the
+algorithm as `xxh3_128_row_sum_v1`. Both fields are optional. An explicit
+`null` is invalid.
+
+Let H denote XXH3-128. Each present cell contributes
+`H(H(UTF-8 column name) + H(canonical cell))` to its row. Nulls contribute
+zero, including missing keys in earlier JSON records. Hash each row sum and
+sum the results over every row, including duplicates. All additions wrap at
+128 bits and integer inputs to H use little-endian bytes. Row and column
+order do not matter. Compare the column names and row count too.
+
+A partial read, column selection or missing column fingerprint leaves the
+row fingerprint absent. A later value can decide slash-date order. The
+profiler tracks alternative row hashes for up to eight ambiguous date cells
+per row and 256 distinct groups of such columns per scan. Beyond those
+limits it omits the row fingerprint.
+
+Equal source digests still establish unchanged content. Otherwise,
+`max_unchanged_days` needs comparable whole-row fingerprints to establish
+equality. Equal column fingerprints alone leave the check unevaluated.
+Reprofile older baselines to record row evidence. Like column fingerprints,
+this field detects accidental changes only.
+
 ## v1 additive change: column `pattern_values_checked`
 
 Both dialects carry an optional integer `pattern_values_checked` on each column

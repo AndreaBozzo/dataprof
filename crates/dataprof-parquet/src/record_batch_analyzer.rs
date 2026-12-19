@@ -10,6 +10,7 @@ use dataprof_core::{
     AnalysisOptions, ColumnProfile, DataProfilerError, DataType, IsoQualityConfig, Locale,
     NativeType, SemanticHintBinding, SemanticHints,
 };
+use dataprof_metrics::stats::canonical_value::{RowCells, RowFingerprint};
 mod nulls;
 use dataprof_metrics::{
     CardinalityEstimator, ColumnPlan, ColumnRetention, ColumnState, LexicalTally, ParsedNumber,
@@ -812,6 +813,7 @@ pub struct RecordBatchAnalyzer {
     pub(crate) scan: Scan,
     csv_text: bool,
     track_rows: bool,
+    row_fingerprint: RowFingerprint,
     row_tracker: BatchRowTracker,
     key_tracker: dataprof_runtime::CompositeKeyTracker,
     temporal_pairs: TemporalPairTracker,
@@ -868,6 +870,7 @@ impl RecordBatchAnalyzer {
             scan: Scan::new(None),
             csv_text: false,
             track_rows: true,
+            row_fingerprint: RowFingerprint::default(),
             row_tracker: BatchRowTracker::default(),
             key_tracker: dataprof_runtime::CompositeKeyTracker::default(),
             temporal_pairs: TemporalPairTracker::default(),
@@ -975,6 +978,9 @@ impl RecordBatchAnalyzer {
         let duplicates = self.row_duplicate_summary();
         let completeness = self.row_completeness_summary();
         let keys = self.composite_key_summaries()?;
+        let row_fingerprint = self
+            .row_fingerprint
+            .finish(self.column_analyzers.values().map(|c| &c.state));
         let states = self.column_order.into_iter().map(|name| {
             let column = self
                 .column_analyzers
@@ -982,7 +988,7 @@ impl RecordBatchAnalyzer {
                 .expect("column order and analyzers must stay in sync");
             (name, column.into_state())
         });
-        let columns = FinishedStreamingCollection::from_states(
+        let mut columns = FinishedStreamingCollection::from_states(
             states,
             &self.options,
             retain_quality,
@@ -1000,6 +1006,7 @@ impl RecordBatchAnalyzer {
             completeness,
             keys,
         );
+        columns.row_fingerprint = row_fingerprint;
         let mut evidence = FinishedEvidence::new(columns, retain_quality);
         evidence.struct_parent_null_columns = self.struct_parent_null_columns;
         Ok((self.scan, evidence))
@@ -1194,6 +1201,7 @@ impl RecordBatchAnalyzer {
                 .observe_batch(batch, &classified, container_markers);
         }
 
+        let mut rows = vec![RowCells::default(); batch.num_rows()];
         for (column_index, column) in classified.iter().enumerate() {
             let schema = batch.schema();
             let field = schema.field(column_index);
@@ -1202,8 +1210,10 @@ impl RecordBatchAnalyzer {
                 .column_analyzers
                 .get_mut(column_name)
                 .expect("schema initialization creates every column analyzer");
+            analyzer.state.begin_row_hashes();
             if self.csv_text {
                 observe_utf8_array(&mut analyzer.state, column.as_ref(), missing[column_index])?;
+                analyzer.state.finish_row_hashes(column.as_ref(), &mut rows);
                 continue;
             }
             if container_markers.get(column_index).is_some_and(|markers| {
@@ -1223,6 +1233,10 @@ impl RecordBatchAnalyzer {
             } else {
                 observe_decoded_array(&mut analyzer.state, column.as_ref(), missing[column_index])?;
             }
+            analyzer.state.finish_row_hashes(column.as_ref(), &mut rows);
+        }
+        for row in &mut rows {
+            self.row_fingerprint.observe(row);
         }
 
         let held: usize = self
