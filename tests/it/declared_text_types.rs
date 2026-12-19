@@ -9,7 +9,7 @@ use arrow::array::{ArrayRef, AsArray, RecordBatch, StringArray};
 use arrow::datatypes::{DataType as ArrowDataType, Field, Schema};
 use dataprof::{
     AnalysisOptions, ColumnProfile, DataProfilerError, DataType, IsoQualityConfig,
-    MetricsCalculator, Profiler, QualityDimension,
+    MetricsCalculator, MetricsRequest, Profiler, QualityDimension,
 };
 use dataprof_core::NativeType;
 use dataprof_metrics::analyze_declared_column;
@@ -154,12 +154,13 @@ fn a_date_named_column_of_numbers_keeps_its_consistency() {
     assert_eq!(scanned.dimension_scores["consistency"], expected, "scanned");
 
     let retained = MetricsCalculator::for_retained_values(IsoQualityConfig::default(), None, None)
-        .calculate_comprehensive_metrics(
+        .calculate(
             &HashMap::from([("delivery_time".to_string(), values)]),
             &report.column_profiles,
-            Some(&[QualityDimension::Consistency]),
+            MetricsRequest::default().with_dimensions(Some(&[QualityDimension::Consistency])),
         )
-        .unwrap();
+        .unwrap()
+        .metrics;
     let consistency = retained.consistency.unwrap().data_type_consistency;
     assert_eq!(Some(consistency), expected, "retained values");
 }

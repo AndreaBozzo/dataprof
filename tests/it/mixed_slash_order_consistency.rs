@@ -16,7 +16,7 @@ use std::io::{Cursor, Write};
 
 use dataprof::{
     CheckStatus, ColumnStats, ContributionCoverage, ContributionRuleValue, CsvParserConfig,
-    IsoQualityConfig, MetricsCalculator, NotEvaluated, ProfileReport, Profiler,
+    IsoQualityConfig, MetricsCalculator, MetricsRequest, NotEvaluated, ProfileReport, Profiler,
     QualityContribution, QualityDimension, QualityPolicy, ReportDelta, ReportSide,
     SlashDateConsistency, SlashDateOrder, analyze_column, analyze_csv_file,
     analyze_csv_from_reader,
@@ -322,8 +322,13 @@ fn example_column_fails_1_of_10_on_every_route() {
     let profile = analyze_column(COL, &values);
     let data = HashMap::from([(COL.to_string(), values.clone())]);
     let retained = MetricsCalculator::for_retained_values(IsoQualityConfig::default(), None, None)
-        .calculate_comprehensive_metrics(&data, &[profile], Some(&[QualityDimension::Consistency]))
-        .unwrap();
+        .calculate(
+            &data,
+            &[profile],
+            MetricsRequest::default().with_dimensions(Some(&[QualityDimension::Consistency])),
+        )
+        .unwrap()
+        .metrics;
     let retained_c = retained.consistency.as_ref().unwrap();
     if (retained_c.format_violations, retained_c.values_checked) != (1, 10)
         || retained.consistency_score() != Some(90.0)
@@ -769,12 +774,14 @@ fn neighbouring_slash_forms_and_beyond_sample_boundary() {
         let data = HashMap::from([(COL.to_string(), values)]);
         let retained =
             MetricsCalculator::for_retained_values(IsoQualityConfig::default(), None, None)
-                .calculate_comprehensive_metrics(
+                .calculate(
                     &data,
                     &[profile],
-                    Some(&[QualityDimension::Consistency]),
+                    MetricsRequest::default()
+                        .with_dimensions(Some(&[QualityDimension::Consistency])),
                 )
-                .unwrap();
+                .unwrap()
+                .metrics;
         let failing = retained.consistency.map(|c| c.format_violations);
         if failing != Some(0) {
             wrong.push(format!("[{label} retained] failing={failing:?}"));

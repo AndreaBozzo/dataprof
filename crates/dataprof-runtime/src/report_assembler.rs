@@ -13,9 +13,9 @@ use dataprof_core::{
     SemanticHints,
 };
 use dataprof_metrics::{
-    DateTimeAccumulator, LexicalTally, MetricConfidence, MetricsCalculator, QualityAssessment,
-    RowCompletenessSummary, RowDuplicateSummary, TimelinessClockMode, TimelinessTallies,
-    TimelinessWindow, analysis::metrics::BifurcatedResult, columns_without_value_checks,
+    BifurcatedResult, DateTimeAccumulator, LexicalTally, MetricConfidence, MetricsCalculator,
+    MetricsMode, MetricsRequest, QualityAssessment, RowCompletenessSummary, RowDuplicateSummary,
+    TimelinessClockMode, TimelinessTallies, TimelinessWindow, columns_without_value_checks,
     compute_value_hint_bindings, compute_value_hint_bindings_from_tallies,
 };
 
@@ -520,17 +520,23 @@ impl ReportAssembler {
             .with_pattern_locale(self.pattern_locale)
     }
 
+    fn metrics_request(&self, mode: MetricsMode) -> MetricsRequest<'_> {
+        MetricsRequest::default()
+            .with_mode(mode)
+            .with_dimensions(self.requested_dimensions.as_deref())
+            .with_hints(&self.semantic_hints)
+            .with_row_duplicates(self.row_duplicates)
+    }
+
     fn compute_bifurcated_quality(
         &self,
         data: &HashMap<String, Vec<String>>,
     ) -> (Option<QualityAssessment>, QualityAnalysisStatus) {
         let calculator = self.metrics_calculator();
-        match calculator.calculate_bifurcated_metrics_with_hints(
+        match calculator.calculate(
             data,
             &self.columns,
-            self.requested_dimensions.as_deref(),
-            &self.semantic_hints,
-            self.row_duplicates,
+            self.metrics_request(MetricsMode::Bifurcated),
         ) {
             Ok(result) => {
                 let confidence = self
@@ -565,14 +571,12 @@ impl ReportAssembler {
         data: &HashMap<String, Vec<String>>,
     ) -> (Option<QualityAssessment>, QualityAnalysisStatus) {
         let calculator = self.metrics_calculator();
-        match calculator.calculate_comprehensive_metrics_with_hints(
+        match calculator.calculate(
             data,
             &self.columns,
-            self.requested_dimensions.as_deref(),
-            &self.semantic_hints,
-            self.row_duplicates,
+            self.metrics_request(MetricsMode::Uniform),
         ) {
-            Ok(metrics) => {
+            Ok(BifurcatedResult { metrics, .. }) => {
                 let (confidence, provenance) = match self.confidence.clone() {
                     Some(explicit) => (explicit, None),
                     None => {

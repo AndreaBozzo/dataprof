@@ -1,0 +1,225 @@
+{
+  "uniform_default": {
+    "completeness": {
+      "missing_values_ratio": 12.5,
+      "complete_records_ratio": 87.5,
+      "null_columns": [],
+      "total_cells": 8,
+      "contributions": [
+        {
+          "column": "code",
+          "component": "null_cells",
+          "checked": 8,
+          "failing": 1,
+          "scored": true,
+          "rule": {},
+          "coverage": "complete"
+        },
+        {
+          "column": null,
+          "component": "incomplete_rows",
+          "checked": 8,
+          "failing": 1,
+          "scored": false,
+          "rule": {
+            "mode": "lower_bound"
+          },
+          "coverage": "complete"
+        }
+      ]
+    },
+    "consistency": {
+      "data_type_consistency": 100.0,
+      "format_violations": 0,
+      "encoding_issues": 0,
+      "values_checked": 3,
+      "contributions": [
+        {
+          "column": "code",
+          "component": "type_mismatch",
+          "checked": 3,
+          "failing": 0,
+          "scored": true,
+          "rule": {
+            "dominant_class": "text"
+          },
+          "coverage": "complete"
+        },
+        {
+          "column": "code",
+          "component": "encoding_artifacts",
+          "checked": 3,
+          "failing": 0,
+          "scored": true,
+          "rule": {
+            "encoding": "utf-8"
+          },
+          "coverage": "complete"
+        }
+      ]
+    },
+    "low_sample_warning": true,
+    "score_weights": {
+      "completeness": 0.25,
+      "consistency": 0.2,
+      "uniqueness": 0.15,
+      "accuracy": 0.15,
+      "timeliness": 0.1,
+      "validity": 0.1,
+      "precision": 0.05
+    }
+  },
+  "bifurcated_default": {
+    "completeness": {
+      "missing_values_ratio": 12.5,
+      "complete_records_ratio": 87.5,
+      "null_columns": [],
+      "total_cells": 8,
+      "contributions": [
+        {
+          "column": "code",
+          "component": "null_cells",
+          "checked": 8,
+          "failing": 1,
+          "scored": true,
+          "rule": {},
+          "coverage": "complete"
+        },
+        {
+          "column": null,
+          "component": "incomplete_rows",
+          "checked": 8,
+          "failing": 1,
+          "scored": false,
+          "rule": {
+            "mode": "lower_bound"
+          },
+          "coverage": "complete"
+        }
+      ]
+    },
+    "consistency": {
+      "data_type_consistency": 100.0,
+      "format_violations": 0,
+      "encoding_issues": 0,
+      "values_checked": 3,
+      "contributions": [
+        {
+          "column": "code",
+          "component": "type_mismatch",
+          "checked": 3,
+          "failing": 0,
+          "scored": true,
+          "rule": {
+            "dominant_class": "text"
+          },
+          "coverage": {
+            "sampled": {
+              "sample_size": 3,
+              "population": 7
+            }
+          }
+        },
+        {
+          "column": "code",
+          "component": "encoding_artifacts",
+          "checked": 3,
+          "failing": 0,
+          "scored": true,
+          "rule": {
+            "encoding": "utf-8"
+          },
+          "coverage": {
+            "sampled": {
+              "sample_size": 3,
+              "population": 7
+            }
+          }
+        }
+      ]
+    },
+    "low_sample_warning": true,
+    "score_weights": {
+      "completeness": 0.25,
+      "consistency": 0.2,
+      "uniqueness": 0.15,
+      "accuracy": 0.15,
+      "timeliness": 0.1,
+      "validity": 0.1,
+      "precision": 0.05
+    }
+  },
+  "configured": {
+    "completeness": {
+      "missing_values_ratio": 12.5,
+      "complete_records_ratio": 87.5,
+      "null_columns": [],
+      "total_cells": 8,
+      "contributions": [
+        {
+          "column": "code",
+          "component": "null_cells",
+          "checked": 8,
+          "failing": 1,
+          "scored": true,
+          "rule": {},
+          "coverage": "complete"
+        },
+        {
+          "column": null,
+          "component": "incomplete_rows",
+          "checked": 8,
+          "failing": 1,
+          "scored": false,
+          "rule": {
+            "mode": "lower_bound"
+          },
+          "coverage": "complete"
+        }
+      ]
+    },
+    "uniqueness": {
+      "duplicate_rows": 2,
+      "key_uniqueness": 71.43,
+      "high_cardinality_warning": false,
+      "rows_checked": 8,
+      "key_column": "code",
+      "key_values_checked": 7,
+      "duplicate_rows_exact_limit": 100,
+      "contributions": [
+        {
+          "column": null,
+          "component": "duplicate_rows",
+          "checked": 8,
+          "failing": 2,
+          "scored": true,
+          "rule": {
+            "exact_limit": 100
+          },
+          "coverage": "complete"
+        },
+        {
+          "column": "code",
+          "component": "key_duplicates",
+          "checked": 7,
+          "failing": 2,
+          "scored": true,
+          "rule": {
+            "key_source": "declared"
+          },
+          "coverage": "complete"
+        }
+      ]
+    },
+    "low_sample_warning": true,
+    "score_weights": {
+      "completeness": 0.25,
+      "consistency": 0.2,
+      "uniqueness": 0.15,
+      "accuracy": 0.15,
+      "timeliness": 0.1,
+      "validity": 0.1,
+      "precision": 0.05
+    }
+  }
+}
