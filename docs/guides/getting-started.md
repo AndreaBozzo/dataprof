@@ -29,7 +29,7 @@ pip install dataprof
 # dataprof = "0.15"
 ```
 
-The published Python wheels cover the package API for local files, DataFrames, Arrow objects, and in-memory bytes/records. dataprof's own database helpers are not in the wheels: build the extension from source with the corresponding Rust features, or profile a query result on the wheel through the [ADBC route](../python/README.md#database-query-results-through-adbc).
+The published Python wheels cover the package API for local files, DataFrames, Arrow objects, and in-memory bytes/records. A database query result is profiled as Arrow, through the [ADBC route](../python/README.md#database-query-results-through-adbc) or DuckDB; dataprof has no database connectors of its own since 0.16.
 
 Options marked 0.14 or 0.15 below need that release or later.
 
