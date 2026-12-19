@@ -270,7 +270,9 @@ impl ReportAssembler {
         self
     }
 
-    pub(crate) fn with_row_fingerprint(mut self, fingerprint: Option<String>) -> Self {
+    /// Provide the whole-row fingerprint an engine computed. It is recorded
+    /// only when every column has a fingerprint and every column was read.
+    pub fn with_row_fingerprint(mut self, fingerprint: Option<String>) -> Self {
         self.row_fingerprint = fingerprint;
         self
     }

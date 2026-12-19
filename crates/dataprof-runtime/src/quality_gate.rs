@@ -6304,7 +6304,10 @@ pub(crate) fn find_baseline_column<'a, 'b>(
                 .filter(|name| name.trim() == target),
         ));
     }
-    let names: Vec<_> = current.filter(|name| name.trim() == target).collect();
+    // Distinct names: the same name reached twice (a raw profile list) is one
+    // column, while " d" and "d " stay two.
+    let names: std::collections::BTreeSet<_> =
+        current.filter(|name| name.trim() == target).collect();
     if names.len() > 1 {
         conflicts.push(ambiguous_names("current report", names.into_iter()));
     }

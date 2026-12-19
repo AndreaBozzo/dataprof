@@ -55,3 +55,22 @@ fn old_report_cannot_prove_rows_unchanged() {
     }
     assert!(wrong.is_empty(), "{wrong:?}");
 }
+
+#[test]
+fn container_column_withholds_the_row_fingerprint() {
+    // A container column has no column fingerprint, so the whole-row
+    // fingerprint is withheld from the finished collection too.
+    let headers = vec!["id".to_string(), "meta".to_string()];
+    let mut scalar = dataprof_runtime::StreamingColumnCollection::new();
+    let mut nested = dataprof_runtime::StreamingColumnCollection::new();
+    for id in ["1", "2"] {
+        scalar.process_record(&headers, [id.to_string(), "x".to_string()]);
+        nested.process_record_with_containers(
+            &headers,
+            [id.to_string(), "{\"a\":1}".to_string()],
+            &[1],
+        );
+    }
+    assert!(scalar.row_fingerprint().is_some());
+    assert_eq!(nested.row_fingerprint(), None);
+}

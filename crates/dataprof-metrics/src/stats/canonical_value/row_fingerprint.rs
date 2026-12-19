@@ -123,11 +123,18 @@ impl RowFingerprint {
     }
 
     pub fn finish<'a>(mut self, columns: impl Iterator<Item = &'a ColumnState>) -> Option<String> {
-        if self.unavailable || self.pending.len() > 256 {
+        let columns: Vec<&ColumnState> = columns.collect();
+        // A row is whole only when every cell in it was hashed: a column whose
+        // own fingerprint is withheld leaves the rows without its cells.
+        if self.unavailable
+            || self.pending.len() > 256
+            || columns.iter().any(|c| c.fingerprint.is_unavailable())
+        {
             return None;
         }
         if !self.pending.is_empty() {
             let month_first: HashSet<_> = columns
+                .iter()
                 .filter(|c| c.fingerprint.month_first)
                 .map(|c| XxHash3_128::oneshot(c.plan.name.as_bytes()))
                 .collect();

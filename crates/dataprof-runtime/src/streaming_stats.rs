@@ -864,6 +864,14 @@ impl StreamingColumnCollection {
         self.typed_completeness_tracker.summary()
     }
 
+    /// The whole-row fingerprint of the rows observed so far, as
+    /// [`Self::finish_with_options`] would record it.
+    pub fn row_fingerprint(&self) -> Option<String> {
+        self.row_fingerprint
+            .clone()
+            .finish(self.columns.values().map(|stats| &stats.state))
+    }
+
     /// Full-stream row-duplicate counts, or `None` when no rows were seen.
     pub fn row_duplicate_summary(&self) -> Option<RowDuplicateSummary> {
         self.row_tracker.summary()

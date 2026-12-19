@@ -1228,7 +1228,11 @@ pub struct ProfileReport {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "dataprof_core::serde_helpers::deserialize_column_fingerprint"
     )]
-    #[schemars(with = "String", regex(pattern = "^[0-9a-f]{32}$"))]
+    #[schemars(
+        with = "String",
+        regex(pattern = "^[0-9a-f]{32}$"),
+        length(min = 32, max = 32)
+    )]
     pub row_fingerprint: Option<String>,
     /// Per-column carried lag in calendar days (`reference_date - max_datetime`)
     /// recorded for baseline-relative freshness checks (#1533).
@@ -1328,7 +1332,11 @@ struct PythonProfileReportDocument {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "dataprof_core::serde_helpers::deserialize_column_fingerprint"
     )]
-    #[schemars(with = "String", regex(pattern = "^[0-9a-f]{32}$"))]
+    #[schemars(
+        with = "String",
+        regex(pattern = "^[0-9a-f]{32}$"),
+        length(min = 32, max = 32)
+    )]
     row_fingerprint: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "CsvSourceMetadata")]
@@ -1388,7 +1396,11 @@ struct PythonColumnDocument {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "dataprof_core::serde_helpers::deserialize_column_fingerprint"
     )]
-    #[schemars(with = "String", regex(pattern = "^[0-9a-f]{32}$"))]
+    #[schemars(
+        with = "String",
+        regex(pattern = "^[0-9a-f]{32}$"),
+        length(min = 32, max = 32)
+    )]
     fingerprint: Option<String>,
     #[serde(serialize_with = "dataprof_core::serde_helpers::round_2_opt")]
     null_percentage: Option<f64>,

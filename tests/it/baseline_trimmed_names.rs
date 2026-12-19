@@ -401,6 +401,26 @@ fn promotion_carries_the_lag_of_a_trimmed_pair() {
 }
 
 #[test]
+fn promotion_reads_a_repeated_identical_name_as_one_column() {
+    // A report rebuilt from a document can repeat a name; the gate reads the
+    // first profile, so promotion must not call that name ambiguous.
+    let rows = "2026-06-08\n2026-06-10\n";
+    let baseline = profile_csv(&format!("published_at\n{rows}"), Some("2026-06-12"));
+    let current = profile_csv(&format!(" published_at\n{rows}"), Some("2026-06-13"));
+    let mut document = serde_json::to_value(&current).unwrap();
+    let profiles = document["column_profiles"].as_array_mut().unwrap();
+    profiles.push(profiles[0].clone());
+    let current: ProfileReport = serde_json::from_value(document).unwrap();
+    let promoted = current.for_promotion(&ReportSide::from_report(&baseline));
+    let lag = promoted
+        .date_lag_days
+        .as_ref()
+        .and_then(|lags| lags.get(" published_at"))
+        .copied();
+    assert_eq!(lag, Some(2));
+}
+
+#[test]
 fn ambiguous_current_names_never_share_baseline_evidence() {
     let mut wrong = Vec::new();
     for rule in failing_rules() {

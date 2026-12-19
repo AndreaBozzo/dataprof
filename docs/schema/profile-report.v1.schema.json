@@ -198,6 +198,8 @@
         },
         "fingerprint": {
           "description": "Order-independent fingerprint of all column values, including nulls.\nAbsent when the values are unavailable or the read was incomplete.",
+          "maxLength": 32,
+          "minLength": 32,
           "pattern": "^[0-9a-f]{32}$",
           "type": "string"
         },
@@ -2394,6 +2396,8 @@
         },
         "row_fingerprint": {
           "description": "Order-independent fingerprint of whole rows on a complete scalar read.",
+          "maxLength": 32,
+          "minLength": 32,
           "pattern": "^[0-9a-f]{32}$",
           "type": "string"
         },
@@ -2451,6 +2455,8 @@
           ]
         },
         "fingerprint": {
+          "maxLength": 32,
+          "minLength": 32,
           "pattern": "^[0-9a-f]{32}$",
           "type": "string"
         },
@@ -3036,6 +3042,8 @@
           "$ref": "#/$defs/QualityAnalysisStatus"
         },
         "row_fingerprint": {
+          "maxLength": 32,
+          "minLength": 32,
           "pattern": "^[0-9a-f]{32}$",
           "type": "string"
         },
