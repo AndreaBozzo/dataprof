@@ -124,6 +124,7 @@ impl PyFlatSummary {
                 .map(|g| generator_py(py, g))
                 .transpose()?,
         )?;
+        dict.set_item("row_fingerprint", s.row_fingerprint.as_deref())?;
         dict.set_item(
             "source_identity",
             s.source_identity

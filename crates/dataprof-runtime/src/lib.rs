@@ -48,7 +48,7 @@ pub use profile_report::record_build_identity;
 pub use profile_report::{
     AnalysisSettings, ColumnFingerprintAlgorithm, ColumnSelection, ContentSeen, HttpSourceIdentity,
     MetricSemantics, PatternLocale, ProfileReport, QualityAnalysisStatus, REPORT_SCHEMA_VERSION,
-    ReportGenerator, SourceIdentity, StructParentNulls, TemporalPair,
+    ReportGenerator, RowFingerprintAlgorithm, SourceIdentity, StructParentNulls, TemporalPair,
 };
 #[doc(hidden)]
 pub use quality_gate::gate_result_schema_document;

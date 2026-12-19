@@ -1,0 +1,57 @@
+//! Whole-row evidence for max_unchanged_days (#1636).
+use super::unchanged_content_gate::{evaluate, undigested, without};
+use dataprof::{NotEvaluated, ReportSide, Verdict};
+
+const ORIGINAL: &str = "id,city\n1,Rome\n2,Milan\n";
+const MOVED: &str = "id,city\n1,Milan\n2,Rome\n";
+
+#[test]
+fn reassigned_values_restart_the_clock() {
+    let baseline = undigested(ORIGINAL, "2026-01-01");
+    let mut wrong = vec![];
+    for (rows, verdict) in [
+        (ORIGINAL, Verdict::Fail),
+        ("id,city\n2,Milan\n1,Rome\n", Verdict::Fail),
+        (MOVED, Verdict::Pass),
+        ("id,city\n1,Turin\n2,Milan\n", Verdict::Pass),
+    ] {
+        let current = undigested(rows, "2026-01-03");
+        let result = evaluate(&current, &baseline, 1);
+        let promoted = current.for_promotion(&ReportSide::from_report(&baseline));
+        if result.verdict != verdict
+            || (promoted.content_seen == current.content_seen) != (verdict == Verdict::Pass)
+        {
+            wrong.push((rows, result.verdict));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[test]
+fn old_report_cannot_prove_rows_unchanged() {
+    let mut wrong = vec![];
+    for old_baseline in [true, false] {
+        let mut baseline = undigested(ORIGINAL, "2026-01-01");
+        let mut current = undigested(MOVED, "2026-01-03");
+        let old = if old_baseline {
+            &mut baseline
+        } else {
+            &mut current
+        };
+        *old = without(
+            &without(old, "", "row_fingerprint"),
+            "/metric_semantics",
+            "row_fingerprint",
+        );
+        let result = evaluate(&current, &baseline, 1);
+        if result.verdict != Verdict::Inconclusive
+            || !matches!(
+                result.checks[0].not_evaluated(),
+                Some(NotEvaluated::FingerprintUnavailable { .. })
+            )
+        {
+            wrong.push((old_baseline, result.checks));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}

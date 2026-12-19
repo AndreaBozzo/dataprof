@@ -374,6 +374,7 @@ class _ReportView(_View):
     analysis_settings = _Field[dict[str, Any] | None]()
     composite_keys = _Field[list[dict[str, Any]] | None]()
     generator = _Field[dict[str, Any] | None]()
+    row_fingerprint = _Field[str | None]()
     source_identity = _Field[dict[str, Any] | None]()
     csv_metadata = _Field[dict[str, Any] | None]()
     quality_score = _Field[float | None]()

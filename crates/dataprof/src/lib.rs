@@ -73,8 +73,8 @@ pub use dataprof_runtime::{
     HttpSourceIdentity, KeyRepeats, MetricSemantics, MetricValue, NotEvaluated, NotEvaluatedReason,
     PatternLocale, PolicyDocument, PolicyDocumentError, PolicyError, PolicyScope, ProfileReport,
     QualityAnalysisStatus, QualityPolicy, REPORT_SCHEMA_VERSION, ReportGenerator, RequiredMetric,
-    SettingDifference, Severity, SourceIdentity, StructParentNulls, TemporalPair,
-    TimelinessClockRule, UnevaluatedRule, UniqueKeyEvidence, Verdict,
+    RowFingerprintAlgorithm, SettingDifference, Severity, SourceIdentity, StructParentNulls,
+    TemporalPair, TimelinessClockRule, UnevaluatedRule, UniqueKeyEvidence, Verdict,
 };
 pub use dataprof_runtime::{
     ColumnChange, ColumnStatistic, ConfigurationComparison, DimensionChange, RecordedHints,

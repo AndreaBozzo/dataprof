@@ -293,6 +293,7 @@ impl FinishedStreamingCollection {
             samples,
             lexical_tallies: tallies,
             timeliness_tallies: timeliness,
+            row_fingerprint: None,
             row_duplicates: duplicates,
             row_completeness: completeness,
             composite_keys: keys,
@@ -343,6 +344,7 @@ impl FinishedEvidence {
         let mut assembler = ReportAssembler::new(source, execution).with_analysis_options(options);
         if let Some(c) = self.columns {
             assembler = assembler
+                .with_row_fingerprint(c.row_fingerprint)
                 .columns(c.profiles)
                 .with_row_duplicates(c.row_duplicates)
                 .with_composite_keys(c.composite_keys)
@@ -354,7 +356,9 @@ impl FinishedEvidence {
                     .with_timeliness_tallies(c.timeliness_tallies);
             }
         } else {
-            assembler = assembler.with_quality_data(Default::default());
+            assembler = assembler
+                .with_row_fingerprint(Some(format!("{:032x}", 0)))
+                .with_quality_data(Default::default());
         }
         if exhausted && let Some(digest) = digest {
             assembler = assembler.with_source_identity(SourceIdentity::with_content_sha256(digest));

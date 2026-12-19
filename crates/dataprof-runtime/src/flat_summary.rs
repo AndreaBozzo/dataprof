@@ -1011,6 +1011,22 @@ struct ObjectReader<'a> {
 }
 
 impl<'a> ObjectReader<'a> {
+    fn fingerprint(&self, key: &str) -> Result<Option<String>, FlatSummaryError> {
+        match self.get(key) {
+            None => Ok(None),
+            Some(RawValue::Str(s))
+                if s.len() == 32 && s.bytes().all(|b| matches!(b,b'0'..=b'9'|b'a'..=b'f')) =>
+            {
+                Ok(Some(s.clone()))
+            }
+            Some(value) => Err(FlatSummaryError::Field {
+                path: self.path(key),
+                expected: "32 lowercase hexadecimal digits".to_string(),
+                got: value.to_string(),
+            }),
+        }
+    }
+
     fn from_raw(raw: &'a RawValue, path: &str, expected: &str) -> Result<Self, FlatSummaryError> {
         let Some(entries) = raw.as_object() else {
             return Err(FlatSummaryError::Field {
@@ -1208,6 +1224,7 @@ pub struct FlatSummary {
     pub composite_keys: Option<Vec<CompositeKeySummary>>,
     pub generator: Option<ReportGenerator>,
     pub source_identity: Option<SourceIdentity>,
+    pub row_fingerprint: Option<String>,
     pub csv_metadata: Option<CsvSourceMetadata>,
 }
 
@@ -1519,6 +1536,7 @@ impl FlatSummary {
             composite_keys,
             generator,
             source_identity,
+            row_fingerprint: reader.fingerprint("row_fingerprint")?,
             csv_metadata,
         })
     }
@@ -1636,30 +1654,7 @@ fn decode_column(raw: &RawValue, path: &str) -> Result<FlatColumn, FlatSummaryEr
     let null_count: Option<usize> =
         reader.opt_nullable("null_count", "a non-negative integer or null")?;
 
-    let fingerprint = match reader.get("fingerprint") {
-        None => None,
-        Some(value) => {
-            let valid = match value {
-                RawValue::Str(s)
-                    if s.len() == 32
-                        && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) =>
-                {
-                    Some(s.clone())
-                }
-                _ => None,
-            };
-            match valid {
-                Some(fp) => Some(fp),
-                None => {
-                    return Err(FlatSummaryError::Field {
-                        path: format!("{path}.fingerprint"),
-                        expected: "32 lowercase hexadecimal digits".to_string(),
-                        got: value.to_string(),
-                    });
-                }
-            }
-        }
-    };
+    let fingerprint = reader.fingerprint("fingerprint")?;
 
     let null_percentage: Option<f64> =
         reader.opt_nullable("null_percentage", "a finite number or null")?;
