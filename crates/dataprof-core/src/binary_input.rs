@@ -15,23 +15,48 @@ use crate::errors::DataProfilerError;
 use crate::shell_hint::Shell;
 use crate::source::FileFormat;
 
-/// The formats recognized by a marker at both ends of the file. Each marker is
-/// plain ASCII, so a text file may start with it; only one that also ends with
-/// it is taken for the binary format.
-const BOTH_ENDS_MAGIC: [(&[u8], BinarySignature); 3] = [
-    (b"PAR1", BinarySignature::Parquet),
-    (b"ARROW1", BinarySignature::ArrowIpc),
-    (b"FEA1", BinarySignature::FeatherV1),
+/// The formats recognized by a marker at both ends of the file: the start
+/// marker, the end marker, how many bytes follow the end marker, and the
+/// format. Each marker is plain ASCII, so a text file may start with it; only
+/// one that also carries the end marker is taken for the binary format.
+const BOTH_ENDS_MAGIC: [(&[u8], &[u8], usize, BinarySignature); 4] = [
+    (b"PAR1", b"PAR1", 0, BinarySignature::Parquet),
+    (b"ARROW1", b"ARROW1", 0, BinarySignature::ArrowIpc),
+    (b"FEA1", b"FEA1", 0, BinarySignature::FeatherV1),
+    // An ORC file ends with its postscript, whose last field is the magic,
+    // and then one byte holding the postscript's length. The field's
+    // protobuf tag (`82 f4 03`, field 8000) and length (`03`) are part of the
+    // marker: `82 f4` cannot occur in UTF-8 text, so a text file whose first
+    // and last lines merely hold `ORC` does not match.
+    (
+        b"ORC",
+        &[0x82, 0xf4, 0x03, 0x03, b'O', b'R', b'C'],
+        1,
+        BinarySignature::Orc,
+    ),
 ];
 
-/// The longest prefix any signature needs.
-const HEAD_LEN: u64 = 6;
+/// The longest prefix any signature needs: bzip2's ten bytes.
+const HEAD_LEN: u64 = 10;
 
-// Every both-ends marker must fit in the prefix that is read.
+/// The longest suffix any both-ends signature needs: ORC's eight bytes.
+const TAIL_LEN: u64 = 8;
+
+/// The block magic (the BCD digits of pi) that follows a bzip2 header when the
+/// stream holds data.
+const BZIP2_BLOCK: [u8; 6] = [0x31, 0x41, 0x59, 0x26, 0x53, 0x59];
+
+/// The end-of-stream magic (the BCD digits of the square root of pi) that
+/// follows the header of an empty bzip2 stream.
+const BZIP2_END: [u8; 6] = [0x17, 0x72, 0x45, 0x38, 0x50, 0x90];
+
+// Every both-ends marker must fit in the prefix and the suffix that are read.
 const _: () = {
     let mut i = 0;
     while i < BOTH_ENDS_MAGIC.len() {
-        assert!(BOTH_ENDS_MAGIC[i].0.len() <= HEAD_LEN as usize);
+        let (start, end, after, _) = BOTH_ENDS_MAGIC[i];
+        assert!(start.len() <= HEAD_LEN as usize);
+        assert!(end.len() + after <= TAIL_LEN as usize);
         i += 1;
     }
 };
@@ -54,12 +79,27 @@ pub enum BinarySignature {
     ArrowIpc,
     /// Feather V1, which carries `FEA1` at both ends.
     FeatherV1,
+    /// bzip2, which starts with `BZh`, a block size digit and the block or
+    /// end-of-stream magic.
+    Bzip2,
+    /// xz, which starts with `fd 37 7a 58 5a 00`.
+    Xz,
+    /// ORC, which starts with `ORC` and ends with the postscript's magic
+    /// field and one length byte.
+    Orc,
+    /// An Avro object container file, which starts with `Obj` and `01`.
+    Avro,
+    /// An OLE2 compound file, which starts with `d0 cf 11 e0 a1 b1 1a e1`:
+    /// legacy Excel `.xls`, and other pre-2007 Office files.
+    Ole2,
 }
 
 impl BinarySignature {
     /// The signature found at the start of `head`, for the formats that a
-    /// prefix identifies. Every one of them holds a byte that cannot appear
-    /// there in UTF-8 text, so no text file matches.
+    /// prefix identifies. Most hold a byte that cannot appear there in UTF-8
+    /// text. Avro's `01` is a control byte no CSV or JSON starts with, and
+    /// bzip2's ten bytes, though ASCII when the stream holds data, end in a
+    /// fixed magic that text does not spell by chance.
     fn from_prefix(head: &[u8]) -> Option<Self> {
         if head.starts_with(&[0x1f, 0x8b]) {
             Some(Self::Gzip)
@@ -67,9 +107,36 @@ impl BinarySignature {
             Some(Self::Zstd)
         } else if head.starts_with(&[0x50, 0x4b, 0x03, 0x04]) {
             Some(Self::Zip)
+        } else if head.starts_with(&[0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00]) {
+            Some(Self::Xz)
+        } else if head.starts_with(&[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]) {
+            Some(Self::Ole2)
+        } else if head.starts_with(b"Obj\x01") {
+            Some(Self::Avro)
+        } else if head.len() >= HEAD_LEN as usize
+            && head.starts_with(b"BZh")
+            && (b'1'..=b'9').contains(&head[3])
+            && (head[4..10] == BZIP2_BLOCK || head[4..10] == BZIP2_END)
+        {
+            Some(Self::Bzip2)
         } else {
             None
         }
+    }
+
+    /// The signature a both-ends marker gives a file of `len` bytes that
+    /// starts with `head` and ends with `tail`. The markers must not overlap.
+    fn from_ends(head: &[u8], tail: &[u8], len: u64) -> Option<Self> {
+        BOTH_ENDS_MAGIC
+            .into_iter()
+            .find_map(|(start, end, after, signature)| {
+                let needed = end.len() + after;
+                let fits = len >= (start.len() + needed) as u64 && tail.len() >= needed;
+                (fits
+                    && head.starts_with(start)
+                    && &tail[tail.len() - needed..tail.len() - after] == end)
+                    .then_some(signature)
+            })
     }
 
     /// What the file is, phrased to follow "the file is".
@@ -81,6 +148,11 @@ impl BinarySignature {
             Self::Parquet => "a Parquet file",
             Self::ArrowIpc => "an Arrow IPC file (Feather V2)",
             Self::FeatherV1 => "a Feather V1 file",
+            Self::Bzip2 => "bzip2-compressed",
+            Self::Xz => "xz-compressed",
+            Self::Orc => "an ORC file",
+            Self::Avro => "an Avro container file",
+            Self::Ole2 => "a legacy Office file (such as Excel .xls)",
         }
     }
 
@@ -103,11 +175,24 @@ impl BinarySignature {
                 "Decompress it first (e.g. `{}`) and profile the result.",
                 shell.unzstd(path)
             ),
+            Self::Bzip2 => format!(
+                "Decompress it first (e.g. `{}`) and profile the result.",
+                shell.bunzip2(path)
+            ),
+            Self::Xz => format!(
+                "Decompress it first (e.g. `{}`) and profile the result.",
+                shell.unxz(path)
+            ),
             Self::Zip => format!(
                 "Extract the file to profile (e.g. `{}`) and profile it. A spreadsheet \
                  (.xlsx, .ods) is a zip archive too: export the sheet as CSV first.",
                 shell.unzip(path)
             ),
+            Self::Ole2 => {
+                return "If it is a spreadsheet, export the sheet as CSV first and profile that \
+                        file."
+                    .to_string();
+            }
             Self::Parquet => return parquet_suggestion(path, explicit_format),
             // Python calls, not shell commands: a Python string expands nothing,
             // so these need no placeholder note.
@@ -125,6 +210,20 @@ impl BinarySignature {
                 return format!(
                     "dataprof does not read Feather files directly. Read it with pyarrow and pass \
                      the table (`import pyarrow.feather; pyarrow.feather.read_table({path})`)."
+                );
+            }
+            Self::Orc => {
+                let path = python_str(path);
+                return format!(
+                    "dataprof does not read ORC files directly. Read it with pyarrow and pass \
+                     the table (`import pyarrow.orc; pyarrow.orc.read_table({path})`)."
+                );
+            }
+            Self::Avro => {
+                let path = python_str(path);
+                return format!(
+                    "dataprof does not read Avro files directly. Read it with polars and pass \
+                     the frame (`import polars; polars.read_avro({path})`)."
                 );
             }
         };
@@ -215,10 +314,10 @@ fn parquet_suggestion(path: &str, explicit_format: Option<&FileFormat>) -> Strin
 
 /// The binary format the bytes of `path` carry, if any.
 ///
-/// Reads the first six bytes, and for a `PAR1`, `ARROW1` or `FEA1` start also
-/// the same number of bytes at the end: a text file can begin with any of
-/// those, so the format is only recognized when the marker sits at both ends,
-/// as `dataprof_parquet::is_parquet_file` requires for Parquet.
+/// Reads the first ten bytes, and for a `PAR1`, `ARROW1`, `FEA1` or `ORC`
+/// start also the last eight: a text file can begin with any of those, so the
+/// format is only recognized when its marker sits at the end too, as
+/// `dataprof_parquet::is_parquet_file` requires for Parquet.
 ///
 /// A file that cannot be opened or read answers `None`. Whether the file is
 /// readable is for the reader that comes next to report, with its own path
@@ -230,17 +329,18 @@ pub fn sniff_binary_file(path: &Path) -> Option<BinarySignature> {
     if let Some(signature) = BinarySignature::from_prefix(&head) {
         return Some(signature);
     }
-    let (magic, signature) = BOTH_ENDS_MAGIC
-        .into_iter()
-        .find(|(magic, _)| head.starts_with(magic))?;
-    // Both markers, without overlap.
-    if file.metadata().ok()?.len() < 2 * magic.len() as u64 {
+    if !BOTH_ENDS_MAGIC
+        .iter()
+        .any(|(start, ..)| head.starts_with(start))
+    {
         return None;
     }
-    let mut tail = vec![0u8; magic.len()];
-    file.seek(SeekFrom::End(-(magic.len() as i64))).ok()?;
+    let len = file.metadata().ok()?.len();
+    let tail_len = len.min(TAIL_LEN);
+    let mut tail = vec![0u8; tail_len as usize];
+    file.seek(SeekFrom::End(-(tail_len as i64))).ok()?;
     file.read_exact(&mut tail).ok()?;
-    (tail == magic).then_some(signature)
+    BinarySignature::from_ends(&head, &tail, len)
 }
 
 /// Fail with [`DataProfilerError::BinaryInput`] when `path` carries a binary
@@ -283,10 +383,8 @@ pub fn reject_binary_bytes(
     parquet_enabled: bool,
 ) -> Result<(), DataProfilerError> {
     let signature = BinarySignature::from_prefix(data).or_else(|| {
-        BOTH_ENDS_MAGIC.into_iter().find_map(|(magic, signature)| {
-            (data.len() >= 2 * magic.len() && data.starts_with(magic) && data.ends_with(magic))
-                .then_some(signature)
-        })
+        let tail = &data[data.len().saturating_sub(TAIL_LEN as usize)..];
+        BinarySignature::from_ends(data, tail, data.len() as u64)
     });
     reject_signature(signature, Path::new(name), Some(format), parquet_enabled)
 }

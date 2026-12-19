@@ -500,13 +500,23 @@ impl Profiler {
         }
         // An extension no reader claims is refused rather than read as CSV:
         // the caller names the reader with `.format()` when the file is one.
-        if self.config.format_override.is_none()
-            && let FileFormat::Unknown(extension) = &format
-        {
-            return Err(DataProfilerError::unsupported_format(
-                extension,
-                SUPPORTED_FORMATS,
-            ));
+        // A `.format()` that names no file reader (`Arrow`, which only an
+        // Arrow C stream carries, or `Unknown`) is refused the same way, as
+        // `analyze_bytes` refuses it (#891).
+        match &format {
+            FileFormat::Unknown(name) => {
+                return Err(DataProfilerError::unsupported_format(
+                    name,
+                    SUPPORTED_FORMATS,
+                ));
+            }
+            FileFormat::Arrow => {
+                return Err(DataProfilerError::unsupported_format(
+                    "arrow (only an Arrow C stream is read as Arrow)",
+                    SUPPORTED_FORMATS,
+                ));
+            }
+            _ => {}
         }
         let csv = format == FileFormat::Csv;
         self.profile_input(
@@ -1029,7 +1039,12 @@ impl Profiler {
                     ))
                 }
             }
-            _ => self.run_csv(file_path, options),
+            FileFormat::Csv => self.run_csv(file_path, options),
+            // `analyze_file` refuses these before they get here.
+            other => Err(DataProfilerError::unsupported_format(
+                &other.to_string(),
+                SUPPORTED_FORMATS,
+            )),
         }
     }
 

@@ -124,27 +124,40 @@ fn the_arrow_format_is_stored_as_arrow() {
 #[test]
 fn no_file_route_reads_an_arrow_override() {
     let csv = file(".csv", NO_NOTE_CSV);
-    let profiler = Profiler::new().format(FileFormat::Arrow);
     let mut wrong = Vec::new();
-    // The synchronous file route reads an override it has no reader for as
-    // CSV, as it does an unknown one, and records `csv`, never `arrow`. #891
-    // may turn this into a refusal; until then the fallback is pinned here.
-    match profiler.analyze_file(csv.path()) {
-        Ok(report) => {
-            if !matches!(
-                report.data_source,
-                DataSource::File {
-                    format: FileFormat::Csv,
-                    ..
-                }
-            ) {
-                wrong.push(format!(
-                    "analyze_file recorded {:?}",
+    // The file route has no reader for `arrow` or an unknown format, so a
+    // `.format()` naming one is refused, as the bytes route refuses it,
+    // instead of reading the file as CSV (#891).
+    for (format, named) in [
+        (FileFormat::Arrow, "arrow"),
+        (FileFormat::Unknown("xlsx".to_string()), "xlsx"),
+    ] {
+        let routes = [
+            (
+                format!("analyze_file with {format:?}"),
+                Profiler::new()
+                    .format(format.clone())
+                    .analyze_file(csv.path()),
+            ),
+            (
+                format!("analyze_bytes with {format:?}"),
+                Profiler::new().analyze_bytes(NO_NOTE_CSV.as_bytes(), format, "data"),
+            ),
+        ];
+        for (label, result) in routes {
+            match result {
+                Ok(report) => wrong.push(format!(
+                    "{label} recorded {:?}",
                     serde_json::to_value(&report.data_source).unwrap()["format"]
-                ));
+                )),
+                Err(error) => {
+                    let rendered = error.to_string();
+                    if error.category() != "unsupported_format" || !rendered.contains(named) {
+                        wrong.push(format!("{label}: {}: {rendered}", error.category()));
+                    }
+                }
             }
         }
-        Err(error) => wrong.push(format!("analyze_file: {error}")),
     }
     assert!(
         wrong.is_empty(),

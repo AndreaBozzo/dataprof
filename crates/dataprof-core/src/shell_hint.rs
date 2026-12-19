@@ -66,7 +66,7 @@ impl Shell {
     pub(crate) fn gunzip(self, path: &str) -> String {
         let path = self.shown(path);
         match self {
-            Self::Posix => format!("gunzip -k {}", self.quote(path)),
+            Self::Posix => format!("gunzip -k -- {}", self.quote(path)),
             // Not `python -m gzip -d`, which opens its output with "wb" and
             // replaces a `data.csv` sitting beside `data.csv.gz`.
             Self::Windows => format!(
@@ -80,7 +80,33 @@ impl Shell {
     /// decoder, so this one needs `zstd` installed there.
     pub(crate) fn unzstd(self, path: &str) -> String {
         let path = self.shown(path);
-        format!("zstd -d {}", self.quote(path))
+        format!("zstd -d -- {}", self.quote(path))
+    }
+
+    /// Decompress the bzip2 file at `path` beside it, keeping the original
+    /// and refusing to replace a file already there.
+    pub(crate) fn bunzip2(self, path: &str) -> String {
+        self.decompress(path, "bunzip2 -k", "bz2", ".bz2")
+    }
+
+    /// Decompress the xz file at `path` beside it, keeping the original and
+    /// refusing to replace a file already there.
+    pub(crate) fn unxz(self, path: &str) -> String {
+        self.decompress(path, "xz -dk", "lzma", ".xz")
+    }
+
+    /// `posix` on POSIX, with `--` so a path that starts with `-` is not read
+    /// as an option. On Windows, Python's `module` streams the file into
+    /// `path` without `suffix`, opened with "xb" so nothing is replaced.
+    fn decompress(self, path: &str, posix: &str, module: &str, suffix: &str) -> String {
+        let path = self.shown(path);
+        match self {
+            Self::Posix => format!("{posix} -- {}", self.quote(path)),
+            Self::Windows => format!(
+                "python -c \"import {module},shutil,sys;p=sys.argv[1];shutil.copyfileobj({module}.open(p),open(p.removesuffix('{suffix}'),'xb'))\" {}",
+                self.quote(path)
+            ),
+        }
     }
 
     /// Extract the zip archive at `path` without replacing an existing file:
@@ -143,7 +169,7 @@ mod tests {
         assert_eq!(Shell::Posix.quote(PATH), r"'hint dir/o'\''brien.csv'");
         assert_eq!(
             Shell::Posix.gunzip("a b/o'b.csv.gz"),
-            r"gunzip -k 'a b/o'\''b.csv.gz'"
+            r"gunzip -k -- 'a b/o'\''b.csv.gz'"
         );
     }
 
@@ -166,6 +192,8 @@ mod tests {
             for command in [
                 Shell::Windows.gunzip(path),
                 Shell::Windows.unzstd(path),
+                Shell::Windows.bunzip2(path),
+                Shell::Windows.unxz(path),
                 Shell::Windows.unzip(path),
                 Shell::Windows.reencode(path, "latin-1"),
             ] {
@@ -182,6 +210,32 @@ mod tests {
                 .placeholder_note(r"C:\a b\o'b.zip")
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn bzip2_and_xz_keep_the_original_and_name_its_module() {
+        assert_eq!(
+            Shell::Posix.bunzip2("a b/o'b.csv.bz2"),
+            r"bunzip2 -k -- 'a b/o'\''b.csv.bz2'"
+        );
+        assert_eq!(Shell::Posix.unxz("d.csv.xz"), "xz -dk -- 'd.csv.xz'");
+        assert_eq!(
+            Shell::Windows.unxz(r"C:\d\d.csv.xz"),
+            r#"python -c "import lzma,shutil,sys;p=sys.argv[1];shutil.copyfileobj(lzma.open(p),open(p.removesuffix('.xz'),'xb'))" "C:\d\d.csv.xz""#
+        );
+        assert!(Shell::Windows.bunzip2("d.bz2").contains("bz2.open(p)"));
+    }
+
+    #[test]
+    fn posix_decompress_commands_end_their_options_before_the_path() {
+        for command in [
+            Shell::Posix.gunzip("-d.csv.gz"),
+            Shell::Posix.unzstd("-d.csv.zst"),
+            Shell::Posix.bunzip2("-d.csv.bz2"),
+            Shell::Posix.unxz("-d.csv.xz"),
+        ] {
+            assert!(command.contains(" -- '-d.csv."), "{command}");
+        }
     }
 
     #[test]

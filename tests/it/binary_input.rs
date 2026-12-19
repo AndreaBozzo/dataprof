@@ -71,6 +71,15 @@ fn feather_v1_bytes() -> Vec<u8> {
     bytes
 }
 
+/// ORC framing as pyarrow writes it: `ORC` at the start, and at the end the
+/// postscript's magic field (tag `82 f4 03`, length `03`, `ORC`) followed by
+/// the postscript's one length byte.
+fn orc_bytes() -> Vec<u8> {
+    let mut bytes = signed(b"ORC");
+    bytes.extend_from_slice(&[0x82, 0xf4, 0x03, 0x03, b'O', b'R', b'C', 0x17]);
+    bytes
+}
+
 /// (file name, bytes, the description the error must carry)
 fn binary_files(dir: &TempDir) -> Vec<(PathBuf, &'static str)> {
     let gzip = signed(&[0x1f, 0x8b, 0x08, 0x00]);
@@ -79,7 +88,14 @@ fn binary_files(dir: &TempDir) -> Vec<(PathBuf, &'static str)> {
     let parquet = parquet_bytes();
     let arrow_ipc = arrow_ipc_bytes();
     let feather_v1 = feather_v1_bytes();
-    let files: [(&str, &[u8], &str); 15] = [
+    // A bzip2 stream that holds data, and an empty one (#891).
+    let bzip2 = signed(b"BZh91AY&SY");
+    let bzip2_empty = signed(&[b'B', b'Z', b'h', b'9', 0x17, 0x72, 0x45, 0x38, 0x50, 0x90]);
+    let xz = signed(&[0xfd, b'7', b'z', b'X', b'Z', 0x00]);
+    let orc = orc_bytes();
+    let avro = signed(b"Obj\x01");
+    let ole2 = signed(&[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+    let files: [(&str, &[u8], &str); 23] = [
         ("data.csv.gz", &gzip, "gzip-compressed"),
         ("gzip.csv", &gzip, "gzip-compressed"),
         ("gzip.json", &gzip, "gzip-compressed"),
@@ -95,6 +111,14 @@ fn binary_files(dir: &TempDir) -> Vec<(PathBuf, &'static str)> {
         ("data.feather", &arrow_ipc, "an Arrow IPC file"),
         ("arrow_ipc.csv", &arrow_ipc, "an Arrow IPC file"),
         ("feather_v1.feather", &feather_v1, "a Feather V1 file"),
+        ("data.csv.bz2", &bzip2, "bzip2-compressed"),
+        ("bzip2.csv", &bzip2, "bzip2-compressed"),
+        ("bzip2_empty.json", &bzip2_empty, "bzip2-compressed"),
+        ("xz.csv", &xz, "xz-compressed"),
+        ("orc.csv", &orc, "an ORC file"),
+        ("data.orc.jsonl", &orc, "an ORC file"),
+        ("avro.csv", &avro, "an Avro container file"),
+        ("sheet.csv", &ole2, "a legacy Office file"),
     ];
     files
         .into_iter()
@@ -352,6 +376,11 @@ fn text_and_correctly_named_parquet_are_not_refused() {
         write("fea1.csv", b"FEA1,FEA2\n1,2\n"),
         write("empty.csv", b""),
         write("pk.csv", b"PK,name\n1,a\n"),
+        // The ORC, Avro and bzip2 markers in text (#891).
+        write("orc.csv", b"ORC,x\n1,ORC\n"),
+        write("orc_only.csv", b"ORC\nORC\n"),
+        write("obj.csv", b"Obj,name\n1,a\n"),
+        write("bzh.csv", b"BZh9,name\n1,a\n"),
         write("events.jsonl", b"{\"a\":1}\n{\"a\":2}\n"),
     ];
     let mut wrong = Vec::new();
