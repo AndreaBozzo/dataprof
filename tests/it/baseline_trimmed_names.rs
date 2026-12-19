@@ -371,3 +371,31 @@ fn wildcard_rules_read_trimmed_pairs() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// Promotion carries a frozen feed's lag across a trimmed header, as it does
+/// across an unchanged one, so the next run's lag is measured from it.
+#[test]
+fn promotion_carries_the_lag_of_a_trimmed_pair() {
+    let mut wrong = Vec::new();
+    for (base_header, cur_header) in [
+        (" published_at", "published_at"),
+        ("published_at", "published_at "),
+    ] {
+        let rows = "2026-06-08\n2026-06-10\n";
+        // Lag 2 in the baseline; the newest date does not move, so lag 3 now.
+        let baseline = profile_csv(&format!("{base_header}\n{rows}"), Some("2026-06-12"));
+        let current = profile_csv(&format!("{cur_header}\n{rows}"), Some("2026-06-13"));
+        let promoted = current.for_promotion(&ReportSide::from_report(&baseline));
+        let lag = promoted
+            .date_lag_days
+            .as_ref()
+            .and_then(|lags| lags.get(cur_header))
+            .copied();
+        if lag != Some(2) {
+            wrong.push(format!(
+                "{base_header:?} -> {cur_header:?}: promoted lag {lag:?}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

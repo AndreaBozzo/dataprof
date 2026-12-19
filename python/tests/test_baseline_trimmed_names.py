@@ -287,3 +287,19 @@ def test_wildcard_rules_read_trimmed_pairs(tmp_path: Path, rule: dict[str, Any])
     result = dp.profile(cur).check(baseline=dp.profile(base), **rule)
     paired = [check for check in result.checks if check.column == "GDP"]
     assert [(c.status, c.baseline_column) for c in paired] == [("failed", " GDP")]
+
+
+def test_baseline_column_is_the_last_positional_field() -> None:
+    """Callers building a check by position keep their arguments' meaning."""
+    check = dp.QualityCheck(
+        "min_score",
+        {"comparison": ">=", "value": 80},
+        "column",
+        {},
+        "passed",
+        "passed",
+        "GDP",
+        "completeness",
+    )
+    assert check.dimension == "completeness"
+    assert check.baseline_column is None

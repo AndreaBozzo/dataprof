@@ -18,7 +18,6 @@ class QualityCheck:
     status: Literal["passed", "failed", "not_evaluated", "not_applicable"]
     message: str
     column: str | None
-    baseline_column: str | None
     dimension: str | None
     observed: float | int | str | None
     reason: dict[str, Any] | None
@@ -27,6 +26,7 @@ class QualityCheck:
     finding: str | None
     findings: tuple[dict[str, Any], ...]
     key: dict[str, Any] | None
+    baseline_column: str | None
 
     def __init__(
         self,
@@ -37,7 +37,6 @@ class QualityCheck:
         status: Literal["passed", "failed", "not_evaluated", "not_applicable"],
         message: str,
         column: str | None = ...,
-        baseline_column: str | None = ...,
         dimension: str | None = ...,
         observed: float | int | str | None = ...,
         reason: dict[str, Any] | None = ...,
@@ -46,6 +45,7 @@ class QualityCheck:
         finding: str | None = ...,
         findings: tuple[dict[str, Any], ...] = ...,
         key: dict[str, Any] | None = ...,
+        baseline_column: str | None = ...,
     ) -> None: ...
     @property
     def is_violation(self) -> bool: ...

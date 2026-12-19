@@ -6249,7 +6249,7 @@ fn columns_by_name(side: &ReportSide) -> HashMap<&str, &ColumnSide> {
 
 /// How a per-column baseline rule resolves a current column name against the
 /// baseline's columns (#1631).
-enum BaselineColumnMatch<'a> {
+pub(crate) enum BaselineColumnMatch<'a> {
     /// Exact name match in the baseline.
     Exact(&'a ColumnSide),
     /// No exact match, and exactly one baseline column matches after
@@ -6269,7 +6269,7 @@ enum BaselineColumnMatch<'a> {
 /// single baseline column whose name matches after `str::trim` (Rust
 /// whitespace). Never pairs when the exact name exists or when two or more
 /// baseline names trim to the same name.
-fn find_baseline_column<'a>(
+pub(crate) fn find_baseline_column<'a>(
     baseline: &'a ReportSide,
     baseline_by_name: &HashMap<&'a str, &'a ColumnSide>,
     column: &str,

@@ -70,10 +70,6 @@ class QualityCheck:
     message: str
     #: The column the requirement concerns, when it concerns one.
     column: str | None = None
-    #: The baseline column name read when it differed from ``column`` (after
-    #: trimming header whitespace). ``None`` when names matched exactly or
-    #: when no baseline column was paired.
-    baseline_column: str | None = None
     #: The quality dimension the requirement concerns, when it concerns one.
     dimension: str | None = None
     #: The value read from the report, ``None`` when nothing was read.
@@ -102,6 +98,10 @@ class QualityCheck:
     findings: tuple[dict[str, _Any], ...] = ()
     #: Ordered columns and, on failure, evidence of repeated tuples.
     key: dict[str, _Any] | None = None
+    #: The baseline column name read when it differed from ``column`` (after
+    #: trimming header whitespace). ``None`` when names matched exactly or
+    #: when no baseline column was paired.
+    baseline_column: str | None = None
 
     @property
     def is_violation(self) -> bool:

@@ -5,11 +5,10 @@ use dataprof_core::{
     AccuracyComparison, AccuracyScoring, AnalysisOptions, ColumnProfile, CompletenessScoring,
     CsvSourceMetadata, DataSource, DateForms, DateStatistics, DecimalSeparatorValues,
     DeclaredTextTyping, DistinctRatioUnits, ExecutionMetadata, FileFormat, JsonNumberReading,
-    KeyColumnSource, KeyUniquenessUnits, Locale, MetricPack, NullTokenSet, NullTokensComparison,
-    OutlierSpread, OutlierUnits, PatternMatchCount, PrecisionScoring, QualityScoreWeights,
-    RangeRuleCount, SampledScoreEstimator, SemanticHintBinding, ShapeMomentEstimator,
-    SlashDateConsistency, StatisticRounding, TemporalPairOrder, TextLengthUnit,
-    TimelinessStaleness, ValueFacts,
+    KeyColumnSource, KeyUniquenessUnits, Locale, MetricPack, NullTokenSet, OutlierSpread,
+    OutlierUnits, PatternMatchCount, PrecisionScoring, QualityScoreWeights, RangeRuleCount,
+    SampledScoreEstimator, SemanticHintBinding, ShapeMomentEstimator, SlashDateConsistency,
+    StatisticRounding, TemporalPairOrder, TextLengthUnit, TimelinessStaleness, ValueFacts,
 };
 use dataprof_metrics::{
     AccuracyMetrics, CompletenessMetrics, ConsistencyMetrics, MetricConfidence, PrecisionMetrics,
@@ -2108,8 +2107,20 @@ impl ProfileReport {
             else {
                 continue;
             };
-            let Some(base_col) = baseline_columns.get(column.name.as_str()) else {
-                continue;
+            // Pair the column as the gate does (#1631): exact name first,
+            // else the single baseline column it matches after trimming.
+            let (base_col, base_name) = match crate::quality_gate::find_baseline_column(
+                baseline,
+                &baseline_columns,
+                &column.name,
+            ) {
+                crate::quality_gate::BaselineColumnMatch::Exact(base_col) => {
+                    (base_col, column.name.as_str())
+                }
+                crate::quality_gate::BaselineColumnMatch::Trimmed { column, name } => {
+                    (column, name)
+                }
+                _ => continue,
             };
             let Some(base_stats) = base_col.date_stats.as_ref() else {
                 continue;
@@ -2119,12 +2130,13 @@ impl ProfileReport {
             else {
                 continue;
             };
-            if NullTokenSet::compare_for_column(
-                baseline_null_tokens,
-                current_null_tokens,
-                &column.name,
-            ) != NullTokensComparison::Equal
-            {
+            let tokens_equal = match (baseline_null_tokens, current_null_tokens) {
+                (Some(left), Some(right)) => {
+                    left.rule_for_column(base_name) == right.rule_for_column(&column.name)
+                }
+                _ => false,
+            };
+            if !tokens_equal {
                 continue;
             }
             let both_native_date = base_col
