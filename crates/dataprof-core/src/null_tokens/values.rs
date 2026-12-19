@@ -197,7 +197,49 @@ impl Eq for ColumnNullMatcher {}
 struct CompiledRule {
     rule: NullTokenRule,
     exact: HashSet<String>,
+    /// Byte lengths and first bytes of the `exact` tokens, so most cells
+    /// fail one bit test before the set hashes them (#1565).
+    exact_shape: TokenShape,
     numbers: Option<Numbers>,
+}
+
+/// A prefilter over a set of tokens: a cell whose byte length or first byte
+/// no token has cannot be one of them. It never rejects a token.
+#[derive(Debug, Default)]
+struct TokenShape {
+    /// Bit `n` for a token of `n` bytes; bit 127 for any token of 127 bytes
+    /// or more.
+    lengths: u128,
+    /// Bit `b` for a token starting with byte `b`.
+    first_bytes: [u64; 4],
+}
+
+impl TokenShape {
+    fn new<'a>(tokens: impl IntoIterator<Item = &'a String>) -> Self {
+        let mut shape = Self::default();
+        for token in tokens {
+            shape.lengths |= Self::length_bit(token);
+            if let Some(&byte) = token.as_bytes().first() {
+                shape.first_bytes[usize::from(byte >> 6)] |= 1 << (byte & 63);
+            }
+        }
+        shape
+    }
+
+    fn length_bit(text: &str) -> u128 {
+        1 << text.len().min(127)
+    }
+
+    #[inline]
+    fn may_contain(&self, text: &str) -> bool {
+        if self.lengths & Self::length_bit(text) == 0 {
+            return false;
+        }
+        match text.as_bytes().first() {
+            Some(&byte) => self.first_bytes[usize::from(byte >> 6)] & (1 << (byte & 63)) != 0,
+            None => true,
+        }
+    }
 }
 
 impl ColumnNullMatcher {
@@ -206,10 +248,12 @@ impl ColumnNullMatcher {
             return Self::default();
         }
         let exact = rule.exact.iter().cloned().collect();
+        let exact_shape = TokenShape::new(&rule.exact);
         let numbers = (!rule.numbers.is_empty()).then(|| Numbers::new(&rule.numbers));
         Self(Some(Arc::new(CompiledRule {
             rule,
             exact,
+            exact_shape,
             numbers,
         })))
     }
@@ -231,7 +275,7 @@ impl ColumnNullMatcher {
             return is_null_like_token(text);
         };
         let text = text.trim();
-        rule.exact.contains(text)
+        (rule.exact_shape.may_contain(text) && rule.exact.contains(text))
             || rule
                 .rule
                 .ascii_insensitive
@@ -323,7 +367,16 @@ pub fn is_nan_spelling(value: &str) -> bool {
 
 #[derive(Debug, Default)]
 struct Numbers {
-    digits: HashMap<(bool, i128), Vec<String>>,
+    /// Canonical coefficients by sign and exponent, sorted by that key so a
+    /// cell finds its bucket by binary search instead of hashing (#1565).
+    digits: Vec<((bool, i128), Vec<String>)>,
+    /// Whether any token is negative, any is positive, and any is zero.
+    /// Zero is never negative, so a `-0` cell can match the zero token.
+    any_negative: bool,
+    any_positive: bool,
+    has_zero: bool,
+    /// Bit `d` for a nonzero token whose first significant digit is `d`.
+    first_digits: u16,
     fixed: HashSet<(i128, i128)>,
     #[cfg(feature = "arrow")]
     wide: HashSet<(arrow::datatypes::i256, i128)>,
@@ -331,13 +384,37 @@ struct Numbers {
     f64_bits: HashSet<u64>,
 }
 
+/// The first nonzero digit of a decimal literal's coefficient, read past a
+/// sign, leading zeros and the decimal point; `None` for a zero coefficient
+/// or text that is not a decimal literal.
+fn first_significant_digit(text: &str) -> Option<u8> {
+    let bytes = text.as_bytes();
+    let unsigned = match bytes.first() {
+        Some(b'-' | b'+') => &bytes[1..],
+        _ => bytes,
+    };
+    unsigned
+        .iter()
+        .copied()
+        .find(|byte| !matches!(byte, b'0' | b'.'))
+        .filter(u8::is_ascii_digit)
+}
+
 impl Numbers {
     fn new(keys: &[String]) -> Self {
         let mut out = Self::default();
+        let mut digits: HashMap<(bool, i128), Vec<String>> = HashMap::new();
         for text in keys {
             let key = decimal_key(text).expect("canonical token");
+            let zero = key.first == "0" && key.second.is_empty() && key.exp == 0;
+            out.has_zero |= zero;
+            out.any_negative |= key.negative;
+            out.any_positive |= !key.negative && !zero;
+            if !zero {
+                out.first_digits |= 1 << (key.first.as_bytes()[0] - b'0');
+            }
             // Canonical coefficients have no decimal point.
-            out.digits
+            digits
                 .entry((key.negative, key.exp))
                 .or_default()
                 .push(key.first.to_owned());
@@ -364,19 +441,39 @@ impl Numbers {
                 out.f64_bits.insert(v.to_bits());
             }
         }
-        for bucket in out.digits.values_mut() {
+        out.digits = digits.into_iter().collect();
+        out.digits.sort_unstable_by_key(|(bucket, _)| *bucket);
+        for (_, bucket) in &mut out.digits {
             bucket.sort_unstable();
         }
         out
     }
 
     fn matches(&self, text: &str) -> bool {
+        // A cell that starts with `-` is negative or zero; any other cell
+        // is positive or zero. Skip the key when no token has that sign.
+        let possible = if text.starts_with('-') {
+            self.any_negative
+        } else {
+            self.any_positive
+        };
+        if !possible && !self.has_zero {
+            return false;
+        }
+        // Equal numbers share their first significant digit.
+        if let Some(digit) = first_significant_digit(text)
+            && self.first_digits & (1 << (digit - b'0')) == 0
+        {
+            return false;
+        }
         let Some(key) = decimal_key(text) else {
             return false;
         };
         self.digits
-            .get(&(key.negative, key.exp))
-            .is_some_and(|entries| {
+            .binary_search_by_key(&(key.negative, key.exp), |(bucket, _)| *bucket)
+            .ok()
+            .is_some_and(|index| {
+                let entries = &self.digits[index].1;
                 entries
                     .binary_search_by(|digits| {
                         digits
@@ -385,5 +482,117 @@ impl Numbers {
                     })
                     .is_ok()
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::canonical_decimal;
+    use super::*;
+
+    /// The match a vocabulary defines, without any prefilter: exact tokens,
+    /// ASCII-insensitive tokens, and canonical decimal equality.
+    fn reference(rule: &NullTokenRule, text: &str) -> bool {
+        let text = text.trim();
+        rule.exact.iter().any(|token| token == text)
+            || rule
+                .ascii_insensitive
+                .iter()
+                .any(|token| token.eq_ignore_ascii_case(text))
+            || canonical_decimal(text).is_some_and(|key| rule.numbers.contains(&key))
+    }
+
+    /// The prefilters before the exact set and the decimal key (#1565) never
+    /// reject a cell the vocabulary matches, nor accept one it does not.
+    #[test]
+    fn prefilters_agree_with_the_unfiltered_match() {
+        let long = "x".repeat(130);
+        let longer = "x".repeat(131);
+        // Many (sign, exponent) buckets, so a lookup that assumed few or an
+        // unsorted bucket list would miss.
+        let mut many: Vec<String> = (1..=60).map(|exp| format!("1e{exp}")).collect();
+        many.extend(["-5e3".to_string(), "7e-2".to_string(), "123".to_string()]);
+        let vocabularies: Vec<NullValues> = vec![
+            NullValues::add(["MISSING", "-999999"]),
+            NullValues::replace(["999999", "-1", "1.5", "0"]),
+            NullValues::replace(["0"]),
+            NullValues::replace(["-0.25", "3e7", "é", long.as_str()]),
+            NullValues::replace(["", "-"]),
+            NullValues::typed_only(),
+            NullValues::replace(many.iter().map(String::as_str)),
+        ];
+        let cells = [
+            "",
+            " ",
+            "-",
+            "+",
+            ".",
+            "MISSING",
+            " MISSING ",
+            "missing",
+            "NULL",
+            "nan",
+            "N/A",
+            "-999999",
+            "-999999.0",
+            "-9.99999e5",
+            "-0999999",
+            "999999",
+            "+999999",
+            "9.99999e5",
+            "999999.5",
+            "-1",
+            "-1.0",
+            "-1e0",
+            "1",
+            "1.5",
+            "15e-1",
+            "1.50",
+            "0.15e1",
+            "0",
+            "-0",
+            "+0",
+            "0.0",
+            "-0.0e3",
+            "0e5",
+            "00",
+            ".5",
+            "-0.25",
+            "-.25",
+            "-0.250",
+            "-25e-2",
+            "3e7",
+            "30000000",
+            "3.0e7",
+            "0.3e8",
+            "123.45",
+            "Rome",
+            "é",
+            "ée",
+            long.as_str(),
+            longer.as_str(),
+            "1e30",
+            "10e29",
+            "1000",
+            "1e61",
+            "-5000",
+            "-5e3",
+            "0.07",
+            "123.0",
+            "1e400",
+            "-1e-400",
+        ];
+        let mut wrong = Vec::new();
+        for values in &vocabularies {
+            let matcher = values.for_column("c");
+            let rule = matcher.rule();
+            for cell in cells {
+                let expected = reference(rule, cell);
+                if matcher.is_text_null(cell) != expected {
+                    wrong.push(format!("{:?} / {cell:?}: expected {expected}", rule.exact));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }
