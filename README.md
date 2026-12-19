@@ -22,7 +22,7 @@ pip install dataprof
 # uv venv && uv pip install dataprof
 ```
 
-Wheels for CPython 3.11 to 3.15 on Linux, macOS and Windows, with no Python dependencies. pandas and polars inputs need pyarrow; databases need a source build. See [input routes](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/guides/getting-started.md#working-with-different-formats).
+Wheels for CPython 3.11 to 3.15 on Linux, macOS and Windows, with no Python dependencies. pandas and polars inputs need pyarrow; database query results arrive as Arrow (ADBC, DuckDB, ConnectorX). See [input routes](https://github.com/AndreaBozzo/dataprof/blob/HEAD/docs/guides/getting-started.md#working-with-different-formats).
 
 ## Profile a file
 

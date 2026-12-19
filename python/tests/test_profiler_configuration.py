@@ -279,3 +279,35 @@ class TestMetricPacks:
         table = pa.table({"a": [1, 2, 3]})
         r = dataprof.profile(table, metrics=["schema", "statistics"])
         assert r.quality_score is None
+
+
+def test_profiler_has_a_method_for_every_profile_option():
+    """The builder covers profile()'s options, as the Python guide states."""
+    import inspect
+
+    options = {
+        name
+        for name, param in inspect.signature(dataprof.profile).parameters.items()
+        if param.kind is inspect.Parameter.KEYWORD_ONLY
+    }
+    # jsonl_on_error is documented as profile()-only; removed options raise on
+    # Profiler too.
+    removed = {"engine", "chunk_size", "sampling"}
+    missing = sorted(
+        name
+        for name in options - {"jsonl_on_error"} - removed
+        if not callable(getattr(dataprof.Profiler, name, None))
+    )
+    assert missing == []
+
+
+def test_profiler_encoding_reads_a_windows_1252_csv(tmp_path):
+    path = tmp_path / "cafe.csv"
+    path.write_bytes("name\ncaf\u00e9\n".encode("windows-1252"))
+    report = dataprof.Profiler().encoding("windows-1252").profile(path)
+    assert report.rows == 1
+    assert report["name"].data_type == "string"
+    assert (
+        dataprof.profile(path, encoding="windows-1252").to_dict()["columns"]
+        == report.to_dict()["columns"]
+    )

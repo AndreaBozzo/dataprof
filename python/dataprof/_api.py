@@ -677,6 +677,16 @@ def profile(
             "or .to_native() to access the underlying native object, "
             "such as a DuckDB relation that dataprof can stream."
         )
+    # Query results that export Arrow through a method rather than the
+    # PyCapsule protocol, such as a dlt relation (iter_arrow, arrow).
+    arrow_methods = [
+        method
+        for method in ("iter_arrow", "arrow", "to_arrow")
+        if callable(getattr(type(source), method, None))
+    ]
+    if not hint and arrow_methods:
+        exports = " or ".join(f".{method}()" for method in arrow_methods)
+        hint = f" It exports Arrow: pass its {exports} result."
 
     raise TypeError(
         f"Unsupported source type: {type(source).__module__}.{type(source).__name__}. "

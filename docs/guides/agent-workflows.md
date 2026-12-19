@@ -9,7 +9,7 @@ These snippets teach coding agents how to use `dataprof` without dumping raw row
 
 When analyzing tabular data with dataprof:
 
-1. Call `dp.capabilities()` before profiling Parquet or a URL -- optional features are compiled in, not always present.
+1. Call `dp.capabilities()` before profiling Parquet -- optional features are compiled in, not always present.
 2. Start with `dp.profile(path, metrics=["schema"])` for a cheap first pass over columns, row count, and inferred types.
 3. Use `dp.profile(path)` for full profiling. It computes every metric pack by default; pass `metrics=[...]` only to narrow it to a subset of `schema`, `statistics`, `patterns`, `quality`.
 4. Before reporting any number, check `report.sampling_applied`, `report.truncation_reason`, `report.source_exhausted`, `report.low_sample_warning`, `report.error_count`, `report.ragged_row_count`, and `report.unterminated_quote`. Also read `report.quality_sampled_dimensions`, `report.quality_score_bounds`, and `report.quality_columns_without_value_checks`: a complete scan may still use sampled quality evidence or skip nested values. On columns, `is_approximate` flags sampled numeric statistics and `unique_count_is_approximate` flags estimated distinct counts.

@@ -99,3 +99,36 @@ def test_the_engine_is_still_recorded_on_the_report():
     report = dataprof.profile(CSV_FILE)
     assert report.engine == "columnar"
     assert report.to_dict()["execution"]["engine"] == "columnar"
+
+
+# Public names of dataprof 0.15.1 that 0.16 removed (#511, #1567).
+REMOVED_NAMES = [
+    "ProfilerConfig",
+    "RecordBatch",
+    "RowCountEstimate",
+    "SamplingStrategy",
+    "SchemaResult",
+    "StructureColumnSummary",
+    "StructureReport",
+    "analyze_database_async",
+    "analyze_structure",
+    "asyncio",
+    "column_to_dict",
+    "count_table_rows_async",
+    "get_table_schema_async",
+    "infer_schema",
+    "list_patterns",
+    "quick_row_count",
+    "test_connection_async",
+]
+
+
+@pytest.mark.parametrize("name", REMOVED_NAMES)
+def test_removed_name_says_what_to_use_instead(name: str) -> None:
+    with pytest.raises(AttributeError, match=rf"dataprof\.{name} was removed in 0\.16: \w"):
+        getattr(dataprof, name)
+
+
+def test_an_unknown_name_keeps_the_plain_error() -> None:
+    with pytest.raises(AttributeError, match=r"has no attribute 'no_such_name'"):
+        getattr(dataprof, "no_such_name")
