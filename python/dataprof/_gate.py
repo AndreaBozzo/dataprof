@@ -298,6 +298,8 @@ def _check_summary(check: QualityCheck) -> str:
         subject = ", ".join(repr(column) for column in check.key["columns"])
     label = f" [{subject}]" if subject is not None else ""
     line = f"{check.status}: {check.code}{label}: {check.message}"
+    if check.baseline_column is not None:
+        line += f" (baseline column {check.baseline_column!r})"
     repeats = check.key.get("repeats") if check.key is not None else None
     if repeats is not None:
         qualifier = (

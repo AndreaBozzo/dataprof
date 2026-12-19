@@ -5092,7 +5092,8 @@ impl QualityPolicy {
                 .push(self.null_increase_check(delta, baseline, current, &sides, column, *points));
         }
         if let Some(points) = self.max_null_percentage_increase_any {
-            if delta.schema.common.is_empty() {
+            let wildcard = wildcard_columns(delta, baseline, &sides.a);
+            if wildcard.is_empty() {
                 checks.push(self.no_shared_columns_check(
                     CheckCode::MaxNullPercentageIncrease,
                     Expectation::ChangeAtMost {
@@ -5102,7 +5103,7 @@ impl QualityPolicy {
                     current,
                 ));
             }
-            for column in &delta.schema.common {
+            for column in wildcard {
                 if !self.max_null_percentage_increase.contains_key(column) {
                     checks.push(
                         self.null_increase_check(delta, baseline, current, &sides, column, points),
@@ -5236,7 +5237,8 @@ impl QualityPolicy {
             );
         }
         if let Some(nulls) = self.max_null_count_increase_any {
-            if delta.schema.common.is_empty() {
+            let wildcard = wildcard_columns(delta, baseline, &sides.a);
+            if wildcard.is_empty() {
                 checks.push(self.no_shared_columns_check(
                     CheckCode::MaxNullCountIncrease,
                     Expectation::ChangeAtMost {
@@ -5246,7 +5248,7 @@ impl QualityPolicy {
                     current,
                 ));
             }
-            for column in &delta.schema.common {
+            for column in wildcard {
                 if !self.max_null_count_increase.contains_key(column) {
                     checks.push(self.null_count_increase_check(
                         delta, baseline, current, &sides, column, nulls,
@@ -5528,7 +5530,8 @@ impl QualityPolicy {
             );
         }
         if let Some(percent) = self.max_distinct_drop_any {
-            if delta.schema.common.is_empty() {
+            let wildcard = wildcard_columns(delta, baseline, &sides.a);
+            if wildcard.is_empty() {
                 checks.push(self.no_shared_columns_check(
                     CheckCode::MaxDistinctDrop,
                     distinct_drop_expectation(percent),
@@ -5536,7 +5539,7 @@ impl QualityPolicy {
                     current,
                 ));
             }
-            for column in &delta.schema.common {
+            for column in wildcard {
                 if !self.max_distinct_drop.contains_key(column) {
                     checks.push(self.distinct_drop_check(
                         delta, baseline, current, &sides, &facts, column, percent,
@@ -6215,6 +6218,28 @@ pub(crate) fn count_change(a: usize, b: usize) -> i64 {
 }
 
 /// Each side's columns by name. A side holds the first column of each name.
+/// The columns a wildcard baseline rule reads: the columns both reports
+/// share, then each current-only column whose trimmed name matches a baseline
+/// column (#1631). An ambiguous match is included, so the rule reports it as
+/// not evaluated instead of leaving the column out without a word.
+fn wildcard_columns<'d>(
+    delta: &'d ReportDelta,
+    baseline: &ReportSide,
+    baseline_by_name: &HashMap<&str, &ColumnSide>,
+) -> Vec<&'d String> {
+    let mut columns: Vec<&String> = delta.schema.common.iter().collect();
+    columns.extend(delta.schema.added.iter().filter(|added| {
+        match find_baseline_column(baseline, baseline_by_name, added) {
+            BaselineColumnMatch::Trimmed { name, .. } => {
+                delta.schema.removed.iter().any(|removed| removed == name)
+            }
+            BaselineColumnMatch::Ambiguous(_) => true,
+            BaselineColumnMatch::Exact(_) | BaselineColumnMatch::Missing => false,
+        }
+    }));
+    columns
+}
+
 fn columns_by_name(side: &ReportSide) -> HashMap<&str, &ColumnSide> {
     side.columns()
         .iter()

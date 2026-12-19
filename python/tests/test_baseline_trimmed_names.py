@@ -258,3 +258,32 @@ def test_forbid_removed_and_added_columns_unchanged(tmp_path: Path) -> None:
     assert len(added) == 1
     assert added[0].status == "failed"
     assert added[0].baseline_column is None
+
+
+def test_summary_names_the_baseline_column_it_read(tmp_path: Path) -> None:
+    base = tmp_path / "base.csv"
+    cur = tmp_path / "cur.csv"
+    base.write_text("year, GDP\n1948,422621\n1949,430000\n")
+    cur.write_text("year,GDP\n1948,455134\n1949,430000\n")
+    result = dp.profile(cur).check(baseline=dp.profile(base), forbid_value_changes=["GDP"])
+    assert result.verdict == "fail"
+    assert "(baseline column ' GDP')" in str(result)
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        {"max_null_percentage_increase": {"*": 0}},
+        {"max_null_count_increase": {"*": 0}},
+        {"max_distinct_drop": {"*": 0}},
+    ],
+    ids=lambda rule: next(iter(rule)),
+)
+def test_wildcard_rules_read_trimmed_pairs(tmp_path: Path, rule: dict[str, Any]) -> None:
+    base = tmp_path / "base.csv"
+    cur = tmp_path / "cur.csv"
+    base.write_text("id, GDP\n1,10\n2,20\n3,30\n4,40\n")
+    cur.write_text("id,GDP\n1,10\n2,\n3,10\n4,10\n")
+    result = dp.profile(cur).check(baseline=dp.profile(base), **rule)
+    paired = [check for check in result.checks if check.column == "GDP"]
+    assert [(c.status, c.baseline_column) for c in paired] == [("failed", " GDP")]

@@ -303,3 +303,71 @@ fn column_set_rules_still_treat_a_trimmed_header_as_removed_and_added() {
     assert_eq!(added.status, CheckStatus::Failed);
     assert_eq!(added.baseline_column, None);
 }
+
+/// A wildcard rule reads a trimmed pair as it reads a shared column, and a
+/// trimmed name that matches two baseline columns is reported, not dropped.
+#[test]
+fn wildcard_rules_read_trimmed_pairs() {
+    let mut wrong = Vec::new();
+    let policies: [(&str, CheckCode, QualityPolicy); 3] = [
+        (
+            "max_null_percentage_increase",
+            CheckCode::MaxNullPercentageIncrease,
+            QualityPolicy::new().max_null_percentage_increase_any(0.0),
+        ),
+        (
+            "max_null_count_increase",
+            CheckCode::MaxNullCountIncrease,
+            QualityPolicy::new().max_null_count_increase_any(0),
+        ),
+        (
+            "max_distinct_drop",
+            CheckCode::MaxDistinctDrop,
+            QualityPolicy::new().max_distinct_drop_any(0.0),
+        ),
+    ];
+    for (base_header, cur_header) in [("id, GDP", "id,GDP"), ("id,GDP", "id,GDP\t")] {
+        let baseline = profile_csv(&format!("{base_header}\n1,10\n2,20\n3,30\n4,40\n"), None);
+        let current = profile_csv(&format!("{cur_header}\n1,10\n2,\n3,10\n4,10\n"), None);
+        for (label, code, policy) in &policies {
+            let result = against(policy, &current, &baseline);
+            let paired: Vec<&Check> = result
+                .checks
+                .iter()
+                .filter(|check| check.code == *code && check.column.as_deref() != Some("id"))
+                .collect();
+            match paired.as_slice() {
+                [check]
+                    if check.status == CheckStatus::Failed
+                        && check.baseline_column.as_deref()
+                            == Some(base_header.split(',').nth(1).unwrap()) => {}
+                other => wrong.push(format!(
+                    "{label} {base_header:?} -> {cur_header:?}: {:?}",
+                    other
+                        .iter()
+                        .map(|c| (
+                            c.column.clone(),
+                            c.status.clone(),
+                            c.baseline_column.clone()
+                        ))
+                        .collect::<Vec<_>>()
+                )),
+            }
+        }
+    }
+    // Two baseline columns trim to the current name: not evaluated, not left out.
+    let baseline = profile_csv("id, GDP,GDP \n1,10,10\n2,20,20\n", None);
+    let current = profile_csv("id,GDP\t\n1,10\n2,20\n", None);
+    for (label, code, policy) in &policies {
+        let result = against(policy, &current, &baseline);
+        let ambiguous = result.checks.iter().any(|check| {
+            check.code == *code
+                && check.status == CheckStatus::NotEvaluated(NotEvaluated::NotInBaseline)
+                && check.message.contains("\" GDP\"")
+        });
+        if !ambiguous {
+            wrong.push(format!("{label}: ambiguous trimmed match left out"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
