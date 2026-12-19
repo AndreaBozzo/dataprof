@@ -10,10 +10,13 @@ raises ``ValueError`` naming the format and the way forward.
 
 from __future__ import annotations
 
+import bz2
 import gzip
 import io
+import lzma
 import os
 import re
+import shutil
 import subprocess
 import sys
 import zipfile
@@ -208,7 +211,126 @@ def test_arrow_ipc_suggestions_run_as_pasted(tmp_path: Path) -> None:
 
 
 def test_text_that_starts_like_a_signature_is_not_refused(tmp_path: Path) -> None:
-    path = tmp_path / "par1.csv"
-    path.write_bytes(b"PAR1,PAR2\n1,2\n3,4\n")
-    report = dp.profile(path)
-    assert report.rows == 2
+    wrong = []
+    for name, payload in [
+        ("par1.csv", b"PAR1,PAR2\n1,2\n3,4\n"),
+        # The ORC, Avro and bzip2 markers in text (#891).
+        ("orc.csv", b"ORC,x\n1,2\n3,ORC\n"),
+        ("obj.csv", b"Obj,x\n1,2\n3,4\n"),
+        ("bzh.csv", b"BZh9,x\n1,2\n3,4\n"),
+    ]:
+        path = tmp_path / name
+        path.write_bytes(payload)
+        report = dp.profile(path)
+        if report.rows != 2:
+            wrong.append(f"{name}: {report.rows} rows")
+    assert not wrong, wrong
+
+
+def _orc() -> bytes:
+    orc = pytest.importorskip("pyarrow.orc")
+    buffer = io.BytesIO()
+    orc.write_table(pa.table({"id": [1, 2, 3], "city": ["Rome", None, "Milan"]}), buffer)
+    return buffer.getvalue()
+
+
+def _avro() -> bytes:
+    pl = pytest.importorskip("polars")
+    buffer = io.BytesIO()
+    pl.DataFrame({"id": [1, 2, 3], "city": ["Rome", None, "Milan"]}).write_avro(buffer)
+    return buffer.getvalue()
+
+
+_OLE2 = bytes.fromhex("d0cf11e0a1b11ae1") + bytes(504)
+
+
+def test_more_binary_formats_fail_with_what_they_are_even_with_an_encoding(
+    tmp_path: Path,
+) -> None:
+    """bzip2, xz, ORC, Avro and legacy Excel files are named, not decoded (#891).
+
+    They used to reach the CSV reader, which called them windows-1252 or
+    latin-1 text and suggested that encoding; with it, the file profiled as
+    garbage and a gate judged that report.
+    """
+    files = [
+        ("data.csv.bz2", bz2.compress(CSV_TEXT), "bzip2-compressed"),
+        ("bzip2.csv", bz2.compress(CSV_TEXT), "bzip2-compressed"),
+        ("empty_bzip2.csv", bz2.compress(b""), "bzip2-compressed"),
+        ("xz.csv", lzma.compress(CSV_TEXT), "xz-compressed"),
+        ("orc.csv", _orc(), "an ORC file"),
+        ("orc_no_extension", _orc(), "an ORC file"),
+        ("avro.jsonl", _avro(), "an Avro container file"),
+        ("sheet.csv", _OLE2, "a legacy Office file"),
+    ]
+    wrong = []
+    for name, payload, detected in files:
+        path = tmp_path / name
+        path.write_bytes(payload)
+        for label, run in [
+            ("profile", lambda p: dp.profile(p)),
+            ("profile windows-1252", lambda p: dp.profile(p, encoding="windows-1252")),
+        ]:
+            try:
+                run(path)
+            except ValueError as err:
+                # The encoding option is refused outright for a name that is
+                # not CSV; on a CSV name the file must be named for what it is.
+                named = label == "profile" or name.endswith(".csv")
+                if named and detected not in str(err):
+                    wrong.append(f"{label} / {name}: does not say {detected!r}: {err}")
+            else:
+                wrong.append(f"{label} / {name}: profiled a binary file as text")
+    assert not wrong, "\n".join(wrong)
+
+
+def test_orc_and_avro_suggestions_profile_the_file_as_pasted(tmp_path: Path) -> None:
+    """The reader call in each refusal, run in a fresh interpreter, gives a
+    table or frame that dataprof profiles with every row."""
+    wrong = []
+    for name, payload, detected in [
+        ("orc.csv", _orc(), "an ORC file"),
+        ("avro.csv", _avro(), "an Avro container file"),
+    ]:
+        path = tmp_path / name
+        path.write_bytes(payload)
+        with pytest.raises(ValueError, match=detected) as excinfo:
+            dp.profile(path)
+        snippets = re.findall(r"`(import [^`]*)`", str(excinfo.value))
+        if len(snippets) != 1:
+            wrong.append(f"{name}: snippets {snippets}: {excinfo.value}")
+            continue
+        module, call = snippets[0].removeprefix("import ").split("; ", 1)
+        script = f"import {module}, dataprof\nprint(dataprof.profile({call}).rows)"
+        result = subprocess.run(
+            [sys.executable, "-c", script], capture_output=True, text=True, check=False
+        )
+        if result.returncode != 0 or result.stdout.strip() != "3":
+            wrong.append(f"{name}: {snippets[0]}: {result.stdout}{result.stderr}")
+    assert not wrong, "\n".join(wrong)
+
+
+@pytest.mark.parametrize(
+    ("compress", "tool"), [(bz2.compress, "bunzip2"), (lzma.compress, "xz")], ids=["bzip2", "xz"]
+)
+def test_decompress_suggestions_run_as_pasted(
+    tmp_path: Path, compress: Callable[[bytes], bytes], tool: str
+) -> None:
+    """The command in a bzip2 or xz refusal decompresses the file beside it."""
+    if os.name != "nt" and shutil.which(tool) is None:
+        pytest.skip(f"{tool} is not installed")
+    suffix = ".bz2" if tool == "bunzip2" else ".xz"
+    path = tmp_path / f"data.csv{suffix}"
+    path.write_bytes(compress(CSV_TEXT))
+    with pytest.raises(ValueError) as excinfo:
+        dp.profile(path)
+    commands = re.findall(r"\(e\.g\. `([^`]*)`\)", str(excinfo.value))
+    assert len(commands) == 1, excinfo.value
+    command = commands[0]
+    if os.name == "nt":
+        # The hint says `python`; run the interpreter of this test instead.
+        command = f'"{sys.executable}"' + command.removeprefix("python")
+    result = subprocess.run(command, shell=True, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, f"{command}\n{result.stderr}"
+    assert path.exists()
+    assert dp.profile(tmp_path / "data.csv").rows == 3
