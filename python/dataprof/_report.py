@@ -320,8 +320,32 @@ def _load_policy_file(policy_path: str) -> dict[str, _Any]:
     return _policy_file_keywords(raw_bytes, shown)
 
 
+def _non_string_key_path(value: object, path: str = "policy") -> str | None:
+    """The path of the first mapping key that is not a string, which JSON cannot hold."""
+    if isinstance(value, _Mapping):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                return f"{path}[{key!r}]"
+            found = _non_string_key_path(item, f"{path}[{key!r}]")
+            if found is not None:
+                return found
+    elif isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            found = _non_string_key_path(item, f"{path}[{index}]")
+            if found is not None:
+                return found
+    return None
+
+
 def _load_policy_mapping(policy: _Mapping[str, _Any]) -> dict[str, _Any]:
     """Read a policy given as a mapping through the same strict loader as a file."""
+    # json.dumps would turn a key such as 1 or True into "1" or "true", a
+    # column name a policy file could only spell as text.
+    bad_key = _non_string_key_path(policy)
+    if bad_key is not None:
+        raise TypeError(
+            f"policy mapping keys must be strings, as in a policy file: {bad_key} is not"
+        )
     try:
         raw_bytes = _json.dumps(dict(policy), allow_nan=False).encode("utf-8")
     except (TypeError, ValueError) as exc:

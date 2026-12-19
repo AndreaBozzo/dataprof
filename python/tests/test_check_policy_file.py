@@ -781,3 +781,10 @@ def test_policy_mapping_reads_through_the_strict_loader(sample_csv: Path, tmp_pa
     for bad in ({"min_rows": Path("x")}, {"max_quality_score_drop": float("nan")}):
         with pytest.raises(TypeError, match="policy mapping must hold JSON values"):
             report.check(policy=bad)
+    for bad_keys, where in (
+        ({"max_null_count": {1: 0}}, r"policy\['max_null_count'\]\[1\]"),
+        ({"max_null_count": {True: 0}}, r"policy\['max_null_count'\]\[True\]"),
+        ({"unique_columns": [{None: 1}]}, r"policy\['unique_columns'\]\[0\]\[None\]"),
+    ):
+        with pytest.raises(TypeError, match=rf"keys must be strings.*{where}"):
+            report.check(policy=bad_keys)

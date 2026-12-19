@@ -2049,10 +2049,11 @@ Python code can gate on the same file in-process with `report.check(policy=...)`
 which reads it through the same strict loader (unknown keys, duplicate keys, and
 quoted thresholds raise `ValueError` naming the file, and a leading BOM is
 accepted). `policy=` also takes a mapping with the same keys, such as
-`baseline.starter_policy()`. Every keyword passed alongside `policy=` replaces
-the file's value for that key, even when it equals the default (an explicit
-`scope="full_source"` wins over `"scope": "observed"` in the file), and
-`baseline=` combines with it. A file that sets the CLI `promote` checkpoint
+`baseline.starter_policy()`. Every keyword passed alongside `policy=` with a
+value other than `None` replaces the file's value for that key, even when it
+equals the default (an explicit `scope="full_source"` wins over
+`"scope": "observed"` in the file); a keyword passed as `None` keeps the file's
+value, and `baseline=` combines with it. A file that sets the CLI `promote` checkpoint
 option raises `ValueError`; save the passing report with `report.save(path)`
 instead:
 
