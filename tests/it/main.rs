@@ -7,6 +7,7 @@ mod analysis_option_parity;
 #[cfg(feature = "parquet")]
 mod arrow_map_duplicate_rows;
 mod arrow_stream_format;
+mod baseline_date_forms_upgrade;
 mod baseline_gate;
 mod baseline_trimmed_names;
 mod benchmark_fixtures;

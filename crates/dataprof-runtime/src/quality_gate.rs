@@ -6325,8 +6325,7 @@ fn pair_fingerprint_changed(
     let definition_b = fingerprint_definition(delta.metric_semantics.b.as_ref());
     let comparable = definition_a.is_some()
         && definition_a == definition_b
-        && sides.a.date_forms().is_some()
-        && sides.a.date_forms() == sides.b.date_forms()
+        && fingerprint_date_forms_comparable(sides, a, b)
         && sides
             .a
             .struct_parent_nulls_comparable(baseline_name, sides.b, current_name)
@@ -6338,6 +6337,24 @@ fn pair_fingerprint_changed(
             Some(a != b)
         })
         .flatten()
+}
+
+/// An unrecorded grammar keeps the fingerprints incomparable. With two
+/// recorded grammars, only cells they may read differently block comparison.
+fn fingerprint_date_forms_comparable(
+    sides: &Sides<&ReportSide>,
+    a: &ColumnSide,
+    b: &ColumnSide,
+) -> bool {
+    let (left, right) = (sides.a.date_forms(), sides.b.date_forms());
+    if left.is_none() || right.is_none() {
+        return false;
+    }
+    if left == right {
+        return true;
+    }
+    let change = date_forms_change(left, right);
+    !a.may_reclassify_date_forms(change) && !b.may_reclassify_date_forms(change)
 }
 
 /// `(b - a) / a` in percent, at the serialized precision. `a` is positive.
@@ -6456,7 +6473,7 @@ fn baseline_reading(
 }
 
 /// Why a column both sides profiled has no comparable fingerprints, when
-/// `pair_fingerprint_changed` or `ReportDelta` left `fingerprint_changed` unset.
+/// `pair_fingerprint_changed` left the comparison undecided.
 fn fingerprint_gap(
     delta: &ReportDelta,
     sides: &Sides<&ReportSide>,
@@ -6479,13 +6496,7 @@ fn fingerprint_gap(
         null_tokens_gap()
     } else if definition_a.zip(definition_b).is_some_and(|(a, b)| a != b) {
         not_comparable("column_fingerprint")
-    } else if definition_a.is_some()
-        && (sides.a.date_forms().is_none() || sides.a.date_forms() != sides.b.date_forms())
-    {
-        // The canonical encoding reads a value by its lexical class, so the
-        // date grammar is part of the fingerprint's definition (#815). An
-        // unrecorded grammar is unknown, as in `ReportDelta`, also when a
-        // stored report is the current side.
+    } else if definition_a.is_some() && !fingerprint_date_forms_comparable(sides, a, b) {
         not_comparable("date_forms")
     } else if a.fingerprint.is_none() || b.fingerprint.is_none() {
         NotEvaluated::FingerprintUnavailable {

@@ -22,7 +22,7 @@ from collections.abc import (
 from dataclasses import dataclass as _dataclass, field as _field
 from typing import TYPE_CHECKING, Any as _Any, Literal as _Literal
 
-from ._dataprof import QualityPolicy as _QualityPolicy, __version__ as _version
+from ._dataprof import QualityPolicy as _QualityPolicy, __version__ as _version, _starter_date_forms
 from ._report_schema import (
     _DATA_TYPES,
     GATE_RESULT_SCHEMA_VERSION as _SCHEMA_VERSION,
@@ -517,11 +517,15 @@ def _derive_starter_policy(baseline: _Any) -> dict[str, _Any]:
     max_null_count_increase: dict[str, int] = {}
     forbid_date_regression: list[str] = []
 
-    # The null-count delta and text-date regression rules compare a recorded
-    # definition on both sides; a baseline that did not record it would leave
-    # the rule not evaluated even against an unchanged source.
+    # Date regression needs the same recorded grammar on both sides. A
+    # changed grammar can also retype columns against an unchanged source.
     null_tokens_recorded = metric_semantics.get("null_tokens") is not None
-    date_forms_recorded = metric_semantics.get("date_forms") is not None
+    same_date_forms, date_retyped = (
+        _starter_date_forms(baseline._delta_input())
+        if metric_semantics.get("date_forms") is not None
+        else (False, [])
+    )
+    date_retyped_columns = set(date_retyped)
     declared_text_recorded = metric_semantics.get("declared_text_typing") is not None
 
     for name in baseline:
@@ -543,7 +547,12 @@ def _derive_starter_policy(baseline: _Any) -> dict[str, _Any]:
             and col.native_type is not None
             and col.invalid_count != 0
         )
-        if non_null > 0 and dtype in _DATA_TYPES and not retyped_text:
+        if (
+            non_null > 0
+            and dtype in _DATA_TYPES
+            and not retyped_text
+            and name not in date_retyped_columns
+        ):
             column_types[name] = dtype
 
         if (
@@ -563,7 +572,7 @@ def _derive_starter_policy(baseline: _Any) -> dict[str, _Any]:
             full_read
             and dtype == "date"
             and null_tokens_recorded
-            and date_forms_recorded
+            and same_date_forms
             and isinstance(col.max_datetime, str)
             and col.max_datetime != ""
             and _date_statistics_complete(metric_semantics, non_null, col.type_homogeneity)
