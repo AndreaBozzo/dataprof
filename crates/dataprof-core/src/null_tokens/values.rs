@@ -367,8 +367,8 @@ pub fn is_nan_spelling(value: &str) -> bool {
 
 #[derive(Debug, Default)]
 struct Numbers {
-    /// Canonical coefficients by sign and exponent. A vocabulary holds a few
-    /// numbers, so a scan beats hashing the key of every cell (#1565).
+    /// Canonical coefficients by sign and exponent, sorted by that key so a
+    /// cell finds its bucket by binary search instead of hashing (#1565).
     digits: Vec<((bool, i128), Vec<String>)>,
     /// Whether any token is negative, any is positive, and any is zero.
     /// Zero is never negative, so a `-0` cell can match the zero token.
@@ -442,6 +442,7 @@ impl Numbers {
             }
         }
         out.digits = digits.into_iter().collect();
+        out.digits.sort_unstable_by_key(|(bucket, _)| *bucket);
         for (_, bucket) in &mut out.digits {
             bucket.sort_unstable();
         }
@@ -469,9 +470,10 @@ impl Numbers {
             return false;
         };
         self.digits
-            .iter()
-            .find(|(bucket, _)| *bucket == (key.negative, key.exp))
-            .is_some_and(|(_, entries)| {
+            .binary_search_by_key(&(key.negative, key.exp), |(bucket, _)| *bucket)
+            .ok()
+            .is_some_and(|index| {
+                let entries = &self.digits[index].1;
                 entries
                     .binary_search_by(|digits| {
                         digits
@@ -506,6 +508,10 @@ mod tests {
     fn prefilters_agree_with_the_unfiltered_match() {
         let long = "x".repeat(130);
         let longer = "x".repeat(131);
+        // Many (sign, exponent) buckets, so a lookup that assumed few or an
+        // unsorted bucket list would miss.
+        let mut many: Vec<String> = (1..=60).map(|exp| format!("1e{exp}")).collect();
+        many.extend(["-5e3".to_string(), "7e-2".to_string(), "123".to_string()]);
         let vocabularies: Vec<NullValues> = vec![
             NullValues::add(["MISSING", "-999999"]),
             NullValues::replace(["999999", "-1", "1.5", "0"]),
@@ -513,6 +519,7 @@ mod tests {
             NullValues::replace(["-0.25", "3e7", "é", long.as_str()]),
             NullValues::replace(["", "-"]),
             NullValues::typed_only(),
+            NullValues::replace(many.iter().map(String::as_str)),
         ];
         let cells = [
             "",
@@ -564,6 +571,14 @@ mod tests {
             "ée",
             long.as_str(),
             longer.as_str(),
+            "1e30",
+            "10e29",
+            "1000",
+            "1e61",
+            "-5000",
+            "-5e3",
+            "0.07",
+            "123.0",
             "1e400",
             "-1e-400",
         ];
