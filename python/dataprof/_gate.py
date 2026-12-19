@@ -98,6 +98,10 @@ class QualityCheck:
     findings: tuple[dict[str, _Any], ...] = ()
     #: Ordered columns and, on failure, evidence of repeated tuples.
     key: dict[str, _Any] | None = None
+    #: The baseline column name read when it differed from ``column`` (after
+    #: trimming header whitespace). ``None`` when names matched exactly or
+    #: when no baseline column was paired.
+    baseline_column: str | None = None
 
     @property
     def is_violation(self) -> bool:
@@ -109,6 +113,8 @@ class QualityCheck:
         document: dict[str, _Any] = {"code": self.code}
         if self.column is not None:
             document["column"] = self.column
+        if self.baseline_column is not None:
+            document["baseline_column"] = self.baseline_column
         if self.dimension is not None:
             document["dimension"] = self.dimension
         if self.finding is not None:
@@ -292,6 +298,8 @@ def _check_summary(check: QualityCheck) -> str:
         subject = ", ".join(repr(column) for column in check.key["columns"])
     label = f" [{subject}]" if subject is not None else ""
     line = f"{check.status}: {check.code}{label}: {check.message}"
+    if check.baseline_column is not None:
+        line += f" (baseline column {check.baseline_column!r})"
     repeats = check.key.get("repeats") if check.key is not None else None
     if repeats is not None:
         qualifier = (
@@ -399,6 +407,7 @@ class _Policy:
 _CHECK_FIELDS = (
     "code",
     "column",
+    "baseline_column",
     "dimension",
     "expected",
     "observed",
@@ -419,6 +428,7 @@ def _check_from_document(document: dict[str, _Any]) -> QualityCheck:
     return QualityCheck(
         code=document["code"],
         column=document.get("column"),
+        baseline_column=document.get("baseline_column"),
         dimension=document.get("dimension"),
         expected=document["expected"],
         observed=document.get("observed"),

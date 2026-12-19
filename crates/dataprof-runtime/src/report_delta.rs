@@ -932,7 +932,17 @@ impl ReportDelta {
     /// Whether both sides recorded the same effective null vocabulary for
     /// `column`.
     pub(crate) fn column_null_tokens_comparable(&self, column: &str) -> bool {
-        NullTokenSet::compare_for_column(
+        self.paired_column_null_tokens_comparable(column, column)
+    }
+
+    /// Whether both sides recorded the same effective null vocabulary for
+    /// `baseline_column` paired with `current_column`.
+    pub(crate) fn paired_column_null_tokens_comparable(
+        &self,
+        baseline_column: &str,
+        current_column: &str,
+    ) -> bool {
+        let (a, b) = (
             self.metric_semantics
                 .a
                 .as_ref()
@@ -941,8 +951,13 @@ impl ReportDelta {
                 .b
                 .as_ref()
                 .and_then(|s| s.null_tokens.as_ref()),
-            column,
-        ) == NullTokensComparison::Equal
+        );
+        match (a, b) {
+            (Some(left), Some(right)) => {
+                left.rule_for_column(baseline_column) == right.rule_for_column(current_column)
+            }
+            _ => false,
+        }
     }
 
     /// Whether both sides recorded the same effective null vocabulary for
@@ -1871,6 +1886,23 @@ impl ReportSide {
         self.metric_semantics
             .as_ref()
             .is_some_and(|semantics| semantics.struct_parent_nulls.is_some())
+    }
+
+    /// Whether this side and `other` have comparable struct parent-null
+    /// definitions for `column` paired with `other_column`.
+    pub(crate) fn struct_parent_nulls_comparable(
+        &self,
+        column: &str,
+        other: &Self,
+        other_column: &str,
+    ) -> bool {
+        let incomparable = |recorded: &Self, recorded_col: &str, legacy: &Self| {
+            recorded.records_struct_parent_nulls()
+                && !legacy.records_struct_parent_nulls()
+                && legacy.may_have_struct_parent_nulls
+                && recorded.struct_parent_null_columns.contains(recorded_col)
+        };
+        !incomparable(self, column, other) && !incomparable(other, other_column, self)
     }
 
     /// Whether a column the side scored may hold a value that the two

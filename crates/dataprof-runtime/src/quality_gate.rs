@@ -290,8 +290,8 @@ use crate::profile_report::{
     SourceIdentity, schema_document,
 };
 use crate::report_delta::{
-    ColumnChange, ColumnSide, ConfigurationComparison, RecordedHints, ReportDelta, ReportPair,
-    ReportSide, SchemaChange, ScoreChange, Sides, date_forms_change, fingerprint_definition,
+    ColumnSide, ConfigurationComparison, RecordedHints, ReportDelta, ReportPair, ReportSide,
+    SchemaChange, ScoreChange, Sides, date_forms_change, fingerprint_definition,
 };
 
 /// Version of the serialized [`GateResult`] document.
@@ -996,6 +996,12 @@ pub struct Check {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
     pub column: Option<String>,
+    /// The baseline column name read when it differed from `column` (after
+    /// trimming header whitespace). Absent when names matched exactly or when
+    /// no baseline column was paired.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub baseline_column: Option<String>,
     /// The quality dimension it concerns, when it concerns one.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "QualityDimension")]
@@ -2201,6 +2207,7 @@ impl QualityPolicy {
             checks.push(Check {
                 code,
                 column: column.map(str::to_owned),
+                baseline_column: None,
                 dimension,
                 finding: None,
                 findings: Vec::new(),
@@ -2485,11 +2492,6 @@ impl QualityPolicy {
         }
         let baseline = columns_by_name(sides.a);
         let current = columns_by_name(sides.b);
-        let changes: HashMap<_, _> = delta
-            .columns
-            .iter()
-            .map(|column| (column.name.as_str(), column.fingerprint_changed))
-            .collect();
         self.forbid_value_changes
             .iter()
             .map(|column| {
@@ -2497,6 +2499,7 @@ impl QualityPolicy {
                 let mut check = Check {
                     code: CheckCode::ForbidValueChanges,
                     column: Some(column.clone()),
+                    baseline_column: None,
                     dimension: None,
                     finding: None,
                     findings: Vec::new(),
@@ -2515,25 +2518,40 @@ impl QualityPolicy {
                     status: CheckStatus::Passed,
                     message: String::new(),
                 };
-                let reason = match (baseline.get(name), current.get(name)) {
-                    (_, None) => NotEvaluated::ColumnNotProfiled,
-                    (None, Some(_)) => NotEvaluated::NotInBaseline,
-                    (Some(a), Some(b)) => {
-                        if let Some(Some(changed)) = changes.get(name) {
-                            if *changed {
-                                check.status = CheckStatus::Failed;
-                                check.message =
-                                    "this column's fingerprint differs from the baseline".into();
-                            } else {
-                                check.message =
-                                    "this column's fingerprint matches the baseline".into();
-                            }
-                            return check;
-                        }
-                        fingerprint_gap(delta, sides, name, a, b)
+                let subject = "this column's fingerprint";
+                let Some(b) = current.get(name).copied() else {
+                    return not_evaluated_change(check, NotEvaluated::ColumnNotProfiled, subject);
+                };
+                let (a, baseline_name) = match find_baseline_column(sides.a, &baseline, name) {
+                    BaselineColumnMatch::Exact(col) => (col, name),
+                    BaselineColumnMatch::Trimmed {
+                        column: col,
+                        name: matched,
+                    } => {
+                        check.baseline_column = Some(matched.to_string());
+                        (col, matched)
+                    }
+                    BaselineColumnMatch::Ambiguous(candidates) => {
+                        return ambiguous_baseline_check(check, &candidates);
+                    }
+                    BaselineColumnMatch::Missing => {
+                        return not_evaluated_change(check, NotEvaluated::NotInBaseline, subject);
                     }
                 };
-                not_evaluated_change(check, reason, "this column's fingerprint")
+                if let Some(changed) =
+                    pair_fingerprint_changed(delta, sides, baseline_name, name, a, b)
+                {
+                    if changed {
+                        check.status = CheckStatus::Failed;
+                        check.message =
+                            "this column's fingerprint differs from the baseline".into();
+                    } else {
+                        check.message = "this column's fingerprint matches the baseline".into();
+                    }
+                    return check;
+                }
+                let reason = fingerprint_gap(delta, sides, baseline_name, name, a, b);
+                not_evaluated_change(check, reason, subject)
             })
             .collect()
     }
@@ -2565,34 +2583,18 @@ impl QualityPolicy {
         columns: &Sides<HashMap<&str, &ColumnSide>>,
         column: &str,
     ) -> Check {
-        let (a, b) = (
-            columns.a.get(column).copied(),
-            columns.b.get(column).copied(),
-        );
-        let date_a = a.and_then(|side| side.date_stats.as_ref());
+        let subject = "this column's newest date";
+        let b = columns.b.get(column).copied();
         let date_b = b.and_then(|side| side.date_stats.as_ref());
-        let newest_a = date_a.and_then(|stats| stats.max_datetime);
         let newest_b = date_b.and_then(|stats| stats.max_datetime);
-        let struct_ok = !delta.incomparable_struct_null_columns.contains(column);
-        let tokens_ok = delta.column_null_tokens_comparable(column);
-        let nulls_comparable = struct_ok && tokens_ok;
-        let evidence = Sides {
-            a: match (newest_a, date_a) {
-                (Some(_), Some(stats)) => delta.reports.a.evidence.and(stats.statistics_evidence),
-                _ => delta.reports.a.evidence,
-            },
-            b: match (newest_b, date_b) {
-                (Some(_), Some(stats)) => delta.reports.b.evidence.and(stats.statistics_evidence),
-                _ => delta.reports.b.evidence,
-            },
+        let evidence_b = match (newest_b, date_b) {
+            (Some(_), Some(stats)) => delta.reports.b.evidence.and(stats.statistics_evidence),
+            _ => delta.reports.b.evidence,
         };
-        let change = newest_a
-            .zip(newest_b)
-            .filter(|_| nulls_comparable)
-            .map(|(a, b)| (b - a).num_days());
         let mut check = Check {
             code: CheckCode::ForbidDateRegression,
             column: Some(column.to_string()),
+            baseline_column: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -2600,24 +2602,70 @@ impl QualityPolicy {
             expected: date_regression_expectation(),
             observed: newest_b.map(MetricValue::Date),
             scope: self.scope,
-            evidence: evidence.b,
+            evidence: evidence_b,
             bounds: None,
             baseline: Some(BaselineReading {
-                observed: newest_a.map(MetricValue::Date),
-                evidence: evidence.a,
-                change: change.map(MetricValue::Days),
+                observed: None,
+                evidence: delta.reports.a.evidence,
+                change: None,
                 bounds: None,
             }),
             status: CheckStatus::Passed,
             message: String::new(),
         };
-        let subject = "this column's newest date";
         let Some(b) = b else {
+            let exact_a = columns.a.get(column).copied();
+            let date_a = exact_a.and_then(|side| side.date_stats.as_ref());
+            let newest_a = date_a.and_then(|stats| stats.max_datetime);
+            let evidence_a = match (newest_a, date_a) {
+                (Some(_), Some(stats)) => delta.reports.a.evidence.and(stats.statistics_evidence),
+                _ => delta.reports.a.evidence,
+            };
+            check.baseline = Some(BaselineReading {
+                observed: newest_a.map(MetricValue::Date),
+                evidence: evidence_a,
+                change: None,
+                bounds: None,
+            });
             return not_evaluated_change(check, NotEvaluated::ColumnNotProfiled, subject);
         };
-        let Some(a) = a else {
-            return not_evaluated_change(check, NotEvaluated::NotInBaseline, subject);
+        let (a, baseline_name) = match find_baseline_column(sides.a, &columns.a, column) {
+            BaselineColumnMatch::Exact(col) => (col, column),
+            BaselineColumnMatch::Trimmed { column: col, name } => {
+                check.baseline_column = Some(name.to_string());
+                (col, name)
+            }
+            BaselineColumnMatch::Ambiguous(candidates) => {
+                return ambiguous_baseline_check(check, &candidates);
+            }
+            BaselineColumnMatch::Missing => {
+                return not_evaluated_change(check, NotEvaluated::NotInBaseline, subject);
+            }
         };
+        let date_a = a.date_stats.as_ref();
+        let newest_a = date_a.and_then(|stats| stats.max_datetime);
+        let struct_ok = sides
+            .a
+            .struct_parent_nulls_comparable(baseline_name, sides.b, column);
+        let tokens_ok = delta.paired_column_null_tokens_comparable(baseline_name, column);
+        let nulls_comparable = struct_ok && tokens_ok;
+        let evidence = Sides {
+            a: match (newest_a, date_a) {
+                (Some(_), Some(stats)) => delta.reports.a.evidence.and(stats.statistics_evidence),
+                _ => delta.reports.a.evidence,
+            },
+            b: evidence_b,
+        };
+        let change = newest_a
+            .zip(newest_b)
+            .filter(|_| nulls_comparable)
+            .map(|(a, b)| (b - a).num_days());
+        check.baseline = Some(BaselineReading {
+            observed: newest_a.map(MetricValue::Date),
+            evidence: evidence.a,
+            change: change.map(MetricValue::Days),
+            bounds: None,
+        });
         if !struct_ok && (newest_a.is_some() || newest_b.is_some()) {
             return not_evaluated_change(check, struct_parent_nulls_gap(), subject);
         }
@@ -2803,15 +2851,10 @@ impl QualityPolicy {
         column: &str,
         max_days: u32,
     ) -> Check {
-        let (a, b) = (
-            columns.a.get(column).copied(),
-            columns.b.get(column).copied(),
-        );
-        let date_a = a.and_then(|side| side.date_stats.as_ref());
+        let subject = "this column's date lag";
+        let b = columns.b.get(column).copied();
         let date_b = b.and_then(|side| side.date_stats.as_ref());
-        let newest_a = date_a.and_then(|stats| stats.max_datetime);
         let newest_b = date_b.and_then(|stats| stats.max_datetime);
-        let baseline_lag = date_a.and_then(|stats| stats.carried_lag_days);
         let current_clock = report
             .quality
             .as_ref()
@@ -2820,26 +2863,14 @@ impl QualityPolicy {
         let current_lag = newest_b
             .zip(current_clock)
             .map(|(newest, clock)| (clock.reference_date - newest).num_days());
-        let struct_ok = !delta.incomparable_struct_null_columns.contains(column);
-        let tokens_ok = delta.column_null_tokens_comparable(column);
-        let nulls_comparable = struct_ok && tokens_ok;
-        let evidence = Sides {
-            a: match (newest_a, date_a) {
-                (Some(_), Some(stats)) => delta.reports.a.evidence.and(stats.statistics_evidence),
-                _ => delta.reports.a.evidence,
-            },
-            b: match (newest_b, date_b) {
-                (Some(_), Some(stats)) => delta.reports.b.evidence.and(stats.statistics_evidence),
-                _ => delta.reports.b.evidence,
-            },
+        let evidence_b = match (newest_b, date_b) {
+            (Some(_), Some(stats)) => delta.reports.b.evidence.and(stats.statistics_evidence),
+            _ => delta.reports.b.evidence,
         };
-        let change = baseline_lag
-            .zip(current_lag)
-            .filter(|_| nulls_comparable)
-            .map(|(base, cur)| cur - base);
         let mut check = Check {
             code: CheckCode::MaxDateLagIncrease,
             column: Some(column.to_string()),
+            baseline_column: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -2847,24 +2878,72 @@ impl QualityPolicy {
             expected: date_lag_increase_expectation(max_days),
             observed: current_lag.map(MetricValue::Days),
             scope: self.scope,
-            evidence: evidence.b,
+            evidence: evidence_b,
             bounds: None,
             baseline: Some(BaselineReading {
-                observed: baseline_lag.map(MetricValue::Days),
-                evidence: evidence.a,
-                change: change.map(MetricValue::Days),
+                observed: None,
+                evidence: delta.reports.a.evidence,
+                change: None,
                 bounds: None,
             }),
             status: CheckStatus::Passed,
             message: String::new(),
         };
-        let subject = "this column's date lag";
         let Some(b) = b else {
+            let exact_a = columns.a.get(column).copied();
+            let date_a = exact_a.and_then(|side| side.date_stats.as_ref());
+            let newest_a = date_a.and_then(|stats| stats.max_datetime);
+            let baseline_lag = date_a.and_then(|stats| stats.carried_lag_days);
+            let evidence_a = match (newest_a, date_a) {
+                (Some(_), Some(stats)) => delta.reports.a.evidence.and(stats.statistics_evidence),
+                _ => delta.reports.a.evidence,
+            };
+            check.baseline = Some(BaselineReading {
+                observed: baseline_lag.map(MetricValue::Days),
+                evidence: evidence_a,
+                change: None,
+                bounds: None,
+            });
             return not_evaluated_change(check, NotEvaluated::ColumnNotProfiled, subject);
         };
-        let Some(a) = a else {
-            return not_evaluated_change(check, NotEvaluated::NotInBaseline, subject);
+        let (a, baseline_name) = match find_baseline_column(sides.a, &columns.a, column) {
+            BaselineColumnMatch::Exact(col) => (col, column),
+            BaselineColumnMatch::Trimmed { column: col, name } => {
+                check.baseline_column = Some(name.to_string());
+                (col, name)
+            }
+            BaselineColumnMatch::Ambiguous(candidates) => {
+                return ambiguous_baseline_check(check, &candidates);
+            }
+            BaselineColumnMatch::Missing => {
+                return not_evaluated_change(check, NotEvaluated::NotInBaseline, subject);
+            }
         };
+        let date_a = a.date_stats.as_ref();
+        let newest_a = date_a.and_then(|stats| stats.max_datetime);
+        let baseline_lag = date_a.and_then(|stats| stats.carried_lag_days);
+        let struct_ok = sides
+            .a
+            .struct_parent_nulls_comparable(baseline_name, sides.b, column);
+        let tokens_ok = delta.paired_column_null_tokens_comparable(baseline_name, column);
+        let nulls_comparable = struct_ok && tokens_ok;
+        let evidence = Sides {
+            a: match (newest_a, date_a) {
+                (Some(_), Some(stats)) => delta.reports.a.evidence.and(stats.statistics_evidence),
+                _ => delta.reports.a.evidence,
+            },
+            b: evidence_b,
+        };
+        let change = baseline_lag
+            .zip(current_lag)
+            .filter(|_| nulls_comparable)
+            .map(|(base, cur)| cur - base);
+        check.baseline = Some(BaselineReading {
+            observed: baseline_lag.map(MetricValue::Days),
+            evidence: evidence.a,
+            change: change.map(MetricValue::Days),
+            bounds: None,
+        });
         // A baseline that carries a lag compares only under the same null
         // definitions; that decides before a current column with no newest
         // date, which another vocabulary may be what emptied.
@@ -3249,6 +3328,7 @@ impl QualityPolicy {
         Check {
             code: CheckCode::ForbidFinding,
             column: None,
+            baseline_column: None,
             dimension: None,
             finding: Some(code),
             expected: Expectation::AtMost {
@@ -3307,6 +3387,7 @@ impl QualityPolicy {
         Check {
             code: CheckCode::RequireMetric,
             column: None,
+            baseline_column: None,
             dimension,
             finding: None,
             findings: Vec::new(),
@@ -3353,6 +3434,7 @@ impl QualityPolicy {
         Check {
             code: CheckCode::MinRows,
             column: None,
+            baseline_column: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -3374,6 +3456,7 @@ impl QualityPolicy {
         let mut check = Check {
             code: CheckCode::MinQualityScore,
             column: None,
+            baseline_column: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -3425,6 +3508,7 @@ impl QualityPolicy {
         let mut check = Check {
             code: CheckCode::MinDimensionScore,
             column: None,
+            baseline_column: None,
             dimension: Some(dimension),
             finding: None,
             findings: Vec::new(),
@@ -3567,6 +3651,7 @@ impl QualityPolicy {
         let mut check = Check {
             code: CheckCode::MaxNullPercentage,
             column: Some(column.to_string()),
+            baseline_column: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -3628,6 +3713,7 @@ impl QualityPolicy {
         Check {
             code,
             column: None,
+            baseline_column: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -3687,6 +3773,7 @@ impl QualityPolicy {
         let mut check = Check {
             code: CheckCode::MaxNullCount,
             column: Some(column.to_string()),
+            baseline_column: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -3764,6 +3851,7 @@ impl QualityPolicy {
         let mut check = Check {
             code: CheckCode::MaxInvalidPercentage,
             column: Some(column.to_string()),
+            baseline_column: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -3852,6 +3940,7 @@ impl QualityPolicy {
         let mut check = Check {
             code: CheckCode::MaxInvalidCount,
             column: Some(column.to_string()),
+            baseline_column: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -3920,6 +4009,7 @@ impl QualityPolicy {
         let mut check = Check {
             code: CheckCode::MaxDuplicateRows,
             column: None,
+            baseline_column: None,
             dimension: Some(QualityDimension::Uniqueness),
             finding: None,
             findings: Vec::new(),
@@ -4008,6 +4098,7 @@ impl QualityPolicy {
         let mut check = Check {
             code: CheckCode::UniqueColumn,
             column: Some(column.to_string()),
+            baseline_column: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -4095,6 +4186,7 @@ impl QualityPolicy {
         let mut check = Check {
             code: CheckCode::UniqueKey,
             column: None,
+            baseline_column: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -4177,6 +4269,7 @@ impl QualityPolicy {
         let mut check = Check {
             code: CheckCode::MaxDateAge,
             column: Some(column.to_string()),
+            baseline_column: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -4291,6 +4384,7 @@ impl QualityPolicy {
         let mut check = Check {
             code: CheckCode::MaxDateGap,
             column: Some(column.to_string()),
+            baseline_column: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -4397,6 +4491,7 @@ impl QualityPolicy {
         let mut check = Check {
             code,
             column: Some(column.to_string()),
+            baseline_column: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -4583,6 +4678,7 @@ impl QualityPolicy {
         let mut check = Check {
             code: CheckCode::ColumnType,
             column: Some(column.to_string()),
+            baseline_column: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -4774,6 +4870,7 @@ impl QualityPolicy {
         let mut check = Check {
             code,
             column: None,
+            baseline_column: None,
             dimension,
             finding: None,
             findings: Vec::new(),
@@ -4985,13 +5082,18 @@ impl QualityPolicy {
         baseline: &ReportSide,
         current: &ReportSide,
     ) -> Vec<Check> {
-        let index = ColumnIndex::new(delta);
+        let sides = Sides {
+            a: columns_by_name(baseline),
+            b: columns_by_name(current),
+        };
         let mut checks = Vec::new();
         for (column, points) in &self.max_null_percentage_increase {
-            checks.push(self.null_increase_check(delta, &index, column, *points));
+            checks
+                .push(self.null_increase_check(delta, baseline, current, &sides, column, *points));
         }
         if let Some(points) = self.max_null_percentage_increase_any {
-            if delta.schema.common.is_empty() {
+            let wildcard = wildcard_columns(delta, baseline, &sides.a);
+            if wildcard.is_empty() {
                 checks.push(self.no_shared_columns_check(
                     CheckCode::MaxNullPercentageIncrease,
                     Expectation::ChangeAtMost {
@@ -5001,9 +5103,11 @@ impl QualityPolicy {
                     current,
                 ));
             }
-            for column in &delta.schema.common {
+            for column in wildcard {
                 if !self.max_null_percentage_increase.contains_key(column) {
-                    checks.push(self.null_increase_check(delta, &index, column, points));
+                    checks.push(
+                        self.null_increase_check(delta, baseline, current, &sides, column, points),
+                    );
                 }
             }
         }
@@ -5018,29 +5122,23 @@ impl QualityPolicy {
     fn null_increase_check(
         &self,
         delta: &ReportDelta,
-        index: &ColumnIndex<'_>,
+        baseline: &ReportSide,
+        current: &ReportSide,
+        sides: &Sides<HashMap<&str, &ColumnSide>>,
         column: &str,
         points: f64,
     ) -> Check {
-        let change = index.changes.get(column).copied();
-        let (null_pct_a, null_pct_b, null_pct_delta) = change.map_or(
-            (None, None, None),
-            |ColumnChange {
-                 null_pct_a,
-                 null_pct_b,
-                 null_pct_delta,
-                 ..
-             }| (*null_pct_a, *null_pct_b, *null_pct_delta),
-        );
-        let in_report = index.in_report.contains(column);
-        let in_baseline = index.in_baseline.contains(column);
+        let subject = "this column's null percentage";
         let evidence = Sides {
             a: delta.reports.a.evidence,
             b: delta.reports.b.evidence,
         };
+        let b = sides.b.get(column).copied();
+        let null_pct_b = b.and_then(|side| side.null_pct);
         let mut check = Check {
             code: CheckCode::MaxNullPercentageIncrease,
             column: Some(column.to_string()),
+            baseline_column: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -5052,26 +5150,53 @@ impl QualityPolicy {
             scope: self.scope,
             evidence: evidence.b,
             bounds: None,
-            baseline: Some(baseline_reading(null_pct_a, evidence.a, null_pct_delta)),
+            baseline: Some(baseline_reading(None, evidence.a, None)),
             status: CheckStatus::Passed,
             message: String::new(),
         };
-        let reason = if !in_report {
-            Some(NotEvaluated::ColumnNotProfiled)
-        } else if !in_baseline {
-            Some(NotEvaluated::NotInBaseline)
-        } else if null_pct_b.is_none() {
+        let Some(b) = b else {
+            let exact_a = sides.a.get(column).copied();
+            check.baseline = Some(baseline_reading(
+                exact_a.and_then(|side| side.null_pct),
+                evidence.a,
+                None,
+            ));
+            return not_evaluated_change(check, NotEvaluated::ColumnNotProfiled, subject);
+        };
+        let (a, baseline_name) = match find_baseline_column(baseline, &sides.a, column) {
+            BaselineColumnMatch::Exact(col) => (col, column),
+            BaselineColumnMatch::Trimmed { column: col, name } => {
+                check.baseline_column = Some(name.to_string());
+                (col, name)
+            }
+            BaselineColumnMatch::Ambiguous(candidates) => {
+                return ambiguous_baseline_check(check, &candidates);
+            }
+            BaselineColumnMatch::Missing => {
+                return not_evaluated_change(check, NotEvaluated::NotInBaseline, subject);
+            }
+        };
+        let null_pct_a = a.null_pct;
+        let null_pct_b = b.null_pct;
+        let struct_ok = baseline.struct_parent_nulls_comparable(baseline_name, current, column);
+        let tokens_ok = delta.paired_column_null_tokens_comparable(baseline_name, column);
+        let nulls_comparable = struct_ok && tokens_ok;
+        let null_pct_delta = null_pct_a
+            .zip(null_pct_b)
+            .filter(|_| nulls_comparable)
+            .map(|(a, b)| rounded_2(b - a));
+        check.baseline = Some(baseline_reading(null_pct_a, evidence.a, null_pct_delta));
+        let reason = if null_pct_b.is_none() {
             Some(NotEvaluated::NotAssessed)
         } else if null_pct_a.is_none() {
             Some(NotEvaluated::NotInBaseline)
-        } else if delta.incomparable_struct_null_columns.contains(column) {
+        } else if !struct_ok {
             Some(struct_parent_nulls_gap())
-        } else if !delta.column_null_tokens_comparable(column) {
+        } else if !tokens_ok {
             Some(null_tokens_gap())
         } else {
             None
         };
-        let subject = "this column's null percentage";
         if let Some(reason) = reason {
             return not_evaluated_change(check, reason, subject);
         }
@@ -5107,10 +5232,13 @@ impl QualityPolicy {
         };
         let mut checks = Vec::new();
         for (column, nulls) in &self.max_null_count_increase {
-            checks.push(self.null_count_increase_check(delta, &sides, column, *nulls));
+            checks.push(
+                self.null_count_increase_check(delta, baseline, current, &sides, column, *nulls),
+            );
         }
         if let Some(nulls) = self.max_null_count_increase_any {
-            if delta.schema.common.is_empty() {
+            let wildcard = wildcard_columns(delta, baseline, &sides.a);
+            if wildcard.is_empty() {
                 checks.push(self.no_shared_columns_check(
                     CheckCode::MaxNullCountIncrease,
                     Expectation::ChangeAtMost {
@@ -5120,9 +5248,11 @@ impl QualityPolicy {
                     current,
                 ));
             }
-            for column in &delta.schema.common {
+            for column in wildcard {
                 if !self.max_null_count_increase.contains_key(column) {
-                    checks.push(self.null_count_increase_check(delta, &sides, column, nulls));
+                    checks.push(self.null_count_increase_check(
+                        delta, baseline, current, &sides, column, nulls,
+                    ));
                 }
             }
         }
@@ -5139,21 +5269,17 @@ impl QualityPolicy {
     fn null_count_increase_check(
         &self,
         delta: &ReportDelta,
+        baseline: &ReportSide,
+        current: &ReportSide,
         sides: &Sides<HashMap<&str, &ColumnSide>>,
         column: &str,
         nulls: usize,
     ) -> Check {
-        let (a, b) = (sides.a.get(column), sides.b.get(column));
+        let subject = "this column's null count";
         let null_count =
-            |side: Option<&&ColumnSide>| side.and_then(|side| side.counts).map(|(_, nulls)| nulls);
-        let (count_a, count_b) = (null_count(a), null_count(b));
-        let struct_ok = !delta.incomparable_struct_null_columns.contains(column);
-        let tokens_ok = delta.column_null_tokens_comparable(column);
-        let nulls_comparable = struct_ok && tokens_ok;
-        let change = count_a
-            .zip(count_b)
-            .filter(|_| nulls_comparable)
-            .map(|(a, b)| count_change(a, b));
+            |side: Option<&ColumnSide>| side.and_then(|side| side.counts).map(|(_, n)| n);
+        let b = sides.b.get(column).copied();
+        let count_b = null_count(b);
         let evidence = Sides {
             a: delta.reports.a.evidence,
             b: delta.reports.b.evidence,
@@ -5161,6 +5287,7 @@ impl QualityPolicy {
         let mut check = Check {
             code: CheckCode::MaxNullCountIncrease,
             column: Some(column.to_string()),
+            baseline_column: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -5173,19 +5300,52 @@ impl QualityPolicy {
             evidence: evidence.b,
             bounds: None,
             baseline: Some(BaselineReading {
-                observed: count_a.map(MetricValue::Count),
+                observed: None,
                 evidence: evidence.a,
-                change: change.map(MetricValue::CountChange),
+                change: None,
                 bounds: None,
             }),
             status: CheckStatus::Passed,
             message: String::new(),
         };
-        let reason = if b.is_none() {
-            Some(NotEvaluated::ColumnNotProfiled)
-        } else if a.is_none() {
-            Some(NotEvaluated::NotInBaseline)
-        } else if count_b.is_none() {
+        let Some(_b) = b else {
+            let count_a = null_count(sides.a.get(column).copied());
+            check.baseline = Some(BaselineReading {
+                observed: count_a.map(MetricValue::Count),
+                evidence: evidence.a,
+                change: None,
+                bounds: None,
+            });
+            return not_evaluated_change(check, NotEvaluated::ColumnNotProfiled, subject);
+        };
+        let (a, baseline_name) = match find_baseline_column(baseline, &sides.a, column) {
+            BaselineColumnMatch::Exact(col) => (col, column),
+            BaselineColumnMatch::Trimmed { column: col, name } => {
+                check.baseline_column = Some(name.to_string());
+                (col, name)
+            }
+            BaselineColumnMatch::Ambiguous(candidates) => {
+                return ambiguous_baseline_check(check, &candidates);
+            }
+            BaselineColumnMatch::Missing => {
+                return not_evaluated_change(check, NotEvaluated::NotInBaseline, subject);
+            }
+        };
+        let count_a = null_count(Some(a));
+        let struct_ok = baseline.struct_parent_nulls_comparable(baseline_name, current, column);
+        let tokens_ok = delta.paired_column_null_tokens_comparable(baseline_name, column);
+        let nulls_comparable = struct_ok && tokens_ok;
+        let change = count_a
+            .zip(count_b)
+            .filter(|_| nulls_comparable)
+            .map(|(a, b)| count_change(a, b));
+        check.baseline = Some(BaselineReading {
+            observed: count_a.map(MetricValue::Count),
+            evidence: evidence.a,
+            change: change.map(MetricValue::CountChange),
+            bounds: None,
+        });
+        let reason = if count_b.is_none() {
             Some(NotEvaluated::NotAssessed)
         } else if count_a.is_none() {
             Some(NotEvaluated::NotInBaseline)
@@ -5196,7 +5356,6 @@ impl QualityPolicy {
         } else {
             None
         };
-        let subject = "this column's null count";
         if let Some(reason) = reason {
             return not_evaluated_change(check, reason, subject);
         }
@@ -5237,6 +5396,7 @@ impl QualityPolicy {
         let check = Check {
             code,
             column: None,
+            baseline_column: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -5363,10 +5523,15 @@ impl QualityPolicy {
         );
         let mut checks = Vec::new();
         for (column, percent) in &self.max_distinct_drop {
-            checks.push(self.distinct_drop_check(delta, &sides, &facts, column, *percent));
+            checks.push(
+                self.distinct_drop_check(
+                    delta, baseline, current, &sides, &facts, column, *percent,
+                ),
+            );
         }
         if let Some(percent) = self.max_distinct_drop_any {
-            if delta.schema.common.is_empty() {
+            let wildcard = wildcard_columns(delta, baseline, &sides.a);
+            if wildcard.is_empty() {
                 checks.push(self.no_shared_columns_check(
                     CheckCode::MaxDistinctDrop,
                     distinct_drop_expectation(percent),
@@ -5374,9 +5539,11 @@ impl QualityPolicy {
                     current,
                 ));
             }
-            for column in &delta.schema.common {
+            for column in wildcard {
                 if !self.max_distinct_drop.contains_key(column) {
-                    checks.push(self.distinct_drop_check(delta, &sides, &facts, column, percent));
+                    checks.push(self.distinct_drop_check(
+                        delta, baseline, current, &sides, &facts, column, percent,
+                    ));
                 }
             }
         }
@@ -5389,29 +5556,23 @@ impl QualityPolicy {
     /// A count that fell with the rows is not a collapse: the check fails
     /// only when the distinct share of non-null values fell by more than the
     /// allowance too. Both changes are compared at the serialized precision.
+    #[allow(clippy::too_many_arguments)]
     fn distinct_drop_check(
         &self,
         delta: &ReportDelta,
+        baseline: &ReportSide,
+        current: &ReportSide,
         sides: &Sides<HashMap<&str, &ColumnSide>>,
         facts: &RunFacts,
         column: &str,
         percent: f64,
     ) -> Check {
-        let read = |side: &HashMap<&str, &ColumnSide>| {
-            side.get(column).map(|column| DistinctReading::of(column))
-        };
-        let (a, b) = (read(&sides.a), read(&sides.b));
+        let subject = "this column's distinct count";
         let counted = |reading: Option<DistinctReading>| {
             reading.and_then(|reading| reading.non_null.filter(|&n| n > 0).and(reading.count))
         };
-        let (count_a, count_b) = (counted(a), counted(b));
-        let struct_ok = !delta.incomparable_struct_null_columns.contains(column);
-        let tokens_ok = delta.column_null_tokens_comparable(column);
-        let nulls_comparable = struct_ok && tokens_ok;
-        let count_change = count_a
-            .zip(count_b)
-            .filter(|_| nulls_comparable)
-            .map(|(a, b)| relative_change(a as f64, b as f64));
+        let b = sides.b.get(column).copied().map(DistinctReading::of);
+        let count_b = counted(b);
         let evidence = Sides {
             a: delta.reports.a.evidence,
             b: delta.reports.b.evidence,
@@ -5419,6 +5580,7 @@ impl QualityPolicy {
         let mut check = Check {
             code: CheckCode::MaxDistinctDrop,
             column: Some(column.to_string()),
+            baseline_column: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -5429,22 +5591,57 @@ impl QualityPolicy {
             evidence: evidence.b,
             bounds: None,
             baseline: Some(BaselineReading {
-                observed: count_a.map(MetricValue::Count),
+                observed: None,
                 evidence: evidence.a,
-                change: count_change.map(MetricValue::Percentage),
+                change: None,
                 bounds: None,
             }),
             status: CheckStatus::Passed,
             message: String::new(),
         };
+        let Some(b) = b else {
+            let exact_a = sides.a.get(column).copied().map(DistinctReading::of);
+            check.baseline = Some(BaselineReading {
+                observed: counted(exact_a).map(MetricValue::Count),
+                evidence: evidence.a,
+                change: None,
+                bounds: None,
+            });
+            return not_evaluated_change(check, NotEvaluated::ColumnNotProfiled, subject);
+        };
+        let (baseline_col, baseline_name) = match find_baseline_column(baseline, &sides.a, column) {
+            BaselineColumnMatch::Exact(col) => (col, column),
+            BaselineColumnMatch::Trimmed { column: col, name } => {
+                check.baseline_column = Some(name.to_string());
+                (col, name)
+            }
+            BaselineColumnMatch::Ambiguous(candidates) => {
+                return ambiguous_baseline_check(check, &candidates);
+            }
+            BaselineColumnMatch::Missing => {
+                return not_evaluated_change(check, NotEvaluated::NotInBaseline, subject);
+            }
+        };
+        let a = Some(DistinctReading::of(baseline_col));
+        let b = Some(b);
+        let count_a = counted(a);
+        let struct_ok = baseline.struct_parent_nulls_comparable(baseline_name, current, column);
+        let tokens_ok = delta.paired_column_null_tokens_comparable(baseline_name, column);
+        let nulls_comparable = struct_ok && tokens_ok;
+        let count_change = count_a
+            .zip(count_b)
+            .filter(|_| nulls_comparable)
+            .map(|(a, b)| relative_change(a as f64, b as f64));
+        check.baseline = Some(BaselineReading {
+            observed: count_a.map(MetricValue::Count),
+            evidence: evidence.a,
+            change: count_change.map(MetricValue::Percentage),
+            bounds: None,
+        });
         let exact = |reading: Option<DistinctReading>| {
             reading.is_some_and(|reading| reading.approximate == Some(false))
         };
-        let reason = if b.is_none() {
-            Some(NotEvaluated::ColumnNotProfiled)
-        } else if a.is_none() {
-            Some(NotEvaluated::NotInBaseline)
-        } else if !struct_ok {
+        let reason = if !struct_ok {
             Some(struct_parent_nulls_gap())
         } else if !tokens_ok {
             Some(null_tokens_gap())
@@ -5464,7 +5661,6 @@ impl QualityPolicy {
                     .filter(|definition| definition.reaches(facts)),
             )
         };
-        let subject = "this column's distinct count";
         if let Some(reason) = reason {
             let mut check = not_evaluated_change(check, reason, subject);
             // A nested column holds values but has no distinct count.
@@ -5768,6 +5964,7 @@ impl QualityPolicy {
         Check {
             code,
             column: Some(column.to_string()),
+            baseline_column: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -6021,6 +6218,28 @@ pub(crate) fn count_change(a: usize, b: usize) -> i64 {
 }
 
 /// Each side's columns by name. A side holds the first column of each name.
+/// The columns a wildcard baseline rule reads: the columns both reports
+/// share, then each current-only column whose trimmed name matches a baseline
+/// column (#1631). An ambiguous match is included, so the rule reports it as
+/// not evaluated instead of leaving the column out without a word.
+fn wildcard_columns<'d>(
+    delta: &'d ReportDelta,
+    baseline: &ReportSide,
+    baseline_by_name: &HashMap<&str, &ColumnSide>,
+) -> Vec<&'d String> {
+    let mut columns: Vec<&String> = delta.schema.common.iter().collect();
+    columns.extend(delta.schema.added.iter().filter(|added| {
+        match find_baseline_column(baseline, baseline_by_name, added) {
+            BaselineColumnMatch::Trimmed { name, .. } => {
+                delta.schema.removed.iter().any(|removed| removed == name)
+            }
+            BaselineColumnMatch::Ambiguous(_) => true,
+            BaselineColumnMatch::Exact(_) | BaselineColumnMatch::Missing => false,
+        }
+    }));
+    columns
+}
+
 fn columns_by_name(side: &ReportSide) -> HashMap<&str, &ColumnSide> {
     side.columns()
         .iter()
@@ -6028,39 +6247,102 @@ fn columns_by_name(side: &ReportSide) -> HashMap<&str, &ColumnSide> {
         .collect()
 }
 
+/// How a per-column baseline rule resolves a current column name against the
+/// baseline's columns (#1631).
+pub(crate) enum BaselineColumnMatch<'a> {
+    /// Exact name match in the baseline.
+    Exact(&'a ColumnSide),
+    /// No exact match, and exactly one baseline column matches after
+    /// `str::trim`.
+    Trimmed {
+        column: &'a ColumnSide,
+        name: &'a str,
+    },
+    /// No exact match, and two or more baseline columns match after
+    /// `str::trim`. Names are sorted for deterministic output.
+    Ambiguous(Vec<&'a str>),
+    /// Neither an exact match nor a trimmed match exists in the baseline.
+    Missing,
+}
+
+/// Find the baseline column for `column`: exact name first, otherwise the
+/// single baseline column whose name matches after `str::trim` (Rust
+/// whitespace). Never pairs when the exact name exists or when two or more
+/// baseline names trim to the same name.
+pub(crate) fn find_baseline_column<'a>(
+    baseline: &'a ReportSide,
+    baseline_by_name: &HashMap<&'a str, &'a ColumnSide>,
+    column: &str,
+) -> BaselineColumnMatch<'a> {
+    if let Some(exact) = baseline_by_name.get(column).copied() {
+        return BaselineColumnMatch::Exact(exact);
+    }
+    let target = column.trim();
+    let mut matches: Vec<(&'a str, &'a ColumnSide)> = baseline
+        .columns()
+        .iter()
+        .filter(|candidate| candidate.name.trim() == target)
+        .map(|candidate| (candidate.name.as_str(), candidate))
+        .collect();
+    match matches.len() {
+        0 => BaselineColumnMatch::Missing,
+        1 => {
+            let (name, column) = matches.pop().expect("len is 1");
+            BaselineColumnMatch::Trimmed { column, name }
+        }
+        _ => {
+            let mut names: Vec<&'a str> = matches.into_iter().map(|(name, _)| name).collect();
+            names.sort_unstable();
+            BaselineColumnMatch::Ambiguous(names)
+        }
+    }
+}
+
+fn ambiguous_baseline_check(mut check: Check, candidates: &[&str]) -> Check {
+    let list = candidates
+        .iter()
+        .map(|name| format!("{name:?}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    check.status = CheckStatus::NotEvaluated(NotEvaluated::NotInBaseline);
+    check.message = format!(
+        "the baseline has multiple columns whose names match after trimming whitespace: {list}"
+    );
+    check
+}
+
+/// Whether two paired columns have comparable fingerprints, and if so whether
+/// they differ.
+fn pair_fingerprint_changed(
+    delta: &ReportDelta,
+    sides: &Sides<&ReportSide>,
+    baseline_name: &str,
+    current_name: &str,
+    a: &ColumnSide,
+    b: &ColumnSide,
+) -> Option<bool> {
+    let definition_a = fingerprint_definition(delta.metric_semantics.a.as_ref());
+    let definition_b = fingerprint_definition(delta.metric_semantics.b.as_ref());
+    let comparable = definition_a.is_some()
+        && definition_a == definition_b
+        && sides.a.date_forms().is_some()
+        && sides.a.date_forms() == sides.b.date_forms()
+        && sides
+            .a
+            .struct_parent_nulls_comparable(baseline_name, sides.b, current_name)
+        && delta.paired_column_null_tokens_comparable(baseline_name, current_name);
+    comparable
+        .then(|| {
+            let a = a.fingerprint.as_ref()?;
+            let b = b.fingerprint.as_ref()?;
+            Some(a != b)
+        })
+        .flatten()
+}
+
 /// `(b - a) / a` in percent, at the serialized precision. `a` is positive.
 fn relative_change(a: f64, b: f64) -> f64 {
     rounded_2((b - a) / a * 100.0)
-}
-
-struct ColumnIndex<'a> {
-    changes: HashMap<&'a str, &'a ColumnChange>,
-    /// Columns the evaluated report profiled.
-    in_report: HashSet<&'a str>,
-    /// Columns the baseline profiled.
-    in_baseline: HashSet<&'a str>,
-}
-
-impl<'a> ColumnIndex<'a> {
-    fn new(delta: &'a ReportDelta) -> Self {
-        let schema = &delta.schema;
-        let names = |lists: [&'a [String]; 2]| {
-            lists
-                .into_iter()
-                .flatten()
-                .map(String::as_str)
-                .collect::<HashSet<_>>()
-        };
-        Self {
-            changes: delta
-                .columns
-                .iter()
-                .map(|change| (change.name.as_str(), change))
-                .collect(),
-            in_report: names([&schema.common, &schema.added]),
-            in_baseline: names([&schema.common, &schema.removed]),
-        }
-    }
 }
 
 /// `message`, followed when `estimated` by what would make the report's
@@ -6174,11 +6456,12 @@ fn baseline_reading(
 }
 
 /// Why a column both sides profiled has no comparable fingerprints, when
-/// `ReportDelta` left `fingerprint_changed` unset.
+/// `pair_fingerprint_changed` or `ReportDelta` left `fingerprint_changed` unset.
 fn fingerprint_gap(
     delta: &ReportDelta,
     sides: &Sides<&ReportSide>,
-    name: &str,
+    baseline_name: &str,
+    current_name: &str,
     a: &ColumnSide,
     b: &ColumnSide,
 ) -> NotEvaluated {
@@ -6187,9 +6470,12 @@ fn fingerprint_gap(
     let not_comparable = |definition: &str| NotEvaluated::DefinitionNotComparable {
         definition: definition.to_string(),
     };
-    if delta.incomparable_struct_null_columns.contains(name) {
+    if !sides
+        .a
+        .struct_parent_nulls_comparable(baseline_name, sides.b, current_name)
+    {
         struct_parent_nulls_gap()
-    } else if !delta.column_null_tokens_comparable(name) {
+    } else if !delta.paired_column_null_tokens_comparable(baseline_name, current_name) {
         null_tokens_gap()
     } else if definition_a.zip(definition_b).is_some_and(|(a, b)| a != b) {
         not_comparable("column_fingerprint")

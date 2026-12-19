@@ -134,6 +134,10 @@
           "$ref": "#/$defs/BaselineReading",
           "description": "The baseline's side of a rule about change. Absent on every other\nrule."
         },
+        "baseline_column": {
+          "description": "The baseline column name read when it differed from `column` (after\ntrimming header whitespace). Absent when names matched exactly or when\nno baseline column was paired.",
+          "type": "string"
+        },
         "bounds": {
           "$ref": "#/$defs/CheckBounds",
           "description": "Where the whole-source value lies, when `observed` came from a retained\nsample and the report bounds it. A full-source requirement is decided\non this interval rather than on `observed`: it passes when the whole\ninterval meets the requirement, fails when none of it does, and is\notherwise not evaluated."
