@@ -132,16 +132,29 @@ fn no_file_route_reads_an_arrow_override() {
         (FileFormat::Arrow, "arrow"),
         (FileFormat::Unknown("xlsx".to_string()), "xlsx"),
     ] {
-        let label = format!("analyze_file with {format:?}");
-        match Profiler::new().format(format).analyze_file(csv.path()) {
-            Ok(report) => wrong.push(format!(
-                "{label} recorded {:?}",
-                serde_json::to_value(&report.data_source).unwrap()["format"]
-            )),
-            Err(error) => {
-                let rendered = error.to_string();
-                if error.category() != "unsupported_format" || !rendered.contains(named) {
-                    wrong.push(format!("{label}: {}: {rendered}", error.category()));
+        let routes = [
+            (
+                format!("analyze_file with {format:?}"),
+                Profiler::new()
+                    .format(format.clone())
+                    .analyze_file(csv.path()),
+            ),
+            (
+                format!("analyze_bytes with {format:?}"),
+                Profiler::new().analyze_bytes(NO_NOTE_CSV.as_bytes(), format, "data"),
+            ),
+        ];
+        for (label, result) in routes {
+            match result {
+                Ok(report) => wrong.push(format!(
+                    "{label} recorded {:?}",
+                    serde_json::to_value(&report.data_source).unwrap()["format"]
+                )),
+                Err(error) => {
+                    let rendered = error.to_string();
+                    if error.category() != "unsupported_format" || !rendered.contains(named) {
+                        wrong.push(format!("{label}: {}: {rendered}", error.category()));
+                    }
                 }
             }
         }
