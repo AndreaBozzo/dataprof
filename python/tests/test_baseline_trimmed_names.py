@@ -402,3 +402,33 @@ def test_ambiguous_names_do_not_carry_date_lag() -> None:
     current = dp.profile({"day": dates, " day": dates}, reference_date="2026-01-06")
     promoted = current.for_promotion(baseline)
     assert json.loads(promoted.to_json())["date_lag_days"] == {"day": 4, " day": 4}
+
+
+def test_trimmed_pairing_needs_every_column_on_both_sides() -> None:
+    # A projection can hide the exact name, so only exact names pair (#1643).
+    source = {"x": [90, 91], " x": [1, 2]}
+    current = dp.profile({"x": [1, 2]})
+    projected = current.check(
+        baseline=dp.profile(source, columns=[" x"]), forbid_value_changes=["x"]
+    )
+    assert projected.verdict == "inconclusive"
+    assert "did not profile every column" in projected.checks[0].message
+    full = current.check(baseline=dp.profile(source), forbid_value_changes=["x"])
+    assert full.verdict == "fail"
+
+    hidden_current = dp.profile({"x": [90], " x": [1]}, columns=[" x"]).check(
+        baseline=dp.profile({"x": [1]}), forbid_value_changes=[" x"]
+    )
+    assert hidden_current.verdict == "inconclusive"
+
+    old = {"day": ["2026-01-02"], " day": ["2026-01-01"]}
+    baseline = dp.profile(old, columns=[" day"], reference_date="2026-01-02")
+    new = dp.profile({"day": ["2026-01-01"]}, reference_date="2026-01-05")
+    assert new.check(baseline=baseline, forbid_date_regression=["day"]).verdict == "inconclusive"
+    lags = json.loads(new.for_promotion(baseline).to_json())["date_lag_days"]
+    assert lags == json.loads(new.to_json())["date_lag_days"] == {"day": 4}
+
+    trimmed = dp.profile({"sku": [1, 2]}).check(
+        baseline=dp.profile({"sku ": [1, 2]}), forbid_value_changes=["sku"]
+    )
+    assert (trimmed.verdict, trimmed.checks[0].baseline_column) == ("pass", "sku ")
