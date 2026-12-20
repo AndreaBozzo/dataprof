@@ -144,6 +144,47 @@ def test_starter_date_regression_requires_the_current_grammar():
     assert not wrong, "\n".join(wrong)
 
 
+def test_starter_date_regression_keeps_native_date_columns():
+    # typed.parquet.report.json records an older grammar; its date32 column
+    # parses no text, so the gate compares it across grammars.
+    corpus = CORPUS.parent / "release_baselines"
+    baseline = dp.ProfileReport.load(corpus / "typed.parquet.report.json")
+    assert (baseline.metric_semantics or {}).get("date_forms") == "month_name_dates"
+    assert baseline.starter_policy().get("forbid_date_regression") == ["day"]
+    current = dp.profile(corpus / "typed.parquet", reference_date=REFERENCE)
+    result = current.check(baseline=baseline, forbid_date_regression=["day"])
+    assert [(c.column, c.status) for c in result.checks] == [("day", "passed")]
+
+
+def test_cli_names_the_rules_an_older_grammar_left_out(tmp_path: Path):
+    wrong = []
+    for name, expected in (
+        ("baseline-date-forms-clean", "left out forbid_date_regression for created_at"),
+        ("baseline-date-forms-dates", "left out column_types for "),
+    ):
+        written = tmp_path / f"{name}.policy.json"
+        run = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "dataprof.check",
+                str(CORPUS / f"{name}.csv"),
+                "--baseline",
+                str(_baseline("canonical", name)),
+                "--reference-date",
+                REFERENCE,
+                "--write-policy",
+                str(written),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if expected not in run.stderr or "derive the policy again" not in run.stderr:
+            wrong.append(f"{name}: exit {run.returncode}\n{run.stderr}")
+    assert not wrong, "\n".join(wrong)
+
+
 def test_cli_accepts_and_promotes_both_upgrade_inputs(tmp_path: Path):
     wrong = []
     for form in FORMS:

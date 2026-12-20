@@ -28,6 +28,7 @@ from dataprof._gate import (
     _check_summary,
     _Policy,
     _PolicyFieldError,
+    _starter_policy_with_omissions,
     _summary_lines,
 )
 from dataprof._paths import _url_hint, _url_scheme
@@ -1185,9 +1186,11 @@ def _run_single(
 
     policy_derived = False
     policy_written = False
+    omitted: dict[str, list[str]] = {}
     if args.baseline is not None and not _has_explicit_policy(args):
         if baseline is not None:
-            derived = baseline.starter_policy() or {"min_rows": 1}
+            derived, omitted = _starter_policy_with_omissions(baseline)
+            derived = derived or {"min_rows": 1}
         else:
             derived = {"min_rows": 1}
         policy.update(derived)
@@ -1272,6 +1275,15 @@ def _run_single(
                 "  policy: derived from baseline (pass --write-policy PATH to save and customize)"
             )
         summary_lines.insert(1, note)
+        if omitted:
+            left_out = "; ".join(
+                f"{rule} for {', '.join(names)}" for rule, names in omitted.items()
+            )
+            summary_lines.insert(
+                2,
+                f"  policy: left out {left_out}: the baseline records an older date grammar; "
+                "derive the policy again from the promoted baseline to restore them",
+            )
     for line in summary_lines:
         print(line, file=sys.stderr)
     return _EXIT_CODES[result.verdict]

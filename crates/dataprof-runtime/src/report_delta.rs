@@ -1966,9 +1966,11 @@ impl ReportSide {
     }
 
     /// The starter policy needs to know whether the build can read dates
-    /// like this baseline and which of its types that difference may move.
+    /// like this baseline, which of its types that difference may move, and
+    /// which columns declare a native date, whose date regression compares
+    /// across grammars.
     #[doc(hidden)]
-    pub fn starter_date_forms(&self) -> (bool, Vec<&str>) {
+    pub fn starter_date_forms(&self) -> (bool, Vec<&str>, Vec<&str>) {
         let recorded = self.date_forms();
         let current = MetricSemantics::current().date_forms;
         let same_recorded = recorded.is_some() && recorded == current;
@@ -1987,7 +1989,18 @@ impl ReportSide {
         } else {
             Vec::new()
         };
-        (same_recorded, columns)
+        let native_dates = self
+            .columns
+            .iter()
+            .filter(|column| {
+                column
+                    .native_type
+                    .as_ref()
+                    .is_some_and(NativeType::declares_date)
+            })
+            .map(|column| column.name.as_str())
+            .collect();
+        (same_recorded, columns, native_dates)
     }
 
     /// The `null_tokens` definition the side recorded.
