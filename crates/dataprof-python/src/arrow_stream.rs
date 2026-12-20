@@ -738,7 +738,7 @@ const FRAME_ORDER_HINT: &str = "The frame has item 0's columns in another order;
 /// more categories. Setting the same dtype again cannot help.
 const FRAME_VALUES_HINT: &str = "The frame has item 0's pandas dtypes, but its values convert to \
     another Arrow type (an all-null chunk, or a category column with another set of categories). \
-    Read the column as text with dtype=\"str\", or give it one pd.CategoricalDtype(categories=[...]) \
+    Read the column as text with dtype=\"string\", or give it one pd.CategoricalDtype(categories=[...]) \
     for every chunk";
 
 /// The hint for a frame whose schema differs from item 0's.
