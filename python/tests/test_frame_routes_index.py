@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -182,27 +183,26 @@ def test_narwhals_provenance_and_other_backends() -> None:
 
 
 def test_mixed_object_column_across_pandas_narwhals_and_iterables() -> None:
-    """Mixed object columns convert cleanly on pandas, Narwhals(pandas), and frame iterables."""
+    """Mixed object columns match on pandas and Narwhals(pandas); frame iterables refuse them.
+
+    An iterable cannot mark which cells were typed, so it would profile the 10
+    as text; the single-frame routes keep that distinction.
+    """
+    index = pd.Index([10, 20, 30, 40], name="row_id")
     base = pd.DataFrame(
         {
             "id": [1, 2, 1, 2],
-            "mixed": pd.Series([10, "x", 10, "x"], dtype=object),
+            "mixed": pd.Series([10, "x", 10, "x"], dtype=object, index=index),
         },
-        index=pd.Index([10, 20, 30, 40], name="row_id"),
+        index=index,
     )
+    assert base["mixed"].tolist() == [10, "x", 10, "x"]
     baseline = dp.profile(base)
     want_flat = _strip_flat(baseline)
     want_json = _strip_json(baseline)
 
-    routes: list[tuple[str, Any]] = [
-        ("pandas", base),
-        ("narwhals(pandas)", nw.from_native(base)),
-        ("pandas_iterable_list", [base.iloc[:2], base.iloc[2:]]),
-        ("pandas_iterable_gen", (chunk for chunk in [base.iloc[:2], base.iloc[2:]])),
-    ]
-
     wrong: list[str] = []
-    for route, source in routes:
+    for route, source in (("pandas", base), ("narwhals(pandas)", nw.from_native(base))):
         report = dp.profile(source)
         if list(report) != ["id", "mixed"]:
             wrong.append(f"{route}: columns {list(report)} != ['id', 'mixed']")
@@ -212,8 +212,25 @@ def test_mixed_object_column_across_pandas_narwhals_and_iterables() -> None:
             wrong.append(f"{route}: to_dict() mismatch")
         if _strip_json(report) != want_json:
             wrong.append(f"{route}: to_json() mismatch")
-
     assert not wrong, "\n".join(wrong)
+
+    for source in (
+        [base.iloc[:2], base.iloc[2:]],
+        (chunk for chunk in [base.iloc[:2], base.iloc[2:]]),
+    ):
+        with pytest.raises(ValueError, match=r"mixes text with .*\('mixed'\).*pd\.concat"):
+            dp.profile(source)
+
+
+def test_frame_iterables_refuse_typed_cells_that_would_count_as_text() -> None:
+    """Typed numbers and booleans among text would move dot grouping and nulls."""
+    numbers = pd.DataFrame({"x": [Decimal("1.100"), Decimal("27.977"), Decimal("519.779"), "bad"]})
+    assert dp.profile(numbers).to_dict()["columns"][0]["dot_grouped_count"] == 0
+    booleans = pd.DataFrame({"b": [True, "true", "x", "y"]})
+    assert dp.profile(booleans, null_values=["true"])["b"].null_count == 1
+    for frame in (numbers, booleans):
+        with pytest.raises(ValueError, match=r"mixes text with"):
+            dp.profile([frame], null_values=["true"])
 
 
 def test_list_column_across_frames_narwhals_and_iterables() -> None:
