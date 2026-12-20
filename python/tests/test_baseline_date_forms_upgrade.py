@@ -210,3 +210,39 @@ def test_cli_accepts_and_promotes_both_upgrade_inputs(tmp_path: Path):
             ) != "two_digit_years":
                 wrong.append(f"{form}/{name}: promoted report lacks the current grammar")
     assert not wrong, "\n".join(wrong)
+
+
+def test_columns_no_date_form_reads_keep_their_rules(tmp_path: Path):
+    # Full UUID or email coverage proves the grammar change cannot reach the
+    # column (#1644): identical data decides, and the starter keeps the type.
+    name = "baseline-date-forms-ids"
+    current = dp.profile(CORPUS / f"{name}.csv", reference_date=REFERENCE)
+    changed = tmp_path / "changed.csv"
+    changed.write_text("id,email\n10,ana@example.com\n20,bo@example.org\n", encoding="utf-8")
+    wrong = []
+    for form in FORMS:
+        baseline = dp.ProfileReport.load(_baseline(form, name))
+        result = current.check(baseline=baseline, forbid_value_changes=["id", "email"])
+        if result.verdict != "pass":
+            wrong.append(f"{form}/forbid_value_changes: {result.verdict}")
+        types = baseline.starter_policy().get("column_types")
+        if types != {"id": "string", "email": "string"}:
+            wrong.append(f"{form}/column_types: {types}")
+        run = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "dataprof.check",
+                str(changed),
+                "--baseline",
+                str(_baseline(form, name)),
+                "--reference-date",
+                REFERENCE,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if run.returncode != 1:
+            wrong.append(f"{form}/cli: exit {run.returncode}\n{run.stderr}")
+    assert not wrong, "\n".join(wrong)
