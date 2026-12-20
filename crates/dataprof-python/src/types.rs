@@ -1619,6 +1619,11 @@ impl PyProfileReport {
         generator_py(py, generator).map(Some)
     }
 
+    #[getter]
+    fn row_fingerprint(&self) -> Option<&str> {
+        self.inner.row_fingerprint.as_deref()
+    }
+
     /// Which data the report describes, as a dict with ``version`` where the
     /// caller supplied one, ``http`` (``etag``, ``last_modified``, ``pinned``)
     /// when read over HTTP, and ``content_sha256`` (lowercase hex SHA-256 of
@@ -2043,6 +2048,9 @@ pub(crate) fn metric_semantics_py<'py>(
     }
     if let Some(algorithm) = semantics.column_fingerprint {
         dict.set_item("column_fingerprint", algorithm.as_str())?;
+    }
+    if let Some(algorithm) = semantics.row_fingerprint {
+        dict.set_item("row_fingerprint", algorithm.as_str())?;
     }
     if let Some(slash_consistency) = semantics.slash_date_consistency {
         dict.set_item(

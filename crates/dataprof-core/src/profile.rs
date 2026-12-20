@@ -52,7 +52,11 @@ pub struct ColumnProfile {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "crate::serde_helpers::deserialize_column_fingerprint"
     )]
-    #[schemars(with = "String", regex(pattern = "^[0-9a-f]{32}$"))]
+    #[schemars(
+        with = "String",
+        regex(pattern = "^[0-9a-f]{32}$"),
+        length(min = 32, max = 32)
+    )]
     pub fingerprint: Option<String>,
     pub unique_count: Option<usize>,
     /// Whether `unique_count` is an approximate (HyperLogLog) estimate rather

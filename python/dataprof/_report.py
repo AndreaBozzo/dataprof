@@ -725,6 +725,11 @@ class ProfileReport:
         return None if generator is None else dict(generator)
 
     @property
+    def row_fingerprint(self) -> str | None:
+        """Order-independent fingerprint of whole rows, when available."""
+        return self._report.row_fingerprint
+
+    @property
     def source_identity(self) -> dict[str, _Any] | None:
         """Which data this report describes, beyond where it was read from.
 
@@ -1057,6 +1062,8 @@ class ProfileReport:
         generator = self.generator
         if generator is not None:
             document["generator"] = generator
+        if self.row_fingerprint is not None:
+            document["row_fingerprint"] = self.row_fingerprint
         identity = self.source_identity
         if identity is not None:
             document["source_identity"] = identity
@@ -1516,12 +1523,12 @@ class ProfileReport:
                 a source expected to refresh: ``35`` for a monthly file. It
                 needs no date column. The content is the same when both
                 reports record the same ``content_sha256``, or the same row
-                count, columns and column fingerprints, whatever the row
+                count, columns and whole-row fingerprint, whatever the row
                 order. The days run from when the content was first seen,
                 which :meth:`for_promotion` (or ``--promote``) carries while
                 it stays the same. Content that cannot be compared, such as a
-                partial read, is not evaluated, and unchanged content against
-                a baseline from before 0.16 is ``not_in_baseline``.
+                partial read, is not evaluated. Matching column values alone
+                cannot establish unchanged rows in an older baseline.
             require_columns: Columns this report must have; needs no baseline.
                 One check per name, in name order.
             forbid_removed_columns: Require every column the baseline profiled

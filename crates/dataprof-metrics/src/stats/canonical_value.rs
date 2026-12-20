@@ -29,6 +29,8 @@ use crate::analysis::inference::{
 #[path = "column_fingerprint.rs"]
 mod column_fingerprint;
 pub use column_fingerprint::ColumnFingerprint;
+mod row_fingerprint;
+pub use row_fingerprint::{RowCells, RowFingerprint};
 
 /// Tag for null cells, including a floating-point NaN.
 pub const NULL_TAG: u8 = 0x00;
@@ -684,8 +686,12 @@ pub struct CellFingerprint {
 impl CellFingerprint {
     /// Add one cell previously appended by a canonical encoder.
     pub fn update(&mut self, encoded: &[u8]) {
+        self.add_hash(XxHash3_128::oneshot(encoded));
+    }
+
+    fn add_hash(&mut self, hash: u128) {
         self.count += 1;
-        self.sum = self.sum.wrapping_add(XxHash3_128::oneshot(encoded));
+        self.sum = self.sum.wrapping_add(hash);
     }
 
     /// Add any number of nulls without hashing each one.

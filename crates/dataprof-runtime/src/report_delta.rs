@@ -1015,6 +1015,7 @@ pub struct ReportSide {
     /// When the side's content was seen, `None` when it did not record it:
     /// a report written before 0.16, or a flat summary.
     pub(crate) content_seen: Option<ContentSeen>,
+    pub(crate) row_fingerprint: Option<String>,
     quality_score: Option<f64>,
     overall_evidence: Evidence,
     /// [`DimensionSide::sample_evidence`] for the overall score.
@@ -1707,6 +1708,7 @@ impl ReportSide {
                 generator: report.generator.clone(),
                 source_identity: report.source_identity.clone(),
             },
+            row_fingerprint: report.row_fingerprint.clone(),
             content_seen: report.content_seen,
             quality_score: at_precision(scores.as_ref().and_then(|scores| scores.overall_score)),
             overall_evidence: evidence(Provenance::Overall),
@@ -2238,6 +2240,7 @@ impl ReportSide {
                 generator: summary.generator.clone(),
                 source_identity: summary.source_identity.clone(),
             },
+            row_fingerprint: summary.row_fingerprint.clone(),
             content_seen: None,
             quality_score: at_precision(quality.and_then(|quality| quality.overall_score)),
             overall_evidence: evidence(Provenance::Overall),

@@ -399,3 +399,75 @@ fn promotion_carries_the_lag_of_a_trimmed_pair() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+#[test]
+fn promotion_reads_a_repeated_identical_name_as_one_column() {
+    // A report rebuilt from a document can repeat a name; the gate reads the
+    // first profile, so promotion must not call that name ambiguous.
+    let rows = "2026-06-08\n2026-06-10\n";
+    let baseline = profile_csv(&format!("published_at\n{rows}"), Some("2026-06-12"));
+    let current = profile_csv(&format!(" published_at\n{rows}"), Some("2026-06-13"));
+    let mut document = serde_json::to_value(&current).unwrap();
+    let profiles = document["column_profiles"].as_array_mut().unwrap();
+    profiles.push(profiles[0].clone());
+    let current: ProfileReport = serde_json::from_value(document).unwrap();
+    let promoted = current.for_promotion(&ReportSide::from_report(&baseline));
+    let lag = promoted
+        .date_lag_days
+        .as_ref()
+        .and_then(|lags| lags.get(" published_at"))
+        .copied();
+    assert_eq!(lag, Some(2));
+}
+
+#[test]
+fn ambiguous_current_names_never_share_baseline_evidence() {
+    let mut wrong = Vec::new();
+    for rule in failing_rules() {
+        for (old, left, right) in [
+            ("sku  ", "sku", " sku"),
+            ("sku", " sku", "sku "),
+            (" sku ", " sku", "sku "),
+        ] {
+            let baseline = profile_csv(&csv_with_header(old, rule.base_rows), rule.ref_date);
+            let rows = rule
+                .cur_rows
+                .lines()
+                .map(|line| format!("{line},{}\n", line.split_once(',').unwrap().1))
+                .collect::<String>();
+            let current = profile_csv(&format!("year,{left},{right}\n{rows}"), rule.ref_date);
+            let mut policies = vec![(rule_for(rule, left), 1), (rule_for(rule, right), 1)];
+            match rule.code {
+                CheckCode::MaxNullCountIncrease => {
+                    policies.push((QualityPolicy::new().max_null_count_increase_any(0), 2))
+                }
+                CheckCode::MaxNullPercentageIncrease => policies.push((
+                    QualityPolicy::new().max_null_percentage_increase_any(0.0),
+                    2,
+                )),
+                CheckCode::MaxDistinctDrop => {
+                    policies.push((QualityPolicy::new().max_distinct_drop_any(0.0), 2))
+                }
+                _ => {}
+            }
+            for (policy, count) in policies {
+                let result = against(&policy, &current, &baseline);
+                let matches = result
+                    .checks
+                    .iter()
+                    .filter(|c| {
+                        c.not_evaluated() == Some(&NotEvaluated::NotInBaseline)
+                            && c.baseline_column.is_none()
+                            && [left, right]
+                                .iter()
+                                .all(|n| c.message.contains(&format!("{n:?}")))
+                    })
+                    .count();
+                if matches != count || result.verdict != Verdict::Inconclusive {
+                    wrong.push((rule.label, old, count, result.verdict, matches));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}

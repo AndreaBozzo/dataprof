@@ -89,6 +89,25 @@ impl ColumnFingerprintAlgorithm {
     }
 }
 
+/// Algorithm used for the whole-row fingerprint.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[non_exhaustive]
+pub enum RowFingerprintAlgorithm {
+    /// XXH3-128 per canonical row, summed modulo 2^128.
+    #[serde(rename = "xxh3_128_row_sum_v1")]
+    Xxh3_128SumV1,
+}
+
+impl RowFingerprintAlgorithm {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Xxh3_128SumV1 => "xxh3_128_row_sum_v1",
+        }
+    }
+}
+
 /// How the measurements in a report were defined.
 ///
 /// `schema_version` answers whether a document validates. It cannot answer
@@ -360,6 +379,14 @@ pub struct MetricSemantics {
     )]
     #[schemars(with = "ColumnFingerprintAlgorithm")]
     pub column_fingerprint: Option<ColumnFingerprintAlgorithm>,
+    /// Algorithm for `row_fingerprint`. Absent in older reports.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    #[schemars(with = "RowFingerprintAlgorithm")]
+    pub row_fingerprint: Option<RowFingerprintAlgorithm>,
     /// How consistency scores a column with mixed slash-date order
     /// (`slash_date_order: "mixed"`). Absent in older reports, which scored
     /// mixed slash-date columns without penalizing contradicting orders.
@@ -436,6 +463,7 @@ impl MetricSemantics {
             accuracy_scoring: Some(AccuracyScoring::RulesOnly),
             completeness_scoring: Some(CompletenessScoring::CellShare),
             column_fingerprint: Some(ColumnFingerprintAlgorithm::Xxh3_128SumV1),
+            row_fingerprint: Some(RowFingerprintAlgorithm::Xxh3_128SumV1),
             slash_date_consistency: Some(SlashDateConsistency::MajorityOrder),
             temporal_pair_order: Some(TemporalPairOrder::Timestamp),
             decimal_separator_values: Some(DecimalSeparatorValues::Numbers),
@@ -492,6 +520,7 @@ impl MetricSemantics {
             accuracy_scoring,
             completeness_scoring,
             column_fingerprint,
+            row_fingerprint,
             slash_date_consistency,
             temporal_pair_order,
             decimal_separator_values,
@@ -572,6 +601,7 @@ impl MetricSemantics {
                 &other.column_fingerprint,
                 &mut all_recorded,
             )
+            || !check(row_fingerprint, &other.row_fingerprint, &mut all_recorded)
             || !check(
                 slash_date_consistency,
                 &other.slash_date_consistency,
@@ -1192,6 +1222,18 @@ pub struct ProfileReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "SourceIdentity")]
     pub source_identity: Option<SourceIdentity>,
+    /// Order-independent fingerprint of whole rows on a complete scalar read.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "dataprof_core::serde_helpers::deserialize_column_fingerprint"
+    )]
+    #[schemars(
+        with = "String",
+        regex(pattern = "^[0-9a-f]{32}$"),
+        length(min = 32, max = 32)
+    )]
+    pub row_fingerprint: Option<String>,
     /// Per-column carried lag in calendar days (`reference_date - max_datetime`)
     /// recorded for baseline-relative freshness checks (#1533).
     ///
@@ -1285,6 +1327,17 @@ struct PythonProfileReportDocument {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "SourceIdentity")]
     source_identity: Option<SourceIdentity>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "dataprof_core::serde_helpers::deserialize_column_fingerprint"
+    )]
+    #[schemars(
+        with = "String",
+        regex(pattern = "^[0-9a-f]{32}$"),
+        length(min = 32, max = 32)
+    )]
+    row_fingerprint: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "CsvSourceMetadata")]
     csv_metadata: Option<CsvSourceMetadata>,
@@ -1343,7 +1396,11 @@ struct PythonColumnDocument {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "dataprof_core::serde_helpers::deserialize_column_fingerprint"
     )]
-    #[schemars(with = "String", regex(pattern = "^[0-9a-f]{32}$"))]
+    #[schemars(
+        with = "String",
+        regex(pattern = "^[0-9a-f]{32}$"),
+        length(min = 32, max = 32)
+    )]
     fingerprint: Option<String>,
     #[serde(serialize_with = "dataprof_core::serde_helpers::round_2_opt")]
     null_percentage: Option<f64>,
@@ -1830,6 +1887,7 @@ impl PythonProfileReportDocument {
             analysis_settings: report.analysis_settings.clone(),
             composite_keys: report.composite_keys.clone(),
             generator: report.generator.clone(),
+            row_fingerprint: report.row_fingerprint.clone(),
             source_identity: report.source_identity.clone(),
             csv_metadata: report.data_source.csv_metadata().cloned(),
         })
@@ -2053,6 +2111,7 @@ impl ProfileReport {
             analysis_settings: None,
             composite_keys: None,
             generator: Some(ReportGenerator::current()),
+            row_fingerprint: None,
             source_identity: None,
             date_lag_days,
             // The assembler replaces it with the run's reference date.
@@ -2112,6 +2171,7 @@ impl ProfileReport {
             let (base_col, base_name) = match crate::quality_gate::find_baseline_column(
                 baseline,
                 &baseline_columns,
+                self.column_profiles.iter().map(|c| c.name.as_str()),
                 &column.name,
             ) {
                 crate::quality_gate::BaselineColumnMatch::Exact(base_col) => {
@@ -2291,6 +2351,11 @@ struct ProfileReportFields {
     generator: Option<ReportGenerator>,
     #[serde(default)]
     source_identity: Option<SourceIdentity>,
+    #[serde(
+        default,
+        deserialize_with = "dataprof_core::serde_helpers::deserialize_column_fingerprint"
+    )]
+    row_fingerprint: Option<String>,
     #[serde(default)]
     date_lag_days: Option<BTreeMap<String, i64>>,
     #[serde(default)]
@@ -2322,6 +2387,7 @@ impl From<ProfileReportFields> for ProfileReport {
             analysis_settings: fields.analysis_settings,
             composite_keys: fields.composite_keys,
             generator: fields.generator,
+            row_fingerprint: fields.row_fingerprint,
             source_identity: fields.source_identity,
             date_lag_days: fields.date_lag_days,
             content_seen: fields.content_seen,
@@ -2587,6 +2653,7 @@ mod tests {
             "accuracy_scoring": "rules_only",
             "completeness_scoring": "cell_share",
             "column_fingerprint": "xxh3_128_sum_v1",
+            "row_fingerprint": "xxh3_128_row_sum_v1",
             "slash_date_consistency": "majority_order",
             "temporal_pair_order": "timestamp",
             "decimal_separator_values": "numbers",

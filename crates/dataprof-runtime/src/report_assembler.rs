@@ -35,6 +35,7 @@ pub struct ReportAssembler {
     requested_dimensions: Option<Vec<QualityDimension>>,
     semantic_hints: SemanticHints,
     exact_value_hint_bindings: Option<Vec<SemanticHintBinding>>,
+    row_fingerprint: Option<String>,
     row_duplicates: Option<RowDuplicateSummary>,
     composite_keys: Option<Vec<crate::CompositeKeySummary>>,
     row_completeness: Option<RowCompletenessSummary>,
@@ -79,6 +80,7 @@ impl ReportAssembler {
             requested_dimensions: None,
             semantic_hints: SemanticHints::default(),
             exact_value_hint_bindings: None,
+            row_fingerprint: None,
             row_duplicates: None,
             composite_keys: None,
             row_completeness: None,
@@ -268,6 +270,13 @@ impl ReportAssembler {
         self
     }
 
+    /// Provide the whole-row fingerprint an engine computed. It is recorded
+    /// only when every column has a fingerprint and every column was read.
+    pub fn with_row_fingerprint(mut self, fingerprint: Option<String>) -> Self {
+        self.row_fingerprint = fingerprint;
+        self
+    }
+
     /// Build the final [`ProfileReport`].
     ///
     /// This does not fail. A quality computation that returns an error leaves
@@ -281,6 +290,7 @@ impl ReportAssembler {
             || self.execution.error_count != 0
             || self.execution.unterminated_quote == Some(true)
         {
+            self.row_fingerprint = None;
             for column in &mut self.columns {
                 column.fingerprint = None;
             }
@@ -328,6 +338,17 @@ impl ReportAssembler {
         }
         report.composite_keys = self.composite_keys;
         report.source_identity = self.source_identity;
+        if report
+            .column_profiles
+            .iter()
+            .all(|c| c.fingerprint.is_some())
+            && report
+                .analysis_settings
+                .as_ref()
+                .is_some_and(|s| matches!(s.columns, crate::ColumnSelection::All))
+        {
+            report.row_fingerprint = self.row_fingerprint;
+        }
         if let Some(date) = reference_date {
             report.content_seen = Some(ContentSeen::on(date));
         }

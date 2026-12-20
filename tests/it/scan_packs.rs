@@ -69,6 +69,7 @@ fn selected_reports_match_full_scan() {
                         .with_timeliness_tallies(full.timeliness_tallies())
                         .with_row_duplicates(full.row_duplicate_summary())
                         .with_row_completeness(full.row_completeness_summary())
+                        .with_row_fingerprint(full.row_fingerprint())
                         .with_analysis_options(&options)
                         .build();
                 expected.id.clone_from(&actual.id);

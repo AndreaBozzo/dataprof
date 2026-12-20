@@ -1,3 +1,4 @@
+use dataprof_metrics::stats::canonical_value::{RowCells, RowFingerprint};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::ops::Deref;
@@ -481,6 +482,7 @@ pub struct FinishedStreamingCollection {
     pub samples: HashMap<String, Vec<String>>,
     pub lexical_tallies: HashMap<String, LexicalTally>,
     pub timeliness_tallies: TimelinessTallies,
+    pub row_fingerprint: Option<String>,
     pub row_duplicates: Option<RowDuplicateSummary>,
     pub row_completeness: Option<RowCompletenessSummary>,
     pub composite_keys: Vec<crate::CompositeKeySummary>,
@@ -490,6 +492,8 @@ pub struct StreamingColumnCollection {
     null_values: dataprof_core::NullValues,
     columns: HashMap<String, StreamingStatistics>,
     ordered_names: Vec<String>,
+    row_cells: RowCells,
+    row_fingerprint: RowFingerprint,
     row_tracker: RowUniquenessTracker,
     row_signature: Option<RowSignature>,
     // Merge needs row counts even for fieldless records without quality.
@@ -521,6 +525,8 @@ impl StreamingColumnCollection {
             columns: HashMap::new(),
             null_values: Default::default(),
             ordered_names: Vec::new(),
+            row_cells: RowCells::default(),
+            row_fingerprint: RowFingerprint::default(),
             row_tracker: RowUniquenessTracker::default(),
             row_signature: Some(RowSignature::default()),
             rows_seen: 0,
@@ -799,6 +805,9 @@ impl StreamingColumnCollection {
         };
         let observation = stats.state.observe_cell(cell);
         let present = observation.present;
+        if present.is_some() {
+            self.row_cells.observe(&stats.state);
+        }
         if let Some(signature) = &mut self.row_signature {
             *row_has_missing |= cell.is_missing();
             *row_has_null |= present.is_none();
@@ -830,6 +839,7 @@ impl StreamingColumnCollection {
         // later, init_column_with_missing marks these earlier rows incomplete;
         // their empty signatures already match rows of trailing absent fields.
         self.rows_seen += 1;
+        self.row_fingerprint.observe(&mut self.row_cells);
         if let Some(signature) = &mut self.row_signature {
             self.row_tracker.observe_buffer(signature);
             self.completeness_tracker.observe(row_has_null);
@@ -852,6 +862,14 @@ impl StreamingColumnCollection {
     #[doc(hidden)]
     pub fn typed_row_completeness_summary(&self) -> Option<RowCompletenessSummary> {
         self.typed_completeness_tracker.summary()
+    }
+
+    /// The whole-row fingerprint of the rows observed so far, as
+    /// [`Self::finish_with_options`] would record it.
+    pub fn row_fingerprint(&self) -> Option<String> {
+        self.row_fingerprint
+            .clone()
+            .finish(self.columns.values().map(|stats| &stats.state))
     }
 
     /// Full-stream row-duplicate counts, or `None` when no rows were seen.
@@ -909,12 +927,15 @@ impl StreamingColumnCollection {
         let composite_keys = self.composite_keys.summaries()?;
         let row_duplicates = self.row_tracker.summary();
         let row_completeness = self.completeness_tracker.summary();
+        let row_fingerprint = self
+            .row_fingerprint
+            .finish(self.columns.values().map(|stats| &stats.state));
         let states = self.ordered_names.into_iter().filter_map(|name| {
             self.columns
                 .remove(&name)
                 .map(|stats| (name, stats.into_state()))
         });
-        Ok(FinishedStreamingCollection::from_states(
+        let mut finished = FinishedStreamingCollection::from_states(
             states,
             options,
             true,
@@ -927,7 +948,9 @@ impl StreamingColumnCollection {
             row_duplicates,
             row_completeness,
             composite_keys,
-        ))
+        );
+        finished.row_fingerprint = row_fingerprint;
+        Ok(finished)
     }
 
     pub fn column_names(&self) -> Vec<String> {
@@ -974,6 +997,7 @@ impl StreamingColumnCollection {
     /// into the estimator, so the merged duplicate count is withheld rather
     /// than reported wrong.
     pub fn merge(&mut self, other: StreamingColumnCollection) {
+        self.row_fingerprint.merge(other.row_fingerprint);
         let self_rows = self.rows_seen;
         let other_rows = other.rows_seen;
         assert_eq!(self.row_signature.is_some(), other.row_signature.is_some());
