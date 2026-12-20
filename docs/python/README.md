@@ -114,6 +114,7 @@ dp.profile(
     name=None,                       # str -- label for DataFrame/Arrow sources
     csv_delimiter=None,              # str -- override auto-detection (e.g. ";")
     csv_flexible=None,               # bool -- files and buffers count ragged rows by default, False rejects them
+    encoding=None,                   # str -- CSV text encoding: "utf-8" (default), "latin-1" or "windows-1252"
     jsonl_on_error="skip",           # "skip" | "strict" -- malformed records; skip keeps the prefix before a JSON array syntax error
     stop_condition=None,             # StopCondition
     on_progress=None,                # Callable[[ProgressEvent], None]
@@ -289,7 +290,7 @@ transports apply this identically.
 **Records with no fields.** A JSON object with no fields (`{}`) is a record: it
 was read and analysed, and nothing was found in it. It profiles as a row against
 zero columns, so `[{}, {}]` reports `rows == 2, columns == 0` on every transport
-— file, bytes, async bytes, URL, and a Python list of dicts. That keeps three
+— file, bytes, and a Python list of dicts. That keeps three
 shapes distinct:
 
 | Shape | Meaning | Example |
@@ -382,7 +383,7 @@ Returned by `profile()` and all analysis functions.
 | `analysis_settings` | `dict[str, Any] \| None` | The settings it was profiled with that change what a score measures and are recorded nowhere else: `{"pattern_locale": "IT", "columns": {"selection": "all"}, "metric_packs": ["schema", "statistics", "patterns", "quality"], "temporal_pairs": []}`, where `"none"` means no locale, a `columns=` projection reads `{"selection": "listed", "names": [...]}`, `metric_packs` lists the packs the run computed (`"schema"` always), and `temporal_pairs` the declared start/end pairs as `[{"start": ..., "end": ...}]`, sorted, each once, both absent before 0.14; `None` for a report written before 0.13, whose settings are unknown |
 | `metric_semantics` | `dict[str, str \| dict] \| None` | How the measurements were defined (`null_tokens` is `"common_markers"` or, for a report measured with another vocabulary, a dict; see [the schema notes](../schema/README.md)), e.g. `{"text_length_unit": "unicode_scalar", "null_tokens": "common_markers", "pattern_match_count": "validated", "shape_moments": "adjusted_sample", "range_rule_count": "violating_values", "key_uniqueness_units": "non_null_values", "distinct_ratio_units": "non_null_values", "outlier_units": "tested_values", "key_column_source": "declared", "accuracy_comparison": "exact_values", "json_number_reading": "literal_digits", "sampled_score_estimator": "population_weighted", "date_statistics": "every_value", "outlier_spread": "nonzero_iqr", "date_forms": "two_digit_years", "value_facts": "scan_tallies", "timeliness_staleness": "declared_only", "precision_scoring": "diagnostic_literal_scale", "accuracy_scoring": "rules_only", "completeness_scoring": "cell_share", "column_fingerprint": "xxh3_128_sum_v1", "slash_date_consistency": "majority_order", "temporal_pair_order": "timestamp", "decimal_separator_values": "numbers", "declared_text_typing": "every_value_numeric"}`; `None` for a report written before 0.12, whose definitions are unknown. A 0.12 report records only `text_length_unit`: it counted only empty, `null` and `nan` as missing, counted every regex match as a pattern match, and used another skewness and kurtosis estimator |
 | `generator` | `dict[str, Any] \| None` | The dataprof build that produced it: `{"version": "0.13.0", "commit": "<40-hex>", "dirty": False}`. A development build carries the version of the release it follows; `commit` and `dirty` (uncommitted changes in the compiled Rust sources) tell them apart, and are absent where the build did not record them, as from an sdist. `None` for a report written before 0.13 |
-| `source_identity` | `dict[str, Any] \| None` | Which data the report describes: `"version"` holds the `source_version=` the caller passed verbatim, `"http"` holds HTTP validators observed during a remote HTTP read (`{"pinned": bool}`, plus `"etag"` and `"last_modified"` verbatim when sent by the server), and `"content_sha256"` holds the lowercase hex SHA-256 of the raw file or buffer bytes (computed in-pass by default on complete CSV/JSON/JSONL reads; opt-in via `content_digest=True` on Parquet). `None` when nothing was recorded. Local-file reports (both sync and async `profile_file`) also record the file's mtime as RFC 3339 UTC (second precision), exposed as `report.modified_at` and under `data_source["modified_at"]` in `to_json()` |
+| `source_identity` | `dict[str, Any] \| None` | Which data the report describes: `"version"` holds the `source_version=` the caller passed verbatim, `"http"` holds HTTP validators in a report saved before 0.16 from a remote HTTP read (`{"pinned": bool}`, plus `"etag"` and `"last_modified"` verbatim when sent by the server), and `"content_sha256"` holds the lowercase hex SHA-256 of the raw file or buffer bytes (computed in-pass by default on complete CSV/JSON/JSONL reads; opt-in via `content_digest=True` on Parquet). `None` when nothing was recorded. Local-file reports also record the file's mtime as RFC 3339 UTC (second precision), exposed as `report.modified_at` and under `data_source["modified_at"]` in `to_json()` |
 | `execution_time_ms` | `int` | Total processing time |
 | `throughput` | `float \| None` | Rows per second |
 | `memory_peak_mb` | `float \| None` | Peak memory usage |
@@ -396,7 +397,7 @@ Returned by `profile()` and all analysis functions.
 | `sampling_ratio` | `float \| None` | Fraction of data sampled |
 | `sampled_row_ranges` | `list[list[int]] \| None` | Exact zero-based, half-open source row intervals when recorded; `[]` means zero selected rows |
 
-For Parquet files, byte buffers and HTTP URLs, `max_rows=N` selects up to 32
+For Parquet files and byte buffers, `max_rows=N` selects up to 32
 contiguous ranges spread across the file, with exactly N rows when the file
 is larger than the cap. The first and last rows are included for N ≥ 2;
 N = 1 selects the middle row and N = 0 selects none. Selection is deterministic
@@ -548,7 +549,7 @@ Per-column profiling statistics.
 | `numeric_date_count` | `int \| None` | Numbers matching any compact or epoch form, including mixed forms. Assessed on strings, integers and floats with mixed lexical classes. `None` means unmeasured or absent from an older report |
 | `numeric_date_form` | `str \| None` | Shared candidate behind `numeric_dates`, recorded only when every value is a number; absent when no warning applies |
 | `pattern_values_checked` | `int \| None` | How many non-null values `patterns` were detected over: every value read, on every route. Short of `total_count - null_count`, the patterns and their `match_count` describe a sample. `None` = detection did not run, or a report saved before 0.15 |
-| `native_type` | `dict[str, str] \| None` | The type the source declared, as `{"system": ..., "name": ...}`: `arrow` with the name pyarrow prints (`decimal128(12, 2)`, `timestamp[us, tz=UTC]`) for Arrow, polars and Parquet, `pandas` with the dtype for pandas, `postgresql` or `mysql` with the server's type name for databases. Provenance, not a measurement: `data_type` is what dataprof profiled the column as. A column declared as text is profiled as numeric only when every value is a number. `None` = the source declares no type (CSV, JSON, JSONL, dicts, lists of records, SQLite), or the report predates 0.14 |
+| `native_type` | `dict[str, str] \| None` | The type the source declared, as `{"system": ..., "name": ...}`: `arrow` with the name pyarrow prints (`decimal128(12, 2)`, `timestamp[us, tz=UTC]`) for Arrow, polars and Parquet, `pandas` with the dtype for pandas; `postgresql` or `mysql` with the server's type name only in reports saved before 0.16 by the removed database connectors. Provenance, not a measurement: `data_type` is what dataprof profiled the column as. A column declared as text is profiled as numeric only when every value is a number. `None` = the source declares no type (CSV, JSON, JSONL, dicts, lists of records, SQLite), or the report predates 0.14 |
 | `null_percentage` | `float \| None` | Null ratio (0.0--100.0); `None` when no rows were read |
 | `uniqueness_ratio` | `float \| None` | Distinct values / non-null values (`unique_count / (total_count - null_count)`); `None` when the column has no non-null values or distinct values were not counted |
 | `min` | `float \| None` | Minimum (numeric columns) |

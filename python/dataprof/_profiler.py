@@ -84,6 +84,11 @@ class Profiler:
         self._kwargs["csv_flexible"] = flexible
         return self
 
+    def encoding(self, encoding: str) -> Profiler:
+        """Set the CSV text encoding ("utf-8", "latin-1" or "windows-1252")."""
+        self._kwargs["encoding"] = encoding
+        return self
+
     def sampling(self, strategy: object) -> _NoReturn:
         """Removed in 0.16: raises ``ValueError``. Use :meth:`max_rows` for a prefix."""
         raise _removed_option_error("sampling")

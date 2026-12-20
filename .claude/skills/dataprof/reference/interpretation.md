@@ -103,8 +103,10 @@ Reporting "0% valid" for an unpatterned column is wrong.
 not know how many decimals your business requires, and a low score is not
 evidence of rounding errors.
 
-The overall score is a weighted combination (`score_weights()`) of the assessed
-dimensions only, renormalized over them. Report what drove it, not just the
+The overall score is a weighted combination (`report.quality.score_weights`) of the assessed
+dimensions only, renormalized over them. A flat summary saved before 0.13 may not record its
+weights; `score_weights` then holds the defaults, so check that `report.to_dict()["quality"]`
+has `score_weights` before naming them as the weights behind the score. Report what drove it, not just the
 number. When `assessed_dimensions()` is empty the overall score is `None`, and
 so is `report.quality_score`: nothing was assessed, which is not a zero.
 

@@ -653,6 +653,14 @@ fn same_field_type(expected: &DataType, actual: &DataType) -> bool {
             .equals_datatype(&dataprof_parquet::relax_data_type_nullability(actual))
 }
 
+/// What a caller can do when the items of an iterable disagree on their schema:
+/// pages built from JSON often differ by an all-null column, int versus float,
+/// or a key one page lacks.
+const ITEM_SCHEMA_HINT: &str = "Every item must have item 0's schema. For pages that differ by an \
+    all-null column, int versus float, or a missing key, combine them first with \
+    pa.concat_tables(pages, promote_options=\"permissive\"), wrapping each RecordBatch page in \
+    pa.Table.from_batches([page]); a cast to one schema cannot add a missing key";
+
 /// Check that a later iterable item's schema matches item 0's schema under the
 /// same type and nullability rules as the batch route.
 pub(crate) fn validate_item_schema(
@@ -760,7 +768,10 @@ impl BatchSource for IterableStreamSource<'_> {
                         validate_item_schema(&self.schema, &item_schema, item_index)
                     {
                         drop(active);
-                        return Err(PyValueError::new_err(message).into());
+                        return Err(PyValueError::new_err(format!(
+                            "{message}. {ITEM_SCHEMA_HINT}"
+                        ))
+                        .into());
                     }
                     self.current = active;
                 }
