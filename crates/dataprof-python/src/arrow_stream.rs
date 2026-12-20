@@ -658,7 +658,8 @@ fn same_field_type(expected: &DataType, actual: &DataType) -> bool {
 /// or a key one page lacks.
 const ITEM_SCHEMA_HINT: &str = "Every item must have item 0's schema. For pages that differ by an \
     all-null column, int versus float, or a missing key, combine them first with \
-    pa.concat_tables(pages, promote_options=\"permissive\"), or cast each page to one schema";
+    pa.concat_tables(pages, promote_options=\"permissive\"), wrapping each RecordBatch page in \
+    pa.Table.from_batches([page]); a cast to one schema cannot add a missing key";
 
 /// Check that a later iterable item's schema matches item 0's schema under the
 /// same type and nullability rules as the batch route.

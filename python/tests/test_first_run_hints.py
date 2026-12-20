@@ -55,3 +55,17 @@ def test_page_schema_drift_names_the_fix_and_the_fix_works(first: dict, second: 
     assert "schema differs from item 0" in message
     assert 'pa.concat_tables(pages, promote_options="permissive")' in message
     assert dp.profile(pa.concat_tables(pages, promote_options="permissive")).rows == 2
+
+
+def test_page_schema_drift_hint_covers_record_batch_pages() -> None:
+    batches = [
+        pa.RecordBatch.from_pylist([{"a": 1, "b": 1}]),
+        pa.RecordBatch.from_pylist([{"a": 2}]),
+    ]
+    with pytest.raises(ValueError) as error:
+        dp.profile(batches)
+    message = str(error.value)
+    assert "pa.Table.from_batches([page])" in message
+    assert "a cast to one schema cannot add a missing key" in message
+    pages = [pa.Table.from_batches([page]) for page in batches]
+    assert dp.profile(pa.concat_tables(pages, promote_options="permissive")).rows == 2

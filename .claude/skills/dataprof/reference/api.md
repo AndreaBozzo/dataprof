@@ -121,7 +121,9 @@ q = report.quality
 q.assessed_dimensions()   # -> list of dimensions actually computed
 q.dimension_scores()      # -> {dimension: score or None}
 q.overall_quality_score() # -> weighted total, or None when nothing was assessed
-q.score_weights           # -> the weights behind that total
+q.score_weights           # -> the weights behind that total; a summary saved before 0.13
+                          #    may not record them: then the defaults, and to_dict()["quality"]
+                          #    has no "score_weights"
 q.low_sample_warning      # -> too few rows to trust distributions
 
 q.completeness["missing_values_ratio"]
