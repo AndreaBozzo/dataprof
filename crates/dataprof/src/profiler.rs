@@ -17,7 +17,7 @@ use dataprof_runtime::{ProfileReport, QualityPolicy, SourceIdentity};
 
 #[cfg(feature = "arrow")]
 #[doc(hidden)]
-pub use batches::{BatchInput, BatchSource, BatchStage, SourceBatch};
+pub use batches::{BatchInput, BatchMarkers, BatchSource, BatchStage, SourceBatch};
 
 /// The formats this build reads, for the unsupported-format error: Parquet
 /// only when the `parquet` feature is compiled in.

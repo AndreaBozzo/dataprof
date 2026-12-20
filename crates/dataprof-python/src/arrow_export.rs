@@ -30,8 +30,8 @@ use pyo3::prelude::*;
 use pyo3::types::{PyCapsule, PyDict, PyType};
 
 use dataprof::{
-    BatchInput, BatchSource, BatchStage, DataFrameLibrary, DataProfilerError, DataSource,
-    NativeType, SourceBatch,
+    BatchInput, BatchMarkers, BatchSource, BatchStage, DataFrameLibrary, DataProfilerError,
+    DataSource, NativeType, SourceBatch,
 };
 
 use super::config::PyProfilerConfig;
@@ -145,15 +145,12 @@ fn profile_frame(
     let mut input = BatchInput::new(frame.batches[0].batch.schema());
     input.materialized = true;
     input.started = started;
-    input.native_types = Some(frame.native_types);
-    input.container_markers = frame.container_markers;
-    input.scalar_markers = frame.scalar_markers;
-    input.number_markers = frame.number_markers;
+    input.native_types = Some(frame.native_types.clone());
     config
         .batch_profiler(max_rows)
         .analyze_batch_source(
             input,
-            FrameSource(frame.batches.into_iter()),
+            FrameSource(frame.into_batches()),
             |row_count, column_count| DataSource::DataFrame {
                 name,
                 memory_bytes: memory_bytes(&source_library),
@@ -167,13 +164,13 @@ fn profile_frame(
         .map_err(|fault| fault.0)
 }
 
-struct FrameSource(std::vec::IntoIter<ImportedBatch>);
+struct FrameSource(FrameBatches);
 
 impl BatchSource for FrameSource {
     type Error = BatchFault;
 
     fn pull(&mut self, _: Option<usize>) -> Result<Option<SourceBatch>, BatchFault> {
-        Ok(self.0.next().map(|imported| imported.batch_with_nulls()))
+        Ok(self.0.next_batch())
     }
 
     /// Validate the rows and columns that will be read, and no others.
@@ -232,6 +229,27 @@ fn is_pandas_dataframe(obj: &Bound<'_, PyAny>) -> PyResult<bool> {
     match pandas_dataframe_isinstance(obj)? {
         Some(is_df) => Ok(is_df),
         None => Ok(obj.get_type().name()? == "DataFrame"),
+    }
+}
+
+/// Return true when an arbitrary iterable item is a `pandas.DataFrame`
+/// (including subclasses), without importing pandas.
+///
+/// Unlike [`is_pandas_dataframe`], callers here have not already matched the
+/// object's module to `pandas`, so the unloaded fallback checks both the module
+/// prefix and class name.
+pub(crate) fn is_pandas_frame_item(obj: &Bound<'_, PyAny>) -> PyResult<bool> {
+    match pandas_dataframe_isinstance(obj)? {
+        Some(is_df) => Ok(is_df),
+        None => {
+            // decode-audit: no-data — a type without __module__ is not a pandas DataFrame.
+            let module = obj
+                .get_type()
+                .getattr("__module__")
+                .map(|m| m.to_string())
+                .unwrap_or_default();
+            Ok(module.starts_with("pandas") && obj.get_type().name()? == "DataFrame")
+        }
     }
 }
 
@@ -326,7 +344,7 @@ fn estimate_memory_bytes(
 
 /// An imported batch, unmasked, with the null mask of the struct array it came
 /// from when that struct has null rows.
-struct ImportedBatch {
+pub(crate) struct ImportedBatch {
     batch: RecordBatch,
     /// The schema the producer declared, before nullability was relaxed so
     /// arrow-rs can validate and hold columns declared `not null` that carry
@@ -344,16 +362,9 @@ impl ImportedBatch {
             row_nulls: None,
         }
     }
-
-    fn batch_with_nulls(self) -> SourceBatch {
-        SourceBatch {
-            batch: self.batch,
-            row_nulls: self.row_nulls,
-        }
-    }
 }
 
-struct ImportedFrame {
+pub(crate) struct ImportedFrame {
     batches: Vec<ImportedBatch>,
     /// Original column positions and full-frame row flags, before limits or
     /// projection. Only pandas columns that needed text fallback have entries.
@@ -366,7 +377,7 @@ struct ImportedFrame {
     number_markers: HashMap<usize, Vec<bool>>,
     /// Per Arrow column, in schema order, the type the source declared: its
     /// Arrow type, or the pandas dtype (#906).
-    native_types: Vec<Option<NativeType>>,
+    pub(crate) native_types: Vec<Option<NativeType>>,
 }
 
 impl ImportedFrame {
@@ -389,6 +400,65 @@ impl ImportedFrame {
             number_markers: HashMap::new(),
             native_types,
         }
+    }
+
+    pub(crate) fn declared_schema(&self) -> SchemaRef {
+        self.batches[0].declared_schema.clone()
+    }
+
+    pub(crate) fn into_batches(self) -> FrameBatches {
+        FrameBatches {
+            batches: self.batches.into_iter(),
+            container_markers: self.container_markers,
+            scalar_markers: self.scalar_markers,
+            number_markers: self.number_markers,
+            row_offset: 0,
+        }
+    }
+}
+
+/// Yields an [`ImportedFrame`]'s batches one by one, attaching the row slice of
+/// that frame's markers to each [`SourceBatch`].
+pub(crate) struct FrameBatches {
+    batches: std::vec::IntoIter<ImportedBatch>,
+    container_markers: HashMap<usize, Vec<bool>>,
+    scalar_markers: HashMap<usize, Vec<bool>>,
+    number_markers: HashMap<usize, Vec<bool>>,
+    row_offset: usize,
+}
+
+impl FrameBatches {
+    pub(crate) fn next_batch(&mut self) -> Option<SourceBatch> {
+        let imported = self.batches.next()?;
+        let num_rows = imported.batch.num_rows();
+        let start = self.row_offset;
+        let end = start + num_rows;
+        self.row_offset = end;
+
+        let markers = if start == 0 && self.batches.len() == 0 {
+            BatchMarkers {
+                container: std::mem::take(&mut self.container_markers),
+                scalar: std::mem::take(&mut self.scalar_markers),
+                number: std::mem::take(&mut self.number_markers),
+            }
+        } else {
+            let slice_map = |map: &HashMap<usize, Vec<bool>>| -> HashMap<usize, Vec<bool>> {
+                map.iter()
+                    .map(|(&col, flags)| (col, flags[start..end].to_vec()))
+                    .collect()
+            };
+            BatchMarkers {
+                container: slice_map(&self.container_markers),
+                scalar: slice_map(&self.scalar_markers),
+                number: slice_map(&self.number_markers),
+            }
+        };
+
+        Some(SourceBatch {
+            batch: imported.batch,
+            row_nulls: imported.row_nulls,
+            markers,
+        })
     }
 }
 
@@ -432,7 +502,10 @@ fn convert_dataframe_to_batches(
 ///
 /// An Arrow-backed frame whose columns are chunked exports as several batches,
 /// which is why this returns the whole sequence rather than `to_batches()[0]`.
-fn convert_pandas_to_batches(py: Python<'_>, df: &Bound<'_, PyAny>) -> PyResult<ImportedFrame> {
+pub(crate) fn convert_pandas_to_batches(
+    py: Python<'_>,
+    df: &Bound<'_, PyAny>,
+) -> PyResult<ImportedFrame> {
     let pyarrow = py.import("pyarrow").map_err(|_| {
         PyRuntimeError::new_err(
             "pyarrow required for pandas DataFrames. Install with: pip install pyarrow",
@@ -759,7 +832,7 @@ fn import_via_pycapsule(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Impo
 ///
 /// The input is invalid, so this is a `ValueError`, the same class the CSV and
 /// JSON paths raise for malformed data.
-fn validate_imported_array(array_data: &arrow::array::ArrayData) -> PyResult<()> {
+pub(crate) fn validate_imported_array(array_data: &arrow::array::ArrayData) -> PyResult<()> {
     array_data.validate_full().map_err(|e| {
         arrow_error_to_py(
             e,

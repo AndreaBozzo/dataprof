@@ -27,7 +27,6 @@ from ._inputs import (
     _Column,
     _columns_from_dict,
     _columns_from_records,
-    _pandas_to_pyarrow_table,
 )
 from ._paths import _normalize_existing_file
 from ._report import ProfileReport, _check_source_version
@@ -82,47 +81,19 @@ def _is_arrow_iterable_item(item: object) -> bool:
 
 
 def _prepare_arrow_iterable(source: _Iterable[_Any]) -> _Iterable[_Any]:
-    """Lazily normalize pandas/Narwhals frames inside an iterable to Arrow tables.
+    """Lazily unwrap Narwhals DataFrames inside an iterable.
 
-    Pandas frames go through ``_pandas_to_pyarrow_table`` (``preserve_index=False``)
-    one item at a time; a frame whose mixed-object fallback finds typed cells
-    among text is refused, since this route cannot mark them. Other items pass through
-    unchanged. References to each yielded item are cleared before pulling the
-    next so peak memory stays bounded.
+    Pandas DataFrames (including unwrapped Narwhals-over-pandas frames) pass
+    through to ``profile_arrow_iterable`` so Rust converts each frame like a
+    single frame, preserving ``pandas/<dtype>`` native types and per-cell
+    markers (#1645). References to each yielded item are cleared before pulling
+    the next so peak memory stays bounded.
     """
-    pyarrow = None
     for item in source:
         unwrapped = _unwrap_narwhals_dataframe(item)
-        module = type(unwrapped).__module__ or ""
-        if _is_pandas_dataframe(unwrapped, module_is_pandas=module.startswith("pandas")):
-            if pyarrow is None:
-                try:
-                    import pyarrow
-                except ImportError as exc:
-                    raise RuntimeError(
-                        "pyarrow required for pandas DataFrames. Install with: pip install pyarrow"
-                    ) from exc
-            table, *markers = _pandas_to_pyarrow_table(
-                unwrapped, pyarrow, container_markers=True, number_markers=True
-            )
-            # The iterable route carries no per-cell markers, so a typed cell
-            # rendered as text would be profiled as that text (#1640).
-            marked = sorted({index for flags in markers for index in flags})
-            if marked:
-                labels = list(getattr(unwrapped, "columns", []))
-                names = ", ".join(repr(labels[index]) for index in marked)
-                raise ValueError(
-                    f"An iterable of pandas DataFrames cannot hold a column that mixes text with "
-                    f"numbers, booleans, dates or containers ({names}). Profile one DataFrame "
-                    "instead, for example dp.profile(pd.concat(frames))."
-                )
-            del item, unwrapped
-            yield table
-            del table
-        else:
-            del item
-            yield unwrapped
-            del unwrapped
+        del item
+        yield unwrapped
+        del unwrapped
 
 
 def profile_file(

@@ -16,19 +16,23 @@
 use std::ffi::CStr;
 use std::sync::Arc;
 
-use arrow::array::StructArray;
+use arrow::array::{RecordBatch, StructArray};
 use arrow::datatypes::{DataType, Schema, SchemaRef};
 use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema};
 use arrow::ffi_stream::FFI_ArrowArrayStream;
 use dataprof::{
-    BatchInput, BatchSource, BatchStage, DataProfilerError, DataSource, FileFormat, NativeType,
-    SourceBatch,
+    BatchInput, BatchMarkers, BatchSource, BatchStage, DataProfilerError, DataSource, FileFormat,
+    NativeType, SourceBatch,
 };
 use dataprof_core::StreamSourceSystem;
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyCapsule, PyIterator};
 
+use crate::arrow_export::{
+    FrameBatches, ImportedFrame, convert_pandas_to_batches, is_pandas_frame_item,
+    validate_imported_array,
+};
 use crate::config::PyProfilerConfig;
 use crate::errors::{BatchFault, analysis_error_to_py, arrow_error_to_py};
 use crate::types::PyProfileReport;
@@ -204,7 +208,11 @@ fn import_ffi_array_to_batch(
     })?;
     let array = StructArray::from(data);
     dataprof_parquet::struct_array_into_parts(&array)
-        .map(|(batch, row_nulls)| SourceBatch { batch, row_nulls })
+        .map(|(batch, row_nulls)| SourceBatch {
+            batch,
+            row_nulls,
+            markers: BatchMarkers::default(),
+        })
         .map_err(|error| arrow_error_to_py(error, ""))
 }
 
@@ -380,17 +388,35 @@ pub fn profile_arrow_iterable(
     let iter = iterable.try_iter()?.unbind();
 
     py.detach(|| {
-        let first = Python::attach(|py| pull_next_item_from_iter(py, &iter, 0))?;
+        let first = Python::attach(|py| pull_next_item_from_iter(py, &iter, 0, None))?;
         let Some(first) = first else {
             return Err(PyValueError::new_err(
                 "Cannot profile an empty Arrow iterable: no item to read a schema from.",
             ));
         };
-        let (schema, active) = open_exported_item_detached(first, 0)?;
-        let input = build_stream_batch_input(&schema, start)?;
+        let (schema, active, input, pandas_native_types) = match first {
+            ExportedItem::PandasFrame(frame) => {
+                let schema = frame.declared_schema();
+                let native_types = frame.native_types.clone();
+                let mut input = build_stream_batch_input(&schema, start)?;
+                input.native_types = Some(native_types.clone());
+                (
+                    schema,
+                    ActiveItem::PandasFrame(frame.into_batches()),
+                    input,
+                    Some(native_types),
+                )
+            }
+            other => {
+                let (schema, active) = open_exported_item_detached(other, 0)?;
+                let input = build_stream_batch_input(&schema, start)?;
+                (schema, active, input, None)
+            }
+        };
         let source = IterableStreamSource {
             iter: &iter,
             schema,
+            pandas_native_types,
             current: active,
             next_item_index: 1,
             exhausted: false,
@@ -408,6 +434,7 @@ enum ExportedItem {
         schema: FFI_ArrowSchema,
         array: FFI_ArrowArray,
     },
+    PandasFrame(ImportedFrame),
 }
 
 enum ActiveItem {
@@ -419,6 +446,7 @@ enum ActiveItem {
         array: Option<FFI_ArrowArray>,
         relaxed_data_type: DataType,
     },
+    PandasFrame(FrameBatches),
     Empty,
 }
 
@@ -445,18 +473,48 @@ fn py_type_qualname(item: &Bound<'_, PyAny>) -> String {
 }
 
 /// Pull the next item from the Python iterator and export its C Data Interface
-/// capsule(s) while attached to the GIL. No batch data is read or validated
+/// capsule(s) (or convert a pandas DataFrame via `convert_pandas_to_batches`)
+/// while attached to the GIL. No Arrow stream batch data is read or validated
 /// under the GIL.
 fn pull_next_item_from_iter(
     py: Python<'_>,
     iter: &Py<PyIterator>,
     item_index: usize,
+    expect_pandas_frame: Option<bool>,
 ) -> PyResult<Option<ExportedItem>> {
     py.check_signals()?;
     let mut bound_iter = iter.bind(py).clone();
     let Some(item) = bound_iter.next().transpose()? else {
         return Ok(None);
     };
+    let is_pandas = is_pandas_frame_item(&item)?;
+    match expect_pandas_frame {
+        Some(true) => {
+            if is_pandas {
+                let frame = convert_pandas_to_batches(py, &item)?;
+                drop(item);
+                return Ok(Some(ExportedItem::PandasFrame(frame)));
+            }
+            let type_name = py_type_qualname(&item);
+            return Err(PyTypeError::new_err(format!(
+                "An iterable of pandas DataFrames must yield pandas DataFrames. \
+                 Found {type_name} at item {item_index}."
+            )));
+        }
+        Some(false) if is_pandas => {
+            let type_name = py_type_qualname(&item);
+            return Err(PyTypeError::new_err(format!(
+                "Cannot mix Arrow items with a pandas DataFrame at item {item_index} ({type_name}). \
+                 Convert the DataFrame to Arrow first or profile an iterable of pandas DataFrames."
+            )));
+        }
+        None if is_pandas => {
+            let frame = convert_pandas_to_batches(py, &item)?;
+            drop(item);
+            return Ok(Some(ExportedItem::PandasFrame(frame)));
+        }
+        _ => {}
+    }
     if item.hasattr("__arrow_c_array__")? {
         let result = item.call_method1("__arrow_c_array__", (py.None(),))?;
         let (schema_capsule, array_capsule): (Bound<'_, PyAny>, Bound<'_, PyAny>) =
@@ -601,6 +659,10 @@ fn open_exported_item_detached(
                 },
             ))
         }
+        ExportedItem::PandasFrame(frame) => {
+            let schema = frame.declared_schema();
+            Ok((schema, ActiveItem::PandasFrame(frame.into_batches())))
+        }
     }
 }
 
@@ -661,6 +723,56 @@ const ITEM_SCHEMA_HINT: &str = "Every item must have item 0's schema. For pages 
     pa.concat_tables(pages, promote_options=\"permissive\"), wrapping each RecordBatch page in \
     pa.Table.from_batches([page]); a cast to one schema cannot add a missing key";
 
+/// What a caller can do when chunks of a pandas DataFrame iterable disagree on
+/// their Arrow schema (for example, an all-null or numeric `object` chunk
+/// followed by text).
+const FRAME_ITEM_SCHEMA_HINT: &str = "Every frame must have item 0's columns and dtypes. \
+    Set dtype= when reading (for example pd.read_csv(..., dtype=...)) or cast each frame with \
+    .astype(...) before profiling";
+
+/// Check that a later pandas frame's dtypes match item 0's dtypes for columns
+/// sharing the same position and name. Column name or count differences are
+/// left to [`validate_item_schema`].
+pub(crate) fn validate_pandas_frame_dtypes(
+    expected_schema: &Schema,
+    expected_native_types: &[Option<NativeType>],
+    actual_schema: &Schema,
+    actual_native_types: &[Option<NativeType>],
+    item_index: usize,
+) -> Result<(), String> {
+    let common = expected_schema
+        .fields()
+        .len()
+        .min(actual_schema.fields().len());
+    for col in 0..common {
+        let want_field = expected_schema.field(col);
+        let got_field = actual_schema.field(col);
+        if want_field.name() != got_field.name() {
+            return Ok(());
+        }
+        let want_dtype = expected_native_types
+            .get(col)
+            .and_then(|nt| nt.as_ref())
+            .map(|nt| nt.name.as_str());
+        let got_dtype = actual_native_types
+            .get(col)
+            .and_then(|nt| nt.as_ref())
+            .map(|nt| nt.name.as_str());
+        if want_dtype != got_dtype {
+            let want_label = want_dtype.unwrap_or("unknown");
+            let got_label = got_dtype.unwrap_or("unknown");
+            return Err(format!(
+                "Pandas frame iterable item {item_index} dtype differs from item 0 at column '{}' \
+                 (index {col}): got {got_label}, expected {want_label}. Set dtype= when reading \
+                 (for example pd.read_csv(..., dtype=...)) or cast each frame with .astype(...) \
+                 so every chunk shares item 0's dtypes.",
+                want_field.name(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Check that a later iterable item's schema matches item 0's schema under the
 /// same type and nullability rules as the batch route.
 pub(crate) fn validate_item_schema(
@@ -712,6 +824,8 @@ pub(crate) fn validate_item_schema(
 struct IterableStreamSource<'a> {
     iter: &'a Py<PyIterator>,
     schema: SchemaRef,
+    /// Declared pandas dtypes from frame 0 when the iterable yields pandas DataFrames.
+    pandas_native_types: Option<Vec<Option<NativeType>>>,
     current: ActiveItem,
     next_item_index: usize,
     exhausted: bool,
@@ -751,29 +865,67 @@ impl BatchSource for IterableStreamSource<'_> {
                     }
                     self.current = ActiveItem::Empty;
                 }
+                ActiveItem::PandasFrame(batches) => {
+                    if let Some(batch) = batches.next_batch() {
+                        return Ok(Some(batch));
+                    }
+                    self.current = ActiveItem::Empty;
+                }
                 ActiveItem::Empty => {
                     if self.exhausted {
                         return Ok(None);
                     }
                     let item_index = self.next_item_index;
-                    let exported =
-                        Python::attach(|py| pull_next_item_from_iter(py, self.iter, item_index))?;
+                    let expect_pandas = self.pandas_native_types.is_some();
+                    let exported = Python::attach(|py| {
+                        pull_next_item_from_iter(py, self.iter, item_index, Some(expect_pandas))
+                    })?;
                     let Some(exported) = exported else {
                         self.exhausted = true;
                         return Ok(None);
                     };
                     self.next_item_index += 1;
-                    let (item_schema, active) = open_exported_item_detached(exported, item_index)?;
-                    if let Err(message) =
-                        validate_item_schema(&self.schema, &item_schema, item_index)
-                    {
-                        drop(active);
-                        return Err(PyValueError::new_err(format!(
-                            "{message}. {ITEM_SCHEMA_HINT}"
-                        ))
-                        .into());
+                    match exported {
+                        ExportedItem::PandasFrame(frame) => {
+                            let item_schema = frame.declared_schema();
+                            if let Some(expected_native_types) = &self.pandas_native_types
+                                && let Err(message) = validate_pandas_frame_dtypes(
+                                    &self.schema,
+                                    expected_native_types,
+                                    &item_schema,
+                                    &frame.native_types,
+                                    item_index,
+                                )
+                            {
+                                drop(frame);
+                                return Err(PyValueError::new_err(message).into());
+                            }
+                            if let Err(message) =
+                                validate_item_schema(&self.schema, &item_schema, item_index)
+                            {
+                                drop(frame);
+                                return Err(PyValueError::new_err(format!(
+                                    "{message}. {FRAME_ITEM_SCHEMA_HINT}"
+                                ))
+                                .into());
+                            }
+                            self.current = ActiveItem::PandasFrame(frame.into_batches());
+                        }
+                        other => {
+                            let (item_schema, active) =
+                                open_exported_item_detached(other, item_index)?;
+                            if let Err(message) =
+                                validate_item_schema(&self.schema, &item_schema, item_index)
+                            {
+                                drop(active);
+                                return Err(PyValueError::new_err(format!(
+                                    "{message}. {ITEM_SCHEMA_HINT}"
+                                ))
+                                .into());
+                            }
+                            self.current = active;
+                        }
                     }
-                    self.current = active;
                 }
             }
         }
@@ -783,6 +935,15 @@ impl BatchSource for IterableStreamSource<'_> {
         for &index in selected {
             let field = self.schema.field(index);
             reject_nested(field.data_type(), field.name())?;
+        }
+        Ok(())
+    }
+
+    fn check_batch(&self, batch: &RecordBatch) -> Result<(), BatchFault> {
+        if self.pandas_native_types.is_some() {
+            for column in batch.columns() {
+                validate_imported_array(&column.to_data())?;
+            }
         }
         Ok(())
     }
@@ -976,5 +1137,48 @@ mod iterable_schema_tests {
         let err = validate_item_schema(&expected, &actual, 1).unwrap_err();
         assert!(err.contains("item 1"), "{err}");
         assert!(err.contains("meta"), "{err}");
+    }
+
+    #[test]
+    fn pandas_dtype_mismatch_names_column_both_dtypes_and_fix() {
+        use dataprof::NativeType;
+
+        let schema = Schema::new(vec![
+            Field::new("id", DataType::Int64, true),
+            Field::new("amount", DataType::Utf8, true),
+        ]);
+        let want = vec![
+            Some(NativeType::new(NativeType::PANDAS, "int64")),
+            Some(NativeType::new(NativeType::PANDAS, "object")),
+        ];
+        let same = vec![
+            Some(NativeType::new(NativeType::PANDAS, "int64")),
+            Some(NativeType::new(NativeType::PANDAS, "object")),
+        ];
+        assert!(super::validate_pandas_frame_dtypes(&schema, &want, &schema, &same, 1).is_ok());
+
+        // Same Arrow type (Int64) but nullable pandas dtype (Int64 vs int64).
+        let nullable_diff = vec![
+            Some(NativeType::new(NativeType::PANDAS, "Int64")),
+            Some(NativeType::new(NativeType::PANDAS, "object")),
+        ];
+        let err = super::validate_pandas_frame_dtypes(&schema, &want, &schema, &nullable_diff, 2)
+            .unwrap_err();
+        assert!(err.contains("item 2"), "{err}");
+        assert!(err.contains("'id'"), "{err}");
+        assert!(err.contains("Int64"), "{err}");
+        assert!(err.contains("int64"), "{err}");
+        assert!(err.contains("dtype="), "{err}");
+        assert!(err.contains("astype"), "{err}");
+
+        // Column name mismatch is deferred to validate_item_schema.
+        let renamed = Schema::new(vec![
+            Field::new("user_id", DataType::Int64, true),
+            Field::new("amount", DataType::Utf8, true),
+        ]);
+        assert!(
+            super::validate_pandas_frame_dtypes(&schema, &want, &renamed, &nullable_diff, 1)
+                .is_ok()
+        );
     }
 }
