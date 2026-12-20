@@ -170,7 +170,7 @@ polars and Parquet (`decimal128(12, 2)`, `timestamp[us, tz=UTC]`), the dtype for
 pandas, the server's type for PostgreSQL and MySQL (`NUMERIC`). A `float` column
 whose `native_type` is a decimal is a decimal column; say so rather than call it
 floating point. `None` means the source declared no type (CSV, JSON, JSONL,
-Python objects, SQLite) or the report predates the field, never that the column
+Python objects) or the report predates the field, never that the column
 has no type.
 
 A column declared as text is typed numeric only when every value is a number, so

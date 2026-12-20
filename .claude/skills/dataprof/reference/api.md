@@ -51,7 +51,7 @@ report = (
 
 Every builder method returns the profiler, so calls chain. Other methods:
 `memory_limit_mb`, `format`, `name`, `csv_delimiter`,
-`csv_flexible`, `stop_condition`, `stop_when`, `on_progress`,
+`csv_flexible`, `encoding`, `stop_condition`, `stop_when`, `on_progress`,
 `progress_interval_ms`, `locale`, `positive_columns`, `temporal_columns`,
 `temporal_pairs`, `source_version`.
 

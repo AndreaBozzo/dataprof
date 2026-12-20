@@ -705,7 +705,7 @@ print(report["amount"].native_type)
 # {'name': 'decimal128(12, 2)', 'system': 'arrow'}
 ```
 
-`native_type` is absent for CSV, JSON, JSONL and SQLite, which provide no
+`native_type` is absent for CSV, JSON and JSONL, which provide no
 usable declared type to the profiler. A pandas `object` column does not declare
 a decimal type; use an Arrow decimal dtype when that declaration matters.
 

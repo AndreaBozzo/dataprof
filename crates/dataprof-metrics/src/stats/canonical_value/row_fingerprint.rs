@@ -128,7 +128,7 @@ impl RowFingerprint {
         // own fingerprint is withheld leaves the rows without its cells.
         if self.unavailable
             || self.pending.len() > 256
-            || columns.iter().any(|c| c.fingerprint.is_unavailable())
+            || columns.iter().any(|c| c.fingerprint.is_withheld())
         {
             return None;
         }

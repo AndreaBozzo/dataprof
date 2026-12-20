@@ -215,8 +215,10 @@ def test_removed_public_duplicates_are_not_exposed():
         assert name not in dataprof.__all__
         assert not hasattr(dataprof, name)
 
-    with pytest.raises(ModuleNotFoundError):
+    with pytest.raises(ModuleNotFoundError, match=r"removed in 0\.16: .*dp\.profile\(\)"):
         importlib.import_module("dataprof.interop")
+    with pytest.raises(AttributeError, match=r"dataprof\.interop was removed in 0\.16"):
+        getattr(dataprof, "interop")  # noqa: B009
 
 
 def test_star_import_yields_exactly_the_declared_surface():

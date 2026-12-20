@@ -74,3 +74,15 @@ fn container_column_withholds_the_row_fingerprint() {
     assert!(scalar.row_fingerprint().is_some());
     assert_eq!(nested.row_fingerprint(), None);
 }
+
+#[test]
+fn mixed_slash_order_withholds_the_row_fingerprint() {
+    // A column with day-first and month-first slash dates has no column
+    // fingerprint, so the finished collection withholds the row's too.
+    let headers = vec!["id".to_string(), "day".to_string()];
+    let mut mixed = dataprof_runtime::StreamingColumnCollection::new();
+    for (id, day) in [("1", "31/12/2024"), ("2", "12/31/2024")] {
+        mixed.process_record(&headers, [id.to_string(), day.to_string()]);
+    }
+    assert_eq!(mixed.row_fingerprint(), None);
+}

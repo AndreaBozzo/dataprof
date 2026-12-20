@@ -46,6 +46,10 @@ _REMOVED_IN_0_16 = {
     "RecordBatch": "use report.to_arrow() for an Arrow export of the report",
     "column_to_dict": "use report.to_dict()['columns']",
     "asyncio": "run dp.profile in a thread: await asyncio.to_thread(dp.profile, source)",
+    "interop": (
+        "profile frames, Arrow data and files with dp.profile(), and export a report with "
+        "report.to_arrow(), to_dataframe() or to_polars()"
+    ),
     "infer_schema": _SCHEMA_ONLY,
     "quick_row_count": _SCHEMA_ONLY + " and read report.rows",
     "analyze_structure": _SCHEMA_ONLY,
