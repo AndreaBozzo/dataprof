@@ -259,6 +259,12 @@ impl ColumnFingerprint {
         self.unavailable
     }
 
+    /// Whether [`Self::finish`] withholds the fingerprint: a read withheld it,
+    /// or the column mixes day-first and month-first slash dates.
+    pub(crate) fn is_withheld(&self) -> bool {
+        self.unavailable || (self.day_first && self.month_first)
+    }
+
     pub fn merge(&mut self, other: &Self) {
         self.cells.merge(other.cells);
         self.unavailable |= other.unavailable;
@@ -272,7 +278,7 @@ impl ColumnFingerprint {
     }
 
     pub fn finish(&self, total_count: usize, null_count: usize) -> Option<String> {
-        if self.unavailable || (self.day_first && self.month_first) {
+        if self.is_withheld() {
             return None;
         }
         let mut cells = self.cells;

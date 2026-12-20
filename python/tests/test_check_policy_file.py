@@ -788,3 +788,15 @@ def test_policy_mapping_reads_through_the_strict_loader(sample_csv: Path, tmp_pa
     ):
         with pytest.raises(TypeError, match=rf"keys must be strings.*{where}"):
             report.check(policy=bad_keys)
+
+
+def test_policy_mapping_reads_nested_mappings_like_a_file() -> None:
+    from types import MappingProxyType
+
+    report = dp.profile({"x": [1]})
+    nested = report.check(policy={"min_value": MappingProxyType({"x": 0})})
+    assert nested.verdict == report.check(min_value={"x": 0}).verdict == "pass"
+    with pytest.raises(TypeError, match="keys must be strings"):
+        report.check(policy={"min_value": MappingProxyType({1: 0})})
+    with pytest.raises(TypeError, match="JSON values"):
+        report.check(policy={"min_value": {"x": object()}})

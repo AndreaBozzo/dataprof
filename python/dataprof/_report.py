@@ -346,8 +346,18 @@ def _load_policy_mapping(policy: _Mapping[str, _Any]) -> dict[str, _Any]:
         raise TypeError(
             f"policy mapping keys must be strings, as in a policy file: {bad_key} is not"
         )
+
+    def nested_mapping(value: object) -> dict[str, _Any]:
+        # A nested mapping (MappingProxyType, a UserDict) reads as an object,
+        # as it does at the top level; its keys were checked above.
+        if isinstance(value, _Mapping):
+            return dict(value)
+        raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
     try:
-        raw_bytes = _json.dumps(dict(policy), allow_nan=False).encode("utf-8")
+        raw_bytes = _json.dumps(dict(policy), allow_nan=False, default=nested_mapping).encode(
+            "utf-8"
+        )
     except (TypeError, ValueError) as exc:
         raise TypeError(
             f"policy mapping must hold JSON values, as a policy file does: {exc}"
