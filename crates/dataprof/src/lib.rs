@@ -11,7 +11,7 @@ mod profiler;
 
 #[cfg(feature = "arrow")]
 #[doc(hidden)]
-pub use profiler::{BatchInput, BatchSource, BatchStage, SourceBatch};
+pub use profiler::{BatchInput, BatchMarkers, BatchSource, BatchStage, SourceBatch};
 pub use profiler::{Profiler, ProfilerConfig, quick_quality_check, quick_quality_check_source};
 
 /// The Arrow crates [`Profiler::analyze_batches`] takes batches from. Use this

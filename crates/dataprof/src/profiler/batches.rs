@@ -16,6 +16,17 @@ use dataprof_runtime::{ProfileReport, scan::Scan};
 
 use super::{Profiler, stream_source};
 
+/// Per-batch markers keyed by original source column position, one flag per row
+/// of the batch: cells that were containers, typed scalars, or finite typed
+/// numbers before a pandas mixed-object fallback rendered them as text.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct BatchMarkers {
+    pub container: HashMap<usize, Vec<bool>>,
+    pub scalar: HashMap<usize, Vec<bool>>,
+    pub number: HashMap<usize, Vec<bool>>,
+}
+
 /// One batch, and the null mask of the struct array it came from when that
 /// struct has null rows. The mask is applied after the row cap and the column
 /// selection, so a column the selection drops is never masked (#1474).
@@ -23,6 +34,7 @@ use super::{Profiler, stream_source};
 pub struct SourceBatch {
     pub batch: RecordBatch,
     pub row_nulls: Option<NullBuffer>,
+    pub markers: BatchMarkers,
 }
 
 impl From<RecordBatch> for SourceBatch {
@@ -30,6 +42,7 @@ impl From<RecordBatch> for SourceBatch {
         Self {
             batch,
             row_nulls: None,
+            markers: BatchMarkers::default(),
         }
     }
 }
@@ -76,13 +89,6 @@ pub struct BatchInput {
     pub materialized: bool,
     /// Declared types in schema order, when `schema` does not carry them.
     pub native_types: Option<Vec<Option<NativeType>>>,
-    /// Per source column position, one flag per source row: cells that were
-    /// containers before they became text.
-    pub container_markers: HashMap<usize, Vec<bool>>,
-    /// The same layout for cells that were typed scalars.
-    pub scalar_markers: HashMap<usize, Vec<bool>>,
-    /// The same layout for cells that were finite typed numbers.
-    pub number_markers: HashMap<usize, Vec<bool>>,
     pub started: Instant,
 }
 
@@ -92,9 +98,6 @@ impl BatchInput {
             schema,
             materialized: false,
             native_types: None,
-            container_markers: HashMap::new(),
-            scalar_markers: HashMap::new(),
-            number_markers: HashMap::new(),
             started: Instant::now(),
         }
     }
@@ -212,9 +215,6 @@ impl Profiler {
                 schema,
                 materialized,
                 native_types,
-                container_markers,
-                scalar_markers,
-                number_markers,
                 started,
             } = input;
             let include_quality = options.include_quality();
@@ -235,9 +235,6 @@ impl Profiler {
                     .map(|&i| names[i].as_str())
                     .collect::<Vec<_>>(),
             )?;
-            let containers = ordered_markers(container_markers, &selected);
-            let scalars = ordered_markers(scalar_markers, &selected);
-            let numbers = ordered_markers(number_markers, &selected);
 
             let mut analyzer = RecordBatchAnalyzer::new()
                 .with_analysis_options(options)
@@ -258,6 +255,7 @@ impl Profiler {
                 let Some(SourceBatch {
                     mut batch,
                     mut row_nulls,
+                    markers,
                 }) = source.pull(remaining)?
                 else {
                     break;
@@ -287,9 +285,9 @@ impl Profiler {
                 analyzer
                     .process_batch_with_markers(
                         &batch,
-                        &slice_markers(&containers, start..start + rows),
-                        &slice_markers(&scalars, start..start + rows),
-                        &slice_markers(&numbers, start..start + rows),
+                        &slice_batch_markers(&markers.container, &selected, rows),
+                        &slice_batch_markers(&markers.scalar, &selected, rows),
+                        &slice_batch_markers(&markers.number, &selected, rows),
                     )
                     .map_err(|e| source.stage_error(BatchStage::Analyze, e))?;
                 if truncated {
@@ -341,25 +339,18 @@ fn check_batch_schema(
     Ok(())
 }
 
-/// One batch's rows of each column's markers.
-fn slice_markers(
-    markers: &[Option<Vec<bool>>],
-    rows: std::ops::Range<usize>,
-) -> Vec<Option<&[bool]>> {
-    markers
-        .iter()
-        .map(|markers| markers.as_ref().map(|markers| &markers[rows.clone()]))
-        .collect()
-}
-
-/// Markers by source column position, reordered to the profiled columns: one
-/// entry per column, or none when no column has markers.
-fn ordered_markers(
-    mut markers: HashMap<usize, Vec<bool>>,
+/// One batch's markers, reordered to the profiled columns and cut to `rows`.
+/// Returns an empty slice when no selected column carries markers.
+fn slice_batch_markers<'a>(
+    markers: &'a HashMap<usize, Vec<bool>>,
     selected: &[usize],
-) -> Vec<Option<Vec<bool>>> {
-    if markers.is_empty() {
+    rows: usize,
+) -> Vec<Option<&'a [bool]>> {
+    if markers.is_empty() || !selected.iter().any(|index| markers.contains_key(index)) {
         return Vec::new();
     }
-    selected.iter().map(|index| markers.remove(index)).collect()
+    selected
+        .iter()
+        .map(|index| markers.get(index).map(|flags| &flags[..rows]))
+        .collect()
 }

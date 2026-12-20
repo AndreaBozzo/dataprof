@@ -183,11 +183,7 @@ def test_narwhals_provenance_and_other_backends() -> None:
 
 
 def test_mixed_object_column_across_pandas_narwhals_and_iterables() -> None:
-    """Mixed object columns match on pandas and Narwhals(pandas); frame iterables refuse them.
-
-    An iterable cannot mark which cells were typed, so it would profile the 10
-    as text; the single-frame routes keep that distinction.
-    """
+    """Mixed object columns match across pandas, Narwhals(pandas), and frame iterables (#1645)."""
     index = pd.Index([10, 20, 30, 40], name="row_id")
     base = pd.DataFrame(
         {
@@ -200,37 +196,52 @@ def test_mixed_object_column_across_pandas_narwhals_and_iterables() -> None:
     baseline = dp.profile(base)
     want_flat = _strip_flat(baseline)
     want_json = _strip_json(baseline)
+    want_nt = [c.native_type for c in baseline.column_profiles.values()]
 
     wrong: list[str] = []
-    for route, source in (("pandas", base), ("narwhals(pandas)", nw.from_native(base))):
+    for route, source in (
+        ("pandas", base),
+        ("narwhals(pandas)", nw.from_native(base)),
+        ("pandas_iterable_list", [base.iloc[:2], base.iloc[2:]]),
+        ("pandas_iterable_gen", (chunk for chunk in [base.iloc[:2], base.iloc[2:]])),
+        (
+            "narwhals_pandas_iterable",
+            [nw.from_native(base.iloc[:2]), nw.from_native(base.iloc[2:])],
+        ),
+    ):
         report = dp.profile(source)
         if list(report) != ["id", "mixed"]:
             wrong.append(f"{route}: columns {list(report)} != ['id', 'mixed']")
         if report.check(max_duplicate_rows=0).verdict != "fail":
             wrong.append(f"{route}: max_duplicate_rows=0 did not fail")
+        if [c.native_type for c in report.column_profiles.values()] != want_nt:
+            wrong.append(f"{route}: native_type mismatch")
         if _strip_flat(report) != want_flat:
             wrong.append(f"{route}: to_dict() mismatch")
         if _strip_json(report) != want_json:
             wrong.append(f"{route}: to_json() mismatch")
     assert not wrong, "\n".join(wrong)
 
-    for source in (
-        [base.iloc[:2], base.iloc[2:]],
-        (chunk for chunk in [base.iloc[:2], base.iloc[2:]]),
-    ):
-        with pytest.raises(ValueError, match=r"mixes text with .*\('mixed'\).*pd\.concat"):
-            dp.profile(source)
 
-
-def test_frame_iterables_refuse_typed_cells_that_would_count_as_text() -> None:
-    """Typed numbers and booleans among text would move dot grouping and nulls."""
+def test_frame_iterables_preserve_typed_cells_instead_of_counting_them_as_text() -> None:
+    """Typed numbers and booleans among text keep their markers across frame iterables (#1645)."""
     numbers = pd.DataFrame({"x": [Decimal("1.100"), Decimal("27.977"), Decimal("519.779"), "bad"]})
-    assert dp.profile(numbers).to_dict()["columns"][0]["dot_grouped_count"] == 0
+    num_ref = dp.profile(numbers)
+    num_iter = dp.profile([numbers])
+    assert num_ref.to_dict()["columns"][0]["dot_grouped_count"] == 0
+    assert num_iter.to_dict()["columns"][0]["dot_grouped_count"] == 0
+    assert _strip_flat(num_iter) == _strip_flat(num_ref)
+    assert _strip_json(num_iter) == _strip_json(num_ref)
+    assert num_iter["x"].native_type == num_ref["x"].native_type
+
     booleans = pd.DataFrame({"b": [True, "true", "x", "y"]})
-    assert dp.profile(booleans, null_values=["true"])["b"].null_count == 1
-    for frame in (numbers, booleans):
-        with pytest.raises(ValueError, match=r"mixes text with"):
-            dp.profile([frame], null_values=["true"])
+    bool_ref = dp.profile(booleans, null_values=["true"])
+    bool_iter = dp.profile([booleans], null_values=["true"])
+    assert bool_ref["b"].null_count == 1
+    assert bool_iter["b"].null_count == 1
+    assert _strip_flat(bool_iter) == _strip_flat(bool_ref)
+    assert _strip_json(bool_iter) == _strip_json(bool_ref)
+    assert bool_iter["b"].native_type == bool_ref["b"].native_type
 
 
 def test_list_column_across_frames_narwhals_and_iterables() -> None:

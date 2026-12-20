@@ -185,6 +185,7 @@ def _pandas_to_pyarrow_table(  # noqa: C901
             raise
 
         df_fixed = df.copy(deep=False)
+        rendered_cols: dict[int, list[str | None]] = {}
         markers: dict[int, list[bool]] = {}
         scalar_markers: dict[int, list[bool]] = {}
         typed_number_markers: dict[int, list[bool]] = {}
@@ -204,6 +205,7 @@ def _pandas_to_pyarrow_table(  # noqa: C901
                     if number_markers:
                         number_flags.append(not is_missing and _is_typed_number(value))
                 df_fixed[name] = rendered
+                rendered_cols[index] = rendered
                 if any(flags):
                     markers[index] = flags
                 if any(scalar_flags):
@@ -217,6 +219,19 @@ def _pandas_to_pyarrow_table(  # noqa: C901
 
         try:
             table = pyarrow.Table.from_pandas(df_fixed, preserve_index=False)
+            # On pandas 3+, assigning a list of Python strings creates a StringDtype
+            # column that pyarrow exports as large_string, whereas a non-fallback
+            # object column of strings exports as string. Normalize fallback columns
+            # to string when it fits so chunks of the same object column share one
+            # Arrow schema across a frame iterable (#1645).
+            for index, rendered in rendered_cols.items():
+                field = table.schema.field(index)
+                if field.type != pyarrow.string():
+                    try:
+                        col_array = pyarrow.array(rendered, type=pyarrow.string())
+                    except pyarrow.ArrowCapacityError:
+                        continue
+                    table = table.set_column(index, field.name, col_array)
             if container_markers and number_markers:
                 return (table, markers, scalar_markers, typed_number_markers)
             return (table, markers, scalar_markers) if container_markers else table
