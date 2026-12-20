@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11,<3.15"
-# dependencies = ["dataprof>=0.16.0", "dlt[duckdb,parquet]==1.33.0"]
+# dependencies = ["dataprof>=0.15.1", "dlt[duckdb,parquet]==1.33.0"]
 # ///
 # dlt 1.33.0 supports Python 3.10-3.14; dataprof starts at 3.11. Streaming a
 # relation's iter_arrow() needs dataprof 0.16; CI runs this script against the
