@@ -73,6 +73,7 @@ pub fn dataprof(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Quality policy
     m.add_class::<PyQualityPolicy>()?;
     m.add_function(wrap_pyfunction!(policy_file_keywords, m)?)?;
+    m.add_function(wrap_pyfunction!(types::_starter_date_forms, m)?)?;
 
     // Result types
     m.add_class::<PyProfileReport>()?;

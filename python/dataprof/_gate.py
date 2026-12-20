@@ -22,7 +22,7 @@ from collections.abc import (
 from dataclasses import dataclass as _dataclass, field as _field
 from typing import TYPE_CHECKING, Any as _Any, Literal as _Literal
 
-from ._dataprof import QualityPolicy as _QualityPolicy, __version__ as _version
+from ._dataprof import QualityPolicy as _QualityPolicy, __version__ as _version, _starter_date_forms
 from ._report_schema import (
     _DATA_TYPES,
     GATE_RESULT_SCHEMA_VERSION as _SCHEMA_VERSION,
@@ -486,12 +486,19 @@ def _date_statistics_complete(
 
 
 def _derive_starter_policy(baseline: _Any) -> dict[str, _Any]:
+    """Derive the starter policy; see :func:`_starter_policy_with_omissions`."""
+    return _starter_policy_with_omissions(baseline)[0]
+
+
+def _starter_policy_with_omissions(baseline: _Any) -> tuple[dict[str, _Any], dict[str, list[str]]]:
     """Derive a conservative, deterministic starter policy from a baseline report.
 
     Includes only rules that the baseline has enough evidence to evaluate under
     ``scope="full_source"`` without raising false alarms on healthy refreshes.
     Returns a plain JSON-serializable dict compatible with ``report.check()``
-    and ``python -m dataprof.check --policy``.
+    and ``python -m dataprof.check --policy``, and the columns each rule left
+    out only because the baseline records an older date grammar than this
+    build reads.
     """
     summary = baseline.to_dict()
     execution = summary.get("execution") or {}
@@ -517,11 +524,20 @@ def _derive_starter_policy(baseline: _Any) -> dict[str, _Any]:
     max_null_count_increase: dict[str, int] = {}
     forbid_date_regression: list[str] = []
 
-    # The null-count delta and text-date regression rules compare a recorded
-    # definition on both sides; a baseline that did not record it would leave
-    # the rule not evaluated even against an unchanged source.
+    # Date regression needs the same recorded grammar on both sides. A
+    # changed grammar can also retype columns against an unchanged source.
     null_tokens_recorded = metric_semantics.get("null_tokens") is not None
-    date_forms_recorded = metric_semantics.get("date_forms") is not None
+    # Native date columns parse no text grammar, so their regression check
+    # compares across grammars.
+    same_date_forms, date_retyped, native_dates = (
+        _starter_date_forms(baseline._delta_input())
+        if metric_semantics.get("date_forms") is not None
+        else (False, [], [])
+    )
+    date_retyped_columns = set(date_retyped)
+    native_date_columns = set(native_dates)
+    # Rules the grammar change alone left out, so a caller can say so.
+    omitted: dict[str, list[str]] = {}
     declared_text_recorded = metric_semantics.get("declared_text_typing") is not None
 
     for name in baseline:
@@ -544,7 +560,10 @@ def _derive_starter_policy(baseline: _Any) -> dict[str, _Any]:
             and col.invalid_count != 0
         )
         if non_null > 0 and dtype in _DATA_TYPES and not retyped_text:
-            column_types[name] = dtype
+            if name in date_retyped_columns:
+                omitted.setdefault("column_types", []).append(name)
+            else:
+                column_types[name] = dtype
 
         if (
             full_read
@@ -563,12 +582,15 @@ def _derive_starter_policy(baseline: _Any) -> dict[str, _Any]:
             full_read
             and dtype == "date"
             and null_tokens_recorded
-            and date_forms_recorded
+            and metric_semantics.get("date_forms") is not None
             and isinstance(col.max_datetime, str)
             and col.max_datetime != ""
             and _date_statistics_complete(metric_semantics, non_null, col.type_homogeneity)
         ):
-            forbid_date_regression.append(name)
+            if same_date_forms or name in native_date_columns:
+                forbid_date_regression.append(name)
+            else:
+                omitted.setdefault("forbid_date_regression", []).append(name)
 
     if column_types:
         policy["column_types"] = column_types
@@ -586,4 +608,4 @@ def _derive_starter_policy(baseline: _Any) -> dict[str, _Any]:
         if "ragged_rows" not in baseline_finding_codes:
             policy["forbid_findings"] = ["ragged_rows"]
 
-    return policy
+    return policy, omitted

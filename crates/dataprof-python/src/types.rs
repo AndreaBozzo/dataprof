@@ -1802,6 +1802,16 @@ pub fn report_delta_json(a: DeltaInput<'_>, b: DeltaInput<'_>) -> PyResult<Strin
     })
 }
 
+#[pyfunction]
+pub(crate) fn _starter_date_forms(
+    baseline: DeltaInput<'_>,
+) -> PyResult<(bool, Vec<String>, Vec<String>)> {
+    let side = baseline.side("starter_policy()")?;
+    let (same, retyped, native_dates) = side.starter_date_forms();
+    let owned = |names: Vec<&str>| names.into_iter().map(str::to_owned).collect();
+    Ok((same, owned(retyped), owned(native_dates)))
+}
+
 pub(crate) fn recovery_events_py<'py>(
     py: Python<'py>,
     events: &[dataprof::RecoveryEvent],

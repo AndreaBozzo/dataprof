@@ -90,6 +90,7 @@ use dataprof_metrics::{
 };
 use serde::ser::{SerializeMap, Serializer};
 
+use dataprof_metrics::analysis::inference::may_hold_compact_date;
 use dataprof_metrics::analysis::metrics::is_likely_date_column;
 
 use crate::flat_summary::{FlatColumnStats, FlatQuality, FlatSummary};
@@ -1158,6 +1159,8 @@ pub(crate) struct ColumnSide {
     /// The column's `type_homogeneity`, `None` when the side did not record
     /// a classification this build can read.
     pub(crate) forms: Option<TypeHomogeneity>,
+    numeric_date_count: Option<usize>,
+    all_iso_dates: bool,
 }
 
 /// The fewest characters a spaced ISO datetime has when `date_forms` reads it
@@ -1199,6 +1202,8 @@ pub(crate) struct DateFormsChange {
     /// Whether a value read differently may sit in a numeric or boolean
     /// column too: the slash order evidence is counted whatever the type.
     typed_columns: bool,
+    /// Whether this crosses the expansion of compact numeric date tokens.
+    compact_numbers: bool,
 }
 
 /// The values one recorded `date_forms` reads differently from the one
@@ -1208,33 +1213,40 @@ const DATE_FORMS_STEPS: [DateFormsChange; 6] = [
     DateFormsChange {
         min_text_length: SPACED_DATETIME_MIN_LENGTH,
         typed_columns: false,
+        compact_numbers: false,
     },
     // To `minute_datetimes`.
     DateFormsChange {
         min_text_length: MINUTE_DATETIME_MIN_LENGTH,
         typed_columns: true,
+        compact_numbers: false,
     },
     // To `single_digit_dates`.
     DateFormsChange {
         min_text_length: SINGLE_DIGIT_DATE_MIN_LENGTH,
         typed_columns: false,
+        compact_numbers: false,
     },
     // To `month_name_dates`. Format checks count month-name dates even
     // in numeric and boolean columns that also carry text.
     DateFormsChange {
         min_text_length: MONTH_NAME_DATE_MIN_LENGTH,
         typed_columns: true,
+        compact_numbers: false,
     },
     // To `year_month_dates`. Format checks count year-month dates in
     // numeric and boolean columns that also carry text.
     DateFormsChange {
         min_text_length: YEAR_MONTH_DATE_MIN_LENGTH,
         typed_columns: true,
+        compact_numbers: false,
     },
-    // Slash order and format checks run in every column.
+    // Slash order and format checks run in every column. This release also
+    // expanded compact dates to timestamps (#815).
     DateFormsChange {
         min_text_length: TWO_DIGIT_YEAR_MIN_LENGTH,
         typed_columns: true,
+        compact_numbers: true,
     },
 ];
 
@@ -1266,10 +1278,12 @@ pub(crate) fn date_forms_change(a: Option<DateForms>, b: Option<DateForms>) -> D
         DateFormsChange {
             min_text_length: usize::MAX,
             typed_columns: false,
+            compact_numbers: false,
         },
         |change, step| DateFormsChange {
             min_text_length: change.min_text_length.min(step.min_text_length),
             typed_columns: change.typed_columns || step.typed_columns,
+            compact_numbers: change.compact_numbers || step.compact_numbers,
         },
     )
 }
@@ -1328,6 +1342,58 @@ impl ColumnSide {
         }
     }
 
+    /// Whether a grammar revision can change a cell's fingerprint encoding
+    /// or inferred class. Score checks also read dates in temporal hints.
+    pub(crate) fn may_reclassify_date_forms(&self, change: DateFormsChange) -> bool {
+        if self.populated() == Some(false)
+            || self.data_type == Some(DataType::Nested)
+            || self.all_iso_dates
+            || self.native_type.as_ref().is_some_and(|native| {
+                native.declares_date()
+                    || (matches!(
+                        native.system.as_str(),
+                        NativeType::ARROW | NativeType::PANDAS
+                    ) && native.declares_fixed_type())
+            })
+        {
+            return false;
+        }
+
+        let forms = self
+            .forms
+            .zip(self.counts)
+            .and_then(|(forms, (total, nulls))| {
+                let classified = forms
+                    .numeric
+                    .checked_add(forms.date)?
+                    .checked_add(forms.boolean)?
+                    .checked_add(forms.text)?;
+                (total.checked_sub(nulls) == Some(classified)).then_some(forms)
+            });
+        // The score predicate uses text lengths and the column's lexical
+        // classes. For encodings, a complete count can also rule out all
+        // text dates, and a sampled count cannot rule any out.
+        let may_hold_text_date = match forms {
+            Some(forms) => {
+                (forms.text > 0 || forms.date > 0) && self.may_hold_changed_datetime(change)
+            }
+            None => self
+                .max_text_length
+                .is_none_or(|length| length >= change.min_text_length),
+        };
+        let may_hold_compact = change.compact_numbers
+            && forms.is_none_or(|forms| forms.numeric > 0)
+            && self.numeric_date_count != Some(0)
+            && self.max_text_length.is_none_or(|length| length >= 8)
+            && self.numeric_stats.as_ref().is_none_or(|stats| {
+                stats
+                    .min
+                    .zip(stats.max)
+                    .is_none_or(|(min, max)| may_hold_compact_date(min, max))
+            });
+        may_hold_text_date || may_hold_compact
+    }
+
     /// Whether `value_facts` may type the column otherwise than the side did
     /// (#788). Through 0.14 the type and `type_homogeneity` came from the
     /// same retained values, so a classified count short of the non-null
@@ -1366,6 +1432,18 @@ impl ColumnSide {
         self.counts
             .map(|(total, nulls)| total > 0 && nulls == total)
     }
+}
+
+/// Every value matches the unchanged `YYYY-MM-DD` form. No other reported
+/// date pattern certifies that a column uses only this grammar.
+fn covers_iso_dates<'a>(
+    non_null: Option<usize>,
+    checked: Option<usize>,
+    mut patterns: impl Iterator<Item = (&'a str, usize)>,
+) -> bool {
+    non_null.is_some()
+        && non_null == checked
+        && patterns.any(|(name, count)| name == "Date (ISO)" && Some(count) == non_null)
 }
 
 /// Whether the contributions behind a consistency score hold a
@@ -1749,6 +1827,16 @@ impl ReportSide {
                         _ => None,
                     },
                     forms: column.type_homogeneity,
+                    numeric_date_count: column.numeric_date_count,
+                    all_iso_dates: covers_iso_dates(
+                        column.total_count.checked_sub(column.null_count),
+                        column.pattern_values_checked,
+                        column
+                            .patterns
+                            .iter()
+                            .flatten()
+                            .map(|p| (p.name.as_str(), p.match_count)),
+                    ),
                 }
             })),
             unterminated_quote: report.execution.unterminated_quote == Some(true),
@@ -1875,6 +1963,44 @@ impl ReportSide {
         self.metric_semantics
             .as_ref()
             .and_then(|semantics| semantics.date_forms)
+    }
+
+    /// The starter policy needs to know whether the build can read dates
+    /// like this baseline, which of its types that difference may move, and
+    /// which columns declare a native date, whose date regression compares
+    /// across grammars.
+    #[doc(hidden)]
+    pub fn starter_date_forms(&self) -> (bool, Vec<&str>, Vec<&str>) {
+        let recorded = self.date_forms();
+        let current = MetricSemantics::current().date_forms;
+        let same_recorded = recorded.is_some() && recorded == current;
+        let columns = if recorded.is_some() && !same_recorded {
+            let change = date_forms_change(recorded, current);
+            self.columns
+                .iter()
+                .filter(|column| {
+                    matches!(
+                        column.data_type,
+                        Some(DataType::String | DataType::Integer | DataType::Float)
+                    ) && column.may_reclassify_date_forms(change)
+                })
+                .map(|column| column.name.as_str())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let native_dates = self
+            .columns
+            .iter()
+            .filter(|column| {
+                column
+                    .native_type
+                    .as_ref()
+                    .is_some_and(NativeType::declares_date)
+            })
+            .map(|column| column.name.as_str())
+            .collect();
+        (same_recorded, columns, native_dates)
     }
 
     /// The `null_tokens` definition the side recorded.
@@ -2227,6 +2353,16 @@ impl ReportSide {
                     quartiles_differ: column.stats.as_ref().is_some_and(flat_quartiles_differ),
                     max_text_length: column.stats.as_ref().and_then(|stats| stats.max_length),
                     forms,
+                    numeric_date_count: column.numeric_date_count,
+                    all_iso_dates: covers_iso_dates(
+                        counts.and_then(|(total, nulls)| total.checked_sub(nulls)),
+                        column.pattern_values_checked,
+                        column
+                            .patterns
+                            .iter()
+                            .flatten()
+                            .map(|p| (p.name.as_str(), p.match_count)),
+                    ),
                 }
             })
             .collect();

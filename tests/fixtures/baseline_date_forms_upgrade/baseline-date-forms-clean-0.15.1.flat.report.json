@@ -1,0 +1,472 @@
+{
+  "schema_version": 1,
+  "source": "tests\\fixtures\\baseline_date_forms_upgrade\\baseline-date-forms-clean.csv",
+  "source_type": "file",
+  "source_format": "csv",
+  "execution": {
+    "engine": "incremental",
+    "recovery_events": [],
+    "rows_processed": 2,
+    "columns_detected": 4,
+    "scan_time_ms": 50,
+    "source_exhausted": true,
+    "truncation_reason": null,
+    "bytes_consumed": 72,
+    "throughput_rows_sec": 40.0,
+    "memory_peak_mb": 30.83,
+    "error_count": 0,
+    "ragged_row_count": 0,
+    "unterminated_quote": false,
+    "sampling_applied": false,
+    "sampling_ratio": null
+  },
+  "columns": [
+    {
+      "name": "id",
+      "data_type": "integer",
+      "total_count": 2,
+      "null_count": 0,
+      "fingerprint": "f890ce7d84a9ff62eafa12020ed1d8f7",
+      "null_percentage": 0.0,
+      "unique_count": 2,
+      "unique_count_is_approximate": false,
+      "uniqueness_ratio": 1.0,
+      "invalid_count": 0,
+      "type_homogeneity": {
+        "numeric": 2,
+        "date": 0,
+        "boolean": 0,
+        "text": 0
+      },
+      "locale_number_count": 0,
+      "zero_padded_count": 0,
+      "pattern_values_checked": 2,
+      "stats": {
+        "min": 1.0,
+        "max": 2.0,
+        "mean": 1.5,
+        "std_dev": 0.7071,
+        "variance": 0.5,
+        "median": 1.5,
+        "coefficient_of_variation": 47.14,
+        "is_approximate": false,
+        "exact": {
+          "min": "1",
+          "max": "2",
+          "median": "1.5"
+        }
+      },
+      "patterns": []
+    },
+    {
+      "name": "amount",
+      "data_type": "float",
+      "total_count": 2,
+      "null_count": 0,
+      "fingerprint": "fa690887fced8fa13cb2b5b5d613ddd5",
+      "null_percentage": 0.0,
+      "unique_count": 2,
+      "unique_count_is_approximate": false,
+      "uniqueness_ratio": 1.0,
+      "invalid_count": 0,
+      "type_homogeneity": {
+        "numeric": 2,
+        "date": 0,
+        "boolean": 0,
+        "text": 0
+      },
+      "locale_number_count": 0,
+      "zero_padded_count": 0,
+      "pattern_values_checked": 2,
+      "stats": {
+        "min": 1.25,
+        "max": 2.5,
+        "mean": 1.875,
+        "std_dev": 0.8839,
+        "variance": 0.7813,
+        "median": 1.875,
+        "coefficient_of_variation": 47.14,
+        "is_approximate": false
+      },
+      "patterns": []
+    },
+    {
+      "name": "city",
+      "data_type": "string",
+      "total_count": 2,
+      "null_count": 0,
+      "fingerprint": "514d57c1c242e1a0f1dda085d9f6a788",
+      "null_percentage": 0.0,
+      "unique_count": 2,
+      "unique_count_is_approximate": false,
+      "uniqueness_ratio": 1.0,
+      "type_homogeneity": {
+        "numeric": 0,
+        "date": 0,
+        "boolean": 0,
+        "text": 2
+      },
+      "locale_number_count": 0,
+      "zero_padded_count": 0,
+      "pattern_values_checked": 2,
+      "stats": {
+        "min_length": 4,
+        "max_length": 4,
+        "avg_length": 4.0
+      },
+      "patterns": []
+    },
+    {
+      "name": "created_at",
+      "data_type": "date",
+      "total_count": 2,
+      "null_count": 0,
+      "fingerprint": "bc4e36752888e7a9f563ced09e8fc66e",
+      "null_percentage": 0.0,
+      "unique_count": 2,
+      "unique_count_is_approximate": false,
+      "uniqueness_ratio": 1.0,
+      "invalid_count": 0,
+      "type_homogeneity": {
+        "numeric": 0,
+        "date": 2,
+        "boolean": 0,
+        "text": 0
+      },
+      "locale_number_count": 0,
+      "zero_padded_count": 0,
+      "pattern_values_checked": 2,
+      "patterns": [
+        {
+          "name": "Date (ISO)",
+          "regex": "^\\d{4}-\\d{2}-\\d{2}$",
+          "match_count": 2,
+          "match_percentage": 100.0,
+          "category": "other",
+          "confidence": 0.5
+        }
+      ]
+    }
+  ],
+  "quality": {
+    "overall_score": 100.0,
+    "assessed_dimensions": [
+      "completeness",
+      "consistency",
+      "uniqueness",
+      "timeliness",
+      "validity"
+    ],
+    "dimension_scores": {
+      "completeness": 100.0,
+      "consistency": 100.0,
+      "uniqueness": 100.0,
+      "accuracy": null,
+      "timeliness": 100.0,
+      "validity": 100.0,
+      "precision": null
+    },
+    "low_sample_warning": true,
+    "exact_dimensions": [
+      "completeness",
+      "consistency",
+      "duplicate_rows",
+      "timeliness",
+      "validity",
+      "precision"
+    ],
+    "sampled_dimensions": [],
+    "columns_without_value_checks": [],
+    "score_weights": {
+      "completeness": 0.25,
+      "consistency": 0.2,
+      "uniqueness": 0.15,
+      "accuracy": 0.15,
+      "timeliness": 0.1,
+      "validity": 0.1,
+      "precision": 0.05
+    },
+    "completeness": {
+      "missing_values_ratio": 0.0,
+      "complete_records_ratio": 100.0,
+      "null_columns": [],
+      "total_cells": 8,
+      "contributions": [
+        {
+          "column": "id",
+          "component": "null_cells",
+          "checked": 2,
+          "failing": 0,
+          "scored": true,
+          "rule": {},
+          "coverage": "complete"
+        },
+        {
+          "column": "amount",
+          "component": "null_cells",
+          "checked": 2,
+          "failing": 0,
+          "scored": true,
+          "rule": {},
+          "coverage": "complete"
+        },
+        {
+          "column": "city",
+          "component": "null_cells",
+          "checked": 2,
+          "failing": 0,
+          "scored": true,
+          "rule": {},
+          "coverage": "complete"
+        },
+        {
+          "column": "created_at",
+          "component": "null_cells",
+          "checked": 2,
+          "failing": 0,
+          "scored": true,
+          "rule": {},
+          "coverage": "complete"
+        },
+        {
+          "column": null,
+          "component": "incomplete_rows",
+          "checked": 2,
+          "failing": 0,
+          "scored": false,
+          "rule": {},
+          "coverage": "complete"
+        }
+      ]
+    },
+    "consistency": {
+      "data_type_consistency": 100.0,
+      "format_violations": 0,
+      "encoding_issues": 0,
+      "values_checked": 8,
+      "contributions": [
+        {
+          "column": "id",
+          "component": "type_mismatch",
+          "checked": 2,
+          "failing": 0,
+          "scored": true,
+          "rule": {
+            "expected_type": "integer"
+          },
+          "coverage": "complete"
+        },
+        {
+          "column": "amount",
+          "component": "type_mismatch",
+          "checked": 2,
+          "failing": 0,
+          "scored": true,
+          "rule": {
+            "expected_type": "float"
+          },
+          "coverage": "complete"
+        },
+        {
+          "column": "city",
+          "component": "type_mismatch",
+          "checked": 2,
+          "failing": 0,
+          "scored": true,
+          "rule": {
+            "dominant_class": "text"
+          },
+          "coverage": "complete"
+        },
+        {
+          "column": "city",
+          "component": "encoding_artifacts",
+          "checked": 2,
+          "failing": 0,
+          "scored": true,
+          "rule": {
+            "encoding": "utf-8"
+          },
+          "coverage": "complete"
+        },
+        {
+          "column": "created_at",
+          "component": "type_mismatch",
+          "checked": 2,
+          "failing": 0,
+          "scored": true,
+          "rule": {
+            "expected_type": "date"
+          },
+          "coverage": "complete"
+        },
+        {
+          "column": "created_at",
+          "component": "mixed_date_formats",
+          "checked": 2,
+          "failing": 0,
+          "scored": true,
+          "rule": {
+            "dominant_format": "YYYY-MM-DD"
+          },
+          "coverage": "complete"
+        },
+        {
+          "column": "created_at",
+          "component": "invalid_dates",
+          "checked": 2,
+          "failing": 0,
+          "scored": true,
+          "rule": {
+            "expected_type": "date"
+          },
+          "coverage": "complete"
+        }
+      ]
+    },
+    "uniqueness": {
+      "duplicate_rows": 0,
+      "key_uniqueness": null,
+      "high_cardinality_warning": true,
+      "rows_checked": 2,
+      "key_column": null,
+      "duplicate_rows_approximate": false,
+      "duplicate_rows_exact_limit": 1000000,
+      "contributions": [
+        {
+          "column": null,
+          "component": "duplicate_rows",
+          "checked": 2,
+          "failing": 0,
+          "scored": true,
+          "rule": {
+            "exact_limit": 1000000
+          },
+          "coverage": "complete"
+        }
+      ]
+    },
+    "timeliness": {
+      "future_dates_count": 0,
+      "stale_data_ratio": 0.0,
+      "temporal_violations": 0,
+      "invalid_date_values": 0,
+      "date_values_checked": 2,
+      "temporal_pairs_checked": 0,
+      "clock": {
+        "mode": "fixed",
+        "reference_date": "2026-12-19",
+        "timezone": "UTC",
+        "max_data_age_years": 5.0
+      },
+      "contributions": [
+        {
+          "column": "created_at",
+          "component": "future_dates",
+          "checked": 2,
+          "failing": 0,
+          "scored": true,
+          "rule": {
+            "reference_date": "2026-12-19"
+          },
+          "coverage": "complete"
+        }
+      ]
+    },
+    "validity": {
+      "valid_values_ratio": 100.0,
+      "invalid_values": 0,
+      "values_checked": 2,
+      "contributions": [
+        {
+          "column": "created_at",
+          "component": "pattern_mismatch",
+          "checked": 2,
+          "failing": 0,
+          "scored": true,
+          "rule": {
+            "min_confidence": 0.5,
+            "pattern": "Date (ISO)"
+          },
+          "coverage": "complete"
+        }
+      ]
+    },
+    "precision": {
+      "decimal_places_consistency": 100.0,
+      "inconsistent_precision_values": 0,
+      "numeric_values_checked": 2,
+      "contributions": [
+        {
+          "column": "amount",
+          "component": "decimal_scale",
+          "checked": 2,
+          "failing": 0,
+          "scored": false,
+          "rule": {
+            "dominant_scale": 2
+          },
+          "coverage": "complete"
+        }
+      ]
+    }
+  },
+  "quality_status": {
+    "state": "computed"
+  },
+  "metric_semantics": {
+    "text_length_unit": "unicode_scalar",
+    "null_tokens": "common_markers",
+    "struct_parent_nulls": "propagated",
+    "pattern_match_count": "validated",
+    "shape_moments": "adjusted_sample",
+    "statistic_rounding": "four_decimals_twelve_significant",
+    "range_rule_count": "violating_values",
+    "key_uniqueness_units": "non_null_values",
+    "distinct_ratio_units": "non_null_values",
+    "outlier_units": "tested_values",
+    "key_column_source": "declared",
+    "accuracy_comparison": "exact_values",
+    "json_number_reading": "literal_digits",
+    "sampled_score_estimator": "population_weighted",
+    "date_statistics": "every_value",
+    "outlier_spread": "nonzero_iqr",
+    "date_forms": "month_name_dates",
+    "value_facts": "scan_tallies",
+    "timeliness_staleness": "declared_only",
+    "precision_scoring": "diagnostic_literal_scale",
+    "accuracy_scoring": "rules_only",
+    "completeness_scoring": "cell_share",
+    "column_fingerprint": "xxh3_128_sum_v1",
+    "slash_date_consistency": "majority_order",
+    "temporal_pair_order": "timestamp"
+  },
+  "analysis_settings": {
+    "pattern_locale": "none",
+    "columns": {
+      "selection": "all"
+    },
+    "metric_packs": [
+      "schema",
+      "statistics",
+      "patterns",
+      "quality"
+    ],
+    "temporal_pairs": []
+  },
+  "generator": {
+    "version": "0.15.1",
+    "commit": "6f300801301f44656b7bf8d4389c4b16831cf71d",
+    "dirty": false
+  },
+  "source_identity": {
+    "content_sha256": "34428f0f3cc4598b448e65d7c817af163e009b40f352f92c221e5d54e1d963d5"
+  },
+  "csv_metadata": {
+    "delimiter": ",",
+    "delimiter_detection": {
+      "delimiter": ",",
+      "header_fields": 4
+    }
+  }
+}
