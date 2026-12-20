@@ -148,6 +148,7 @@ fn profile_frame(
     input.native_types = Some(frame.native_types);
     input.container_markers = frame.container_markers;
     input.scalar_markers = frame.scalar_markers;
+    input.number_markers = frame.number_markers;
     config
         .batch_profiler(max_rows)
         .analyze_batch_source(
@@ -360,6 +361,9 @@ struct ImportedFrame {
     /// The same layout for cells that were typed scalars (see
     /// `_is_typed_scalar` in `dataprof._inputs`).
     scalar_markers: HashMap<usize, Vec<bool>>,
+    /// The same layout for cells that were finite typed numbers (see
+    /// `_is_typed_number` in `dataprof._inputs`).
+    number_markers: HashMap<usize, Vec<bool>>,
     /// Per Arrow column, in schema order, the type the source declared: its
     /// Arrow type, or the pandas dtype (#906).
     native_types: Vec<Option<NativeType>>,
@@ -382,6 +386,7 @@ impl ImportedFrame {
             batches,
             container_markers: HashMap::new(),
             scalar_markers: HashMap::new(),
+            number_markers: HashMap::new(),
             native_types,
         }
     }
@@ -438,8 +443,14 @@ fn convert_pandas_to_batches(py: Python<'_>, df: &Bound<'_, PyAny>) -> PyResult<
     let inputs_mod = py.import("dataprof._inputs")?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("container_markers", true)?;
+    kwargs.set_item("number_markers", true)?;
     type Markers = HashMap<usize, Vec<bool>>;
-    let (pa_table, container_markers, scalar_markers): (Py<PyAny>, Markers, Markers) = inputs_mod
+    let (pa_table, container_markers, scalar_markers, number_markers): (
+        Py<PyAny>,
+        Markers,
+        Markers,
+        Markers,
+    ) = inputs_mod
         .getattr("_pandas_to_pyarrow_table")?
         .call((df, &pyarrow), Some(&kwargs))?
         .extract()?;
@@ -458,6 +469,7 @@ fn convert_pandas_to_batches(py: Python<'_>, df: &Bound<'_, PyAny>) -> PyResult<
     for (label, layout) in [
         ("container", &container_markers),
         ("scalar", &scalar_markers),
+        ("number", &number_markers),
     ] {
         for (&column_index, markers) in layout {
             if column_index >= num_columns {
@@ -476,6 +488,7 @@ fn convert_pandas_to_batches(py: Python<'_>, df: &Bound<'_, PyAny>) -> PyResult<
         batches,
         container_markers,
         scalar_markers,
+        number_markers,
         native_types: native_types
             .into_iter()
             .map(|name| name.map(|name| NativeType::new(NativeType::PANDAS, name)))

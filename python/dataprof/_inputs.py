@@ -9,11 +9,12 @@ import math as _math
 from typing import Any as _Any
 
 #: One column handed to the core: its name, its cells (`None` for null), the
-#: ascending row indices of the cells that were a dict or a list, and those of
-#: the cells that were a typed scalar (see `_is_typed_scalar`). A container
-#: crosses as JSON text; the indices are what tell the core it was not a
-#: string, so a column of containers profiles as ``nested`` (#637).
-_Column = tuple[str, list[str | None], list[int], list[int]]
+#: ascending row indices of the cells that were a dict or a list, those of the
+#: cells that were a non-numeric typed scalar (see `_is_typed_scalar`), and
+#: those of the cells that were a finite typed number (see `_is_typed_number`).
+#: A container crosses as JSON text; the indices are what tell the core it was
+#: not a string, so a column of containers profiles as ``nested`` (#637).
+_Column = tuple[str, list[str | None], list[int], list[int], list[int]]
 
 
 def _is_container(value: object) -> bool:
@@ -56,12 +57,38 @@ def _is_typed_scalar(value: object) -> bool:
     return False
 
 
+def _is_typed_number(value: object) -> bool:
+    """Whether a cell is a finite Python or NumPy number rather than text.
+
+    Finite numbers cross as decimal strings, so listing their rows keeps
+    text-only heuristics such as ``dot_grouped_count`` off them while still
+    letting numeric null markers match by value, as on the Arrow paths.
+    ``NaN`` becomes null in ``_cell_to_str`` and infinities are handled by
+    ``_is_typed_scalar``.
+    """
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return True
+    if isinstance(value, float):
+        return _math.isfinite(value)
+    if isinstance(value, _decimal.Decimal):
+        return value.is_finite()
+    kind = _numpy_kind(value)
+    if kind in ("i", "u"):
+        return True
+    if kind == "f":
+        return _math.isfinite(value)  # ty: ignore[invalid-argument-type]
+    return False
+
+
 def _column(name: str, values: _Any) -> _Column:
-    """Render one column's cells and record which were containers or typed scalars."""
+    """Render one column's cells and record containers, typed scalars and typed numbers."""
     values = list(values)
     containers = [row for row, value in enumerate(values) if _is_container(value)]
     scalars = [row for row, value in enumerate(values) if _is_typed_scalar(value)]
-    return (name, [_cell_to_str(v) for v in values], containers, scalars)
+    numbers = [row for row, value in enumerate(values) if _is_typed_number(value)]
+    return (name, [_cell_to_str(v) for v in values], containers, scalars, numbers)
 
 
 def _cell_to_str(value: object) -> str | None:
@@ -99,7 +126,11 @@ def _cell_to_str(value: object) -> str | None:
 
 
 def _pandas_to_pyarrow_table(  # noqa: C901
-    df: _Any, pyarrow: _Any, *, container_markers: bool = False
+    df: _Any,
+    pyarrow: _Any,
+    *,
+    container_markers: bool = False,
+    number_markers: bool = False,
 ) -> _Any:
     """Convert a pandas DataFrame to a pyarrow Table, handling mixed object columns.
 
@@ -114,8 +145,9 @@ def _pandas_to_pyarrow_table(  # noqa: C901
     booleans/dates), converts their cells via ``_cell_to_str`` into string arrays
     so they can be profiled with ``type_homogeneity`` rather than aborting (#976).
 
-    When requested, return the table, the container flags and the typed scalar
-    flags (see `_is_typed_scalar`) collected during that same fallback
+    When requested, return the table, the container flags, the typed scalar
+    flags (see `_is_typed_scalar`), and (when ``number_markers=True``) the typed
+    number flags (see `_is_typed_number`) collected during that same fallback
     conversion. Flags use original column positions and cover all source rows;
     native analysis applies its row cap and column projection.
     """
@@ -127,6 +159,8 @@ def _pandas_to_pyarrow_table(  # noqa: C901
             # from its length alone so no per-row object is allocated.
             rows = pyarrow.Array.from_buffers(pyarrow.struct([]), len(df), [None], children=[])
             table = pyarrow.Table.from_batches([pyarrow.RecordBatch.from_struct_array(rows)])
+        if container_markers and number_markers:
+            return (table, {}, {}, {})
         return (table, {}, {}) if container_markers else table
     except (pyarrow.ArrowInvalid, pyarrow.ArrowTypeError):
         # If columns have duplicate labels, pyarrow Table.from_pandas fails with
@@ -153,6 +187,7 @@ def _pandas_to_pyarrow_table(  # noqa: C901
         df_fixed = df.copy(deep=False)
         markers: dict[int, list[bool]] = {}
         scalar_markers: dict[int, list[bool]] = {}
+        typed_number_markers: dict[int, list[bool]] = {}
         for index, name in failing_cols.items():
             col = df[name]
             try:
@@ -160,16 +195,21 @@ def _pandas_to_pyarrow_table(  # noqa: C901
                 rendered = []
                 flags = []
                 scalar_flags = []
+                number_flags = []
                 for is_missing, value in cells:
                     rendered.append(None if is_missing else _cell_to_str(value))
                     if container_markers:
                         flags.append(not is_missing and _is_container(value))
                         scalar_flags.append(not is_missing and _is_typed_scalar(value))
+                    if number_markers:
+                        number_flags.append(not is_missing and _is_typed_number(value))
                 df_fixed[name] = rendered
                 if any(flags):
                     markers[index] = flags
                 if any(scalar_flags):
                     scalar_markers[index] = scalar_flags
+                if any(number_flags):
+                    typed_number_markers[index] = number_flags
             except Exception as exc:
                 raise ValueError(
                     f"pandas DataFrame: column {name!r} could not be converted for profiling: {exc}"
@@ -177,6 +217,8 @@ def _pandas_to_pyarrow_table(  # noqa: C901
 
         try:
             table = pyarrow.Table.from_pandas(df_fixed, preserve_index=False)
+            if container_markers and number_markers:
+                return (table, markers, scalar_markers, typed_number_markers)
             return (table, markers, scalar_markers) if container_markers else table
         except Exception as exc:
             for name in failing_cols.values():
@@ -223,9 +265,9 @@ def _columns_from_dict(source: dict[_Any, _Any]) -> list[_Column]:
             )
         columns.append(_column(name, values))
 
-    lengths = {len(cells) for _, cells, _, _ in columns}
+    lengths = {len(cells) for _, cells, *_ in columns}
     if len(lengths) > 1:
-        widths = ", ".join(f"{n}={len(c)}" for n, c, _, _ in columns)
+        widths = ", ".join(f"{n}={len(c)}" for n, c, *_ in columns)
         raise ValueError(f"dict input: columns have differing lengths ({widths}).")
     return columns
 

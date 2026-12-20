@@ -1,8 +1,9 @@
 //! Dicts and lists of records arrive as named columns of optional strings.
 //! The Python adapter supplies the source shape and original cell kinds.
 
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::PyTuple;
 
 use dataprof::{DataFrameLibrary, DataSource};
 use dataprof_core::ingested::{CellKind, IngestedCell};
@@ -11,14 +12,57 @@ use super::config::PyProfilerConfig;
 use super::types::PyProfileReport;
 
 /// One column as handed over from Python: a name, its cells (`None` for null),
-/// the ascending row indices of the cells that were a dict or a list, and
-/// those of the cells that were a typed scalar (a boolean or temporal value).
+/// the ascending row indices of the cells that were a dict or a list, those of
+/// the cells that were a non-numeric typed scalar (a boolean, temporal or
+/// infinite value), and those of the cells that were a finite typed number.
 ///
 /// A container reaches Rust as its JSON text, which on its own is
 /// indistinguishable from a string that happens to hold JSON. The indices keep
 /// the difference, so a column of containers is reported as the typed paths
-/// report it (#637).
-pub type PyColumn = (String, Vec<Option<String>>, Vec<usize>, Vec<usize>);
+/// report it (#637). Typed numeric indices keep text-only heuristics such as
+/// `dot_grouped_count` off Python numbers while retaining numeric null
+/// matching (#1634).
+#[derive(Clone)]
+pub struct PyColumn {
+    name: String,
+    cells: Vec<Option<String>>,
+    containers: Vec<usize>,
+    scalars: Vec<usize>,
+    numbers: Vec<usize>,
+}
+
+impl<'a, 'py> FromPyObject<'a, 'py> for PyColumn {
+    type Error = PyErr;
+
+    fn extract(obj: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
+        let tuple = obj.cast::<PyTuple>()?;
+        match tuple.len() {
+            4 => {
+                let (name, cells, containers, scalars) = obj.extract()?;
+                Ok(Self {
+                    name,
+                    cells,
+                    containers,
+                    scalars,
+                    numbers: Vec::new(),
+                })
+            }
+            5 => {
+                let (name, cells, containers, scalars, numbers) = obj.extract()?;
+                Ok(Self {
+                    name,
+                    cells,
+                    containers,
+                    scalars,
+                    numbers,
+                })
+            }
+            len => Err(PyTypeError::new_err(format!(
+                "profile_columns: expected a 4- or 5-tuple per column, got length {len}"
+            ))),
+        }
+    }
+}
 
 /// Profile named columns of optional strings.
 ///
@@ -52,37 +96,41 @@ pub fn profile_columns(
     // so ragged input must raise rather than panic across the FFI boundary --
     // and a short first column must not silently truncate the rest.
     let source_rows = match columns.first() {
-        Some((_, cells, _, _)) => cells.len(),
+        Some(col) => col.cells.len(),
         // No columns: the cells cannot carry a row count, so the caller states it.
         None => row_count.unwrap_or(0),
     };
-    if let Some((name, cells, _, _)) = columns.iter().find(|(_, c, _, _)| c.len() != source_rows) {
+    if let Some(col) = columns.iter().find(|col| col.cells.len() != source_rows) {
         return Err(PyValueError::new_err(format!(
             "profile_columns: every column must have the same number of cells; \
-             column {name:?} has {}, expected {source_rows}",
-            cells.len()
+             column {:?} has {}, expected {source_rows}",
+            col.name,
+            col.cells.len()
         )));
     }
     let invalid_rows = |rows: &[usize]| {
         !rows.windows(2).all(|pair| pair[0] < pair[1])
             || rows.last().is_some_and(|&last| last >= source_rows)
     };
-    if let Some((name, _, _, _)) = columns
-        .iter()
-        .find(|(_, _, containers, _)| invalid_rows(containers))
-    {
+    if let Some(col) = columns.iter().find(|col| invalid_rows(&col.containers)) {
         return Err(PyValueError::new_err(format!(
-            "profile_columns: column {name:?} lists container cells that are not \
-             ascending row indices below {source_rows}"
+            "profile_columns: column {:?} lists container cells that are not \
+             ascending row indices below {source_rows}",
+            col.name
         )));
     }
-    if let Some((name, _, _, _)) = columns
-        .iter()
-        .find(|(_, _, _, scalars)| invalid_rows(scalars))
-    {
+    if let Some(col) = columns.iter().find(|col| invalid_rows(&col.scalars)) {
         return Err(PyValueError::new_err(format!(
-            "profile_columns: column {name:?} lists typed scalar cells that are not \
-             ascending row indices below {source_rows}"
+            "profile_columns: column {:?} lists typed scalar cells that are not \
+             ascending row indices below {source_rows}",
+            col.name
+        )));
+    }
+    if let Some(col) = columns.iter().find(|col| invalid_rows(&col.numbers)) {
+        return Err(PyValueError::new_err(format!(
+            "profile_columns: column {:?} lists typed number cells that are not \
+             ascending row indices below {source_rows}",
+            col.name
         )));
     }
     if let Some(stated) = row_count
@@ -97,7 +145,7 @@ pub fn profile_columns(
     // Backstop: the Python transport wrappers reject collisions with a precise
     // source label, but this entry is reachable directly, so keep the invariant
     // (one profile per name, never merged or shadowed) enforced here too.
-    let column_names: Vec<String> = columns.iter().map(|(n, _, _, _)| n.clone()).collect();
+    let column_names: Vec<String> = columns.iter().map(|col| col.name.clone()).collect();
     dataprof::validate_unique_column_names(&column_names, "columns")
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
@@ -106,7 +154,7 @@ pub fn profile_columns(
     // owned transport vector.
     let source_memory_bytes: u64 = columns
         .iter()
-        .flat_map(|(_, cells, _, _)| cells.iter())
+        .flat_map(|col| col.cells.iter())
         .flatten()
         .map(|value| value.len() as u64)
         .sum();
@@ -132,19 +180,25 @@ pub fn profile_columns(
     .map_err(|error| super::errors::analysis_error_to_py(&error))
 }
 
-/// A Python boolean or temporal value arrives rendered as text; its kind keeps
-/// a text null vocabulary off it, as on a typed Arrow column. The kind matters
-/// only to that vocabulary, so one marker serves both.
+/// A Python boolean, temporal or numeric value arrives rendered as text.
+/// Non-numeric scalars take `CellKind::OtherScalar` so text null vocabularies
+/// leave them present; finite numbers take `CellKind::Float64` so numeric null
+/// markers still match by value while text-only heuristics such as
+/// `dot_grouped_count` skip them (#1634).
 fn python_cell(column: &mut PyColumn, row: usize) -> IngestedCell<'_> {
-    let (_, cells, containers, scalars) = column;
     if row > 0 {
-        cells[row - 1] = None;
+        column.cells[row - 1] = None;
     }
-    match cells[row].as_deref() {
+    match column.cells[row].as_deref() {
         None => IngestedCell::null(),
-        Some(value) if containers.binary_search(&row).is_ok() => IngestedCell::container(value),
-        Some(value) if scalars.binary_search(&row).is_ok() => {
+        Some(value) if column.containers.binary_search(&row).is_ok() => {
+            IngestedCell::container(value)
+        }
+        Some(value) if column.scalars.binary_search(&row).is_ok() => {
             IngestedCell::present(value, CellKind::OtherScalar)
+        }
+        Some(value) if column.numbers.binary_search(&row).is_ok() => {
+            IngestedCell::present(value, CellKind::Float64)
         }
         Some(value) => IngestedCell::present_text(value),
     }
@@ -156,12 +210,28 @@ mod tests {
     use dataprof::AnalysisOptions;
     use dataprof_runtime::{StreamingColumnCollection, scan::Scan};
 
+    fn make_col(
+        name: &str,
+        cells: Vec<Option<String>>,
+        containers: Vec<usize>,
+        scalars: Vec<usize>,
+        numbers: Vec<usize>,
+    ) -> PyColumn {
+        PyColumn {
+            name: name.to_string(),
+            cells,
+            containers,
+            scalars,
+            numbers,
+        }
+    }
+
     fn scan_columns(
         mut columns: Vec<PyColumn>,
         rows: usize,
         options: &AnalysisOptions,
     ) -> StreamingColumnCollection {
-        let names: Vec<_> = columns.iter().map(|column| column.0.clone()).collect();
+        let names: Vec<_> = columns.iter().map(|column| column.name.clone()).collect();
         let mut collection = StreamingColumnCollection::from_options(options);
         collection.init_columns(&names);
         let mut scan = Scan::new(None);
@@ -177,8 +247,8 @@ mod tests {
 
     #[test]
     fn python_columns_keep_none_distinct_from_empty_and_null_text() {
-        let columns: Vec<PyColumn> = vec![(
-            "v".to_string(),
+        let columns: Vec<PyColumn> = vec![make_col(
+            "v",
             vec![
                 None,
                 Some(String::new()),
@@ -187,6 +257,7 @@ mod tests {
                 Some("null".to_string()),
                 Some("ok".to_string()),
             ],
+            vec![],
             vec![],
             vec![],
         )];
@@ -229,10 +300,11 @@ mod tests {
 
     #[test]
     fn a_container_marker_on_a_missing_cell_says_nothing_about_the_column() {
-        let columns = vec![(
-            "v".into(),
+        let columns = vec![make_col(
+            "v",
             vec![None, Some("plain".into())],
             vec![0],
+            vec![],
             vec![],
         )];
         let scanned = scan_columns(columns, 2, &AnalysisOptions::default());
@@ -245,15 +317,17 @@ mod tests {
     #[test]
     fn temporal_pairs_skip_a_container_even_when_its_text_parses() {
         let columns = vec![
-            (
-                "start".into(),
+            make_col(
+                "start",
                 vec![Some("2024-01-03".into()), Some("2024-01-01".into())],
                 vec![0],
                 vec![],
+                vec![],
             ),
-            (
-                "end".into(),
+            make_col(
+                "end",
                 vec![Some("2024-01-02".into()); 2],
+                vec![],
                 vec![],
                 vec![],
             ),
@@ -263,5 +337,29 @@ mod tests {
         let counts = &pairs[&("start".into(), "end".into())];
         assert_eq!(counts.pairs_checked, 1);
         assert_eq!(counts.violations, [[0; 2]; 2]);
+    }
+
+    #[test]
+    fn typed_numbers_skip_dot_grouped_count_while_keeping_numeric_null_matching() {
+        let columns = vec![make_col(
+            "x",
+            vec![Some("1.100".into()), Some("2.200".into())],
+            vec![],
+            vec![],
+            vec![0],
+        )];
+        let default_res = scan_columns(columns.clone(), 2, &AnalysisOptions::default())
+            .finish_with_options(&AnalysisOptions::default())
+            .unwrap();
+        // Row 0 was a typed number; row 1 was literal text "2.200".
+        assert_eq!(default_res.profiles[0].dot_grouped_count, Some(1));
+
+        let with_null =
+            AnalysisOptions::default().with_null_values(dataprof::NullValues::add(["1.1"]));
+        let null_res = scan_columns(columns, 2, &with_null)
+            .finish_with_options(&with_null)
+            .unwrap();
+        // Numeric null marker 1.1 matches typed number 1.100 by value.
+        assert_eq!(null_res.profiles[0].null_count, 1);
     }
 }

@@ -1129,22 +1129,29 @@ impl RecordBatchAnalyzer {
         batch: &RecordBatch,
         container_markers: &[Option<&[bool]>],
     ) -> Result<(), DataProfilerError> {
-        self.process_batch_with_markers(batch, container_markers, &[])
+        self.process_batch_with_markers(batch, container_markers, &[], &[])
     }
 
-    /// [`Self::process_batch_with_container_markers`], plus typed scalar
-    /// markers in the same layout. A true flag tags a non-null cell as a value
-    /// that was a boolean, temporal or infinite number before it became text,
-    /// so a configured text null vocabulary leaves it present, as it leaves a
-    /// typed Arrow value. Nothing else reads them.
+    /// [`Self::process_batch_with_container_markers`], plus typed scalar and
+    /// typed number markers in the same layout. A true scalar flag tags a
+    /// non-null cell that was a boolean, temporal or infinite number before it
+    /// became text, so a configured text null vocabulary leaves it present. A
+    /// true number flag tags a finite typed number that crossed as text on a
+    /// mixed-column fallback, so text-only heuristics such as
+    /// `dot_grouped_count` skip it while numeric null matching still runs.
     #[doc(hidden)]
     pub fn process_batch_with_markers(
         &mut self,
         batch: &RecordBatch,
         container_markers: &[Option<&[bool]>],
         scalar_markers: &[Option<&[bool]>],
+        number_markers: &[Option<&[bool]>],
     ) -> Result<(), DataProfilerError> {
-        for (label, layout) in [("container", container_markers), ("scalar", scalar_markers)] {
+        for (label, layout) in [
+            ("container", container_markers),
+            ("scalar", scalar_markers),
+            ("number", number_markers),
+        ] {
             if !layout.is_empty() && layout.len() != batch.num_columns() {
                 return Err(DataProfilerError::invalid_config(
                     &format!("{label} markers must match the batch's column count"),
@@ -1213,15 +1220,22 @@ impl RecordBatchAnalyzer {
             }
             // A later batch may carry a column in another type; profile it in
             // the type the first batch fixed, as `process_array` does.
+            let non_text = number_markers.get(column_index).copied().flatten();
             if column.data_type() != &analyzer.data_type {
                 let decoded = arrow::compute::cast(column.as_ref(), &analyzer.data_type)?;
                 observe_decoded_array(
                     &mut analyzer.state,
                     decoded.as_ref(),
                     missing[column_index],
+                    non_text,
                 )?;
             } else {
-                observe_decoded_array(&mut analyzer.state, column.as_ref(), missing[column_index])?;
+                observe_decoded_array(
+                    &mut analyzer.state,
+                    column.as_ref(),
+                    missing[column_index],
+                    non_text,
+                )?;
             }
         }
 
@@ -1638,7 +1652,7 @@ impl ColumnAnalyzer {
         };
         let (classified, missing) =
             nulls::classify(&decoded, &self.state.plan().matcher, None, None)?;
-        observe_decoded_array(&mut self.state, classified.as_ref(), missing)
+        observe_decoded_array(&mut self.state, classified.as_ref(), missing, None)
     }
 
     pub fn to_column_profile(
@@ -1665,6 +1679,7 @@ fn observe_decoded_array(
     state: &mut ColumnState,
     array: &dyn Array,
     missing: usize,
+    non_text: Option<&[bool]>,
 ) -> Result<(), DataProfilerError> {
     use arrow::datatypes::DataType as ArrowDataType;
 
@@ -1712,10 +1727,20 @@ fn observe_decoded_array(
             observe_small_int_array(state, downcast_array::<UInt8Array>(array)?, missing);
         }
         ArrowDataType::Utf8 => {
-            observe_string_array(state, downcast_array::<StringArray>(array)?, missing);
+            observe_string_array(
+                state,
+                downcast_array::<StringArray>(array)?,
+                missing,
+                non_text,
+            );
         }
         ArrowDataType::LargeUtf8 => {
-            observe_string_array(state, downcast_array::<LargeStringArray>(array)?, missing);
+            observe_string_array(
+                state,
+                downcast_array::<LargeStringArray>(array)?,
+                missing,
+                non_text,
+            );
         }
         ArrowDataType::Boolean => {
             observe_boolean_array(state, downcast_array::<BooleanArray>(array)?, missing);
@@ -1873,7 +1898,7 @@ pub(crate) fn observe_utf8_array(
                 array.data_type()
             ),
         })?;
-    observe_string_array(state, strings, missing);
+    observe_string_array(state, strings, missing, None);
     Ok(())
 }
 
@@ -1881,11 +1906,16 @@ fn observe_string_array<O: OffsetSizeTrait>(
     state: &mut ColumnState,
     array: &GenericStringArray<O>,
     missing: usize,
+    non_text: Option<&[bool]>,
 ) {
     state.record_preclassified_nulls(array.logical_null_count(), missing);
     for index in 0..array.len() {
         if !array.is_null(index) {
-            state.observe_preclassified_present(array.value(index));
+            if non_text.is_some_and(|flags| flags[index]) {
+                state.observe_preclassified_present_non_text(array.value(index));
+            } else {
+                state.observe_preclassified_present(array.value(index));
+            }
         }
     }
 }
