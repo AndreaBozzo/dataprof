@@ -800,3 +800,23 @@ def test_policy_mapping_reads_nested_mappings_like_a_file() -> None:
         report.check(policy={"min_value": MappingProxyType({1: 0})})
     with pytest.raises(TypeError, match="JSON values"):
         report.check(policy={"min_value": {"x": object()}})
+
+
+def test_policy_mapping_that_contains_itself_is_refused() -> None:
+    from types import MappingProxyType
+
+    report = dp.profile({"x": [1]})
+    looped: dict[str, object] = {}
+    looped["x"] = looped
+    with pytest.raises(TypeError, match=r"policy\['min_value'\]\['x'\] contains itself"):
+        report.check(policy={"min_value": looped})
+    proxied: dict[str, object] = {}
+    proxied["x"] = MappingProxyType(proxied)
+    with pytest.raises(TypeError, match="contains itself"):
+        report.check(policy={"min_value": proxied})
+    listed: list[object] = []
+    listed.append(listed)
+    with pytest.raises(TypeError, match="contains itself"):
+        report.check(policy={"forbid_value_changes": listed})
+    shared = {"x": 1}
+    assert report.check(policy={"min_value": shared, "max_value": shared}).verdict == "pass"

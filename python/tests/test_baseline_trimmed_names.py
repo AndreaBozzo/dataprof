@@ -412,7 +412,9 @@ def test_trimmed_pairing_needs_every_column_on_both_sides() -> None:
         baseline=dp.profile(source, columns=[" x"]), forbid_value_changes=["x"]
     )
     assert projected.verdict == "inconclusive"
-    assert "did not profile every column" in projected.checks[0].message
+    assert 'baseline did not profile every column of its source, so a column named "x"' in (
+        projected.checks[0].message
+    )
     full = current.check(baseline=dp.profile(source), forbid_value_changes=["x"])
     assert full.verdict == "fail"
 
@@ -420,6 +422,10 @@ def test_trimmed_pairing_needs_every_column_on_both_sides() -> None:
         baseline=dp.profile({"x": [1]}), forbid_value_changes=[" x"]
     )
     assert hidden_current.verdict == "inconclusive"
+    # The current report may hide the baseline's exact name, not its own.
+    assert 'current report did not profile every column of its source, so a column named "x"' in (
+        hidden_current.checks[0].message
+    )
 
     old = {"day": ["2026-01-02"], " day": ["2026-01-01"]}
     baseline = dp.profile(old, columns=[" day"], reference_date="2026-01-02")

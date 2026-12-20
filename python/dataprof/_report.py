@@ -320,18 +320,31 @@ def _load_policy_file(policy_path: str) -> dict[str, _Any]:
     return _policy_file_keywords(raw_bytes, shown)
 
 
-def _non_string_key_path(value: object, path: str = "policy") -> str | None:
-    """The path of the first mapping key that is not a string, which JSON cannot hold."""
+def _non_string_key_path(
+    value: object, path: str = "policy", active: frozenset[int] = frozenset()
+) -> str | None:
+    """The path of the first mapping key that is not a string, which JSON cannot hold.
+
+    A container that holds itself, which no file can spell, is refused with its
+    path; a value shared by two keys is not a cycle and stays valid.
+    """
+    if isinstance(value, (_Mapping, list, tuple)):
+        if id(value) in active:
+            raise TypeError(
+                f"policy mapping must hold JSON values, as a policy file does: {path} "
+                "contains itself"
+            )
+        active = active | {id(value)}
     if isinstance(value, _Mapping):
         for key, item in value.items():
             if not isinstance(key, str):
                 return f"{path}[{key!r}]"
-            found = _non_string_key_path(item, f"{path}[{key!r}]")
+            found = _non_string_key_path(item, f"{path}[{key!r}]", active)
             if found is not None:
                 return found
     elif isinstance(value, (list, tuple)):
         for index, item in enumerate(value):
-            found = _non_string_key_path(item, f"{path}[{index}]")
+            found = _non_string_key_path(item, f"{path}[{index}]", active)
             if found is not None:
                 return found
     return None
