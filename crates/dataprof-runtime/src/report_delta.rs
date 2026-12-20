@@ -1160,7 +1160,9 @@ pub(crate) struct ColumnSide {
     /// a classification this build can read.
     pub(crate) forms: Option<TypeHomogeneity>,
     numeric_date_count: Option<usize>,
-    all_iso_dates: bool,
+    /// Every value matches `YYYY-MM-DD` or a pattern no date form reads
+    /// ([`covers_fixed_grammar`]).
+    outside_date_grammar_change: bool,
 }
 
 /// The fewest characters a spaced ISO datetime has when `date_forms` reads it
@@ -1347,7 +1349,7 @@ impl ColumnSide {
     pub(crate) fn may_reclassify_date_forms(&self, change: DateFormsChange) -> bool {
         if self.populated() == Some(false)
             || self.data_type == Some(DataType::Nested)
-            || self.all_iso_dates
+            || self.outside_date_grammar_change
             || self.native_type.as_ref().is_some_and(|native| {
                 native.declares_date()
                     || (matches!(
@@ -1434,16 +1436,26 @@ impl ColumnSide {
     }
 }
 
-/// Every value matches the unchanged `YYYY-MM-DD` form. No other reported
-/// date pattern certifies that a column uses only this grammar.
-fn covers_iso_dates<'a>(
+/// Patterns whose every match is out of reach of any `date_forms`
+/// revision: a value that matches one is never read as a date (#1644).
+/// Phone numbers are left out, since ten digits read as a compact
+/// `YYYYMMDDHH`, and so is IPv6, whose pattern also matches `12:30`.
+const OUTSIDE_DATE_GRAMMAR: [&str; 5] = ["UUID", "Email", "URL", "IPv4", "MAC Address"];
+
+/// Every value matches the unchanged `YYYY-MM-DD` form, or one pattern no
+/// date form can read. No other reported date pattern certifies that a
+/// column uses only this grammar.
+fn covers_fixed_grammar<'a>(
     non_null: Option<usize>,
     checked: Option<usize>,
     mut patterns: impl Iterator<Item = (&'a str, usize)>,
 ) -> bool {
     non_null.is_some()
         && non_null == checked
-        && patterns.any(|(name, count)| name == "Date (ISO)" && Some(count) == non_null)
+        && patterns.any(|(name, count)| {
+            (name == "Date (ISO)" || OUTSIDE_DATE_GRAMMAR.contains(&name))
+                && Some(count) == non_null
+        })
 }
 
 /// Whether the contributions behind a consistency score hold a
@@ -1828,7 +1840,7 @@ impl ReportSide {
                     },
                     forms: column.type_homogeneity,
                     numeric_date_count: column.numeric_date_count,
-                    all_iso_dates: covers_iso_dates(
+                    outside_date_grammar_change: covers_fixed_grammar(
                         column.total_count.checked_sub(column.null_count),
                         column.pattern_values_checked,
                         column
@@ -2354,7 +2366,7 @@ impl ReportSide {
                     max_text_length: column.stats.as_ref().and_then(|stats| stats.max_length),
                     forms,
                     numeric_date_count: column.numeric_date_count,
-                    all_iso_dates: covers_iso_dates(
+                    outside_date_grammar_change: covers_fixed_grammar(
                         counts.and_then(|(total, nulls)| total.checked_sub(nulls)),
                         column.pattern_values_checked,
                         column

@@ -1,0 +1,329 @@
+{
+  "schema_version": 1,
+  "source": "tests\\fixtures\\baseline_date_forms_upgrade\\baseline-date-forms-ids.csv",
+  "source_type": "file",
+  "source_format": "csv",
+  "execution": {
+    "engine": "incremental",
+    "recovery_events": [],
+    "rows_processed": 3,
+    "columns_detected": 2,
+    "scan_time_ms": 76,
+    "source_exhausted": true,
+    "truncation_reason": null,
+    "bytes_consumed": 166,
+    "throughput_rows_sec": 39.4737,
+    "memory_peak_mb": 27.15,
+    "error_count": 0,
+    "ragged_row_count": 0,
+    "unterminated_quote": false,
+    "sampling_applied": false,
+    "sampling_ratio": null
+  },
+  "columns": [
+    {
+      "name": "id",
+      "data_type": "string",
+      "total_count": 3,
+      "null_count": 0,
+      "fingerprint": "7cf333396b06d79ddd801626d51b0d9a",
+      "null_percentage": 0.0,
+      "unique_count": 3,
+      "unique_count_is_approximate": false,
+      "uniqueness_ratio": 1.0,
+      "type_homogeneity": {
+        "numeric": 0,
+        "date": 0,
+        "boolean": 0,
+        "text": 3
+      },
+      "locale_number_count": 0,
+      "zero_padded_count": 0,
+      "pattern_values_checked": 3,
+      "stats": {
+        "min_length": 36,
+        "max_length": 36,
+        "avg_length": 36.0
+      },
+      "patterns": [
+        {
+          "name": "UUID",
+          "regex": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+          "match_count": 3,
+          "match_percentage": 100.0,
+          "category": "identifier",
+          "confidence": 0.85
+        }
+      ]
+    },
+    {
+      "name": "email",
+      "data_type": "string",
+      "total_count": 3,
+      "null_count": 0,
+      "fingerprint": "96cba79675fafe2d1729237942fc9214",
+      "null_percentage": 0.0,
+      "unique_count": 3,
+      "unique_count_is_approximate": false,
+      "uniqueness_ratio": 1.0,
+      "type_homogeneity": {
+        "numeric": 0,
+        "date": 0,
+        "boolean": 0,
+        "text": 3
+      },
+      "locale_number_count": 0,
+      "zero_padded_count": 0,
+      "pattern_values_checked": 3,
+      "stats": {
+        "min_length": 14,
+        "max_length": 15,
+        "avg_length": 14.3333
+      },
+      "patterns": [
+        {
+          "name": "Email",
+          "regex": "^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$",
+          "match_count": 3,
+          "match_percentage": 100.0,
+          "category": "contact",
+          "confidence": 0.8
+        }
+      ]
+    }
+  ],
+  "quality": {
+    "overall_score": 100.0,
+    "assessed_dimensions": [
+      "completeness",
+      "consistency",
+      "uniqueness",
+      "validity"
+    ],
+    "dimension_scores": {
+      "completeness": 100.0,
+      "consistency": 100.0,
+      "uniqueness": 100.0,
+      "accuracy": null,
+      "timeliness": null,
+      "validity": 100.0,
+      "precision": null
+    },
+    "low_sample_warning": true,
+    "exact_dimensions": [
+      "completeness",
+      "consistency",
+      "duplicate_rows",
+      "validity"
+    ],
+    "sampled_dimensions": [],
+    "columns_without_value_checks": [],
+    "score_weights": {
+      "completeness": 0.25,
+      "consistency": 0.2,
+      "uniqueness": 0.15,
+      "accuracy": 0.15,
+      "timeliness": 0.1,
+      "validity": 0.1,
+      "precision": 0.05
+    },
+    "completeness": {
+      "missing_values_ratio": 0.0,
+      "complete_records_ratio": 100.0,
+      "null_columns": [],
+      "total_cells": 6,
+      "contributions": [
+        {
+          "column": "id",
+          "component": "null_cells",
+          "checked": 3,
+          "failing": 0,
+          "scored": true,
+          "rule": {},
+          "coverage": "complete"
+        },
+        {
+          "column": "email",
+          "component": "null_cells",
+          "checked": 3,
+          "failing": 0,
+          "scored": true,
+          "rule": {},
+          "coverage": "complete"
+        },
+        {
+          "column": null,
+          "component": "incomplete_rows",
+          "checked": 3,
+          "failing": 0,
+          "scored": false,
+          "rule": {},
+          "coverage": "complete"
+        }
+      ]
+    },
+    "consistency": {
+      "data_type_consistency": 100.0,
+      "format_violations": 0,
+      "encoding_issues": 0,
+      "values_checked": 6,
+      "contributions": [
+        {
+          "column": "id",
+          "component": "type_mismatch",
+          "checked": 3,
+          "failing": 0,
+          "scored": true,
+          "rule": {
+            "dominant_class": "text"
+          },
+          "coverage": "complete"
+        },
+        {
+          "column": "id",
+          "component": "encoding_artifacts",
+          "checked": 3,
+          "failing": 0,
+          "scored": true,
+          "rule": {
+            "encoding": "utf-8"
+          },
+          "coverage": "complete"
+        },
+        {
+          "column": "email",
+          "component": "type_mismatch",
+          "checked": 3,
+          "failing": 0,
+          "scored": true,
+          "rule": {
+            "dominant_class": "text"
+          },
+          "coverage": "complete"
+        },
+        {
+          "column": "email",
+          "component": "encoding_artifacts",
+          "checked": 3,
+          "failing": 0,
+          "scored": true,
+          "rule": {
+            "encoding": "utf-8"
+          },
+          "coverage": "complete"
+        }
+      ]
+    },
+    "uniqueness": {
+      "duplicate_rows": 0,
+      "key_uniqueness": null,
+      "high_cardinality_warning": true,
+      "rows_checked": 3,
+      "key_column": null,
+      "duplicate_rows_approximate": false,
+      "duplicate_rows_exact_limit": 1000000,
+      "contributions": [
+        {
+          "column": null,
+          "component": "duplicate_rows",
+          "checked": 3,
+          "failing": 0,
+          "scored": true,
+          "rule": {
+            "exact_limit": 1000000
+          },
+          "coverage": "complete"
+        }
+      ]
+    },
+    "validity": {
+      "valid_values_ratio": 100.0,
+      "invalid_values": 0,
+      "values_checked": 6,
+      "contributions": [
+        {
+          "column": "id",
+          "component": "pattern_mismatch",
+          "checked": 3,
+          "failing": 0,
+          "scored": true,
+          "rule": {
+            "min_confidence": 0.5,
+            "pattern": "UUID"
+          },
+          "coverage": "complete"
+        },
+        {
+          "column": "email",
+          "component": "pattern_mismatch",
+          "checked": 3,
+          "failing": 0,
+          "scored": true,
+          "rule": {
+            "min_confidence": 0.5,
+            "pattern": "Email"
+          },
+          "coverage": "complete"
+        }
+      ]
+    }
+  },
+  "quality_status": {
+    "state": "computed"
+  },
+  "metric_semantics": {
+    "text_length_unit": "unicode_scalar",
+    "null_tokens": "common_markers",
+    "struct_parent_nulls": "propagated",
+    "pattern_match_count": "validated",
+    "shape_moments": "adjusted_sample",
+    "statistic_rounding": "four_decimals_twelve_significant",
+    "range_rule_count": "violating_values",
+    "key_uniqueness_units": "non_null_values",
+    "distinct_ratio_units": "non_null_values",
+    "outlier_units": "tested_values",
+    "key_column_source": "declared",
+    "accuracy_comparison": "exact_values",
+    "json_number_reading": "literal_digits",
+    "sampled_score_estimator": "population_weighted",
+    "date_statistics": "every_value",
+    "outlier_spread": "nonzero_iqr",
+    "date_forms": "month_name_dates",
+    "value_facts": "scan_tallies",
+    "timeliness_staleness": "declared_only",
+    "precision_scoring": "diagnostic_literal_scale",
+    "accuracy_scoring": "rules_only",
+    "completeness_scoring": "cell_share",
+    "column_fingerprint": "xxh3_128_sum_v1",
+    "slash_date_consistency": "majority_order",
+    "temporal_pair_order": "timestamp"
+  },
+  "analysis_settings": {
+    "pattern_locale": "none",
+    "columns": {
+      "selection": "all"
+    },
+    "metric_packs": [
+      "schema",
+      "statistics",
+      "patterns",
+      "quality"
+    ],
+    "temporal_pairs": []
+  },
+  "generator": {
+    "version": "0.15.1",
+    "commit": "6f300801301f44656b7bf8d4389c4b16831cf71d",
+    "dirty": false
+  },
+  "source_identity": {
+    "content_sha256": "d5c36b8dda44c9be128eb253f810b7f8074cb01ae469b61ca24361234aba8d16"
+  },
+  "csv_metadata": {
+    "delimiter": ",",
+    "delimiter_detection": {
+      "delimiter": ",",
+      "header_fields": 2
+    }
+  }
+}
