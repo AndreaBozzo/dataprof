@@ -2135,6 +2135,7 @@ impl ProfileReport {
     pub fn for_promotion(&self, baseline: &crate::ReportSide) -> Self {
         let mut promoted = self.clone();
         self.carry_content_seen(baseline, &mut promoted);
+        let current_side = crate::ReportSide::from_report(self);
         let Some(lags) = promoted.date_lag_days.as_mut() else {
             return promoted;
         };
@@ -2171,7 +2172,7 @@ impl ProfileReport {
             let (base_col, base_name) = match crate::quality_gate::find_baseline_column(
                 baseline,
                 &baseline_columns,
-                self.column_profiles.iter().map(|c| c.name.as_str()),
+                &current_side,
                 &column.name,
             ) {
                 crate::quality_gate::BaselineColumnMatch::Exact(base_col) => {
