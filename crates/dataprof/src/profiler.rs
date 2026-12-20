@@ -640,17 +640,14 @@ impl Profiler {
             let count = scan.selection(rows).unwrap_or(rows);
             let mut collection = StreamingColumnCollection::from_options(options);
             collection.init_columns(&names);
-            if names.is_empty() {
-                // Fieldless records carry a row count but no row evidence.
-                scan.advance(count);
-            } else {
-                for row in 0..count {
-                    scan.row(
-                        &mut collection,
-                        &names,
-                        columns.iter_mut().map(|c| cell(c, row)),
-                    );
-                }
+            // Fieldless records are still rows: each one moves the row
+            // fingerprint, as an empty JSONL record does (#1646).
+            for row in 0..count {
+                scan.row(
+                    &mut collection,
+                    &names,
+                    columns.iter_mut().map(|c| cell(c, row)),
+                );
             }
             drop(columns);
             let evidence = FinishedEvidence::new(

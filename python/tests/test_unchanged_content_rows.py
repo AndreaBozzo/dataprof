@@ -158,3 +158,14 @@ def test_digest_still_settles_old_baseline() -> None:
     old = dp.ProfileReport.from_json(json.dumps(doc))
     current = dp.profile(data, format="csv", reference_date="2026-01-03")
     assert current.check(baseline=old, max_unchanged_days=1).verdict == "fail"
+
+
+def test_fieldless_records_are_rows() -> None:
+    # Records with no fields are still rows (#1646): they match the other
+    # routes, and the row count moves the fingerprint.
+    jsonl = dp.profile(b"{}\n{}\n", format="jsonl", reference_date="2025-01-01")
+    two = dp.profile([{}, {}], reference_date="2025-01-20")
+    three = dp.profile([{}, {}, {}])
+    assert two.row_fingerprint == jsonl.row_fingerprint
+    assert three.row_fingerprint not in (None, jsonl.row_fingerprint)
+    assert two.check(baseline=jsonl, max_unchanged_days=5).verdict == "fail"
