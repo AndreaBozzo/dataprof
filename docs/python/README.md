@@ -1,6 +1,6 @@
 # Python API Guide
 
-Complete reference for the `dataprof` Python package (v0.15.1). Options
+Complete reference for the `dataprof` Python package (v0.16.0). Options
 marked 0.14 need that release or later, options marked 0.14.1 need that patch,
 options marked 0.15+ need 0.15.0 or later, and options marked 0.15.1 need that patch.
 
@@ -2365,7 +2365,7 @@ runs this cycle over seven drops, including the ones that must not become the
 baseline, and shows it as a CI job that keeps the baseline in the repository.
 
 The [file publication CI recipe](../../examples/README.md#check-a-file-before-publishing-it-in-ci)
-uses a pinned 0.15.1 wheel, required columns and a per-column null limit, and
+uses a pinned 0.16.0 wheel, required columns and a per-column null limit, and
 retains both the profile and verdict on a rejected run. To run the current
 checkout instead, build the extension with `uv sync --no-install-project` and
 `uv run --no-sync maturin develop`, then invoke the module with

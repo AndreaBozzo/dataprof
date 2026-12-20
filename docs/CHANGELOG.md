@@ -6,7 +6,191 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 For the user-oriented overview, upgrade checklist, and migration details, read
-the [0.15.1 release notes](release-notes.md).
+the [0.16.0 release notes](release-notes.md).
+
+## [0.16.0] - 2026-12-20
+
+### Added
+
+- **Gate**: Baseline rules pair a column whose header was only trimmed (#1631) (#1632) by @AndreaBozzo
+
+- **Python**: Check(policy=...) reads a policy file through the strict loader (#1623) (#1624) by @AndreaBozzo
+
+- **Python**: Profile an iterable of Arrow tables or batches as one stream (#1618) (#1621) by @AndreaBozzo
+
+- **Findings**: Disclose digit columns that read as compact or epoch dates (#815) (#1616) by @AndreaBozzo
+
+- Mark the report data model #[non_exhaustive] (#1162) (#1615) by @AndreaBozzo
+
+- **Findings**: Flag a float column whose every number is one dot group (#433) (#1614) by @AndreaBozzo
+
+- **Metrics**: Read two-digit years with the Python pivot (#815) (#1613) by @AndreaBozzo
+
+- **Metrics**: Read year-month dates as the first of the month (#815) (#1612) by @AndreaBozzo
+
+- One policy file loader for Rust, Python and dataprof.check (#1404) (#1608) by @AndreaBozzo
+
+- **Gate**: Fail when a source's content stops changing (#1546) (#1606) by @AndreaBozzo
+
+- Profile bytes, readers and Arrow batches through one Profiler (#884, #1228, #886) (#1602) by @AndreaBozzo
+
+- **Check**: Add CSV encoding option (#1364) (#1595) by @tondad80-dev
+
+- **Check**: JSON Schema for --policy files (#849) (#1593) by @AndreaBozzo
+
+- **Python**: Support explicit CSV encodings in synchronous profiling (#1548) by @tondad80-dev
+
+- **Python**: Null_values= option and check --null-value (#846) (#1559) by @AndreaBozzo
+
+- **Core**: One null decision and NullValues in the Rust API (#846) (#1558) by @AndreaBozzo
+
+- **Report**: Read and compare recorded null vocabularies (#846) (#1554) by @AndreaBozzo
+
+- **Gate**: Bound values that did not parse and stop value bounds passing over them (#1514) (#1549) by @AndreaBozzo
+
+- **Gate**: Fail when a date column stops advancing under a rolling baseline (#1533) (#1545) by @AndreaBozzo
+
+- **Python**: Add Narwhals frame support (#1543) by @prasannah-i
+
+- **Python**: Derive a starter policy from the baseline in dataprof.check (#1528) (#1530) by @AndreaBozzo
+
+### Changed
+
+- **Metrics**: One MetricsCalculator::calculate entry point that takes a request (#926) (#1630) by @AndreaBozzo
+
+- **Core**: Prefilter custom null_values before the token set and the decimal key (#1565) (#1627) by @AndreaBozzo
+
+- One decoder for the flat summary (#1246) (#1610) by @AndreaBozzo
+
+- **Python**: Retry a scan that PyArrow hangs before profile() is called (#1607) by @AndreaBozzo
+
+- Remove what the column state and scan series left behind (#886) (#1605) by @AndreaBozzo
+
+- **Python**: Drop the vendored ArrowArrayStream (#752) (#1604) by @AndreaBozzo
+
+- **Python**: Dict and record inputs on the scan driver (#886) (#1603) by @AndreaBozzo
+
+- One scan driver for row and batch routes (#886) (#1601) by @AndreaBozzo
+
+- Arrow, Parquet and Python columns on ColumnState (#886) (#1600) by @AndreaBozzo
+
+- Parse a numeric cell once, columnar CSV on ColumnState (#1564, #886) (#1599) by @AndreaBozzo
+
+- One ColumnState for the CSV and JSON row routes (#886) (#1598) by @AndreaBozzo
+
+- Feature flags that gate code, arrow without default features (#888) (#1592) by @AndreaBozzo
+
+- Share streaming reader setup and file error mapping, move quality gate tests out (#511) (#1578) by @AndreaBozzo
+
+- Fold dataprof-engines and remove code left without a caller by the surface cut (#511) (#1577) by @AndreaBozzo
+
+- Remove the incremental CSV engine, sampling and the options only it applied (#1567) (#1576) by @AndreaBozzo
+
+- Remove the aligned quality data path left without a caller by the database cut (#511) (#1575) by @AndreaBozzo
+
+- Remove async and URL profiling; async callers use asyncio.to_thread (#511) (#1574) by @AndreaBozzo
+
+- **Csv**: Auto uses the columnar engine, which gains progress, MaxBytes and bytes_consumed (#1567) (#1573) by @AndreaBozzo
+
+- Remove the database connectors; databases reach dataprof as Arrow (#511) (#1572) by @AndreaBozzo
+
+- Remove the partial-analysis API and the dataprof-partial crate (#511) (#1571) by @AndreaBozzo
+
+- **Scan**: Skip pattern and quality work when those metrics are not requested (#1563) (#1570) by @AndreaBozzo
+
+- **Python**: Remove interop, and ProfilerConfig, column_to_dict and RecordBatch from the public API (#511) (#1569) by @AndreaBozzo
+
+- **Metrics**: Byte prefilter before the encoding-artifact scans (#1562) (#1568) by @AndreaBozzo
+
+- Run the dataprof-python crate's Rust tests (#1555) by @AndreaBozzo
+
+- **Ingest**: Carry typed nulls past ingestion (#846) (#1553) by @AndreaBozzo
+
+### Dependencies
+
+- **Deps-dev**: Bump ty from 1.1.0 to 1.4.0 (#1587) by @dependabot[bot]
+
+- **Deps**: Bump pyo3 from 0.29.3 to 0.30.1 (#1585) by @dependabot[bot]
+
+- **Deps**: Bump jsonschema from 0.64.1 to 0.65.0 (#1584) by @dependabot[bot]
+
+- **Deps-dev**: Bump ruff from 0.17.6 to 0.17.7 (#1588) by @dependabot[bot]
+
+- **Deps**: Bump chrono from 0.4.45 to 0.4.46 (#1586) by @dependabot[bot]
+
+- **Deps**: Bump env_logger from 0.11.12 to 0.11.13 (#1582) by @dependabot[bot]
+
+- **Deps**: Bump memchr from 2.8.3 to 2.8.4 (#1583) by @dependabot[bot]
+
+- **Deps**: Drop the declarations and default features nothing uses (#1174) (#1550) by @AndreaBozzo
+
+### Documentation
+
+- **Examples**: Dlt checkpoints read the policy file with check(policy=...) (#1625) by @AndreaBozzo
+
+- **Examples**: Dlt checkpoints on a shared policy file, chunked pages and per-load reads (#1622) by @AndreaBozzo
+
+- Shorter PR template, example first, verification collapsed by @AndreaBozzo
+
+- Surface bundled agent skill and gate workflow in README and skill docs (#1531) by @AndreaBozzo
+
+- Make first-use install and quick-start examples runnable on a bare wheel (#1529) by @AndreaBozzo
+
+### Fixed
+
+- **Python**: Frame iterable hints that work, the hidden column named, cyclic policy mappings refused, no interop stub (#1652) by @AndreaBozzo
+
+- **Python**: An iterable of pandas frames converts each frame like a single frame (#1645) (#1651) by @AndreaBozzo
+
+- **Python**: Interop migration error, nested policy mappings, mixed slash order withholds the row fingerprint, stale docs (#1650) by @AndreaBozzo
+
+- **Gate**: A 0.15.1 column whose patterns no date form reads keeps its rules (#1644) (#1649) by @AndreaBozzo
+
+- **Gate**: Trimmed pairing decides only when both reports list every column (#1643) (#1648) by @AndreaBozzo
+
+- **Python**: Records with no fields are rows in the row fingerprint (#1646) (#1647) by @AndreaBozzo
+
+- **Gate**: A 0.15 baseline compares the columns the date grammar change cannot reach (#1633) (#1641) by @AndreaBozzo
+
+- **Gate**: Max_unchanged_days compares rows, and trimmed pairing is one to one (#1636, #1637) (#1642) by @AndreaBozzo
+
+- **Python**: Narwhals and frame iterables drop the pandas index, typed numbers skip dot grouping (#1634) (#1640) by @AndreaBozzo
+
+- **Python**: First-run errors name the fix, Profiler.encoding(), and docs without the removed routes (#1639) by @AndreaBozzo
+
+- **Python**: Check(policy=...) lets every explicit keyword override the file, and takes a mapping (#1635) (#1638) by @AndreaBozzo
+
+- Name bzip2, xz, ORC, Avro and legacy Office files, and refuse a format override no file reader has (#891) (#1626) by @AndreaBozzo
+
+- **Metrics**: Read YYYYMMDDHH and YYYYMMDDHHMM as compact dates, not epoch seconds (#815) (#1619) by @AndreaBozzo
+
+- **Findings**: Report numeric_dates only on columns of numbers (#815) (#1617) by @AndreaBozzo
+
+- **Metrics**: Keep declared text with a value that is not a number as text (#1551) (#1611) by @AndreaBozzo
+
+- **Metrics**: Check only numbers for mixed decimal separators (#1552) (#1609) by @AndreaBozzo
+
+- Identifier bindings are exact only for a full read (#1597) by @AndreaBozzo
+
+- Same variance, identifier lengths and hint bindings on every route (#1594) (#1596) by @AndreaBozzo
+
+- **Metrics**: Order a held decimal beside its float by exact value (#1311) (#1579) by @Beehtrix
+
+- Typed errors across crate boundaries, no anyhow in library code (#719) (#1591) by @AndreaBozzo
+
+- **Compare**: Exact delta and rel_pct for decimal extrema past i128 alignment (#1557) (#1590) by @AndreaBozzo
+
+- Same Boolean counts, identifier lengths, NaN duplicates and JSONL errors on every route (#1556) (#1589) by @AndreaBozzo
+
+- **Python**: AgentGuard profiles JSON and Parquet, checking the byte ceiling before the read (#1581) by @AndreaBozzo
+
+- Refuse a file whose extension no reader claims instead of reading it as CSV (#511) (#1580) by @AndreaBozzo
+
+- **Python**: Count pandas and NumPy missing values as nulls in dict and row input (#1560) (#1561) by @AndreaBozzo
+
+- **Runtime**: Set carried_lag_days when reading date stats from a flat summary by @AndreaBozzo
+
+- **Python**: Carry date statistics in the flat summary and read them back (#1526) (#1547) by @AndreaBozzo
 
 ## [0.15.1] - 2026-12-07
 
