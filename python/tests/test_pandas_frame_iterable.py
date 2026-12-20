@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import gc
+import io
 import json
 import weakref
 from decimal import Decimal
@@ -360,6 +361,37 @@ def test_pandas_arrow_schema_mismatch_gives_frame_hint_not_concat_tables() -> No
     assert "schema differs from item 0" in msg
     assert "dtype=" in msg
     assert "concat_tables" not in msg
+
+
+def test_frame_schema_errors_give_advice_that_works() -> None:
+    """Round 3 audit: a hint must not repeat a dtype the chunks already share."""
+    lines = ["c"] + [f"v{i % 10}" for i in range(150)] + [f"w{i}" for i in range(150)]
+    text = "\n".join(lines) + "\n"
+    nulls = "id,c\n1,a\n2,b\n3,\n4,\n"
+    cases = [
+        (text, 150, {"c": "category"}),  # dictionary index widens from int8 to int16
+        (nulls, 2, {"c": "category"}),  # an all-null category chunk
+        (nulls, 2, {"c": object}),  # an all-null object chunk
+    ]
+    for source, chunksize, dtype in cases:
+        with pytest.raises(ValueError) as exc_info:
+            dp.profile(pd.read_csv(io.StringIO(source), chunksize=chunksize, dtype=dtype))
+        msg = str(exc_info.value)
+        assert "item 0's pandas dtypes" in msg
+        assert 'dtype="str"' in msg
+        assert "pd.CategoricalDtype(categories=" in msg
+        # The advice, run as written, profiles every row.
+        reader = pd.read_csv(io.StringIO(source), chunksize=chunksize, dtype={"c": "str"})
+        assert dp.profile(reader).rows == source.count("\n") - 1
+
+    first = pd.DataFrame({"a": [1], "b": [2]})
+    second = pd.DataFrame({"b": [3], "a": [4]})
+    with pytest.raises(ValueError) as exc_info:
+        dp.profile([first, second])
+    msg = str(exc_info.value)
+    assert "another order" in msg and "frame[first_frame.columns]" in msg
+    assert "dtype=" not in msg
+    assert dp.profile([first, second[first.columns]]).rows == 2
 
 
 def test_mixing_pandas_frame_and_arrow_table_raises_type_error() -> None:

@@ -6319,12 +6319,17 @@ pub(crate) fn find_baseline_column<'a>(
         return BaselineColumnMatch::Ambiguous(conflicts.join(". "));
     }
     // A projection or a partial schema can hide the exact name, or a
-    // competing one, so only exact names pair then.
-    for (side, report) in [("baseline", baseline), ("current report", current)] {
+    // competing one, so only exact names pair then. The name that may be
+    // hidden is the other side's: the current column's in the baseline, the
+    // baseline column's in the current report.
+    for (side, report, hidden) in [
+        ("baseline", baseline, column),
+        ("current report", current, candidate.name.as_str()),
+    ] {
         if unenumerated_columns(report).is_some() {
             return BaselineColumnMatch::Ambiguous(format!(
                 "the {side} did not profile every column of its source, so a column named \
-                 {column:?} may exist there; only an exact name pairs"
+                 {hidden:?} may exist there; only an exact name pairs"
             ));
         }
     }

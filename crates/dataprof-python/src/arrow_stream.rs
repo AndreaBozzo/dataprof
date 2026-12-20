@@ -724,11 +724,45 @@ const ITEM_SCHEMA_HINT: &str = "Every item must have item 0's schema. For pages 
     pa.Table.from_batches([page]); a cast to one schema cannot add a missing key";
 
 /// What a caller can do when chunks of a pandas DataFrame iterable disagree on
-/// their Arrow schema (for example, an all-null or numeric `object` chunk
-/// followed by text).
+/// their columns or dtypes.
 const FRAME_ITEM_SCHEMA_HINT: &str = "Every frame must have item 0's columns and dtypes. \
     Set dtype= when reading (for example pd.read_csv(..., dtype=...)) or cast each frame with \
     .astype(...) before profiling";
+
+/// A later frame holds item 0's columns in another order.
+const FRAME_ORDER_HINT: &str = "The frame has item 0's columns in another order; select them \
+    in item 0's order before profiling, for example frame[first_frame.columns]";
+
+/// A later frame has item 0's columns and pandas dtypes, yet its values convert
+/// to another Arrow type: an all-null chunk, or a categorical whose chunk has
+/// more categories. Setting the same dtype again cannot help.
+const FRAME_VALUES_HINT: &str = "The frame has item 0's pandas dtypes, but its values convert to \
+    another Arrow type (an all-null chunk, or a category column with another set of categories). \
+    Read the column as text with dtype=\"str\", or give it one pd.CategoricalDtype(categories=[...]) \
+    for every chunk";
+
+/// The hint for a frame whose schema differs from item 0's.
+fn frame_schema_hint(expected: &Schema, actual: &Schema) -> &'static str {
+    let names = |schema: &Schema| {
+        schema
+            .fields()
+            .iter()
+            .map(|field| field.name().clone())
+            .collect::<Vec<_>>()
+    };
+    let (want, got) = (names(expected), names(actual));
+    if want == got {
+        return FRAME_VALUES_HINT;
+    }
+    let (mut want_sorted, mut got_sorted) = (want, got);
+    want_sorted.sort();
+    got_sorted.sort();
+    if want_sorted == got_sorted {
+        FRAME_ORDER_HINT
+    } else {
+        FRAME_ITEM_SCHEMA_HINT
+    }
+}
 
 /// Check that a later pandas frame's dtypes match item 0's dtypes for columns
 /// sharing the same position and name. Column name or count differences are
@@ -903,11 +937,11 @@ impl BatchSource for IterableStreamSource<'_> {
                             if let Err(message) =
                                 validate_item_schema(&self.schema, &item_schema, item_index)
                             {
+                                let hint = frame_schema_hint(&self.schema, &item_schema);
                                 drop(frame);
-                                return Err(PyValueError::new_err(format!(
-                                    "{message}. {FRAME_ITEM_SCHEMA_HINT}"
-                                ))
-                                .into());
+                                return Err(
+                                    PyValueError::new_err(format!("{message}. {hint}")).into()
+                                );
                             }
                             self.current = ActiveItem::PandasFrame(frame.into_batches());
                         }

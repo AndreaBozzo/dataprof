@@ -25,6 +25,7 @@ from __future__ import annotations
 import __future__
 
 import importlib
+import importlib.util
 import pickle
 import subprocess
 import sys
@@ -76,7 +77,7 @@ def _module(name: str) -> ModuleType:
 def _reachable(module: ModuleType) -> set[str]:
     """Public attribute names, ignoring the package's own submodules.
 
-    Importing ``dataprof.interop`` anywhere in the process binds ``interop`` as
+    Importing ``dataprof.check`` anywhere in the process binds ``check`` as
     an attribute of ``dataprof`` — that is how Python packages work, not an
     incidental import, and counting it would make this check depend on which
     tests ran first.
@@ -215,7 +216,10 @@ def test_removed_public_duplicates_are_not_exposed():
         assert name not in dataprof.__all__
         assert not hasattr(dataprof, name)
 
-    with pytest.raises(ModuleNotFoundError, match=r"removed in 0\.16: .*dp\.profile\(\)"):
+    # No stub file: a module on disk would show in find_spec, pkgutil and type
+    # checkers as importable, then fail at import.
+    assert importlib.util.find_spec("dataprof.interop") is None
+    with pytest.raises(ModuleNotFoundError):
         importlib.import_module("dataprof.interop")
     with pytest.raises(AttributeError, match=r"dataprof\.interop was removed in 0\.16"):
         getattr(dataprof, "interop")  # noqa: B009
