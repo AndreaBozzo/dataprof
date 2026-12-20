@@ -368,14 +368,14 @@ def test_frame_schema_errors_give_advice_that_works() -> None:
     lines = ["c"] + [f"v{i % 10}" for i in range(150)] + [f"w{i}" for i in range(150)]
     text = "\n".join(lines) + "\n"
     nulls = "id,c\n1,a\n2,b\n3,\n4,\n"
-    cases: list[tuple[str, int, dict[str, Any]]] = [
-        (text, 150, {"c": "category"}),  # dictionary index widens from int8 to int16
-        (nulls, 2, {"c": "category"}),  # an all-null category chunk
-        (nulls, 2, {"c": object}),  # an all-null object chunk
+    cases: list[tuple[str, int, Any]] = [
+        (text, 150, "category"),  # dictionary index widens from int8 to int16
+        (nulls, 2, "category"),  # an all-null category chunk
+        (nulls, 2, object),  # an all-null object chunk
     ]
     for source, chunksize, dtype in cases:
         with pytest.raises(ValueError) as exc_info:
-            dp.profile(pd.read_csv(io.StringIO(source), chunksize=chunksize, dtype=dtype))
+            dp.profile(pd.read_csv(io.StringIO(source), chunksize=chunksize, dtype={"c": dtype}))
         msg = str(exc_info.value)
         assert "item 0's pandas dtypes" in msg
         assert 'dtype="string"' in msg
