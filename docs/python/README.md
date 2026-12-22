@@ -1764,8 +1764,9 @@ If only the column fingerprints match, the check is inconclusive.
 Every column the report reads takes part, so a value the loader writes on each
 run (a load id, a load timestamp, a generated row key) counts as a change, and
 a frozen table then passes. Leave such columns out in the query that reads the
-table. `columns=` does not replace that: a check between two reports on a
-selection of columns is inconclusive when nothing in it differs.
+table. `columns=` does not replace that: when nothing differs between two
+reports on a selection of columns, the check is inconclusive unless their
+`content_sha256` values are equal.
 Row order does not count as a change, and neither does rewriting the same rows
 as different bytes. Every saved report records `content_seen`, with the `first`
 and `last` day its content was seen. `for_promotion()`, and `--promote` on the

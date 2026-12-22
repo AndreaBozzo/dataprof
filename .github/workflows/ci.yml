@@ -510,7 +510,7 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}/python
         run: |
           check_scenario() {
-            local scenario=$1 expected_status=$2 expected_verdict=$3 expected_ids=${4-}
+            local scenario=$1 expected_status=$2 expected_verdict=$3 expected_ids=${4-} expected_check=${5-}
             local status=0 output
             output=$(uv run --offline --script "$script" --scenario "$scenario") || status=$?
             printf '%s\n' "$output"
@@ -519,13 +519,16 @@ jobs:
             if [[ -n "$expected_ids" ]]; then
               grep -Fxq "DuckDB staging.orders IDs: $expected_ids" <<< "$output"
             fi
+            if [[ -n "$expected_check" ]]; then
+              grep -Fq "  $expected_check: " <<< "$output"
+            fi
           }
 
           script=examples/dlt_quality_checkpoint.py
           uv sync --script "$script"
           check_scenario healthy 0 pass
           check_scenario short-load 1 fail
-          check_scenario empty-load 1 fail
+          check_scenario empty-load 1 fail '' min_rows
           check_scenario partial-scan 2 inconclusive
 
           script=examples/dlt_preload_checkpoint.py
