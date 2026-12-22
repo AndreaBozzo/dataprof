@@ -38,7 +38,7 @@ pub fn compute_stats_simd(values: &[f64]) -> NumericAccumulator {
     let mut max = f64x4::splat(f64::NEG_INFINITY);
 
     for chunk in chunks {
-        let value = f64x4::new(*chunk);
+        let value = f64x4::from(*chunk);
         count += 1;
 
         let shifted = value - lane_shift;
