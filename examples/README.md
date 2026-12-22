@@ -3,7 +3,8 @@
 Every scenario generates its dataset in a temporary directory. Where both
 languages are listed, the examples profile the same data and agree on the
 numbers they print in common. The baseline checkpoint also reads a report
-written by an older release. The dlt examples use separate script environments.
+written by an older release. The dlt, Dagster and Sling examples use separate
+script environments.
 
 ## The scenarios
 
@@ -320,9 +321,26 @@ the same policy file and the last accepted batch; only a pass reaches DuckDB.
 uv run examples/dlt_preload_checkpoint.py
 ```
 
-## Running them
+### 9. Dagster blocking check
 
-### 9. Gate data that never becomes a file
+Python. An asset stages a Parquet file and a blocking asset check profiles it.
+The asset that publishes the file runs only when the verdict is `pass`; the
+verdict and the reasons are metadata on the check result.
+
+```bash
+uv run examples/dagster_blocking_check.py
+```
+
+### 10. Sling staged check
+
+Python. Sling extracts a table to Parquet, dataprof checks that file, and Sling
+loads the same file into DuckDB only on a pass.
+
+```bash
+uv run examples/sling_staged_check.py
+```
+
+### 11. Gate data that never becomes a file
 
 Rust.
 
@@ -334,6 +352,8 @@ passes, a lost order id fails, and the same drop read under a row cap is
 ```bash
 cargo run --example in_memory_gate
 ```
+
+## Running them
 
 ### More checks in 0.14
 
@@ -367,8 +387,8 @@ uv run --no-sync maturin develop
 uv run --no-sync python python/examples/messy_csv_inspection.py
 ```
 
-These scripts use the base wheel API. The dlt scripts declare their own
-dependencies for `uv run`.
+These scripts use the base wheel API. The dlt, Dagster and Sling scripts declare
+their own dependencies for `uv run`.
 
 ## A note on the numbers
 

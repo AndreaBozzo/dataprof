@@ -420,6 +420,7 @@ def test_non_arrow_items_raise_type_error_naming_index_and_type():
         dp.profile(d for d in [{"a": 1}])
     assert "__arrow_c_stream__" in str(err.value)
     assert "pass list(rows)" in str(err.value)
+    assert 'ds.with_format("arrow").iter(batch_size=1000)' in str(err.value)
 
     # Number in a tuple (item 0)
     with pytest.raises(TypeError, match=r"builtins\.int.*item 0") as err:
