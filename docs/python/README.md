@@ -2138,7 +2138,8 @@ canonical name at `data_source.csv_metadata.encoding`.
 | `3` | An argument, policy, source, or baseline could not be read or used, or the report could not be written | An argument or policy error occurred, or at least one source or directory could not be read or yielded no supported files |
 
 Human summaries go to stderr and include the verdict, checks that did not
-pass, and any schema-change diagnostics. With `--json`, a single-source
+pass with the values they observed and expected, and any schema-change
+diagnostics. With `--json`, a single-source
 check writes the `QualityGateResult.to_json()` document to stdout. It starts
 with `"schema_version": 1` from 0.15 and follows the
 [gate result schema](../schema/README.md#gate-result-json-schema);
@@ -2149,7 +2150,8 @@ document:
 where `path` is present when the error names a file. A `policy` error without
 `path` comes from a command-line flag (for example `--min-quality 150`), not
 from the policy file. Without `--json`, errors
-go to stderr and stdout stays empty. `--help` prints usage to stdout and lists
+go to stderr and stdout stays empty; an argument error prints a one-line usage
+and the error. `--help` prints usage to stdout and lists
 every flag and code. `--version` prints `dataprof <version>` to stdout and exits 0.
 
 #### Starter policy from a baseline (0.16+)

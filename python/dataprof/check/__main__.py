@@ -281,8 +281,12 @@ class _CheckArgumentParser(ArgumentParser):
         if _json_requested(self, self._argv):
             print(json.dumps({"error": {"kind": "argument", "message": message}}))
         else:
-            self.print_usage(sys.stderr)
-            sys.stderr.write(f"{self.prog}: error: {message}\n")
+            # The usage with every option runs to about 50 lines, which pushes the
+            # error itself out of view.
+            sys.stderr.write(
+                f"usage: {self.prog} [options] SOURCE [SOURCE ...]\n"
+                f"{self.prog}: error: {message}\nRun '{self.prog} --help' for the options.\n"
+            )
         raise SystemExit(_ERROR_EXIT_CODE)
 
 

@@ -538,7 +538,60 @@ def test_a_result_prints_the_summary_the_command_line_prints():
     assert lines[1:] == [
         "  failed: max_null_percentage [x]: "
         + next(check.message for check in result if check.status == "failed")
+        + " (observed 33.33, expected at most 10.0)"
     ]
+
+
+def test_the_text_form_names_the_numbers_each_check_compared():
+    baseline = dp.profile({"id": [1, 2, 3, 4], "x": [1, 2, 3, 4]})
+    report = dp.profile({"id": [1, 1], "x": [None, 2]})
+    result = report.check(
+        min_rows=5,
+        unique_columns=["id"],
+        column_types={"x": "string"},
+        require_columns=["gone"],
+        max_row_count_drop=10,
+        max_null_count_increase={"x": 0},
+        baseline=baseline,
+    )
+    lines = {
+        line.split(": ")[1].split(" [")[0]: line
+        for line in str(result).split("\n")
+        if line.startswith("  failed: ")
+    }
+    expected_endings = {
+        "min_rows": " (observed 2, expected at least 5)",
+        "unique_column": " (observed 1, expected at most 0)",
+        # No number is compared, so none is added.
+        "column_type": "expected string",
+        "require_column": "is not in the source the report read",
+        "max_row_count_drop": (
+            " (observed 2, baseline 4, change -50.0%, "
+            "expected a relative change of at least -10.0%)"
+        ),
+        "max_null_count_increase": (
+            " (observed 1, baseline 0, change 1, expected a change of at most 0)"
+        ),
+    }
+    wrong = {
+        code: lines.get(code)
+        for code, ending in expected_endings.items()
+        if not (lines.get(code) or "").endswith(ending)
+    }
+    assert not wrong
+
+
+def test_the_text_form_states_the_repeats_of_a_key_once():
+    report = dp.profile({"a": [1, 1], "b": [2, 2]}, unique_keys=[["a", "b"]])
+    text = str(report.check(unique_columns=[["a", "b"]]))
+    assert "(1 repeated row, 1 distinct repeated key)" in text
+    assert "observed" not in text.split("(1 repeated row")[1]
+
+
+def test_the_text_form_shows_the_value_a_partial_scan_read():
+    result = dp.profile({"x": [1, 2, 3, 4]}, max_rows=2).check(min_rows=3)
+    assert result.verdict == "inconclusive"
+    assert str(result).endswith(" (observed 2, expected at least 3)")
 
 
 @pytest.mark.parametrize(

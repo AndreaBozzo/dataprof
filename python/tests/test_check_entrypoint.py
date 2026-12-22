@@ -1479,12 +1479,16 @@ def test_abbreviated_json_flag_still_selects_json_errors(source: Path):
     assert "Traceback" not in result.stderr
 
 
-def test_unknown_flag_without_json_prints_usage_on_stderr(source: Path):
+def test_unknown_flag_without_json_prints_short_usage_on_stderr(source: Path):
     result = run_check(source, "--bogus-flag")
     assert result.returncode == 3
     assert result.stdout == ""
-    assert "usage:" in result.stderr
-    assert "error: unrecognized arguments: --bogus-flag" in result.stderr
+    # The error stays in view: the full option list is behind --help.
+    assert result.stderr.splitlines() == [
+        "usage: python -m dataprof.check [options] SOURCE [SOURCE ...]",
+        "python -m dataprof.check: error: unrecognized arguments: --bogus-flag",
+        "Run 'python -m dataprof.check --help' for the options.",
+    ]
 
 
 def test_invalid_flag_value_is_an_argument_error(source: Path):
