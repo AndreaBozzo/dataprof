@@ -574,12 +574,13 @@ fn pull_next_item_from_iter(
     } else {
         let type_name = py_type_qualname(&item);
         // The first item decides whether the source is an Arrow iterable at
-        // all, so name every accepted input there, and the list a generator
-        // of row dicts can become.
+        // all, so name every accepted input there, and what a source of row
+        // dicts can become without loading a whole dataset by accident.
         let hint = if item_index > 0 {
             ""
         } else if item.is_instance_of::<pyo3::types::PyDict>() {
-            " For row dicts, pass list(rows)."
+            " For row dicts, pass list(rows); for a Hugging Face dataset, pass \
+             ds.with_format(\"arrow\").iter(batch_size=1000) to stream it."
         } else {
             " Other accepted sources: a file path (str/Path), a pandas or polars DataFrame, \
              an object implementing the Arrow PyCapsule protocol, dict/list-of-dicts, or \

@@ -438,6 +438,94 @@ to profile the pages directly. It runs locally with
 telemetry disabled. Once the interpreter and packages are cached, run it with
 `uv run --offline`.
 
+### Block a Dagster asset on a failed check
+
+The [Dagster example](../../examples/dagster_blocking_check.py) turns a verdict
+into a [blocking asset check](https://docs.dagster.io/guides/test/asset-checks).
+The check profiles the staged file and returns:
+
+```python
+return dg.AssetCheckResult(
+    passed=result.verdict == "pass",
+    severity=dg.AssetCheckSeverity.ERROR,
+    metadata={"verdict": result.verdict, "rows_profiled": report.rows},
+)
+```
+
+With `blocking=True` on the check, Dagster skips the downstream asset for `fail`
+and for `inconclusive`. The metadata keeps the two apart.
+
+```bash
+uv run examples/dagster_blocking_check.py
+uv run examples/dagster_blocking_check.py --scenario missing-customer
+uv run examples/dagster_blocking_check.py --scenario partial-scan
+```
+
+The scenarios exit `0`, `1` and `2`. Both nonzero exits leave the previously
+published orders in place. Dagster logs a stack trace for a check that blocks;
+the verdict follows it. The example pins Dagster 1.13.35, uses Python 3.11–3.14
+and runs in one process with telemetry disabled.
+
+### Check a Sling extract before loading it
+
+The [Sling example](../../examples/sling_staged_check.py) extracts a table to
+Parquet, checks the file, and loads that same file on a pass. Extracting once
+matters: reading the source again for the load could bring in rows that were
+never checked.
+
+```bash
+uv run examples/sling_staged_check.py
+uv run examples/sling_staged_check.py --scenario missing-customer
+uv run examples/sling_staged_check.py --scenario partial-scan
+```
+
+The scenarios and exit codes match the Dagster example. The `sling` package is
+licensed under GPL-3.0 and downloads its command-line binary, and a DuckDB one,
+on first use, so the first run needs a network connection.
+
+### Check an Iceberg snapshot
+
+[PyIceberg](https://py.iceberg.apache.org/) scans a table as an Arrow reader.
+Name the snapshot in both places, so the report says which one it describes:
+
+```python
+import dataprof as dp
+from pyiceberg.catalog import load_catalog
+
+table = load_catalog("local").load_table("sales.orders")
+snapshot = table.current_snapshot().snapshot_id
+report = dp.profile(
+    table.scan(snapshot_id=snapshot).to_arrow_batch_reader(),
+    source_version=str(snapshot),
+)
+result = report.check(min_rows=1, max_null_count={"order_id": 0})
+print(result.verdict)
+```
+
+A table without snapshots has no data yet, and `current_snapshot()` returns
+`None`. For Delta Lake, see
+[`source_version` in the Python guide](../python/README.md).
+
+### Check a Hugging Face dataset
+
+A [`datasets`](https://huggingface.co/docs/datasets) dataset yields one dict per
+row. Ask for Arrow batches instead, and dataprof streams them:
+
+```python
+import dataprof as dp
+from datasets import load_dataset
+
+ds = load_dataset("csv", data_files="train.csv", split="train")
+report = dp.profile(ds.with_format("arrow").iter(batch_size=1000))
+result = report.check(min_rows=1, max_null_count={"label": 0}, max_duplicate_rows=0)
+print(result.verdict)
+```
+
+This works for `streaming=True` too. Nested columns, such as token lists, are
+refused: select the flat ones first with `ds.select_columns(["text", "label"])`.
+For checks specific to training data, see
+[gate a training set](#gate-a-training-set-before-a-training-run).
+
 ### Freshness and missing days
 
 These rules need **0.14**. This example fixes the clock so its result does not

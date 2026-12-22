@@ -536,3 +536,27 @@ jobs:
           check_scenario healthy 0 pass '[101, 102, 103, 104]'
           check_scenario short-batch 1 fail '[1, 2, 3, 4]'
           check_scenario partial-scan 2 inconclusive '[1, 2, 3, 4]'
+
+      - name: Run framework checks in isolated script environments
+        env:
+          PYTHONPATH: ${{ github.workspace }}/python
+        run: |
+          check_scenario() {
+            local scenario=$1 expected_status=$2 expected_verdict=$3 expected_ids=$4
+            local status=0 output
+            output=$(uv run --offline --script "$script" --scenario "$scenario") || status=$?
+            printf '%s\n' "$output"
+            test "$status" -eq "$expected_status"
+            # The first verdict is the accepted batch, so read the last one.
+            grep '^verdict: ' <<< "$output" | tail -n 1 | grep -Fq "verdict: $expected_verdict "
+            grep -Fxq "$ids_label order IDs: $expected_ids" <<< "$output"
+          }
+
+          for entry in 'dagster_blocking_check Published' 'sling_staged_check Loaded'; do
+            read -r name ids_label <<< "$entry"
+            script=examples/$name.py
+            uv sync --script "$script"
+            check_scenario healthy 0 pass '[101, 102, 103, 104]'
+            check_scenario missing-customer 1 fail '[1, 2, 3, 4]'
+            check_scenario partial-scan 2 inconclusive '[1, 2, 3, 4]'
+          done
