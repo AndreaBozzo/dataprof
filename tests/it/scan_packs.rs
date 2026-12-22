@@ -169,3 +169,88 @@ fn skipped_rows_can_keep_a_column_exact() {
         );
     }
 }
+
+#[cfg(feature = "arrow")]
+fn typed_batch() -> arrow::record_batch::RecordBatch {
+    use arrow::array::{
+        ArrayRef, Float64Array, Int64Array, StringArray, TimestampMicrosecondArray,
+    };
+    use std::sync::Arc;
+    arrow::record_batch::RecordBatch::try_from_iter([
+        (
+            "id",
+            Arc::new(Int64Array::from(vec![1, 1, 2, 3])) as ArrayRef,
+        ),
+        (
+            "amount",
+            Arc::new(Float64Array::from(vec![
+                Some(0.5),
+                Some(0.5),
+                None,
+                Some(f64::NAN),
+            ])),
+        ),
+        (
+            "stamp",
+            Arc::new(TimestampMicrosecondArray::from(vec![
+                1_000_000, 1_000_000, 2_000_000, 3_000_000,
+            ])),
+        ),
+        (
+            "note",
+            Arc::new(StringArray::from(vec!["a", "a", "NA", ""])),
+        ),
+    ])
+    .unwrap()
+}
+
+#[cfg(feature = "arrow")]
+#[test]
+fn omitted_quality_signs_no_arrow_rows() {
+    use dataprof_parquet::RecordBatchAnalyzer;
+    let batch = typed_batch();
+    let analyze = |packs| {
+        let options = AnalysisOptions::default().with_metric_packs(Some(packs));
+        let mut analyzer = RecordBatchAnalyzer::new().with_analysis_options(&options);
+        analyzer.process_batch(&batch).unwrap();
+        analyzer
+    };
+    let selected = analyze(vec![
+        MetricPack::Schema,
+        MetricPack::Statistics,
+        MetricPack::Patterns,
+    ]);
+    assert!(selected.row_duplicate_summary().is_none());
+    assert!(selected.row_completeness_summary().is_none());
+    assert!(selected.typed_row_completeness_summary().is_none());
+    let full = analyze(vec![MetricPack::Quality]);
+    assert_eq!(full.row_duplicate_summary().unwrap().duplicate_rows, 1);
+    assert_eq!(full.row_completeness_summary().unwrap().complete_rows, 2);
+}
+
+#[cfg(feature = "arrow")]
+#[test]
+fn arrow_columns_match_the_full_scan_without_quality() {
+    let batch = typed_batch();
+    let run = |packs| {
+        let batches = vec![Ok::<_, arrow::error::ArrowError>(batch.clone())];
+        Profiler::new()
+            .metric_packs(packs)
+            .analyze_batches(batch.schema(), batches, "typed")
+            .unwrap()
+    };
+    let full = run(MetricPack::all());
+    let selected = run(vec![
+        MetricPack::Schema,
+        MetricPack::Statistics,
+        MetricPack::Patterns,
+    ]);
+    assert!(full.quality.is_some());
+    assert!(selected.quality.is_none());
+    assert!(full.row_fingerprint.is_some());
+    assert_eq!(selected.row_fingerprint, full.row_fingerprint);
+    assert_eq!(
+        serde_json::to_value(&selected.column_profiles).unwrap(),
+        serde_json::to_value(&full.column_profiles).unwrap()
+    );
+}

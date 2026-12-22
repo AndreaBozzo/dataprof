@@ -913,6 +913,9 @@ impl RecordBatchAnalyzer {
         let (window, mode) =
             TimelinessWindow::from_config(&IsoQualityConfig::default(), options.reference_date());
         self.options = options.clone();
+        // Only quality reads the row counts, and signing a row renders every
+        // cell of it again (#1563).
+        self.track_rows = options.include_quality();
         self.row_tracker = BatchRowTracker::with_exact_limit(options.duplicate_rows_exact_limit());
         self.key_tracker = dataprof_runtime::CompositeKeyTracker::new(options);
         self.timeliness_window = window;
@@ -935,8 +938,7 @@ impl RecordBatchAnalyzer {
         &mut self.scan
     }
 
-    // CSV supplies undeclared raw text. Keep its lexical plan and skip
-    // duplicate tracking when quality was not requested.
+    // CSV supplies undeclared raw text. Keep its lexical plan.
     pub(crate) fn csv(
         scan: Scan,
         options: &AnalysisOptions,
@@ -945,7 +947,6 @@ impl RecordBatchAnalyzer {
     ) -> Self {
         let mut analyzer = Self::new().with_analysis_options(options).with_scan(scan);
         analyzer.csv_text = true;
-        analyzer.track_rows = options.include_quality();
         analyzer.schema_initialized = true;
         analyzer.exact_sets_budget = memory_limit_mb.saturating_mul(1024 * 1024) / 100 * 80;
         analyzer.column_order = names.to_vec();
@@ -1421,13 +1422,15 @@ impl RecordBatchAnalyzer {
         self.key_tracker.summaries()
     }
 
-    /// Full-stream row-duplicate counts, or `None` when no rows were seen or
-    /// the batches could not be signed (see the internal `BatchRowTracker`).
+    /// Full-stream row-duplicate counts, or `None` when no rows were seen, the
+    /// batches could not be signed (see the internal `BatchRowTracker`), or the
+    /// analysis options leave out the quality metrics.
     pub fn row_duplicate_summary(&self) -> Option<RowDuplicateSummary> {
         self.row_tracker.summary()
     }
 
-    /// Full-stream complete-record counts across every observed batch.
+    /// Full-stream complete-record counts across every observed batch; `None`
+    /// under the same conditions as [`Self::row_duplicate_summary`].
     pub fn row_completeness_summary(&self) -> Option<RowCompletenessSummary> {
         self.row_tracker.completeness_summary()
     }
