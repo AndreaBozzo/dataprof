@@ -290,6 +290,37 @@ def combine_verdicts(results: _Iterable[QualityGateResult]) -> str:
 combine_verdicts.__module__ = "dataprof"
 
 
+#: The wording of the runtime's ``Expectation``, for the comparisons with a number.
+_EXPECTED_WORDING = {
+    "at_least": "at least {}",
+    "at_most": "at most {}",
+    "change_at_least": "a change of at least {}",
+    "change_at_most": "a change of at most {}",
+    "relative_change_at_least": "a relative change of at least {}%",
+    "relative_change_at_most": "a relative change of at most {}%",
+}
+
+
+def _check_numbers(check: QualityCheck) -> str:
+    """What the check read and what it required, or nothing when it compared no
+    numbers or read none."""
+    comparison = check.expected["comparison"]
+    wording = _EXPECTED_WORDING.get(comparison)
+    if wording is None or check.observed is None:
+        return ""
+    parts = [f"observed {check.observed}"]
+    if check.bounds is not None:
+        parts.append(f"estimated between {check.bounds['lower']} and {check.bounds['upper']}")
+    if check.baseline is not None:
+        if (before := check.baseline.get("observed")) is not None:
+            parts.append(f"baseline {before}")
+        if (change := check.baseline.get("change")) is not None:
+            unit = "%" if comparison.startswith("relative_") else ""
+            parts.append(f"change {change}{unit}")
+    parts.append(f"expected {wording.format(check.expected['value'])}")
+    return f" ({', '.join(parts)})"
+
+
 def _check_summary(check: QualityCheck) -> str:
     subject = next(
         (s for s in (check.column, check.dimension, check.finding) if s is not None), None
@@ -315,6 +346,8 @@ def _check_summary(check: QualityCheck) -> str:
         )
         if samples := repeats["sample_repeated_keys"]:
             line += f". Sample repeated keys: {_json.dumps(samples)}"
+    else:
+        line += _check_numbers(check)
     return line
 
 
