@@ -40,14 +40,19 @@ def load_and_check(
     info = pipeline.run(resource)
     info.raise_on_failed_jobs()
 
-    # Only this load's rows, in chunks: the destination table may be far larger.
-    this_load = (
-        pipeline.dataset()
-        .table("orders")
-        .where("_dlt_load_id", "eq", info.loads_ids[-1])
-        .select("order_id", "amount_cents")
-    )
-    report = dp.profile(this_load.iter_arrow(chunk_size=2), max_rows=max_rows)
+    if info.loads_ids:
+        # Only this load's rows, in chunks: the destination table may be far larger.
+        this_load = (
+            pipeline.dataset()
+            .table("orders")
+            .where("_dlt_load_id", "eq", info.loads_ids[-1])
+            .select("order_id", "amount_cents")
+        )
+        report = dp.profile(this_load.iter_arrow(chunk_size=2), max_rows=max_rows)
+    else:
+        # The source returned nothing, so dlt made no load to read back. Check
+        # zero rows, so the policy decides instead of the run ending unchecked.
+        report = dp.profile({"order_id": [], "amount_cents": []})
 
     accepted = Path(pipeline.working_dir) / "orders.accepted.json"
     baseline = dp.ProfileReport.load(accepted) if accepted.exists() else None
@@ -64,7 +69,9 @@ def load_and_check(
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--scenario", choices=("healthy", "short-load", "partial-scan"), default="healthy"
+        "--scenario",
+        choices=("healthy", "short-load", "empty-load", "partial-scan"),
+        default="healthy",
     )
     scenario = parser.parse_args().scenario
 
@@ -87,9 +94,10 @@ def main() -> int:
             raise RuntimeError("The generated first load did not pass.")
 
         # Today's load, compared with yesterday's accepted one.
+        rows = {"short-load": 2, "empty-load": 0}.get(scenario, 4)
         result = load_and_check(
             pipeline,
-            orders(101, 2 if scenario == "short-load" else 4),
+            orders(101, rows),
             "verdict",
             max_rows=2 if scenario == "partial-scan" else None,
         )

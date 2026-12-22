@@ -1761,6 +1761,11 @@ The content is the same when both reports record the same `content_sha256`, or
 the same row count, columns and whole-row fingerprint. Moving a value to a
 different ID counts as a change even if each column still has the same values.
 If only the column fingerprints match, the check is inconclusive.
+Every column the report reads takes part, so a value the loader writes on each
+run (a load id, a load timestamp, a generated row key) counts as a change, and
+a frozen table then passes. Leave such columns out in the query that reads the
+table. `columns=` does not replace that: a check between two reports on a
+selection of columns is inconclusive when nothing in it differs.
 Row order does not count as a change, and neither does rewriting the same rows
 as different bytes. Every saved report records `content_seen`, with the `first`
 and `last` day its content was seen. `for_promotion()`, and `--promote` on the

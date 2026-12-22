@@ -376,15 +376,31 @@ working directory, and the report with it, between runs.
 ```bash
 uv run examples/dlt_quality_checkpoint.py
 uv run examples/dlt_quality_checkpoint.py --scenario short-load
+uv run examples/dlt_quality_checkpoint.py --scenario empty-load
 uv run examples/dlt_quality_checkpoint.py --scenario partial-scan
 ```
 
 The healthy load exits `0`. The short load exits `1` because the row-count drop
-violates the policy. The partial scan exits `2` because it cannot establish the
-full row count. Both nonzero exits stop downstream work. The checkpoint runs
+violates the policy. The empty load exits `1` too: the source returned no rows,
+so dlt made no load to read back, and the script checks zero rows against
+`min_rows`. The partial scan exits `2` because it cannot establish the full row
+count. Every nonzero exit stops downstream work. The checkpoint runs
 after the load, so use a staging dataset if downstream publication depends on
 the verdict. To keep a rejected batch out of DuckDB, see the
 [pre-load checkpoint below](#gate-an-arrow-batch-before-loading-it-with-dlt).
+
+Two rules need more than the load's own rows:
+
+- **A stalled source** may send no rows at all, and then a date rule on the load
+  has no newest date to read. Run `max_date_age` or `max_date_lag_increase` on
+  the destination table's date column, on a schedule of its own:
+  `dp.profile(table.select("updated_on").iter_arrow(chunk_size=50_000))`.
+- **A `replace` table that stopped changing** still gets new `_dlt_load_id` and
+  `_dlt_id` values on every load, so `max_unchanged_days` sees new content each
+  time and passes. Leave both columns out in the relation's `select(...)`, for the
+  baseline and for each new report. `dp.profile(columns=...)` does not replace that
+  select: a report on a selection of columns cannot show that the whole content
+  stayed the same, and the check is inconclusive.
 
 The script uses Python 3.11–3.14 and pins dlt 1.33.0, which supports Python
 3.10–3.14. Streaming `iter_arrow()` needs dataprof 0.16. The pipeline runs locally with telemetry disabled. The first `uv run`

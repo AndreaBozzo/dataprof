@@ -525,6 +525,7 @@ jobs:
           uv sync --script "$script"
           check_scenario healthy 0 pass
           check_scenario short-load 1 fail
+          check_scenario empty-load 1 fail
           check_scenario partial-scan 2 inconclusive
 
           script=examples/dlt_preload_checkpoint.py
