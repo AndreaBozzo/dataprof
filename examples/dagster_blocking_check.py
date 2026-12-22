@@ -97,6 +97,8 @@ def run(workspace: Workspace, batch: Batch, scan: Scan) -> str:
         raise RuntimeError("The quality check did not run; see the Dagster log above.")
     metadata = evaluations[0].metadata
     verdict = str(metadata["verdict"].value)
+    if verdict == "pass" and not outcome.success:
+        raise RuntimeError("The check passed but a later step failed; see the Dagster log above.")
     print(f"verdict: {verdict} (rows profiled: {metadata['rows_profiled'].value})")
     for problem in metadata["problems"].value:
         print(f"  {problem}")
