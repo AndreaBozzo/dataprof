@@ -1205,10 +1205,13 @@ class ProfileReport:
         under ``scope="full_source"``: ``min_rows``, ``forbid_removed_columns``,
         ``column_types`` (for columns with at least one non-null value), and on
         a full read: ``max_row_count_drop`` (5%), ``unique_columns`` and
-        ``max_null_count_increase`` (0) on exact, non-null, non-float/boolean/nested
-        columns with at least 50 rows, ``forbid_date_regression`` on date columns
-        with recorded date bounds, and ``forbid_findings=["ragged_rows"]`` for
-        clean CSV baselines.
+        ``max_null_count_increase`` (0) on exact, non-null integer, date
+        and declared identifier columns with at least 50 rows,
+        ``max_null_percentage_increase`` (5 points) on the other
+        columns with no nulls over at least 50 rows,
+        ``forbid_date_regression`` on date columns with recorded date bounds, and
+        ``forbid_findings=["ragged_rows"]`` for clean CSV baselines. A text key
+        gets the key rules only when ``identifier_columns`` declares it.
         """
         from ._gate import _derive_starter_policy
 

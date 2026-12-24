@@ -494,10 +494,15 @@ def _result_from_document(document: dict[str, _Any]) -> QualityGateResult:
 
 #: Default row-count drop allowance (%) for a baseline-derived starter policy.
 _STARTER_ROW_DROP_PERCENT = 5.0
-#: Minimum row count before a baseline column is treated as a unique key.
-_STARTER_UNIQUE_MIN_ROWS = 50
-#: Column types excluded from derived unique-key rules.
-_STARTER_UNIQUE_EXCLUDED_TYPES = frozenset({"float", "boolean", "nested"})
+#: Minimum row count before a baseline column is treated as a unique key or
+#: as always filled. In a smaller table one null exceeds the null allowance.
+_STARTER_COLUMN_RULE_MIN_ROWS = 50
+#: Column types excluded from derived unique-key rules. Text is often distinct
+#: by chance (intervals, notes), and the report cannot tell that from a key
+#: unless ``identifier_columns`` declares it.
+_STARTER_UNIQUE_EXCLUDED_TYPES = frozenset({"float", "boolean", "nested", "string"})
+#: Allowed rise, in points, of the null percentage of an always-filled column.
+_STARTER_NULL_INCREASE_POINTS = 5.0
 #: Column reservoir capacity used by older reports without date_statistics.
 _STARTER_SAMPLE_CAPACITY = 10_000
 
@@ -555,6 +560,7 @@ def _starter_policy_with_omissions(baseline: _Any) -> tuple[dict[str, _Any], dic
     column_types: dict[str, str] = {}
     unique_columns: list[str] = []
     max_null_count_increase: dict[str, int] = {}
+    max_null_percentage_increase: dict[str, float] = {}
     forbid_date_regression: list[str] = []
 
     # Date regression needs the same recorded grammar on both sides. A
@@ -598,10 +604,11 @@ def _starter_policy_with_omissions(baseline: _Any) -> tuple[dict[str, _Any], dic
             else:
                 column_types[name] = dtype
 
+        always_filled = (
+            full_read and col.null_count == 0 and col.total_count >= _STARTER_COLUMN_RULE_MIN_ROWS
+        )
         if (
-            full_read
-            and col.null_count == 0
-            and col.total_count >= _STARTER_UNIQUE_MIN_ROWS
+            always_filled
             and col.unique_count is not None
             and col.unique_count_is_approximate is False
             and col.unique_count == col.total_count
@@ -610,6 +617,10 @@ def _starter_policy_with_omissions(baseline: _Any) -> tuple[dict[str, _Any], dic
             unique_columns.append(name)
             if null_tokens_recorded:
                 max_null_count_increase[name] = 0
+        elif always_filled and null_tokens_recorded:
+            # A column that already held nulls gets no rule: its share moves
+            # on healthy refreshes.
+            max_null_percentage_increase[name] = _STARTER_NULL_INCREASE_POINTS
 
         if (
             full_read
@@ -631,6 +642,8 @@ def _starter_policy_with_omissions(baseline: _Any) -> tuple[dict[str, _Any], dic
         policy["unique_columns"] = unique_columns
     if max_null_count_increase:
         policy["max_null_count_increase"] = max_null_count_increase
+    if max_null_percentage_increase:
+        policy["max_null_percentage_increase"] = max_null_percentage_increase
     if forbid_date_regression:
         policy["forbid_date_regression"] = forbid_date_regression
 
