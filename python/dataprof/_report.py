@@ -1211,7 +1211,8 @@ class ProfileReport:
         columns with no nulls over at least 50 rows,
         ``forbid_date_regression`` on date columns with recorded date bounds, and
         ``forbid_findings=["ragged_rows"]`` for clean CSV baselines. A text key
-        gets the key rules only when ``identifier_columns`` declares it.
+        gets the key rules only when ``identifier_columns`` declares it, and the
+        new report then needs the same ``identifier_columns``.
         """
         from ._gate import _derive_starter_policy
 

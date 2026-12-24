@@ -2201,7 +2201,7 @@ What the starter policy does not cover:
 - **Frozen feeds** that republish unchanged data (add `max_date_age` sized to the source's cadence plus lag, or `max_unchanged_days` for a source with no date column).
 - **Live-snapshot tables** whose row count shrinks normally as items expire (raise or remove `max_row_count_drop`).
 - **Domain value bounds and sentinels** such as `-999.99` (add `min_value` and `max_value`).
-- **Repeated text keys** such as order codes: text is often distinct by chance, so the policy does not treat it as a key (declare it with `--identifier-column` when profiling the baseline, or add it to `unique_columns`).
+- **Repeated text keys** such as order codes: text is often distinct by chance, so the policy does not treat it as a key (pass `--identifier-column` on every run, for the baseline and for each refresh, or add the column to `unique_columns` in a saved policy file, which needs no hint).
 - **Null spikes in columns that already held nulls**, and rises of 5 points or less elsewhere (add `max_null_percentage_increase` or `max_null_count_increase` in a saved policy file).
 
 #### Several sources and directories
