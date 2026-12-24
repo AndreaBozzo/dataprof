@@ -2182,24 +2182,27 @@ evaluate under `scope="full_source"`:
 - `column_types` for each column with at least one non-null value, except a `float` column with a declared source type and invalid values in a baseline written before 0.16, which may be typed `string` now
 - On a full (unsampled, untruncated) baseline read:
   - `max_row_count_drop: 5.0`
-  - `unique_columns` for non-null, exact-distinct columns with at least 50 rows, excluding `float`, `boolean`, and `nested` columns, and `max_null_count_increase: 0` for the same columns when the baseline records its null-token definition
+  - `unique_columns` for non-null, exact-distinct `integer`, `date` and declared `identifier` columns with at least 50 rows, and `max_null_count_increase: 0` for the same columns when the baseline records its null-token definition
+  - `max_null_percentage_increase: 5.0` for every other column with no nulls over at least 50 rows, when the baseline records its null-token definition, so a column that loses its values fails by name
   - `forbid_date_regression` for each `date` column with recorded date bounds, when the baseline records its date-form definition
   - `forbid_findings: ["ragged_rows"]` for CSV baselines with zero ragged rows
 
 A column literally named `*` gets no per-column rule, because `*` means every column in the null rules.
 
-Measured over 321 consecutive refresh pairs across seven public datasets (296
-healthy refreshes, 24 incidents), the starter policy caught 16 of 24 incidents
-with 9 false alarms (3.0%, 5 of which were intentional column renames or
-removals). On a separate held-out corpus split of 10 negative cases it produced
-0 false alarms.
+Measured over 321 consecutive refresh pairs across seven public datasets, the
+starter policy caught 16 of 24 incidents and failed 12 of the other 297 pairs
+(4.0%): five intentional column renames or removals, four pairs where a column
+that was always filled gained nulls, two row drops and one retyped column. On
+six more public files (929 pairs, not labelled one by one) it failed 16 pairs,
+three of them from an always-filled column losing values.
 
 What the starter policy does not cover:
 
 - **Frozen feeds** that republish unchanged data (add `max_date_age` sized to the source's cadence plus lag, or `max_unchanged_days` for a source with no date column).
 - **Live-snapshot tables** whose row count shrinks normally as items expire (raise or remove `max_row_count_drop`).
 - **Domain value bounds and sentinels** such as `-999.99` (add `min_value` and `max_value`).
-- **Null spikes in non-key columns** (add `max_null_percentage_increase` or `max_null_count_increase` in a saved policy file).
+- **Repeated text keys** such as order codes: text is often distinct by chance, so the policy does not treat it as a key (pass `--identifier-column` on every run, for the baseline and for each refresh, or add the column to `unique_columns` in a saved policy file, which needs no hint).
+- **Null spikes in columns that already held nulls**, and rises of 5 points or less elsewhere (add `max_null_percentage_increase` or `max_null_count_increase` in a saved policy file).
 
 #### Several sources and directories
 

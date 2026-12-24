@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -43,6 +44,8 @@ def test_starter_policy_is_deterministic_and_covers_full_read_csv(tmp_path: Path
     # 'note' has nulls so it is also excluded.
     assert p1["unique_columns"] == ["id", "day"]
     assert p1["max_null_count_increase"] == {"id": 0, "day": 0}
+    # The keys have the stricter count rule, and 'note' already holds nulls.
+    assert p1["max_null_percentage_increase"] == {"amount": 5.0}
     assert p1["forbid_date_regression"] == ["day"]
     assert p1["forbid_findings"] == ["ragged_rows"]
 
@@ -58,6 +61,7 @@ def test_starter_policy_skips_unique_and_key_nulls_on_small_tables(tmp_path: Pat
 
     assert "unique_columns" not in policy
     assert "max_null_count_increase" not in policy
+    assert "max_null_percentage_increase" not in policy
     assert policy["forbid_date_regression"] == ["day"]
     assert policy["max_row_count_drop"] == 5.0
 
@@ -82,6 +86,7 @@ def test_starter_policy_omits_full_read_rules_on_partial_baseline(tmp_path: Path
     assert "max_row_count_drop" not in policy
     assert "unique_columns" not in policy
     assert "max_null_count_increase" not in policy
+    assert "max_null_percentage_increase" not in policy
     assert "forbid_date_regression" not in policy
 
     # Checking a full candidate against a partial baseline must still decide (not inconclusive).
@@ -138,6 +143,72 @@ def test_starter_policy_catches_regressions(tmp_path: Path):
     assert any(
         c.code == "max_null_count_increase" and c.column == "id" for c in res_null.violations
     )
+
+
+def _interval_rank_report(
+    route: str, interval: Callable[[int], str], rank: Callable[[int], int | None]
+) -> dp.ProfileReport:
+    rows = [(i, interval(i), rank(i)) for i in range(60)]
+    if route == "rows":
+        return dp.profile([{"id": i, "interval": s, "rank": r} for i, s, r in rows])
+    text = "".join(f"{i},{s},{'' if r is None else r}\n" for i, s, r in rows)
+    report = dp.profile(("id,interval,rank\n" + text).encode(), format="csv")
+    # A saved baseline is the usual input of the derivation.
+    return dp.ProfileReport.from_json(report.to_json()) if route == "saved" else report
+
+
+@pytest.mark.parametrize("route", ["csv", "saved", "rows"])
+def test_starter_policy_does_not_take_distinct_text_as_a_key(route: str):
+    """Text that is distinct by chance repeats on a healthy refresh (#1664)."""
+    baseline = _interval_rank_report(route, lambda i: f"[{i}.1; {i}.9]", lambda i: i // 2)
+    policy = baseline.starter_policy()
+    assert policy["unique_columns"] == ["id"]
+
+    refresh = _interval_rank_report("csv", lambda i: f"[{max(i, 1)}.1; 9]", lambda i: i // 2)
+    assert refresh.check(baseline=baseline, **policy).verdict == "pass"
+
+
+def test_starter_policy_takes_a_declared_text_identifier_as_a_key():
+    """identifier_columns says the text is a key, so it keeps the key rules (#1664)."""
+    data = ("code,n\n" + "".join(f"A-{i:03},{i // 2}\n" for i in range(60))).encode()
+    baseline = dp.profile(data, format="csv", identifier_columns=["code"])
+    policy = baseline.starter_policy()
+    assert policy["unique_columns"] == ["code"]
+    assert policy["max_null_count_increase"] == {"code": 0}
+
+    repeated = dp.profile(data + b"A-000,1\n", format="csv", identifier_columns=["code"])
+    result = repeated.check(baseline=baseline, **policy)
+    assert [(c.code, c.column) for c in result.violations] == [("unique_column", "code")]
+
+
+@pytest.mark.parametrize("route", ["csv", "saved", "rows"])
+@pytest.mark.parametrize(
+    ("empty_rows", "verdict"), [(0, "pass"), (3, "pass"), (4, "fail"), (24, "fail"), (60, "fail")]
+)
+def test_starter_policy_fails_an_always_filled_column_that_empties(
+    route: str, empty_rows: int, verdict: str
+):
+    """3 of 60 rows is the 5-point allowance, 60 of 60 used to be inconclusive (#1664)."""
+    baseline = _interval_rank_report(route, lambda i: "x", lambda i: i // 2)
+    refresh = _interval_rank_report(
+        "csv", lambda i: "x", lambda i: None if i < empty_rows else i // 2
+    )
+    result = refresh.check(baseline=baseline, **baseline.starter_policy())
+
+    assert result.verdict == verdict
+    failed = [(c.code, c.column) for c in result.violations]
+    expected = [("max_null_percentage_increase", "rank")] if verdict == "fail" else []
+    assert failed == expected
+
+
+def test_starter_policy_gives_a_sparse_column_no_null_rule():
+    """A column that already held nulls may hold more on a healthy refresh (#1664)."""
+    baseline = _interval_rank_report("csv", lambda i: "x", lambda i: None if i < 6 else i // 2)
+    policy = baseline.starter_policy()
+    assert "rank" not in policy["max_null_percentage_increase"]
+
+    refresh = _interval_rank_report("csv", lambda i: "x", lambda i: None if i < 30 else i // 2)
+    assert refresh.check(baseline=baseline, **policy).verdict == "pass"
 
 
 def test_cli_derives_starter_policy_by_default_with_baseline(
@@ -367,6 +438,7 @@ def test_starter_policy_skips_a_column_named_star(tmp_path: Path):
     assert "*" not in policy["column_types"]
     assert "*" not in policy["unique_columns"]
     assert "*" not in policy["max_null_count_increase"]
+    assert "*" not in policy.get("max_null_percentage_increase", {})
     assert baseline.check(baseline=baseline, **policy).verdict == "pass"
 
 
@@ -380,6 +452,7 @@ def test_starter_policy_requires_recorded_null_tokens(tmp_path: Path):
 
     assert policy["unique_columns"] == ["id", "day"]
     assert "max_null_count_increase" not in policy
+    assert "max_null_percentage_increase" not in policy
     assert current.check(baseline=legacy, **policy).verdict == "pass"
 
 
