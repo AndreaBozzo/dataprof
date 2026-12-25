@@ -1382,3 +1382,40 @@ fn sensitivity_withholding_and_report_schema_roundtrip() {
     assert!(!validator.is_valid(&bad_summary));
     assert!(FlatSummary::from_json(&bad_summary.to_string()).is_err());
 }
+
+/// The JSON and text rows have their own per-group accumulators, so the limit
+/// needs its own guard there: the Arrow case above does not reach them.
+#[test]
+fn the_group_distinct_limit_applies_to_json_rows() {
+    let n = GROUP_EXACT_DISTINCT_LIMIT + 1;
+    let rows: String = (0..n)
+        .map(|id| format!("{{\"g\":\"A\",\"id\":{id}}}\n"))
+        .collect();
+    let file = temp_file(".jsonl", rows);
+    let is_approximate = |limits: BTreeMap<String, usize>| {
+        let report = Profiler::new()
+            .group_by("g")
+            .unique_count_exact_limits(limits)
+            .analyze_file(file.path())
+            .unwrap();
+        let flag = |columns: &[dataprof::ColumnProfile]| {
+            columns
+                .iter()
+                .find(|column| column.name == "id")
+                .unwrap()
+                .unique_count_is_approximate
+        };
+        let ProfileGroups::Complete { items, .. } = report.groups.as_ref().unwrap() else {
+            panic!("expected complete");
+        };
+        (
+            flag(&report.column_profiles),
+            flag(&items[0].column_profiles),
+        )
+    };
+    assert_eq!(is_approximate(BTreeMap::new()), (Some(false), Some(true)));
+    assert_eq!(
+        is_approximate(BTreeMap::from([("id".to_string(), n)])),
+        (Some(false), Some(false))
+    );
+}
