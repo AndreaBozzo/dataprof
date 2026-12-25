@@ -360,6 +360,11 @@ def _check_summary(check: QualityCheck) -> str:
         )
         if samples := repeats["sample_repeated_keys"]:
             line += f". Sample repeated keys: {_json.dumps(samples)}"
+        elif withheld := repeats.get("samples_withheld"):
+            line += (
+                f". Sample keys withheld: column {withheld['column']!r} "
+                f"matches {withheld['reason']}"
+            )
     else:
         line += _check_numbers(check)
     return line

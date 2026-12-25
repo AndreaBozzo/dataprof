@@ -666,7 +666,7 @@
           "type": "integer"
         },
         "sample_repeated_keys": {
-          "description": "Up to five repeated keys in canonical form, with null cells preserved.",
+          "description": "Up to five repeated keys in canonical form, with null cells preserved.\nEmpty when `samples_withheld` is set.",
           "items": {
             "items": {
               "type": [
@@ -677,6 +677,10 @@
             "type": "array"
           },
           "type": "array"
+        },
+        "samples_withheld": {
+          "$ref": "#/$defs/KeySamplesWithheld",
+          "description": "Set when repeated keys were found and not listed, because a column of\nthe group matches a sensitive pattern. Absent otherwise."
         },
         "slash_order_conflict": {
           "description": "Whether two columns of the group hold ambiguous slash dates and settle\non opposite orders (#1470). The counts then read every ambiguous date\nday first and decide nothing. Omitted when false.",
@@ -1754,6 +1758,24 @@
           "type": "string"
         }
       ]
+    },
+    "KeySamplesWithheld": {
+      "description": "Why a key group lists no sample keys.",
+      "properties": {
+        "column": {
+          "description": "The first column of the group that holds sensitive values.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "The pattern its values match, one the `sensitive_pattern` finding reports.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "column",
+        "reason"
+      ],
+      "type": "object"
     },
     "KeyUniquenessUnits": {
       "description": "What `key_uniqueness` divides the key column's distinct values by, as\nrecorded in a report's metric semantics.\n\nOnly the current definition has a value. Through 0.12 it divided by every\nrow, nulls included, so a nullable key lost uniqueness for each null the\ncompleteness score already counted; those releases recorded no\ndefinition.",

@@ -4,7 +4,9 @@ use std::collections::{HashMap, hash_map::Entry};
 
 #[cfg(feature = "arrow")]
 use arrow_array::Array;
-use dataprof_core::{AnalysisOptions, DataProfilerError, is_null_like_token};
+use dataprof_core::{
+    AnalysisOptions, DataProfilerError, Locale, ValueCountItem, is_null_like_token,
+};
 use twox_hash::XxHash3_128;
 
 use super::canonical_value::{
@@ -14,9 +16,23 @@ use super::canonical_value::{
 #[cfg(feature = "arrow")]
 use super::canonical_value::{arrow_text, encode_arrow, encode_present_arrow};
 use super::datetime::{SlashReading, SlashTally, reads_month_first, slash_reading};
+use super::value_counts::detect_sensitive_value_pattern;
+use crate::analysis::patterns::PatternTallies;
 
 const SAMPLE_LIMIT: usize = 5;
 const LENGTH_BYTES: usize = size_of::<u64>();
+
+/// Why a key group lists no sample keys.
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize, schemars::JsonSchema,
+)]
+#[non_exhaustive]
+pub struct KeySamplesWithheld {
+    /// The first column of the group that holds sensitive values.
+    pub column: String,
+    /// The pattern its values match, one the `sensitive_pattern` finding reports.
+    pub reason: String,
+}
 
 /// Duplicate evidence for one ordered group of key columns.
 #[derive(
@@ -41,7 +57,13 @@ pub struct CompositeKeySummary {
     /// Counts depend on 128-bit hash equality.
     pub is_exact: bool,
     /// Up to five repeated keys in canonical form, with null cells preserved.
+    /// Empty when `samples_withheld` is set.
     pub sample_repeated_keys: Vec<Vec<Option<String>>>,
+    /// Set when repeated keys were found and not listed, because a column of
+    /// the group matches a sensitive pattern. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "KeySamplesWithheld")]
+    pub samples_withheld: Option<KeySamplesWithheld>,
     /// Whether two columns of the group hold ambiguous slash dates and settle
     /// on opposite orders (#1470). The counts then read every ambiguous date
     /// day first and decide nothing. Omitted when false.
@@ -64,6 +86,7 @@ pub struct CompositeKeyTracker {
     keys: Vec<Key>,
     frame: Vec<u8>,
     limit: usize,
+    locale: Option<Locale>,
     unsupported_field: Option<String>,
 }
 
@@ -80,6 +103,10 @@ struct Cell {
     slash: SlashTally,
     /// Whether some cell of the column differed between its two readings.
     ambiguous: bool,
+    /// Patterns over the text cells as written, which decide whether the
+    /// column's values may appear in a sample.
+    written: PatternTallies,
+    written_rows: usize,
 }
 
 impl Cell {
@@ -91,6 +118,7 @@ impl Cell {
 
     fn read_text(&mut self, text: &str) {
         let trimmed = text.trim();
+        self.record_patterns(trimmed);
         let reading = slash_reading(trimmed);
         self.reading = Some(reading);
         if reading == SlashReading::Ambiguous {
@@ -99,6 +127,11 @@ impl Cell {
                 self.month_first.clear();
             }
         }
+    }
+
+    fn record_patterns(&mut self, trimmed: &str) {
+        self.written.record(trimmed, false, None);
+        self.written_rows += 1;
     }
 
     fn finish_row(&mut self) {
@@ -143,6 +176,7 @@ impl CompositeKeyTracker {
     pub fn new(options: &AnalysisOptions) -> Self {
         let mut tracker = Self {
             limit: options.unique_keys_exact_limit(),
+            locale: options.locale(),
             ..Self::default()
         };
         for columns in options.unique_keys() {
@@ -204,6 +238,8 @@ impl CompositeKeyTracker {
             encode_present_text(text, &mut cell.day_first);
             if declared_decimal || !normalize_padded_float_encoding(text, &mut cell.day_first) {
                 cell.read_text(text);
+            } else {
+                cell.record_patterns(text.trim());
             }
         }
     }
@@ -263,9 +299,12 @@ impl CompositeKeyTracker {
             })?;
             if cell.day_first.as_slice() != [NULL_TAG]
                 && let Some(text) = arrow_text(array, row)
-                && !normalize_padded_float_encoding(text, &mut cell.day_first)
             {
-                cell.read_text(text);
+                if normalize_padded_float_encoding(text, &mut cell.day_first) {
+                    cell.record_patterns(text.trim());
+                } else {
+                    cell.read_text(text);
+                }
             }
         }
         Ok(())
@@ -316,6 +355,8 @@ impl CompositeKeyTracker {
         for (own, incoming) in self.values.iter_mut().zip(&other.values) {
             own.slash.merge(&incoming.slash);
             own.ambiguous |= incoming.ambiguous;
+            own.written.merge(&incoming.written);
+            own.written_rows += incoming.written_rows;
         }
         for (own, incoming) in self.keys.iter_mut().zip(other.keys) {
             debug_assert_eq!(own.columns, incoming.columns);
@@ -345,7 +386,7 @@ impl CompositeKeyTracker {
         Ok(self
             .keys
             .iter()
-            .map(|key| key.summary(&self.values))
+            .map(|key| key.summary(&self.values, self.locale))
             .collect())
     }
 }
@@ -371,7 +412,7 @@ impl Key {
     /// The counts under the order the group's columns settle on. Only a column
     /// with a date that differs between the readings has a say. A `Mixed`
     /// column reads its ambiguous dates day first, as its statistics do.
-    fn summary(&self, cells: &[Cell]) -> CompositeKeySummary {
+    fn summary(&self, cells: &[Cell], locale: Option<Locale>) -> CompositeKeySummary {
         let orders = || {
             self.fields
                 .iter()
@@ -386,6 +427,11 @@ impl Key {
             _ => &self.day_first,
         };
         let mut summary = counts.summary(self, conflict);
+        summary.samples_withheld =
+            self.sensitive_column(cells, &summary.sample_repeated_keys, locale);
+        if summary.samples_withheld.is_some() {
+            summary.sample_repeated_keys.clear();
+        }
         if summary.repeated_rows > 0 && !conflict {
             let changeable = orders().any(|order| order.alternate_reading().is_some());
             let alternate = if any_month_first {
@@ -402,6 +448,37 @@ impl Key {
             );
         }
         summary
+    }
+
+    /// The first column whose values a sample may not show: its rows match a
+    /// sensitive pattern, or the sampled values themselves do, as for a typed
+    /// column without a written form.
+    fn sensitive_column(
+        &self,
+        cells: &[Cell],
+        samples: &[Vec<Option<String>>],
+        locale: Option<Locale>,
+    ) -> Option<KeySamplesWithheld> {
+        if samples.is_empty() {
+            return None;
+        }
+        let columns = self.columns.iter().zip(&self.fields).enumerate();
+        columns
+            .into_iter()
+            .find_map(|(position, (column, &index))| {
+                let mut values: Vec<ValueCountItem> = Vec::new();
+                for value in samples.iter().filter_map(|key| key[position].as_ref()) {
+                    if !values.iter().any(|item| &item.value == value) {
+                        values.push(ValueCountItem::new(value.clone(), 1));
+                    }
+                }
+                let cell = &cells[index];
+                detect_sensitive_value_pattern(&cell.written, cell.written_rows, &values, locale)
+                    .map(|reason| KeySamplesWithheld {
+                        column: column.clone(),
+                        reason,
+                    })
+            })
     }
 }
 
@@ -473,6 +550,7 @@ impl Counts {
                 .iter()
                 .map(|frame| read_sample(frame))
                 .collect(),
+            samples_withheld: None,
             slash_order_conflict,
             repeat_survives_slash_order: None,
         }
@@ -564,6 +642,27 @@ mod tests {
             }
         }
         found
+    }
+
+    #[test]
+    fn a_sensitive_column_is_found_however_rows_are_split() {
+        // The repeated key is not an email: only the merged rows tell. Three
+        // copies, so one half always repeats it and holds a sample.
+        let rows = [
+            ("plain", "1"),
+            ("plain", "1"),
+            ("plain", "1"),
+            ("a@example.com", "2"),
+            ("b@example.com", "3"),
+            ("c@example.com", "4"),
+            ("d@example.com", "5"),
+        ];
+        for summary in every_split(&rows) {
+            assert_eq!(summary.repeated_rows, 2);
+            assert!(summary.sample_repeated_keys.is_empty(), "{summary:?}");
+            let withheld = summary.samples_withheld.expect("withheld");
+            assert_eq!((&*withheld.column, &*withheld.reason), ("a", "Email"));
+        }
     }
 
     #[test]

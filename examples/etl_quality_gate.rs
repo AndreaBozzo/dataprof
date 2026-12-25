@@ -152,10 +152,16 @@ fn main() -> Result<()> {
                 println!("        observed {observed}, expected {}", check.expected);
             }
             if let Some(repeats) = check.key.as_ref().and_then(|key| key.repeats.as_ref()) {
+                let examples = match &repeats.samples_withheld {
+                    Some(withheld) => format!(
+                        "withheld: column {} matches {}",
+                        withheld.column, withheld.reason
+                    ),
+                    None => serde_json::to_string(&repeats.sample_repeated_keys)?,
+                };
                 println!(
-                    "        {} distinct repeated keys, examples {}",
-                    repeats.distinct_repeated_keys,
-                    serde_json::to_string(&repeats.sample_repeated_keys)?
+                    "        {} distinct repeated keys, examples {examples}",
+                    repeats.distinct_repeated_keys
                 );
             }
         }
