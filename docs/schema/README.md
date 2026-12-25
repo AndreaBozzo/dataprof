@@ -1557,8 +1557,9 @@ group row counts sum to `execution.rows_processed`. What a missing group means:
 
 | Scan and `groups.state` | Missing group meaning |
 | --- | --- |
-| Full scan (`source_exhausted: true`, `sampling_applied: false`), `state: "complete"` | the group is absent from the source |
+| Full scan (`source_exhausted: true`, `sampling_applied: false`, `error_count: 0`), `state: "complete"` | the group is absent from the source |
 | Partial scan (`source_exhausted: false` or `sampling_applied: true`) | not observed |
+| Records skipped (`error_count` above 0) | not observed: a skipped record may have held it |
 | `state: "exceeded"` or `state: "withheld"` | not observed |
 
 ## v1 additive change: `metric_semantics.date_forms`

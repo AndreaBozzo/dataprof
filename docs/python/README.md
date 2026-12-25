@@ -1538,7 +1538,8 @@ Group keys never appear in `to_llm_context()`, `to_html()`, `repr()`, or
 conditions, and sampling apply to the whole source, so group row counts add up
 to `report.rows`. A missing group means the group was absent only on a full
 scan with `state == "complete"`; under a partial scan (`source_exhausted` is
-`False` or `sampling_applied` is `True`), `state == "exceeded"`, or
+`False` or `sampling_applied` is `True`), skipped records (`error_count` above
+0), `state == "exceeded"`, or
 `state == "withheld"`, a missing group is not observed rather than shown to
 have zero rows.
 

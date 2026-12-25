@@ -498,7 +498,13 @@ struct RowGroupState {
 }
 
 impl RowGroupState {
-    fn merge_from(&mut self, other: Self, value_counts: &BTreeMap<String, usize>) {
+    fn restrict_value_counts(&mut self, value_counts: &BTreeMap<String, usize>) {
+        for (name, state) in &mut self.columns {
+            state.restrict_value_counts(value_counts.get(name).copied());
+        }
+    }
+
+    fn merge_from(&mut self, other: Self) {
         let self_rows = self.rows;
         let other_rows = other.rows;
         for (name, state) in &mut self.columns {
@@ -511,7 +517,6 @@ impl RowGroupState {
                 Some(existing) => existing.merge(&other_state),
                 None => {
                     other_state.pad_missing(self_rows);
-                    other_state.restrict_value_counts(value_counts.get(&name).copied());
                     self.columns.insert(name, other_state);
                 }
             }
@@ -1091,15 +1096,12 @@ impl StreamingColumnCollection {
             let skip_patterns = !options.include_patterns();
             let locale = options.locale();
             let hints = options.semantic_hints();
-            let value_counts = self.value_counts.clone();
             let plans: HashMap<String, ColumnPlan> = ordered_names
                 .iter()
                 .map(|name| (name.clone(), self.group_column_plan(name)))
                 .collect();
-            Some(groups.finish(
-                locale,
-                |existing, incoming| existing.merge_from(incoming, &value_counts),
-                |mut group| {
+            Some(
+                groups.finish(locale, RowGroupState::merge_from, |mut group| {
                     let profiles = ordered_names
                         .iter()
                         .map(|name| {
@@ -1118,8 +1120,8 @@ impl StreamingColumnCollection {
                         })
                         .collect();
                     (group.rows, profiles)
-                },
-            )?)
+                })?,
+            )
         } else {
             None
         };
@@ -1262,6 +1264,9 @@ impl StreamingColumnCollection {
         // columns in the same order. Captured before the orders are joined.
         let schemas_match = self.ordered_names == ordered_names;
 
+        // Captured before the incoming columns are inserted below.
+        let self_was_fresh = self_rows == 0 && self.columns.is_empty();
+
         // A column this side saw and the other did not is absent from every
         // record the other side read.
         let mut other_lacks_columns = false;
@@ -1319,14 +1324,20 @@ impl StreamingColumnCollection {
             self.composite_keys.merge(composite_keys);
         }
         let own_value_counts = self.value_counts.clone();
-        if self_rows == 0 && self.columns.is_empty() && self.groups.is_none() {
+        let mut groups = groups;
+        if let Some(incoming) = &mut groups {
+            // Every incoming group takes this side's requests, also one whose
+            // key is new here and is adopted without a merge.
+            for group in incoming.groups_mut() {
+                group.restrict_value_counts(&own_value_counts);
+            }
+        }
+        if self_was_fresh && self.groups.is_none() {
             self.groups = groups;
         } else {
             match (&mut self.groups, groups) {
                 (Some(left), Some(right)) if left.column() == right.column() => {
-                    left.merge(right, |existing, incoming| {
-                        existing.merge_from(incoming, &own_value_counts)
-                    });
+                    left.merge(right, RowGroupState::merge_from);
                 }
                 (Some(_), None) if other_rows == 0 => {}
                 // Rows read without grouping (or under another grouping column)

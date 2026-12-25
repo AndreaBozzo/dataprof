@@ -1419,3 +1419,56 @@ fn the_group_distinct_limit_applies_to_json_rows() {
         (Some(false), Some(false))
     );
 }
+
+fn partition(options: &AnalysisOptions, rows: &[[&str; 2]]) -> StreamingColumnCollection {
+    let headers = vec!["g".to_string(), "v".to_string()];
+    let mut part = StreamingColumnCollection::from_options(options);
+    part.init_columns(&headers);
+    for row in rows {
+        part.process_record(&headers, [row[0].into(), row[1].into()]);
+    }
+    part
+}
+
+#[test]
+fn a_fresh_accumulator_adopts_the_groups_of_the_first_partition() {
+    let options = AnalysisOptions::default().with_group_by(Some("g".into()));
+    let rows = [["A", "1"], ["B", "2"], ["A", "3"]];
+    let single = partition(&options, &rows)
+        .finish_with_options(&options)
+        .unwrap()
+        .groups;
+    assert!(single.is_some());
+
+    let mut reduced = StreamingColumnCollection::new();
+    reduced.merge(partition(&options, &rows[..1]));
+    reduced.merge(partition(&options, &rows[1..]));
+    let reduced = reduced.finish_with_options(&options).unwrap().groups;
+    assert_eq!(
+        serde_json::to_value(&single).unwrap(),
+        serde_json::to_value(&reduced).unwrap()
+    );
+}
+
+#[test]
+fn an_adopted_group_takes_the_receivers_value_counts_limit() {
+    let with_limit = |limit: usize| {
+        AnalysisOptions::default()
+            .with_group_by(Some("g".into()))
+            .with_value_counts(BTreeMap::from([("v".to_string(), limit)]))
+    };
+    let narrow = with_limit(2);
+    let mut left = partition(&narrow, &[["A", "x"]]);
+    // Key B is new to the receiver, so no group merge happens for it.
+    left.merge(partition(
+        &with_limit(64),
+        &[["B", "x"], ["B", "y"], ["B", "z"]],
+    ));
+    let groups = left.finish_with_options(&narrow).unwrap().groups;
+    let Some(ProfileGroups::Complete { items, .. }) = groups else {
+        panic!("expected complete");
+    };
+    let counts = serde_json::to_value(&items[1].column_profiles[1].value_counts).unwrap();
+    assert_eq!(items[1].key, [Some("B".to_string())]);
+    assert_eq!(counts, json!({"state": "exceeded", "limit": 2}));
+}
