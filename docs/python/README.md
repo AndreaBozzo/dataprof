@@ -132,6 +132,8 @@ dp.profile(
     duplicate_rows_exact_limit=None, # int -- distinct rows counted exactly for duplicate rows (default 1,000,000)
     unique_count_exact_limits=None,  # dict[str, int] -- exact distinct limits for named columns
     value_counts=None,               # list[str] | dict[str, int] -- exact value counts for named columns (default cap 64, max 1,024)
+    group_by=None,                   # str -- profile one group per canonical value of this column
+    group_limit=None,                # int -- maximum distinct groups retained when group_by is set (default 64, 1 to 1,024)
     unique_keys=None,                # list[list[str]] -- column groups whose repeated keys are counted (0.15+)
     unique_keys_exact_limit=None,    # int -- distinct keys kept per group (default 1,000,000, 0.15+)
     source_version=None,             # str -- the caller's version of the source, recorded verbatim
@@ -1512,6 +1514,33 @@ allowed values pass through the same encoding (`1`, `1.0`, and `"1"` are
 equivalent). Under `python -m dataprof.check`, pass
 `--allowed-values COLUMN=V1,V2,...`, `--forbid-new-values COLUMN`, and
 optionally `--value-counts-limit COLUMN=LIMIT`.
+
+Set `group_by="region"` (default cap 64) and optionally `group_limit=300` (cap
+1 to 1,024) to attach one group profile per canonical value of that column as
+`report.groups`:
+`{"columns": ["region"], "state": "complete", "limit": 64, "items": [{"key": ["EMEA"], "rows": 4120, "column_profiles": [...]}, {"key": [None], "rows": 12, "column_profiles": [...]}]}`.
+Rows with a null in the grouping column (native null, null token, custom
+`null_values`, or missing field) form one group with key `[None]` and count
+towards `group_limit`. Keys use the same canonical encoding and slash-date
+resolution as `value_counts`, and items are ordered by key (non-null keys in
+lexicographic order, `None` last) so row order does not change the report.
+Each group holds its row count and column profiles only (no quality score,
+duplicate rows, composite keys, or row fingerprint), typed from its own rows,
+with exact distinct counts up to 10,000 before switching to the estimate
+(`unique_count_exact_limits` still overrides it). The whole-table report stays
+unchanged. Once more than `group_limit` distinct groups are seen, all group
+states are dropped and `state` becomes `"exceeded"` with `items` absent; if
+the grouping column matches a sensitive pattern (contact, financial, US SSN,
+or codice fiscale), `state` becomes `"withheld"` with `reason` naming the
+pattern and `items` absent, regardless of whether the `patterns` pack ran.
+Group keys never appear in `to_llm_context()`, `to_html()`, `repr()`, or
+`findings()`, which show only the state and group count. `max_rows`, stop
+conditions, and sampling apply to the whole source, so group row counts add up
+to `report.rows`. A missing group means the group was absent only on a full
+scan with `state == "complete"`; under a partial scan (`source_exhausted` is
+`False` or `sampling_applied` is `True`), `state == "exceeded"`, or
+`state == "withheld"`, a missing group is not observed rather than shown to
+have zero rows.
 
 `min_rows` reads the report's `execution.rows_processed`. Rows already read do
 not go away when more are read, so a scan that read at least `min_rows` rows

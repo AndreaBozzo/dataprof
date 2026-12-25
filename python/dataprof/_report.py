@@ -45,6 +45,7 @@ from ._render import (
     _column_flags,
     _estimate_tokens,
     _fit_section,
+    _groups_summary,
     _may_expose_values,
     _one_line,
     _pattern_cell,
@@ -733,6 +734,12 @@ class ProfileReport:
         return self._report.composite_keys
 
     @property
+    def groups(self) -> dict[str, _Any] | None:
+        """Per-group profiles when ``group_by`` was requested, else ``None``."""
+        groups = self._report.groups
+        return None if groups is None else _copy.deepcopy(groups)
+
+    @property
     def generator(self) -> dict[str, _Any] | None:
         """The dataprof build that produced this report.
 
@@ -1085,6 +1092,9 @@ class ProfileReport:
         keys = self.composite_keys
         if keys is not None:
             document["composite_keys"] = keys
+        groups = self.groups
+        if groups is not None:
+            document["groups"] = groups
         generator = self.generator
         if generator is not None:
             document["generator"] = generator
@@ -1964,6 +1974,7 @@ class ProfileReport:
             f"**Source:** {esc(self.source)} | **Rows:** {self.rows:,} | "
             f"**Columns:** {self.columns} | **Quality:** {qs_str} | "
             f"**Time:** {self.execution_time_ms}ms",
+            *([f"**Groups:** {esc(g)}"] if (g := _groups_summary(self.groups)) else []),
             *([f"**Note:** {esc(note)}"] if (note := self._value_checks_note()) else []),
             "",
             "| Column | Type | Count | Null % | Unique | Stats | Pattern |",
@@ -2033,6 +2044,9 @@ class ProfileReport:
             f"dataset: {_one_line(source)} ({self.source_type})",
             f"rows: {self.rows:,} | columns: {self.columns} | quality: {qs_str}",
         ]
+        groups_summary = _groups_summary(self.groups)
+        if groups_summary is not None:
+            header.append(f"groups: {groups_summary}")
 
         # Provenance caveats change how every number below should be read, so
         # they ride with the header rather than competing for section budget.
@@ -2378,6 +2392,9 @@ class ProfileReport:
         note = self._value_checks_note()
         if note is not None:
             lines.append(f"Note: {note}")
+        groups_summary = _groups_summary(self.groups)
+        if groups_summary is not None:
+            lines.append(f"Groups: {groups_summary}")
 
         cols = list(self._report.column_profiles)
         show = cols[: self._MAX_REPR_COLUMNS]
@@ -2429,6 +2446,12 @@ class ProfileReport:
             qs_html = "N/A"
         note = self._value_checks_note()
         note_html = f"<p><i>Note: {_html.escape(note)}</i></p>" if note is not None else ""
+        groups_summary = _groups_summary(self.groups)
+        groups_html = (
+            f"<p><b>Groups:</b> {_html.escape(groups_summary)}</p>"
+            if groups_summary is not None
+            else ""
+        )
 
         col_rows = ""
         for i, col in enumerate(self._report.column_profiles):
@@ -2466,6 +2489,7 @@ class ProfileReport:
             f"<b>Columns:</b> {self.columns} | "
             f"<b>Quality:</b> {qs_html} | "
             f"<b>Time:</b> {self.execution_time_ms}ms</p>"
+            f"{groups_html}"
             f"{note_html}"
             "<table style='border-collapse:collapse;width:100%'>"
             "<tr style='border-bottom:2px solid #e5e7eb'>"

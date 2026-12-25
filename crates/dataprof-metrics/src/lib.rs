@@ -40,10 +40,11 @@ pub use quality::{
 };
 pub use stats::{
     COLUMN_SAMPLE_CAPACITY, CardinalityEstimator, DateReading, DateTimeAccumulator, DualDate,
-    EXACT_CARDINALITY_THRESHOLD, ExactDecimal, HyperLogLog, NumericAccumulator, ParsedNumber,
-    StreamReservoirSampler, TextLengthStats, TimelinessWindow, ValueCountsAccumulator,
-    calculate_datetime_stats, calculate_numeric_stats, calculate_text_stats, parse_date_value,
-    parse_dual_date, spill_largest_exact_sets,
+    EXACT_CARDINALITY_THRESHOLD, ExactDecimal, GroupTracker, HyperLogLog, NumericAccumulator,
+    ParsedNumber, StreamReservoirSampler, TextLengthStats, TimelinessWindow,
+    ValueCountsAccumulator, calculate_datetime_stats, calculate_numeric_stats,
+    calculate_text_stats, compare_group_keys, parse_date_value, parse_dual_date,
+    spill_largest_exact_sets,
 };
 
 /// Compiles the README examples as doctests, without showing the README twice.

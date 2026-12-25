@@ -208,6 +208,16 @@ class Profiler:
             self._kwargs["value_counts"] = columns
         return self
 
+    def group_by(self, column: str) -> Profiler:
+        """Profile one group per canonical value of ``column``."""
+        self._kwargs["group_by"] = column
+        return self
+
+    def group_limit(self, limit: int) -> Profiler:
+        """Set the maximum distinct groups retained when ``group_by`` is set (1 to 1,024)."""
+        self._kwargs["group_limit"] = limit
+        return self
+
     def null_values(self, values: _NullValuesInput | None) -> Profiler:
         """Snapshot the null vocabulary for subsequent profiles."""
         self._kwargs["null_values"] = ProfilerConfig(null_values=values).null_values

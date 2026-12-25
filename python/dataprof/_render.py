@@ -67,6 +67,30 @@ def _value_counts_summary(col: ColumnProfile) -> str | None:
     return _one_line(state) if state is not None else None
 
 
+def _groups_summary(groups: dict[str, object] | None) -> str | None:
+    """State and group-count summary for ``report.groups``, never echoing raw keys."""
+    if not isinstance(groups, dict):
+        return None
+    raw_cols = groups.get("columns")
+    columns = (
+        ", ".join(_one_line(c) for c in raw_cols) if isinstance(raw_cols, list) and raw_cols else ""
+    )
+    prefix = f"{columns}: " if columns else ""
+    state = groups.get("state")
+    limit = groups.get("limit")
+    if state == "complete":
+        raw_items = groups.get("items")
+        n = len(raw_items) if isinstance(raw_items, list) else 0
+        noun = "group" if n == 1 else "groups"
+        return f"{prefix}complete ({n} {noun})"
+    if state == "exceeded":
+        return f"{prefix}exceeded (limit={limit})"
+    if state == "withheld":
+        reason = _one_line(groups.get("reason", "sensitive"))
+        return f"{prefix}withheld ({reason})"
+    return f"{prefix}{_one_line(state)}" if state is not None else None
+
+
 # --- LLM context helpers (see ProfileReport.to_llm_context) ---
 
 #: Characters per token. A deliberately rough, dependency-free approximation --

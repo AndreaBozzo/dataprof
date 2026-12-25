@@ -1517,6 +1517,50 @@ and typed Arrow columns produce identical counts. Because `unique_count`
 compares cells as written, the number of listed values in `value_counts.values`
 can be fewer than `unique_count`.
 
+## v1 additive change: `groups` and `analysis_settings.group_by`
+
+A report profiled with `group_by` carries an optional top-level `groups` object
+in both report dialects (#1154), and records the requested column list and
+effective cap in `analysis_settings.group_by` (`{"columns": ["region"], "limit": 64}`).
+Both are omitted when grouping was not requested, including on older reports:
+absent means not requested, and an explicit JSON `null` is rejected as
+malformed.
+
+`groups` is a tagged object with `columns` (a list with one column name in the
+first version), `state`, and `limit` (1 to 1,024, default 64):
+
+- `{"columns": ["region"], "state": "complete", "limit": 64, "items": [{"key": ["EMEA"], "rows": 4120, "column_profiles": [...]}, {"key": [null], "rows": 12, "column_profiles": [...]}]}`:
+  every distinct group of the rows read, ordered by `key` (non-null strings in
+  lexicographic order, `null` last). Rows with a null in the grouping column
+  form one group with `key: [null]` and count towards `limit`. Each item holds
+  `key`, `rows`, and `column_profiles` (canonical `ColumnProfile` objects in
+  the Rust dialect, flat `PythonColumnDocument` objects in the summary dialect),
+  with no quality assessment, duplicate rows, composite keys, or row
+  fingerprint. Distinct counts inside a group are exact up to 10,000 unless
+  overridden by `unique_count_exact_limits`. A grouping column holding slash
+  dates adds `slash_date_order` (`day_first`, `month_first`,
+  `assumed_day_first`, or `mixed`), the order its keys were read in.
+- `{"columns": ["region"], "state": "exceeded", "limit": 64}`: more than
+  `limit` distinct groups were seen; `items` is absent and all group states
+  were dropped while the whole-table report remains complete. `slash_date_order`
+  is added only when the other day/month reading of slash-date keys stays
+  within `limit`.
+- `{"columns": ["email"], "state": "withheld", "limit": 64, "reason": "Email"}`:
+  pattern detection over the grouping column's written rows or held distinct
+  keys matched a sensitive pattern (contact, financial, US SSN, or Italian
+  codice fiscale), regardless of whether the `patterns` metric pack ran;
+  `items` is absent and `reason` names the pattern.
+
+Keys use the same canonical cell encoding as `value_counts` and `unique_keys`.
+`max_rows`, stop conditions, and sampling apply to the whole source, so the
+group row counts sum to `execution.rows_processed`. What a missing group means:
+
+| Scan and `groups.state` | Missing group meaning |
+| --- | --- |
+| Full scan (`source_exhausted: true`, `sampling_applied: false`), `state: "complete"` | the group is absent from the source |
+| Partial scan (`source_exhausted: false` or `sampling_applied: true`) | not observed |
+| `state: "exceeded"` or `state: "withheld"` | not observed |
+
 ## v1 additive change: `metric_semantics.date_forms`
 
 `metric_semantics` gains one definition:

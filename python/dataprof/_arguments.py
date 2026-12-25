@@ -20,6 +20,7 @@ _NullRule = _Sequence[str] | _NullValues
 _NullValuesInput = _NullRule | dict[str, _NullRule]
 _ValueCountsInput = _Sequence[str] | _Mapping[str, int]
 _VALUE_COUNTS_MAX_LIMIT = 1_024
+_GROUP_MAX_LIMIT = 1_024
 
 _U64_MAX = 2**64 - 1
 _USIZE_MAX = _sys.maxsize * 2 + 1
@@ -209,6 +210,25 @@ def _check_value_counts(value: _Any) -> None:
         )
 
 
+def _check_group_by(value: _Any) -> None:
+    if value is None:
+        return
+    if not isinstance(value, str):
+        raise TypeError(f"group_by must be a column name string, got {type(value).__name__}.")
+
+
+def _check_group_limit(value: _Any) -> None:
+    if value is None:
+        return
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(
+            f"group_limit must be an integer between 1 and {_GROUP_MAX_LIMIT}, "
+            f"got {type(value).__name__}."
+        )
+    if not 1 <= value <= _GROUP_MAX_LIMIT:
+        raise ValueError(f"group_limit must be between 1 and {_GROUP_MAX_LIMIT}, got {value}.")
+
+
 def _check_profile_options(options: _Mapping[str, _Any]) -> None:
     """Reject a bad list option or integer option before native conversion."""
     for name in _NAME_LISTS:
@@ -216,6 +236,8 @@ def _check_profile_options(options: _Mapping[str, _Any]) -> None:
     _check_temporal_pairs(options.get("temporal_pairs"))
     _check_unique_count_exact_limits(options.get("unique_count_exact_limits"))
     _check_value_counts(options.get("value_counts"))
+    _check_group_by(options.get("group_by"))
+    _check_group_limit(options.get("group_limit"))
     groups = options.get("unique_keys")
     if groups is not None:
         if not isinstance(groups, (list, tuple)):

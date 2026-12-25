@@ -721,6 +721,160 @@ impl ColumnValueCounts {
     }
 }
 
+/// Grouping settings recorded under `analysis_settings.group_by` (#1154).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[non_exhaustive]
+pub struct GroupBySettings {
+    pub columns: Vec<String>,
+    pub limit: usize,
+}
+
+impl GroupBySettings {
+    /// Create grouping settings for `columns` with cap `limit`.
+    pub fn new(columns: Vec<String>, limit: usize) -> Self {
+        Self { columns, limit }
+    }
+
+    /// Build from [`crate::AnalysisOptions`] when `group_by` is configured.
+    pub fn from_options(options: &crate::AnalysisOptions) -> Option<Self> {
+        options.group_by().map(|column| Self {
+            columns: vec![column.to_owned()],
+            limit: options.group_limit(),
+        })
+    }
+}
+
+/// One group inside a grouped profile (#1154).
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[non_exhaustive]
+pub struct GroupProfile {
+    /// Canonical key values, one per column in [`ProfileGroups::columns`]
+    /// (`None` for a null cell in that column).
+    pub key: Vec<Option<String>>,
+    /// Number of profiled rows in this group.
+    pub rows: usize,
+    /// Per-column profiles computed over this group's rows.
+    pub column_profiles: Vec<ColumnProfile>,
+}
+
+impl GroupProfile {
+    /// Create a group profile entry.
+    pub fn new(key: Vec<Option<String>>, rows: usize, column_profiles: Vec<ColumnProfile>) -> Self {
+        Self {
+            key,
+            rows,
+            column_profiles,
+        }
+    }
+}
+
+/// Grouped profile block on a `ProfileReport` (#1154).
+///
+/// Groups rows by the canonical cell encoding of the caller-named column.
+/// Rows with a null in the grouping column form their own group (`key: [null]`)
+/// and count towards `limit`. Items are ordered by key (non-null keys in
+/// lexicographic order, null last) so row order does not change the report.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ProfileGroups {
+    /// Every distinct group of the rows read is listed, ordered by key.
+    #[non_exhaustive]
+    Complete {
+        columns: Vec<String>,
+        limit: usize,
+        items: Vec<GroupProfile>,
+        /// The day/month order the grouping column's slash dates were read in;
+        /// absent when it holds none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slash_date_order: Option<SlashDateOrder>,
+    },
+    /// More than `limit` distinct groups were seen; no groups are retained.
+    #[non_exhaustive]
+    Exceeded {
+        columns: Vec<String>,
+        limit: usize,
+        /// Present only when reading the grouping column's ambiguous slash
+        /// dates in the other day/month order stays within `limit`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slash_date_order: Option<SlashDateOrder>,
+    },
+    /// A sensitive pattern matched the grouping column; no groups are retained
+    /// and `reason` names the pattern.
+    #[non_exhaustive]
+    Withheld {
+        columns: Vec<String>,
+        limit: usize,
+        reason: String,
+    },
+}
+
+impl ProfileGroups {
+    /// Create a complete grouped-profile block.
+    pub fn complete(
+        columns: Vec<String>,
+        limit: usize,
+        items: Vec<GroupProfile>,
+        slash_date_order: Option<SlashDateOrder>,
+    ) -> Self {
+        Self::Complete {
+            columns,
+            limit,
+            items,
+            slash_date_order,
+        }
+    }
+
+    /// Create an exceeded grouped-profile block.
+    pub fn exceeded(
+        columns: Vec<String>,
+        limit: usize,
+        slash_date_order: Option<SlashDateOrder>,
+    ) -> Self {
+        Self::Exceeded {
+            columns,
+            limit,
+            slash_date_order,
+        }
+    }
+
+    /// Create a withheld grouped-profile block.
+    pub fn withheld(columns: Vec<String>, limit: usize, reason: impl Into<String>) -> Self {
+        Self::Withheld {
+            columns,
+            limit,
+            reason: reason.into(),
+        }
+    }
+
+    /// The grouping columns.
+    pub fn columns(&self) -> &[String] {
+        match self {
+            Self::Complete { columns, .. }
+            | Self::Exceeded { columns, .. }
+            | Self::Withheld { columns, .. } => columns,
+        }
+    }
+
+    /// The configured group cap.
+    pub fn limit(&self) -> usize {
+        match self {
+            Self::Complete { limit, .. }
+            | Self::Exceeded { limit, .. }
+            | Self::Withheld { limit, .. } => *limit,
+        }
+    }
+
+    /// The serialized state name (`"complete"`, `"exceeded"`, or `"withheld"`).
+    pub fn state_name(&self) -> &'static str {
+        match self {
+            Self::Complete { .. } => "complete",
+            Self::Exceeded { .. } => "exceeded",
+            Self::Withheld { .. } => "withheld",
+        }
+    }
+}
+
 /// A value and its frequency count within a column.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[non_exhaustive]

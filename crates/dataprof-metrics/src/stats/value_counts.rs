@@ -377,14 +377,27 @@ impl ValueCountsAccumulator {
             .collect();
         values.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.value.cmp(&b.value)));
 
-        let reason = sensitive_pattern(&self.written, self.written_rows, locale)
-            .or_else(|| sensitive_value_pattern(&values, locale));
+        let reason =
+            detect_sensitive_value_pattern(&self.written, self.written_rows, &values, locale);
         if let Some(pattern_name) = reason {
             return ColumnValueCounts::withheld(self.limit, pattern_name);
         }
 
         ColumnValueCounts::complete(self.limit, values, self.slash.order())
     }
+}
+
+/// Check whether written text rows or held canonical `(value, count)` entries
+/// match a pattern treated as sensitive by `sensitive_pattern`. Shared by
+/// `value_counts` (#1067) and `group_by` (#1154).
+pub(crate) fn detect_sensitive_value_pattern(
+    written: &PatternTallies,
+    written_rows: usize,
+    values: &[ValueCountItem],
+    locale: Option<Locale>,
+) -> Option<String> {
+    sensitive_pattern(written, written_rows, locale)
+        .or_else(|| sensitive_value_pattern(values, locale))
 }
 
 /// The sensitive pattern the held values match, weighing them by row and then

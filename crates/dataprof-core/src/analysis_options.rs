@@ -26,6 +26,17 @@ pub const DEFAULT_VALUE_COUNTS_LIMIT: usize = 64;
 /// `value_counts` (#1067).
 pub const MAX_VALUE_COUNTS_LIMIT: usize = 1_024;
 
+/// Default maximum distinct groups retained when profiling with `group_by` (#1154).
+pub const DEFAULT_GROUP_LIMIT: usize = 64;
+
+/// Maximum distinct groups a caller may request with `group_limit` (#1154).
+pub const MAX_GROUP_LIMIT: usize = 1_024;
+
+/// Default exact distinct-value limit per column inside a grouped profile (#1154).
+///
+/// Overridden by `unique_count_exact_limits` when the caller sets one for a column.
+pub const GROUP_EXACT_DISTINCT_LIMIT: usize = 10_000;
+
 /// What to analyze, and how, for a single profiling run.
 ///
 /// Construct with [`AnalysisOptions::default`] (analyze everything) and narrow
@@ -43,6 +54,8 @@ pub struct AnalysisOptions {
     unique_keys: Vec<Vec<String>>,
     unique_keys_exact_limit: Option<usize>,
     value_counts: BTreeMap<String, usize>,
+    group_by: Option<String>,
+    group_limit: Option<usize>,
     null_values: NullValues,
 }
 
@@ -180,6 +193,72 @@ impl AnalysisOptions {
                     "Include that column in the column projection.",
                 ));
             }
+        }
+        Ok(())
+    }
+
+    /// Group the profile by a single column's canonical values (#1154).
+    pub fn with_group_by(mut self, column: Option<String>) -> Self {
+        self.group_by = column;
+        self
+    }
+
+    /// Maximum distinct groups to retain when `group_by` is set (`1..=MAX_GROUP_LIMIT`).
+    /// Defaults to [`DEFAULT_GROUP_LIMIT`] (64).
+    pub fn with_group_limit(mut self, limit: Option<usize>) -> Self {
+        self.group_limit = limit;
+        self
+    }
+
+    /// The configured grouping column, if any.
+    pub fn group_by(&self) -> Option<&str> {
+        self.group_by.as_deref()
+    }
+
+    /// The effective maximum distinct groups (`DEFAULT_GROUP_LIMIT` when unset).
+    pub fn group_limit(&self) -> usize {
+        self.group_limit.unwrap_or(DEFAULT_GROUP_LIMIT)
+    }
+
+    /// The explicitly configured group limit, if any.
+    pub fn explicit_group_limit(&self) -> Option<usize> {
+        self.group_limit
+    }
+
+    /// Validate that `group_limit` (when set) is in `1..=1024`.
+    pub fn validate_group_limit(&self) -> Result<(), DataProfilerError> {
+        if let Some(limit) = self.group_limit
+            && (limit == 0 || limit > MAX_GROUP_LIMIT)
+        {
+            return Err(DataProfilerError::invalid_config(
+                &format!("group_limit must be between 1 and {MAX_GROUP_LIMIT}, got {limit}"),
+                &format!("Set group_limit between 1 and {MAX_GROUP_LIMIT}."),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Validate `group_by` and `group_limit` against the discovered source schema.
+    pub fn validate_group_by(&self, available: &[String]) -> Result<(), DataProfilerError> {
+        self.validate_group_limit()?;
+        let Some(name) = &self.group_by else {
+            return Ok(());
+        };
+        if !available.contains(name) {
+            return Err(DataProfilerError::invalid_config(
+                &format!("group_by names column {name:?} absent from the source"),
+                "Choose a column name from the source schema.",
+            ));
+        }
+        if self
+            .columns
+            .as_ref()
+            .is_some_and(|columns| !columns.contains(name))
+        {
+            return Err(DataProfilerError::invalid_config(
+                &format!("group_by names column {name:?} excluded from profiling"),
+                "Include that column in the column projection.",
+            ));
         }
         Ok(())
     }
@@ -401,6 +480,7 @@ impl AnalysisOptions {
         self.validate_unique_count_exact_limits(available)?;
         self.validate_unique_keys(available)?;
         self.validate_value_counts(available)?;
+        self.validate_group_by(available)?;
         let Some(requested) = &self.columns else {
             return Ok(None);
         };
