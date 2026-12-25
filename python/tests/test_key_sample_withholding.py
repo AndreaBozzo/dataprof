@@ -3,18 +3,23 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import dataprof as dp
 import pandas as pd
 import pyarrow as pa
+import pyarrow.parquet as pq
 
 ROWS = [{"country": c, "email": f"leaky-{c}@example.com"} for c in ("IT", "IT", "FR", "FR")]
 KEY = ["country", "email"]
 
 
-def test_every_in_memory_input_withholds_the_samples() -> None:
+def test_every_input_withholds_the_samples(tmp_path: Path) -> None:
+    parquet = tmp_path / "rows.parquet"
+    pq.write_table(pa.Table.from_pylist(ROWS), parquet)
     for name, data in {
         "rows": ROWS,
+        "parquet": str(parquet),
         "arrow": pa.Table.from_pylist(ROWS),
         "pandas": pd.DataFrame(ROWS),
         "dictionary": pa.table(
