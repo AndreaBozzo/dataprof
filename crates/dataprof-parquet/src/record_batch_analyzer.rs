@@ -803,22 +803,6 @@ fn push_hex(out: &mut String, bytes: impl AsRef<[u8]>) {
 /// # Ok(())
 /// # }
 /// ```
-/// Per-group accumulator for Arrow batch analysis, storing column states in
-/// `RecordBatchAnalyzer::column_order` order.
-struct BatchGroupState {
-    rows: usize,
-    columns: Vec<ColumnState>,
-}
-
-impl BatchGroupState {
-    fn merge_from(&mut self, other: Self) {
-        self.rows += other.rows;
-        for (own, incoming) in self.columns.iter_mut().zip(&other.columns) {
-            own.merge(incoming);
-        }
-    }
-}
-
 pub struct RecordBatchAnalyzer {
     column_analyzers: HashMap<String, ColumnAnalyzer>,
     column_order: Vec<String>,
@@ -839,6 +823,22 @@ pub struct RecordBatchAnalyzer {
     options: AnalysisOptions,
     /// Bytes the exact distinct sets may hold before they spill.
     exact_sets_budget: usize,
+}
+
+/// Per-group accumulator for Arrow batch analysis, storing column states in
+/// `RecordBatchAnalyzer::column_order` order.
+struct BatchGroupState {
+    rows: usize,
+    columns: Vec<ColumnState>,
+}
+
+impl BatchGroupState {
+    fn merge_from(&mut self, other: Self) {
+        self.rows += other.rows;
+        for (own, incoming) in self.columns.iter_mut().zip(&other.columns) {
+            own.merge(incoming);
+        }
+    }
 }
 
 /// What the exact distinct sets of an Arrow-batch profile may hold before they
