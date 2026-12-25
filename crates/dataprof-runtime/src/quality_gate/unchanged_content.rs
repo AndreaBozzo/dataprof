@@ -143,6 +143,7 @@ impl QualityPolicy {
             finding: None,
             findings: Vec::new(),
             key: None,
+            unexpected_values: None,
             expected: unchanged_days_expectation(max_days),
             observed: days.map(MetricValue::Days),
             scope: self.scope,

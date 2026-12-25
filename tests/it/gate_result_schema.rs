@@ -30,6 +30,7 @@ fn profile(csv: &str) -> ProfileReport {
     std::fs::write(&path, csv).unwrap();
     Profiler::new()
         .unique_keys(vec![vec!["id".into(), "amount".into()]])
+        .value_counts_columns(["amount"])
         .analyze_file(&path)
         .unwrap()
 }
@@ -48,6 +49,7 @@ fn baseline_policy() -> QualityPolicy {
         .max_null_count_increase_any(0)
         .max_distinct_drop("id", 10.0)
         .forbid_value_changes(["amount"])
+        .forbid_new_values(["amount"])
         .forbid_removed_columns()
         .forbid_added_columns()
         .unique_columns(["id"])
@@ -55,6 +57,7 @@ fn baseline_policy() -> QualityPolicy {
         .max_invalid_percentage("amount", 0.0)
         .max_invalid_count("amount", 0)
         .column_type("amount", DataType::Integer)
+        .allowed_values("amount", ["10", "20", "30", "40"])
 }
 
 #[test]
@@ -150,6 +153,7 @@ fn the_schema_keeps_every_published_name() {
                 "min_value",
                 "max_value",
                 "column_type",
+                "allowed_values",
                 "require_metric",
                 "max_quality_score_drop",
                 "max_dimension_score_drop",
@@ -158,6 +162,7 @@ fn the_schema_keeps_every_published_name() {
                 "max_null_percentage_increase",
                 "max_null_count_increase",
                 "forbid_value_changes",
+                "forbid_new_values",
                 "forbid_date_regression",
                 "max_date_lag_increase",
                 "max_unchanged_days",
@@ -230,6 +235,7 @@ fn the_schema_keeps_every_published_name() {
                 "present",
                 "in_baseline",
                 "unchanged",
+                "in_allowed_set",
             ],
         ),
         (

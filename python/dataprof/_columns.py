@@ -140,6 +140,21 @@ def column_to_dict(col: ColumnProfile | _NativeColumn) -> dict[str, _Any]:
             "system": col.native_type["system"],
             "name": col.native_type["name"],
         }
+    if col.value_counts is not None:
+        vc = col.value_counts
+        vc_out: dict[str, _Any] = {
+            "state": vc["state"],
+            "limit": vc["limit"],
+        }
+        if "values" in vc:
+            vc_out["values"] = [
+                {"value": item["value"], "count": item["count"]} for item in vc["values"]
+            ]
+        if "slash_date_order" in vc:
+            vc_out["slash_date_order"] = vc["slash_date_order"]
+        if "reason" in vc:
+            vc_out["reason"] = vc["reason"]
+        col_data["value_counts"] = vc_out
     numeric = {
         k: v
         for k, v in {

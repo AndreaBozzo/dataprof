@@ -131,6 +131,7 @@ dp.profile(
     reference_date=None,             # datetime.date | "YYYY-MM-DD" -- the date timeliness measures against
     duplicate_rows_exact_limit=None, # int -- distinct rows counted exactly for duplicate rows (default 1,000,000)
     unique_count_exact_limits=None,  # dict[str, int] -- exact distinct limits for named columns
+    value_counts=None,               # list[str] | dict[str, int] -- exact value counts for named columns (default cap 64, max 1,024)
     unique_keys=None,                # list[list[str]] -- column groups whose repeated keys are counted (0.15+)
     unique_keys_exact_limit=None,    # int -- distinct keys kept per group (default 1,000,000, 0.15+)
     source_version=None,             # str -- the caller's version of the source, recorded verbatim
@@ -1119,6 +1120,7 @@ if not result.passed:
 | `min_value` | `dict[str, float]` | Inclusive lower bound for a numeric column's reported minimum: `{"amount": 0}`. Names its columns; there is no `"*"` form (0.15+) |
 | `max_value` | `dict[str, float]` | Inclusive upper bound for a numeric column's reported maximum: `{"amount": 1e6}`. Names its columns; there is no `"*"` form (0.15+) |
 | `column_types` | `dict[str, str]` | Expected type per column (`"string"`, `"identifier"`, `"integer"`, `"float"`, `"date"`, `"boolean"`, `"nested"`): `{"id": "integer"}`. Needs no baseline and has no `"*"` form (0.15+) |
+| `allowed_values` | `dict[str, list[str \| int \| float \| bool]]` | Allowed canonical non-null values per named column: `{"status": ["active", "closed"]}`. Needs the column profiled with `value_counts`; has no `"*"` form |
 | `require_metrics` | `list[str]` | Metrics that must have been analyzed: `"quality"`, or a dimension name |
 | `scope` | `str` | `"full_source"` (default) or `"observed"` |
 | `baseline` | `ProfileReport` | A saved report to measure change from |
@@ -1128,6 +1130,7 @@ if not result.passed:
 | `max_null_percentage_increase` | `dict[str, float] \| float` | How many points a column's null percentage may rise above the baseline's, 0--100. `"*"` covers every other column both reports profiled |
 | `max_null_count_increase` | `dict[str, int] \| int` | How many nulls a column may gain over the baseline's, decided on the exact `null_count` of both sides (0.14.1+). Same shape as `max_null_percentage_increase` |
 | `forbid_value_changes` | `list[str]` | Columns whose canonical values must match the baseline |
+| `forbid_new_values` | `list[str]` | Columns that must not hold non-null values absent from the baseline's complete full-scan `value_counts` map; disappearing values pass |
 | `forbid_date_regression` | `list[str]` | Date columns whose newest date (`max_datetime`) must not move earlier than the baseline's (0.15.1) |
 | `max_date_lag_increase` | `dict[str, int]` | How many calendar days a date column's lag (`reference_date - max_datetime`) may exceed the baseline's carried lag; no `"*"` form |
 | `max_unchanged_days` | `int` | How many calendar days the whole content may stay the same, counted from when the baseline first saw it. Needs no date column |
@@ -1485,6 +1488,30 @@ not evaluated. A group with ambiguous dates can keep up to twice as many
 hashes. `compare()` shows
 changed groups under `configuration`. Use `check(unique_columns=[group])` to
 gate a group stored in the block.
+
+Set `value_counts=["status"]` (default cap 64) or
+`value_counts={"country": 300}` (cap 1 to 1,024) to record exact canonical
+non-null value counts on each named column as `report["status"].value_counts`:
+`{"state": "complete", "limit": 64, "values": [{"value": "active", "count": 812}, ...]}`
+ordered by count descending then value, `{"state": "exceeded", "limit": 64}`
+once more than `limit` distinct canonical values are seen (dropping all held
+values), or `{"state": "withheld", "limit": 64, "reason": "Email"}` when the
+rows or the distinct values match a sensitive pattern (contact, financial, US
+SSN, or codice fiscale), regardless of whether the `patterns` pack ran. Values stay
+out of `to_llm_context()`, `to_html()`, `repr()`, and `findings()`, which
+show only the state and count. Cells use the same canonical encoding as
+`unique_keys` (`1`, `1.0`, and `1e0` collapse to `"1"`; `"01"` stays
+separate; booleans normalize to `"true"`/`"false"`; text preserves case and
+surrounding spaces), so the number of listed values can be fewer than
+`unique_count`, which compares cells as written. Slash dates are listed as ISO
+dates, with `slash_date_order` naming the order they were read in; an allowed
+slash date is read in that same order. Use
+`check(allowed_values={"status": ["active", "closed"]})` or
+`check(baseline=previous, forbid_new_values=["supplier"])` to gate on them;
+allowed values pass through the same encoding (`1`, `1.0`, and `"1"` are
+equivalent). Under `python -m dataprof.check`, pass
+`--allowed-values COLUMN=V1,V2,...`, `--forbid-new-values COLUMN`, and
+optionally `--value-counts-limit COLUMN=LIMIT`.
 
 `min_rows` reads the report's `execution.rows_processed`. Rows already read do
 not go away when more are read, so a scan that read at least `min_rows` rows
@@ -2318,6 +2345,7 @@ skipped).
 | `--forbid-removed-columns` | `forbid_removed_columns` |
 | `--forbid-added-columns` | `forbid_added_columns` |
 | `--forbid-value-change COLUMN` (repeatable) | `forbid_value_changes` |
+| `--forbid-new-values COLUMN` (repeatable) | `forbid_new_values` |
 | `--forbid-date-regression COLUMN` (repeatable, 0.15.1) | `forbid_date_regression` |
 | `--max-date-lag-increase COLUMN=DAYS` (repeatable) | `max_date_lag_increase` |
 | `--max-unchanged-days DAYS` | `max_unchanged_days` |

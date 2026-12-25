@@ -7,8 +7,8 @@
 use std::collections::HashMap;
 
 use dataprof_core::{
-    BooleanStats, ColumnProfile, ColumnStats, DataType, DateTimeStats, Locale, NativeType,
-    SemanticHintKind, TextStats,
+    BooleanStats, ColumnProfile, ColumnStats, ColumnValueCounts, DataType, DateTimeStats, Locale,
+    NativeType, SemanticHintKind, TextStats,
 };
 
 use crate::analysis::column::stats_over_values;
@@ -207,6 +207,7 @@ pub struct ColumnProfileView<'a> {
     pub(crate) decimal_values: bool,
     pub(crate) fingerprint: Option<String>,
     pub(crate) native_type: Option<NativeType>,
+    pub(crate) value_counts: Option<ColumnValueCounts>,
 }
 
 impl<'a> ColumnProfileView<'a> {
@@ -219,6 +220,12 @@ impl<'a> ColumnProfileView<'a> {
     /// Attach declared native-type provenance.
     pub fn with_native_type(mut self, native_type: Option<NativeType>) -> Self {
         self.native_type = native_type;
+        self
+    }
+
+    /// Attach bounded exact value counts.
+    pub fn with_value_counts(mut self, value_counts: Option<ColumnValueCounts>) -> Self {
+        self.value_counts = value_counts;
         self
     }
 
@@ -249,6 +256,7 @@ impl<'a> ColumnProfileView<'a> {
             decimal_values: false,
             fingerprint: None,
             native_type,
+            value_counts: None,
         }
     }
 }
@@ -276,6 +284,7 @@ impl<'a> From<ColumnProfileInput<'a>> for ColumnProfileView<'a> {
             decimal_values: input.decimal_values,
             fingerprint: None,
             native_type: None,
+            value_counts: None,
         }
     }
 }
@@ -569,6 +578,11 @@ pub fn build_column_profile<'a>(input: impl Into<ColumnProfileView<'a>>) -> Colu
     }
     profile.pattern_values_checked = pattern_values_checked;
     profile.native_type = input.native_type;
+    profile.value_counts = if profile.data_type == DataType::Nested {
+        None
+    } else {
+        input.value_counts
+    };
     profile.stats = stats;
     profile.patterns = patterns;
     profile

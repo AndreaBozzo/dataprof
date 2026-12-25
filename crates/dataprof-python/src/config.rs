@@ -1,12 +1,14 @@
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::{PyBool, PyByteArray, PyBytes, PyInt, PyMapping, PySequence, PyString};
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use dataprof::{
-    FileFormat, JsonErrorPolicy, Locale, MetricPack, Profiler, QualityDimension, StopCondition,
+    DEFAULT_VALUE_COUNTS_LIMIT, FileFormat, JsonErrorPolicy, Locale, MAX_VALUE_COUNTS_LIMIT,
+    MetricPack, Profiler, QualityDimension, StopCondition,
 };
 
 use super::null_values::PyNullValues;
@@ -37,6 +39,7 @@ pub struct PyProfilerConfig {
     pub(crate) reference_date: Option<chrono::NaiveDate>,
     pub(crate) duplicate_rows_exact_limit: Option<usize>,
     pub(crate) unique_count_exact_limits: BTreeMap<String, usize>,
+    pub(crate) value_counts: BTreeMap<String, usize>,
     pub(crate) unique_keys: Vec<Vec<String>>,
     pub(crate) unique_keys_exact_limit: Option<usize>,
     pub(crate) positive_columns: Vec<String>,
@@ -90,6 +93,7 @@ impl PyProfilerConfig {
         reference_date = None,
         duplicate_rows_exact_limit = None,
         unique_count_exact_limits = None,
+        value_counts = None,
         unique_keys = None,
         unique_keys_exact_limit = None,
         content_digest = None,
@@ -122,6 +126,7 @@ impl PyProfilerConfig {
         reference_date: Option<&Bound<'_, PyAny>>,
         duplicate_rows_exact_limit: Option<usize>,
         unique_count_exact_limits: Option<BTreeMap<String, usize>>,
+        value_counts: Option<&Bound<'_, PyAny>>,
         unique_keys: Option<Vec<Vec<String>>>,
         unique_keys_exact_limit: Option<usize>,
         content_digest: Option<bool>,
@@ -151,6 +156,10 @@ impl PyProfilerConfig {
                 "unique_count_exact_limits[{name:?}] must be at least 1"
             )));
         }
+        let value_counts = match value_counts {
+            Some(obj) => parse_value_counts(obj)?,
+            None => BTreeMap::new(),
+        };
         let format_override = format.map(parse_format).transpose()?;
         let csv_encoding = encoding
             .map(str::parse)
@@ -256,6 +265,7 @@ impl PyProfilerConfig {
             reference_date,
             duplicate_rows_exact_limit,
             unique_count_exact_limits,
+            value_counts,
             unique_keys: unique_keys.unwrap_or_default(),
             unique_keys_exact_limit,
             positive_columns: positive_columns.unwrap_or_default(),
@@ -338,6 +348,11 @@ impl PyProfilerConfig {
     #[getter]
     fn unique_count_exact_limits(&self) -> BTreeMap<String, usize> {
         self.unique_count_exact_limits.clone()
+    }
+
+    #[getter]
+    fn value_counts(&self) -> BTreeMap<String, usize> {
+        self.value_counts.clone()
     }
 
     #[getter]
@@ -495,6 +510,7 @@ impl PyProfilerConfig {
         }
         profiler
             .unique_count_exact_limits(self.unique_count_exact_limits.clone())
+            .value_counts(self.value_counts.clone())
             .unique_keys(self.unique_keys.clone())
     }
 
@@ -507,6 +523,66 @@ impl PyProfilerConfig {
             None => profiler,
         }
     }
+}
+
+/// Parse `value_counts=` as either a list/sequence of column names (default
+/// cap 64) or a mapping from column names to caps in `1..=1024`.
+fn parse_value_counts(value: &Bound<'_, PyAny>) -> PyResult<BTreeMap<String, usize>> {
+    if value.is_instance_of::<PyString>()
+        || value.is_instance_of::<PyBytes>()
+        || value.is_instance_of::<PyByteArray>()
+    {
+        return Err(PyTypeError::new_err(
+            "value_counts must be a list of column names or a dict mapping column names to limits",
+        ));
+    }
+    if let Ok(mapping) = value.cast::<PyMapping>() {
+        let mut limits = BTreeMap::new();
+        for entry in mapping.items()?.try_iter()? {
+            let (raw_key, raw_val): (Bound<'_, PyAny>, Bound<'_, PyAny>) = entry?.extract()?;
+            let Ok(name) = raw_key.cast::<PyString>() else {
+                return Err(PyTypeError::new_err(
+                    "value_counts dict keys must be column name strings",
+                ));
+            };
+            let name = name.to_str()?.to_owned();
+            if raw_val.is_instance_of::<PyBool>() || !raw_val.is_instance_of::<PyInt>() {
+                return Err(PyTypeError::new_err(format!(
+                    "value_counts[{name:?}] must be an integer between 1 and {MAX_VALUE_COUNTS_LIMIT}"
+                )));
+            }
+            let limit: i64 = raw_val.extract().map_err(|_| {
+                PyValueError::new_err(format!(
+                    "value_counts[{name:?}] must be between 1 and {MAX_VALUE_COUNTS_LIMIT}"
+                ))
+            })?;
+            if !(1..=MAX_VALUE_COUNTS_LIMIT as i64).contains(&limit) {
+                return Err(PyValueError::new_err(format!(
+                    "value_counts[{name:?}] must be between 1 and {MAX_VALUE_COUNTS_LIMIT}, got {limit}"
+                )));
+            }
+            limits.insert(name, limit as usize);
+        }
+        return Ok(limits);
+    }
+    if let Ok(seq) = value.cast::<PySequence>() {
+        let mut limits = BTreeMap::new();
+        for item in seq.try_iter()? {
+            let item = item?;
+            let Ok(name) = item.cast::<PyString>() else {
+                return Err(PyTypeError::new_err(
+                    "value_counts list items must be column name strings",
+                ));
+            };
+            limits
+                .entry(name.to_str()?.to_owned())
+                .or_insert(DEFAULT_VALUE_COUNTS_LIMIT);
+        }
+        return Ok(limits);
+    }
+    Err(PyTypeError::new_err(
+        "value_counts must be a list of column names or a dict mapping column names to limits",
+    ))
 }
 
 /// Read `reference_date=` as a `datetime.date` or a `YYYY-MM-DD` string.

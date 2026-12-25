@@ -51,6 +51,7 @@ from ._render import (
     _pct_str,
     _section_min_cost,
     _stats_cell,
+    _value_counts_summary,
 )
 from ._report_backing import _view_from_flat_summary
 from ._report_schema import _QUALITY_DIMENSIONS, REPORT_SCHEMA_VERSION
@@ -264,6 +265,7 @@ _CHECK_POLICY_DEFAULTS: dict[str, _Any] = {
     "min_value": None,
     "max_value": None,
     "column_types": None,
+    "allowed_values": None,
     "require_metrics": None,
     "scope": "full_source",
     "allow_missing_baseline": False,
@@ -272,6 +274,7 @@ _CHECK_POLICY_DEFAULTS: dict[str, _Any] = {
     "max_null_percentage_increase": None,
     "max_null_count_increase": None,
     "forbid_value_changes": None,
+    "forbid_new_values": None,
     "forbid_date_regression": None,
     "max_date_lag_increase": None,
     "max_unchanged_days": None,
@@ -1259,6 +1262,7 @@ class ProfileReport:
         min_value: _Mapping[str, float] | None = None,
         max_value: _Mapping[str, float] | None = None,
         column_types: _Mapping[str, str] | None = None,
+        allowed_values: _Mapping[str, _Sequence[_Any]] | None = None,
         require_metrics: _Sequence[str] | None = None,
         scope: str = _SCOPE_UNSET,
         baseline: ProfileReport | None = None,
@@ -1268,6 +1272,7 @@ class ProfileReport:
         max_null_percentage_increase: _Mapping[str, float] | float | None = None,
         max_null_count_increase: _Mapping[str, int] | int | None = None,
         forbid_value_changes: _Sequence[str] | None = None,
+        forbid_new_values: _Sequence[str] | None = None,
         forbid_date_regression: _Sequence[str] | None = None,
         max_date_lag_increase: _Mapping[str, int] | None = None,
         max_unchanged_days: int | None = None,
@@ -1657,6 +1662,7 @@ class ProfileReport:
             "min_value": min_value,
             "max_value": max_value,
             "column_types": column_types,
+            "allowed_values": allowed_values,
             "require_metrics": require_metrics,
             "scope": scope,
             "allow_missing_baseline": allow_missing_baseline,
@@ -1665,6 +1671,7 @@ class ProfileReport:
             "max_null_percentage_increase": max_null_percentage_increase,
             "max_null_count_increase": max_null_count_increase,
             "forbid_value_changes": forbid_value_changes,
+            "forbid_new_values": forbid_new_values,
             "forbid_date_regression": forbid_date_regression,
             "max_date_lag_increase": max_date_lag_increase,
             "max_unchanged_days": max_unchanged_days,
@@ -2080,6 +2087,9 @@ class ProfileReport:
                 and col.max is not None
             ):
                 line += f" [{_one_line(col.min)} .. {_one_line(col.max)}]"
+            vc_summary = _value_counts_summary(col)
+            if vc_summary is not None:
+                line += f" | value_counts: {vc_summary}"
             schema_items.append(line)
 
         pattern_items = []
@@ -2424,6 +2434,10 @@ class ProfileReport:
         for i, col in enumerate(self._report.column_profiles):
             bg = "#f9fafb" if i % 2 else "#ffffff"
             stats = _stats_cell(col)
+            vc_summary = _value_counts_summary(col)
+            if vc_summary is not None:
+                vc_part = f"value_counts={vc_summary}"
+                stats = f"{stats}, {vc_part}" if stats else vc_part
             pattern = _html.escape(_pattern_cell(col))
             if col.unique_count is None:
                 unique_str = ""

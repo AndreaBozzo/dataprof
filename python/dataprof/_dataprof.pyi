@@ -11,7 +11,7 @@ from collections.abc import Callable, Sequence
 from datetime import date
 from typing import Any, NoReturn
 
-from ._arguments import _NullValuesInput
+from ._arguments import _NullValuesInput, _ValueCountsInput
 
 __version__: str
 _build_commit: str | None
@@ -55,6 +55,7 @@ class ProfilerConfig:
         reference_date: date | str | None = None,
         duplicate_rows_exact_limit: int | None = None,
         unique_count_exact_limits: dict[str, int] | None = None,
+        value_counts: _ValueCountsInput | None = None,
         unique_keys: list[list[str]] | None = None,
         unique_keys_exact_limit: int | None = None,
         content_digest: bool | None = None,
@@ -88,6 +89,8 @@ class ProfilerConfig:
     def duplicate_rows_exact_limit(self) -> int | None: ...
     @property
     def unique_count_exact_limits(self) -> dict[str, int]: ...
+    @property
+    def value_counts(self) -> dict[str, int]: ...
     @property
     def unique_keys(self) -> list[list[str]]: ...
     @property
@@ -218,6 +221,9 @@ class ColumnProfile:
     #: measurement. ``None`` means the source declares no type (CSV, JSON,
     #: JSONL, Python objects, SQLite), or the report predates the field.
     native_type: dict[str, str] | None
+    #: Bounded exact value counts for a caller-named column, or ``None`` when
+    #: not requested.
+    value_counts: dict[str, Any] | None
     null_percentage: float | None
     #: Distinct-value ratio over non-null values
     #: (``unique_count / (total_count - null_count)``), or ``None`` when
@@ -302,6 +308,8 @@ class QualityPolicy:
     def needs_baseline(self) -> bool: ...
     @property
     def unique_keys(self) -> list[list[str]]: ...
+    @property
+    def value_counts(self) -> dict[str, int]: ...
 
 class FlatSummary:
     """A flat summary decoded once by the Rust runtime."""

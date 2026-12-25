@@ -447,7 +447,7 @@ fn is_canonical_decimal_spelling(trimmed: &str) -> bool {
     matches!(frac.last(), Some(b'1'..=b'9')) && frac.iter().all(u8::is_ascii_digit)
 }
 
-fn encode_float(value: f64, display: fmt::Arguments<'_>, output: &mut Vec<u8>) {
+pub(crate) fn encode_float(value: f64, display: fmt::Arguments<'_>, output: &mut Vec<u8>) {
     if value.is_nan() {
         output.push(NULL_TAG);
     } else if value == 0.0 {
@@ -671,6 +671,44 @@ pub(crate) fn sample_value(encoded: &[u8]) -> Option<String> {
         }
         _ => text(bytes),
     })
+}
+
+/// Canonical string form of one non-null text value, using the same encoding
+/// `unique_keys` and `value_counts` use (including padded-float normalization).
+pub fn canonicalize_present_text(raw: &str) -> String {
+    let mut output = Vec::new();
+    encode_present_text(raw, &mut output);
+    normalize_padded_float_encoding(raw, &mut output);
+    sample_value(&output).expect("present text cell is non-null")
+}
+
+/// [`canonicalize_present_text`] keeping every digit of a long literal, as a
+/// decimal column does.
+pub fn canonicalize_exact_text(raw: &str) -> String {
+    let mut output = Vec::new();
+    encode_present_text(raw, &mut output);
+    sample_value(&output).expect("present text cell is non-null")
+}
+
+/// [`canonicalize_present_text`] with an ambiguous slash date read month first,
+/// as `value_counts` reads a column whose other dates are month-first.
+pub fn canonicalize_present_text_month_first(raw: &str) -> String {
+    let mut output = Vec::new();
+    encode_text_month_first(raw, &mut output);
+    normalize_padded_float_encoding(raw, &mut output);
+    sample_value(&output).expect("present text cell is non-null")
+}
+
+/// Canonical string form of one floating-point value (`None` for NaN).
+pub fn canonicalize_float(value: f64) -> Option<String> {
+    let mut output = Vec::new();
+    encode_float(value, format_args!("{value}"), &mut output);
+    sample_value(&output)
+}
+
+/// Canonical string form of one boolean value (`"true"` or `"false"`).
+pub fn canonicalize_bool(value: bool) -> String {
+    if value { "true" } else { "false" }.to_owned()
 }
 
 /// XXH3-128 of a null encoding, pinned by the cell vectors.

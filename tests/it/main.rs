@@ -191,6 +191,7 @@ mod unsettled_slash_order;
 mod unterminated_quote;
 mod us_phone_pattern;
 mod value_bounds;
+mod value_counts;
 mod wide_integer_stats;
 mod wildcard_rules_without_columns;
 mod year_month_dates;

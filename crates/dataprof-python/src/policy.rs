@@ -62,6 +62,13 @@ impl PyQualityPolicy {
             .map(<[String]>::to_vec)
             .collect()
     }
+
+    /// The columns and minimum caps a profile needs for `allowed_values` and
+    /// `forbid_new_values`.
+    #[getter]
+    fn value_counts(&self) -> std::collections::BTreeMap<String, usize> {
+        self.document.policy().value_counts_requirements()
+    }
 }
 
 /// The keys of a policy file as `check()` keywords. `file` names it in errors.

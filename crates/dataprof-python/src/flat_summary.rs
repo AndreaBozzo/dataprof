@@ -338,6 +338,11 @@ fn column_to_py<'py>(py: Python<'py>, col: &FlatColumn) -> PyResult<Bound<'py, P
     } else {
         dict.set_item("native_type", py.None())?;
     }
+    if let Some(vc) = &col.value_counts {
+        dict.set_item("value_counts", crate::types::value_counts_py(py, vc)?)?;
+    } else {
+        dict.set_item("value_counts", py.None())?;
+    }
 
     write_stats_to_py(py, &dict, col.stats.as_ref())?;
 

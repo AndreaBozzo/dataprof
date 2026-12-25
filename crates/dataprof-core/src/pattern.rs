@@ -1,5 +1,33 @@
 use crate::classification::PatternCategory;
 
+/// Minimum detection confidence for the `sensitive_pattern` finding and
+/// raw-value withholding (#1067).
+pub const SENSITIVE_PATTERN_MIN_CONFIDENCE: f64 = 0.5;
+
+/// Identifier patterns that name a person. The rest of the identifier
+/// category (UUIDs, product codes, VAT numbers) identifies things.
+pub const PERSONAL_IDENTIFIER_PATTERNS: [&str; 2] = ["Codice Fiscale (IT)", "SSN (US)"];
+
+/// Whether a pattern category name and pattern name represent personal or
+/// financial data (contact, financial, US SSN, or Italian codice fiscale).
+///
+/// Shared by `findings` (`sensitive_pattern`) and raw-value withholding
+/// (`value_counts`) so both use one predicate.
+pub fn is_sensitive_pattern_name(category: &str, name: &str) -> bool {
+    [PatternCategory::Contact, PatternCategory::Financial]
+        .iter()
+        .any(|sensitive| sensitive.to_string() == category)
+        || PERSONAL_IDENTIFIER_PATTERNS.contains(&name)
+}
+
+/// Whether a detected pattern represents personal or financial data.
+pub fn is_sensitive_pattern(category: &PatternCategory, name: &str) -> bool {
+    matches!(
+        category,
+        PatternCategory::Contact | PatternCategory::Financial
+    ) || PERSONAL_IDENTIFIER_PATTERNS.contains(&name)
+}
+
 /// A detected value pattern within a column (e.g. email, phone, UUID).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[non_exhaustive]

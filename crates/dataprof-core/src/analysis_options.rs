@@ -18,6 +18,14 @@ use crate::null_tokens::NullValues;
 use crate::quality::{MetricPack, QualityDimension};
 use crate::semantic::SemanticHints;
 
+/// Default maximum distinct non-null values retained per column requested in
+/// `value_counts` (#1067).
+pub const DEFAULT_VALUE_COUNTS_LIMIT: usize = 64;
+
+/// Maximum distinct non-null values a caller may request per column in
+/// `value_counts` (#1067).
+pub const MAX_VALUE_COUNTS_LIMIT: usize = 1_024;
+
 /// What to analyze, and how, for a single profiling run.
 ///
 /// Construct with [`AnalysisOptions::default`] (analyze everything) and narrow
@@ -34,6 +42,7 @@ pub struct AnalysisOptions {
     unique_count_exact_limits: BTreeMap<String, usize>,
     unique_keys: Vec<Vec<String>>,
     unique_keys_exact_limit: Option<usize>,
+    value_counts: BTreeMap<String, usize>,
     null_values: NullValues,
 }
 
@@ -114,6 +123,65 @@ impl AnalysisOptions {
     /// The explicitly requested exact distinct limit for this column.
     pub fn unique_count_exact_limit(&self, column: &str) -> Option<usize> {
         self.unique_count_exact_limits.get(column).copied()
+    }
+
+    /// Collect exact value counts for the named columns, each up to its cap
+    /// (`1..=MAX_VALUE_COUNTS_LIMIT`) (#1067).
+    pub fn with_value_counts(mut self, limits: BTreeMap<String, usize>) -> Self {
+        self.value_counts = limits;
+        self
+    }
+
+    /// The configured value-counts caps by column name.
+    pub fn value_counts(&self) -> &BTreeMap<String, usize> {
+        &self.value_counts
+    }
+
+    /// The configured value-counts cap for `column`, if requested.
+    pub fn value_counts_limit(&self, column: &str) -> Option<usize> {
+        self.value_counts.get(column).copied()
+    }
+
+    /// Validate that every configured `value_counts` cap is in `1..=1024`.
+    pub fn validate_value_counts_limits(&self) -> Result<(), DataProfilerError> {
+        for (name, &limit) in &self.value_counts {
+            if limit == 0 || limit > MAX_VALUE_COUNTS_LIMIT {
+                return Err(DataProfilerError::invalid_config(
+                    &format!(
+                        "value_counts[{name:?}] must be between 1 and {MAX_VALUE_COUNTS_LIMIT}, got {limit}"
+                    ),
+                    &format!(
+                        "Give each named column a cap between 1 and {MAX_VALUE_COUNTS_LIMIT}."
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Validate `value_counts` limits and column names against the discovered
+    /// source schema.
+    pub fn validate_value_counts(&self, available: &[String]) -> Result<(), DataProfilerError> {
+        self.validate_value_counts_limits()?;
+        for name in self.value_counts.keys() {
+            if !available.contains(name) {
+                return Err(DataProfilerError::invalid_config(
+                    &format!("value_counts names column {name:?} absent from the source"),
+                    "Choose column names from the source schema.",
+                ));
+            }
+            if self
+                .columns
+                .as_ref()
+                .is_some_and(|columns| !columns.contains(name))
+            {
+                return Err(DataProfilerError::invalid_config(
+                    &format!("value_counts names column {name:?} excluded from profiling"),
+                    "Include that column in the column projection.",
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Count repeats in each ordered group of key columns, including groups
@@ -332,6 +400,7 @@ impl AnalysisOptions {
         self.validate_null_values(available)?;
         self.validate_unique_count_exact_limits(available)?;
         self.validate_unique_keys(available)?;
+        self.validate_value_counts(available)?;
         let Some(requested) = &self.columns else {
             return Ok(None);
         };
