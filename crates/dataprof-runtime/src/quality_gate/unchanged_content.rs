@@ -139,6 +139,7 @@ impl QualityPolicy {
             code: CheckCode::MaxUnchangedDays,
             column: None,
             baseline_column: None,
+            group: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),

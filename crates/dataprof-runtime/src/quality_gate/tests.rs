@@ -176,6 +176,7 @@ fn every_rule_leaves_a_check_when_there_are_no_columns() {
         forbid_removed_columns: _,
         forbid_added_columns: _,
         forbid_findings: _,
+        groups: _,
         // Not rules.
         timeliness_clock: _,
         scope: _,
@@ -219,6 +220,9 @@ fn every_rule_leaves_a_check_when_there_are_no_columns() {
         new().forbid_removed_columns(),
         new().forbid_added_columns(),
         new().forbid_findings([FindingCode::AllNull]),
+        new().groups(GroupPolicy::new(new().min_rows(1))),
+        new().groups(GroupPolicy::default().require(["a"])),
+        new().groups(GroupPolicy::default().forbid_removed()),
     ];
     let empty = ReportAssembler::new(source(), ExecutionMetadata::new(0, 0, 0)).build();
     let full = complete_report();

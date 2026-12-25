@@ -18,8 +18,8 @@ use serde_json::value::RawValue;
 use crate::findings::FindingCode;
 use crate::profile_report::ProfileReport;
 use crate::quality_gate::{
-    AllowedValues, FEWER_DIGITS, GateResult, NormalizedDecimal, PolicyError, PolicyScope,
-    QualityPolicy, TimelinessClockRule, bound_reads_as_itself, cmp_decimal_to_f64,
+    AllowedValues, FEWER_DIGITS, GateResult, GroupPolicy, NormalizedDecimal, PolicyError,
+    PolicyScope, QualityPolicy, TimelinessClockRule, bound_reads_as_itself, cmp_decimal_to_f64,
 };
 use crate::report_delta::ReportSide;
 
@@ -537,7 +537,7 @@ fn exponent_in_range(number: &str) -> bool {
 
 /// Every key a policy document can hold, in the order they are checked.
 #[doc(hidden)]
-pub const POLICY_KEYS: [&str; 36] = [
+pub const POLICY_KEYS: [&str; 37] = [
     "scope",
     "timeliness_clock",
     "min_rows",
@@ -571,10 +571,113 @@ pub const POLICY_KEYS: [&str; 36] = [
     "forbid_removed_columns",
     "forbid_added_columns",
     "forbid_findings",
+    "groups",
     "allow_missing_baseline",
     "require_metrics",
     "promote",
 ];
+
+/// The keys of the `groups` object: the rules of [`POLICY_KEYS`] that read one
+/// group's rows, and the two about the list of groups (#1154).
+pub const GROUP_KEYS: [&str; 22] = [
+    "min_rows",
+    "max_null_percentage",
+    "max_null_count",
+    "max_invalid_percentage",
+    "max_invalid_count",
+    "unique_columns",
+    "max_date_age",
+    "max_date_gap",
+    "min_value",
+    "max_value",
+    "column_types",
+    "allowed_values",
+    "max_null_percentage_increase",
+    "max_null_count_increase",
+    "max_distinct_drop",
+    "max_row_count_drop",
+    "max_row_count_growth",
+    "forbid_value_changes",
+    "forbid_new_values",
+    "forbid_date_regression",
+    "require",
+    "forbid_removed",
+];
+
+/// The `groups` object: rules for each group, read as the same rules of the
+/// document are.
+fn group_policy(key: Key, value: &PolicyValue) -> Result<GroupPolicy, ErrorKind> {
+    let entries = entries(key, value, "group rules to their limits")?;
+    let mut rules = Vec::new();
+    for (name, value) in entries {
+        let name = name.name();
+        if !GROUP_KEYS.contains(&name) {
+            return refuse(
+                key,
+                if POLICY_KEYS.contains(&name) {
+                    format!(
+                        "{key} does not take {name}, which is about the whole table; state it \
+                         outside {key}"
+                    )
+                } else {
+                    format!("{key} has no rule {name}. Valid: {}", GROUP_KEYS.join(", "))
+                },
+            );
+        }
+        if name != "require" && name != "forbid_removed" {
+            rules.push((name.to_string(), value.clone()));
+        }
+    }
+    // The fault is under `groups`, whose inner rules can share a name with the
+    // document's.
+    let document = PolicyDocument::build(&rules).map_err(|error| match error {
+        ErrorKind::Field { message, .. } => ErrorKind::Field {
+            key,
+            message: format!("{key}: {message}"),
+        },
+        other => other,
+    })?;
+    let mut policy = GroupPolicy::new(document.policy);
+    if let Some(rule) = policy.table_rule() {
+        return refuse(
+            key,
+            format!(
+                "{key} does not take {rule}, which is about the whole table; state it outside {key}"
+            ),
+        );
+    }
+    let stated = |rule: &str| {
+        entries
+            .iter()
+            .find(|(name, _)| name.name() == rule)
+            .map(|(_, value)| value)
+    };
+    // Named in full in the message, and reported under the document's key.
+    let under_groups = |error| match error {
+        ErrorKind::Field { message, .. } => ErrorKind::Field { key, message },
+        other => other,
+    };
+    if let Some(value) = stated("require") {
+        const REQUIRE: Key = "groups.require";
+        for item in list(REQUIRE, value, "group keys").map_err(under_groups)? {
+            let required = match item {
+                // The group of rows with a null key.
+                PolicyValue::Null => None,
+                item => Some(
+                    allowed_value_set(REQUIRE, None, &PolicyValue::List(vec![item.clone()]))
+                        .map_err(under_groups)?,
+                ),
+            };
+            policy = policy.require_key(required);
+        }
+    }
+    if let Some(value) = stated("forbid_removed")
+        && flag("groups.forbid_removed", value).map_err(under_groups)?
+    {
+        policy = policy.forbid_removed();
+    }
+    Ok(policy)
+}
 
 fn refuse_unknown_keys(fields: &[(String, PolicyValue)]) -> Result<(), ErrorKind> {
     let unknown: BTreeSet<&String> = fields
@@ -766,6 +869,7 @@ impl PolicyDocument {
                     }
                 }
                 "forbid_findings" => p = p.forbid_findings(finding_codes(key, value)?),
+                "groups" if given => p = p.groups(group_policy(key, value)?),
                 "allow_missing_baseline" => document.allow_missing_baseline = flag(key, value)?,
                 "require_metrics" => {
                     for metric in list(key, value, "metric names")? {

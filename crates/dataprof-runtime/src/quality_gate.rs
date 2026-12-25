@@ -294,6 +294,9 @@ use crate::report_delta::{
     SchemaChange, ScoreChange, Sides, date_forms_change, fingerprint_definition,
 };
 
+pub use groups::GroupPolicy;
+use groups::{GroupBaseline, groups_unavailable_message};
+
 /// Version of the serialized [`GateResult`] document.
 ///
 /// Independent of the package version and of `REPORT_SCHEMA_VERSION`. It
@@ -355,6 +358,13 @@ pub enum PolicyError {
     },
     /// A key group is empty or names a column more than once.
     InvalidUniqueKey(Vec<String>),
+    /// A rule about the whole table stands inside [`QualityPolicy::groups`],
+    /// where a group has nothing for it to read.
+    #[non_exhaustive]
+    NotAGroupRule {
+        /// The policy key of the rule.
+        rule: &'static str,
+    },
     /// The policy states no requirement at all. An empty policy passes every
     /// report, which is never what a gate is for.
     NoRequirements,
@@ -411,6 +421,11 @@ impl fmt::Display for PolicyError {
                     "unique key {columns:?} must be nonempty with distinct columns"
                 )
             }
+            Self::NotAGroupRule { rule } => write!(
+                f,
+                "{rule} is about the whole table and cannot be applied to each group; state it \
+                 outside groups"
+            ),
             Self::NoRequirements => write!(
                 f,
                 "policy states no requirement; a gate must check something"
@@ -680,6 +695,13 @@ pub enum CheckCode {
     ForbidAddedColumn,
     /// The report must hold no finding with the named code.
     ForbidFinding,
+    /// Every group must be listed, so that the rules applied to each group
+    /// were applied to all of them (#1154).
+    GroupsListed,
+    /// A named group must be in the source (#1154).
+    RequireGroup,
+    /// A group the baseline listed must still be in the source (#1154).
+    ForbidRemovedGroup,
 }
 
 impl fmt::Display for CheckCode {
@@ -718,6 +740,9 @@ impl fmt::Display for CheckCode {
             Self::ForbidRemovedColumn => write!(f, "forbid_removed_column"),
             Self::ForbidAddedColumn => write!(f, "forbid_added_column"),
             Self::ForbidFinding => write!(f, "forbid_finding"),
+            Self::GroupsListed => write!(f, "groups_listed"),
+            Self::RequireGroup => write!(f, "require_group"),
+            Self::ForbidRemovedGroup => write!(f, "forbid_removed_group"),
         }
     }
 }
@@ -934,6 +959,13 @@ pub enum NotEvaluated {
         #[schemars(with = "String")]
         current_cause: Option<&'static str>,
     },
+    /// The report lists no groups for a rule about groups to read (#1154).
+    #[non_exhaustive]
+    GroupsUnavailable {
+        /// `not_requested`, or the report's `groups.state`: `exceeded` or
+        /// `withheld`.
+        state: String,
+    },
     /// A setting that moves the score on unchanged data differs between the
     /// two reports.
     #[non_exhaustive]
@@ -969,7 +1001,8 @@ pub enum CheckStatus {
     Failed,
     /// Not evaluated, for this reason.
     NotEvaluated(NotEvaluated),
-    /// A change rule on an explicitly allowed first run without a baseline.
+    /// A change rule with nothing to compare with: an explicitly allowed first
+    /// run without a baseline, or a group that is new since the baseline.
     NotApplicable,
 }
 
@@ -1039,6 +1072,12 @@ pub struct Check {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
     pub baseline_column: Option<String>,
+    /// The group it concerns, as the key values the report's `groups` list
+    /// (`null` for the group of rows with a null key). Absent on a check about
+    /// the whole table (#1154).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Vec<Option<String>>")]
+    pub group: Option<Vec<Option<String>>>,
     /// The quality dimension it concerns, when it concerns one.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "QualityDimension")]
@@ -1472,6 +1511,7 @@ pub struct QualityPolicy {
     forbid_removed_columns: bool,
     forbid_added_columns: bool,
     forbid_findings: BTreeSet<FindingCode>,
+    groups: Option<Box<GroupPolicy>>,
     timeliness_clock: TimelinessClockRule,
     scope: PolicyScope,
 }
@@ -1992,6 +2032,12 @@ impl QualityPolicy {
                 .entry(column.clone())
                 .or_insert(dataprof_core::DEFAULT_VALUE_COUNTS_LIMIT);
         }
+        if let Some(groups) = &self.groups {
+            for (column, needed) in groups.rules.value_counts_requirements() {
+                let limit = limits.entry(column).or_insert(needed);
+                *limit = needed.max(*limit);
+            }
+        }
         limits
     }
 
@@ -2210,6 +2256,9 @@ impl QualityPolicy {
                 });
             }
         }
+        if let Some(groups) = &self.groups {
+            groups.validate()?;
+        }
         if self.is_empty() {
             return Err(PolicyError::NoRequirements);
         }
@@ -2238,6 +2287,7 @@ impl QualityPolicy {
             && self.require_metrics.is_empty()
             && self.require_columns.is_empty()
             && self.forbid_findings.is_empty()
+            && self.groups.as_ref().is_none_or(|groups| groups.is_empty())
             && !self.has_change_rules()
     }
 
@@ -2260,6 +2310,10 @@ impl QualityPolicy {
             || self.max_row_count_growth.is_some()
             || self.forbid_removed_columns
             || self.forbid_added_columns
+            || self
+                .groups
+                .as_ref()
+                .is_some_and(|groups| groups.has_change_rules())
     }
 
     /// Evaluate the policy against a report.
@@ -2293,8 +2347,21 @@ impl QualityPolicy {
         let evidence = scan_evidence(&report.execution);
         let mut checks = self.absolute_checks(report);
         if baseline_missing {
-            self.record_inapplicable_changes(&mut checks, evidence);
+            self.record_undecided_changes(
+                &mut checks,
+                evidence,
+                &CheckStatus::NotApplicable,
+                NO_BASELINE,
+            );
         }
+        checks.extend(self.group_checks(
+            report,
+            if baseline_missing {
+                GroupBaseline::Missing
+            } else {
+                GroupBaseline::NotAsked
+            },
+        ));
         GateResult {
             schema_version: GATE_RESULT_SCHEMA_VERSION,
             verdict: verdict_of(&checks),
@@ -2308,12 +2375,21 @@ impl QualityPolicy {
         }
     }
 
-    fn record_inapplicable_changes(&self, checks: &mut Vec<Check>, evidence: Evidence) {
+    /// Record each rule about change once with `status`, for a run or a group
+    /// that has no baseline to compare with.
+    fn record_undecided_changes(
+        &self,
+        checks: &mut Vec<Check>,
+        evidence: Evidence,
+        status: &CheckStatus,
+        message: &str,
+    ) {
         let mut record = |code, column: Option<&str>, dimension, expected| {
             checks.push(Check {
                 code,
                 column: column.map(str::to_owned),
                 baseline_column: None,
+                group: None,
                 dimension,
                 finding: None,
                 findings: Vec::new(),
@@ -2325,8 +2401,8 @@ impl QualityPolicy {
                 evidence,
                 bounds: None,
                 baseline: None,
-                status: CheckStatus::NotApplicable,
-                message: NO_BASELINE.to_string(),
+                status: status.clone(),
+                message: message.to_string(),
             });
         };
         if let Some(points) = self.max_quality_score_drop {
@@ -2492,97 +2568,9 @@ impl QualityPolicy {
         self.validate()?;
         let current = ReportSide::from_report(report);
         let delta = ReportDelta::between_sides(baseline, &current);
-        let identifiers = Sides {
-            a: baseline.identifier_order(),
-            b: current.identifier_order(),
-        };
-        let sides = Sides {
-            a: baseline,
-            b: &current,
-        };
         let mut checks = self.absolute_checks(report);
-        if let Some(points) = self.max_quality_score_drop {
-            checks.push(self.score_drop_check(report, &delta, &sides, &identifiers, None, points));
-        }
-        for dimension in QualityDimension::all() {
-            if let Some((_, points)) = self.max_dimension_score_drops.get(&dimension.to_string()) {
-                checks.push(self.score_drop_check(
-                    report,
-                    &delta,
-                    &sides,
-                    &identifiers,
-                    Some(dimension),
-                    *points,
-                ));
-            }
-        }
-        if let Some(percent) = self.max_row_count_drop {
-            checks.push(self.row_count_change_check(&delta, RowCountRule::Drop, percent));
-        }
-        if let Some(percent) = self.max_row_count_growth {
-            checks.push(self.row_count_change_check(&delta, RowCountRule::Growth, percent));
-        }
-        checks.extend(self.null_increase_checks(&delta, baseline, &current));
-        checks.extend(self.null_count_increase_checks(&delta, baseline, &current));
-        checks.extend(self.fingerprint_checks(&delta, &sides));
-        checks.extend(self.forbid_new_values_checks(&delta, &sides));
-        checks.extend(self.date_regression_checks(&delta, &sides));
-        checks.extend(self.date_lag_increase_checks(report, &delta, &sides));
-        if let Some(days) = self.max_unchanged_days {
-            checks.push(self.unchanged_days_check(&delta, &sides, days));
-        }
-        checks.extend(self.distinct_drop_checks(&delta, baseline, &current));
-        // Collected once, so a rule over every column does not rescan the
-        // other side's columns for each one.
-        let (baseline_names, current_names) = (column_names(baseline), column_names(&current));
-        if self.forbid_removed_columns {
-            if baseline.columns().is_empty() {
-                checks.push(self.unnamed_column_check(
-                    CheckCode::ForbidRemovedColumn,
-                    Expectation::Present,
-                    baseline,
-                    &current,
-                    CheckStatus::NotEvaluated(NotEvaluated::NotInBaseline),
-                    "the baseline has no columns, so there is none to look for",
-                ));
-            }
-            for column in baseline.columns() {
-                checks.push(self.forbid_removed_check(
-                    baseline,
-                    &current,
-                    &current_names,
-                    &column.name,
-                ));
-            }
-        }
-        if self.forbid_added_columns {
-            for column in current.columns() {
-                checks.push(self.forbid_added_check(
-                    baseline,
-                    &current,
-                    &baseline_names,
-                    &column.name,
-                ));
-            }
-            // The per-column checks cover the columns the report found. When
-            // those do not enumerate the source, a column the baseline lacked
-            // may be among the ones it did not profile, which no per-column
-            // check can name.
-            if self.scope == PolicyScope::FullSource
-                && let Some(reason) = unenumerated_columns(&current)
-            {
-                checks.push(self.unprofiled_columns_check(baseline, &current, reason));
-            } else if current.columns().is_empty() {
-                checks.push(self.unnamed_column_check(
-                    CheckCode::ForbidAddedColumn,
-                    Expectation::InBaseline,
-                    baseline,
-                    &current,
-                    CheckStatus::Passed,
-                    "the report has no columns, so none was added",
-                ));
-            }
-        }
+        checks.extend(self.change_checks(report, baseline, &current, &delta));
+        checks.extend(self.group_checks(report, GroupBaseline::Side(baseline)));
         let diagnostics = schema_diagnostics(baseline, &current, &delta);
         Ok(GateResult {
             schema_version: GATE_RESULT_SCHEMA_VERSION,
@@ -2602,6 +2590,108 @@ impl QualityPolicy {
         })
     }
 
+    /// The rules about change alone, in evaluation order.
+    fn change_checks(
+        &self,
+        report: &ProfileReport,
+        baseline: &ReportSide,
+        current: &ReportSide,
+        delta: &ReportDelta,
+    ) -> Vec<Check> {
+        let identifiers = Sides {
+            a: baseline.identifier_order(),
+            b: current.identifier_order(),
+        };
+        let sides = Sides {
+            a: baseline,
+            b: current,
+        };
+        let mut checks = Vec::new();
+        if let Some(points) = self.max_quality_score_drop {
+            checks.push(self.score_drop_check(report, delta, &sides, &identifiers, None, points));
+        }
+        for dimension in QualityDimension::all() {
+            if let Some((_, points)) = self.max_dimension_score_drops.get(&dimension.to_string()) {
+                checks.push(self.score_drop_check(
+                    report,
+                    delta,
+                    &sides,
+                    &identifiers,
+                    Some(dimension),
+                    *points,
+                ));
+            }
+        }
+        if let Some(percent) = self.max_row_count_drop {
+            checks.push(self.row_count_change_check(delta, RowCountRule::Drop, percent));
+        }
+        if let Some(percent) = self.max_row_count_growth {
+            checks.push(self.row_count_change_check(delta, RowCountRule::Growth, percent));
+        }
+        checks.extend(self.null_increase_checks(delta, baseline, current));
+        checks.extend(self.null_count_increase_checks(delta, baseline, current));
+        checks.extend(self.fingerprint_checks(delta, &sides));
+        checks.extend(self.forbid_new_values_checks(delta, &sides));
+        checks.extend(self.date_regression_checks(delta, &sides));
+        checks.extend(self.date_lag_increase_checks(report, delta, &sides));
+        if let Some(days) = self.max_unchanged_days {
+            checks.push(self.unchanged_days_check(delta, &sides, days));
+        }
+        checks.extend(self.distinct_drop_checks(delta, baseline, current));
+        // Collected once, so a rule over every column does not rescan the
+        // other side's columns for each one.
+        let (baseline_names, current_names) = (column_names(baseline), column_names(current));
+        if self.forbid_removed_columns {
+            if baseline.columns().is_empty() {
+                checks.push(self.unnamed_column_check(
+                    CheckCode::ForbidRemovedColumn,
+                    Expectation::Present,
+                    baseline,
+                    current,
+                    CheckStatus::NotEvaluated(NotEvaluated::NotInBaseline),
+                    "the baseline has no columns, so there is none to look for",
+                ));
+            }
+            for column in baseline.columns() {
+                checks.push(self.forbid_removed_check(
+                    baseline,
+                    current,
+                    &current_names,
+                    &column.name,
+                ));
+            }
+        }
+        if self.forbid_added_columns {
+            for column in current.columns() {
+                checks.push(self.forbid_added_check(
+                    baseline,
+                    current,
+                    &baseline_names,
+                    &column.name,
+                ));
+            }
+            // The per-column checks cover the columns the report found. When
+            // those do not enumerate the source, a column the baseline lacked
+            // may be among the ones it did not profile, which no per-column
+            // check can name.
+            if self.scope == PolicyScope::FullSource
+                && let Some(reason) = unenumerated_columns(current)
+            {
+                checks.push(self.unprofiled_columns_check(baseline, current, reason));
+            } else if current.columns().is_empty() {
+                checks.push(self.unnamed_column_check(
+                    CheckCode::ForbidAddedColumn,
+                    Expectation::InBaseline,
+                    baseline,
+                    current,
+                    CheckStatus::Passed,
+                    "the report has no columns, so none was added",
+                ));
+            }
+        }
+        checks
+    }
+
     fn fingerprint_checks(&self, delta: &ReportDelta, sides: &Sides<&ReportSide>) -> Vec<Check> {
         if self.forbid_value_changes.is_empty() {
             return Vec::new();
@@ -2616,6 +2706,7 @@ impl QualityPolicy {
                     code: CheckCode::ForbidValueChanges,
                     column: Some(column.clone()),
                     baseline_column: None,
+                    group: None,
                     dimension: None,
                     finding: None,
                     findings: Vec::new(),
@@ -2696,6 +2787,7 @@ impl QualityPolicy {
                     code: CheckCode::ForbidNewValues,
                     column: Some(column.clone()),
                     baseline_column: None,
+                    group: None,
                     dimension: None,
                     finding: None,
                     findings: Vec::new(),
@@ -2953,6 +3045,7 @@ impl QualityPolicy {
             code: CheckCode::AllowedValues,
             column: Some(column.to_string()),
             baseline_column: None,
+            group: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -3139,6 +3232,7 @@ impl QualityPolicy {
             code: CheckCode::ForbidDateRegression,
             column: Some(column.to_string()),
             baseline_column: None,
+            group: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -3416,6 +3510,7 @@ impl QualityPolicy {
             code: CheckCode::MaxDateLagIncrease,
             column: Some(column.to_string()),
             baseline_column: None,
+            group: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -3882,6 +3977,7 @@ impl QualityPolicy {
             code: CheckCode::ForbidFinding,
             column: None,
             baseline_column: None,
+            group: None,
             dimension: None,
             finding: Some(code),
             expected: Expectation::AtMost {
@@ -3942,6 +4038,7 @@ impl QualityPolicy {
             code: CheckCode::RequireMetric,
             column: None,
             baseline_column: None,
+            group: None,
             dimension,
             finding: None,
             findings: Vec::new(),
@@ -3990,6 +4087,7 @@ impl QualityPolicy {
             code: CheckCode::MinRows,
             column: None,
             baseline_column: None,
+            group: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -4013,6 +4111,7 @@ impl QualityPolicy {
             code: CheckCode::MinQualityScore,
             column: None,
             baseline_column: None,
+            group: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -4066,6 +4165,7 @@ impl QualityPolicy {
             code: CheckCode::MinDimensionScore,
             column: None,
             baseline_column: None,
+            group: None,
             dimension: Some(dimension),
             finding: None,
             findings: Vec::new(),
@@ -4210,6 +4310,7 @@ impl QualityPolicy {
             code: CheckCode::MaxNullPercentage,
             column: Some(column.to_string()),
             baseline_column: None,
+            group: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -4273,6 +4374,7 @@ impl QualityPolicy {
             code,
             column: None,
             baseline_column: None,
+            group: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -4334,6 +4436,7 @@ impl QualityPolicy {
             code: CheckCode::MaxNullCount,
             column: Some(column.to_string()),
             baseline_column: None,
+            group: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -4413,6 +4516,7 @@ impl QualityPolicy {
             code: CheckCode::MaxInvalidPercentage,
             column: Some(column.to_string()),
             baseline_column: None,
+            group: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -4503,6 +4607,7 @@ impl QualityPolicy {
             code: CheckCode::MaxInvalidCount,
             column: Some(column.to_string()),
             baseline_column: None,
+            group: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -4573,6 +4678,7 @@ impl QualityPolicy {
             code: CheckCode::MaxDuplicateRows,
             column: None,
             baseline_column: None,
+            group: None,
             dimension: Some(QualityDimension::Uniqueness),
             finding: None,
             findings: Vec::new(),
@@ -4663,6 +4769,7 @@ impl QualityPolicy {
             code: CheckCode::UniqueColumn,
             column: Some(column.to_string()),
             baseline_column: None,
+            group: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -4752,6 +4859,7 @@ impl QualityPolicy {
             code: CheckCode::UniqueKey,
             column: None,
             baseline_column: None,
+            group: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -4836,6 +4944,7 @@ impl QualityPolicy {
             code: CheckCode::MaxDateAge,
             column: Some(column.to_string()),
             baseline_column: None,
+            group: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -4952,6 +5061,7 @@ impl QualityPolicy {
             code: CheckCode::MaxDateGap,
             column: Some(column.to_string()),
             baseline_column: None,
+            group: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -5060,6 +5170,7 @@ impl QualityPolicy {
             code,
             column: Some(column.to_string()),
             baseline_column: None,
+            group: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -5248,6 +5359,7 @@ impl QualityPolicy {
             code: CheckCode::ColumnType,
             column: Some(column.to_string()),
             baseline_column: None,
+            group: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -5441,6 +5553,7 @@ impl QualityPolicy {
             code,
             column: None,
             baseline_column: None,
+            group: None,
             dimension,
             finding: None,
             findings: Vec::new(),
@@ -5710,6 +5823,7 @@ impl QualityPolicy {
             code: CheckCode::MaxNullPercentageIncrease,
             column: Some(column.to_string()),
             baseline_column: None,
+            group: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -5860,6 +5974,7 @@ impl QualityPolicy {
             code: CheckCode::MaxNullCountIncrease,
             column: Some(column.to_string()),
             baseline_column: None,
+            group: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -5970,6 +6085,7 @@ impl QualityPolicy {
             code,
             column: None,
             baseline_column: None,
+            group: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -6155,6 +6271,7 @@ impl QualityPolicy {
             code: CheckCode::MaxDistinctDrop,
             column: Some(column.to_string()),
             baseline_column: None,
+            group: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -6541,6 +6658,7 @@ impl QualityPolicy {
             code,
             column: Some(column.to_string()),
             baseline_column: None,
+            group: None,
             dimension: None,
             finding: None,
             findings: Vec::new(),
@@ -7201,7 +7319,10 @@ impl AllowedValues {
 
 /// Whether one side reads ambiguous slash dates month first and the other day
 /// first only by default, so the same cell can carry a different value.
-fn slash_readings_conflict(a: Option<SlashDateOrder>, b: Option<SlashDateOrder>) -> bool {
+pub(crate) fn slash_readings_conflict(
+    a: Option<SlashDateOrder>,
+    b: Option<SlashDateOrder>,
+) -> bool {
     use SlashDateOrder::{AssumedDayFirst, Mixed, MonthFirst};
     matches!(
         (a, b),
@@ -7211,7 +7332,7 @@ fn slash_readings_conflict(a: Option<SlashDateOrder>, b: Option<SlashDateOrder>)
 }
 
 /// Whether a canonical value is a date or timestamp.
-fn reads_as_date(value: &str) -> bool {
+pub(crate) fn reads_as_date(value: &str) -> bool {
     value
         .get(..10)
         .is_some_and(|day| chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").is_ok())
@@ -7304,6 +7425,7 @@ fn not_evaluated_change(mut check: Check, reason: NotEvaluated, subject: &str) -
         // Only a `forbid_finding` check, which is not a rule about change,
         // carries this reason.
         NotEvaluated::FindingNotEvaluated { .. } => FINDING_NOT_EVALUATED.to_string(),
+        NotEvaluated::GroupsUnavailable { state } => groups_unavailable_message(state),
         NotEvaluated::SlashOrderConflict => {
             format!("{subject} reads ambiguous slash dates in opposite orders")
         }
@@ -8584,7 +8706,7 @@ fn date_lag_increase_expectation(max_days: u32) -> Expectation {
     }
 }
 
-fn date_order_settled(order: Option<SlashDateOrder>) -> bool {
+pub(crate) fn date_order_settled(order: Option<SlashDateOrder>) -> bool {
     order.and_then(SlashDateOrder::alternate_reading).is_none()
 }
 
@@ -8936,6 +9058,7 @@ fn no_invalid_count_message(data_type: &DataType) -> &'static str {
     }
 }
 
+mod groups;
 pub(crate) mod unchanged_content;
 use unchanged_content::unchanged_days_expectation;
 
