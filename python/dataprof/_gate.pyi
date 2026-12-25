@@ -28,6 +28,7 @@ class QualityCheck:
     key: dict[str, Any] | None
     baseline_column: str | None
     unexpected_values: dict[str, Any] | None
+    group: tuple[str | None, ...] | None
 
     def __init__(
         self,
@@ -48,6 +49,7 @@ class QualityCheck:
         key: dict[str, Any] | None = ...,
         baseline_column: str | None = ...,
         unexpected_values: dict[str, Any] | None = ...,
+        group: tuple[str | None, ...] | None = ...,
     ) -> None: ...
     @property
     def is_violation(self) -> bool: ...

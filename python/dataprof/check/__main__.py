@@ -78,6 +78,7 @@ _POLICY_DEFAULTS: dict[str, Any] = {
     "forbid_removed_columns": False,
     "forbid_added_columns": False,
     "forbid_findings": None,
+    "groups": None,
     "timeliness_clock": "fixed",
     "allow_missing_baseline": False,
     "promote": None,
@@ -199,6 +200,13 @@ def _value_counts_limit(value: str) -> tuple[str, int]:
     if limit > 1_024:
         raise argparse.ArgumentTypeError("value_counts limit must be between 1 and 1024")
     return name, limit
+
+
+def _group_limit(value: str) -> int:
+    limit = _positive_int(value)
+    if limit > 1_024:
+        raise argparse.ArgumentTypeError("group limit must be between 1 and 1024")
+    return limit
 
 
 # The names profile_file() accepts for --format/--metric, mirroring
@@ -627,6 +635,22 @@ def _parser(argv: list[str] | None = None) -> _CheckArgumentParser:
         type=_value_counts_limit,
         help="cap exact value counts at LIMIT (1-1024) for COLUMN; repeatable",
     )
+    parser.add_argument(
+        "--group-by",
+        metavar="COLUMN",
+        help=(
+            "profile each value of COLUMN apart, for the groups rules of --policy "
+            "(which has no flag of its own)"
+        ),
+    )
+    parser.add_argument(
+        "--group-limit",
+        type=_group_limit,
+        metavar="N",
+        help="how many groups --group-by may list (1-1024, default: 64); past it none is",
+    )
+    # A policy file states these rules; no flag does.
+    parser.set_defaults(groups=None)
     parser.add_argument(
         "--allowed-values",
         dest="allowed_values",
@@ -1085,6 +1109,8 @@ def _profile_for_policy(
         duplicate_rows_exact_limit=args.duplicate_rows_exact_limit,
         unique_count_exact_limits=dict(args.unique_count_exact_limit or ()),
         value_counts=value_counts or None,
+        group_by=args.group_by,
+        group_limit=args.group_limit,
         unique_keys=policy.unique_keys or None,
         unique_keys_exact_limit=args.unique_keys_exact_limit,
         source_version=args.source_version,
@@ -1452,6 +1478,8 @@ def main(argv: list[str] | None = None) -> int:
         scheme = _url_scheme(source)
         if scheme is not None and not os.path.lexists(source):
             parser.error(_url_hint(scheme))
+    if args.group_limit is not None and args.group_by is None:
+        parser.error("--group-limit requires --group-by COLUMN")
     single = len(args.sources) == 1 and not _is_directory(args.sources[0])
     if single and args.report is not None:
         # Validate the unconditional report path against the inputs before
@@ -1476,6 +1504,11 @@ def main(argv: list[str] | None = None) -> int:
                 parser.error(f"{flag} is only supported with a single source file")
     try:
         policy = _policy(args)
+        if policy["groups"] is not None and args.group_by is None:
+            # Every such rule would be inconclusive on a report without groups.
+            raise _PolicyFieldError(
+                "groups", "groups rules need the column to group by: pass --group-by COLUMN"
+            )
     except (OSError, ValueError, RuntimeError) as exc:
         return _policy_error(args, exc, several_sources=not single)
     if single:

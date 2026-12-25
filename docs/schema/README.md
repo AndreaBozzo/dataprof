@@ -1562,6 +1562,24 @@ group row counts sum to `execution.rows_processed`. What a missing group means:
 | Records skipped (`error_count` above 0) | not observed: a skipped record may have held it |
 | `state: "exceeded"` or `state: "withheld"` | not observed |
 
+### Rules and comparison per group
+
+A gate result can hold a rule applied to one group (`groups` in a policy file).
+These additions are absent from the result of a policy without `groups`:
+
+| field | value | meaning |
+| --- | --- | --- |
+| `checks[].group` | `["EMEA"]`, `[null]` | the key of the group the check is about |
+| `checks[].code` | `groups_listed` | whether the group rules reached every group of the source; `observed` is the number of groups |
+| `checks[].code` | `require_group` | a group named in `require` has rows |
+| `checks[].code` | `forbid_removed_group` | a group the baseline lists still has rows |
+| `checks[].reason` | `groups_unavailable` | the report lists no groups; `state` is `not_requested`, `exceeded` or `withheld` |
+
+A `ReportDelta` (`compare()` in Python) carries `groups` when either side was
+profiled with `group_by`: `columns`, `state`, `added`, `removed`, `not_observed`
+and `common`. `not_observed` holds the keys one side lists and the other cannot
+speak for, by the table above.
+
 ## v1 additive change: `metric_semantics.date_forms`
 
 `metric_semantics` gains one definition:

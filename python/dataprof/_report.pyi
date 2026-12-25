@@ -211,6 +211,7 @@ class ProfileReport:
         forbid_removed_columns: bool = ...,
         forbid_added_columns: bool = ...,
         forbid_findings: Sequence[str] | None = ...,
+        groups: Mapping[str, Any] | None = ...,
         timeliness_clock: str = ...,
     ) -> QualityGateResult:
         """Evaluate a quality policy and return the structured result."""

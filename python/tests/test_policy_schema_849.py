@@ -61,6 +61,9 @@ def _entrypoint_accepts(tmp_path: Path, document: Any, baseline_delta: Any) -> b
 def test_schema_properties_equal_policy_defaults(schema: dict[str, Any]) -> None:
     assert set(schema["properties"]) == set(_POLICY_DEFAULTS)
     assert schema["additionalProperties"] is False
+    assert schema["$defs"]["GroupRules"]["additionalProperties"] is False
+    every_rule = dict(VALID_FIXTURES)["every_group_rule"]["groups"]
+    assert set(schema["$defs"]["GroupRules"]["properties"]) == set(every_rule)
 
 
 def test_schema_enums_equal_runtime_vocabularies(schema: dict[str, Any]) -> None:
@@ -86,6 +89,37 @@ def test_schema_description_documents_runtime_only_rules(schema: dict[str, Any])
 
 
 VALID_FIXTURES: list[tuple[str, Any]] = [
+    (
+        "every_group_rule",
+        {
+            "groups": {
+                "min_rows": 10,
+                "max_null_percentage": {"*": 10},
+                "max_null_count": 5,
+                "max_invalid_percentage": {"amount": 2.5},
+                "max_invalid_count": {"amount": 0},
+                "unique_columns": ["id"],
+                "max_date_age": {"d": 7},
+                "max_date_gap": {"d": 1},
+                "min_value": {"amount": 0},
+                "max_value": {"amount": 10.5},
+                "column_types": {"id": "integer"},
+                "allowed_values": {"status": ["a", 1, True]},
+                "max_null_percentage_increase": 1,
+                "max_null_count_increase": {"*": 1},
+                "max_distinct_drop": 10,
+                "max_row_count_drop": 10,
+                "max_row_count_growth": 200,
+                "forbid_value_changes": ["id"],
+                "forbid_new_values": ["status"],
+                "forbid_date_regression": ["d"],
+                "require": ["EMEA", 1, True, None],
+                "forbid_removed": True,
+            }
+        },
+    ),
+    ("group_rules_left_out", {"min_rows": 1, "groups": None}),
+    ("group_list_left_out", {"min_rows": 1, "groups": {"require": None, "min_rows": None}}),
     (
         "all_absolute_rules_and_wildcards",
         {
@@ -206,6 +240,15 @@ def test_valid_policy_fixtures_agree_with_entrypoint(
 
 
 INVALID_FIXTURES: list[tuple[str, Any]] = [
+    ("groups_table_rule", {"groups": {"min_quality_score": 90}}),
+    ("groups_unknown_rule", {"groups": {"min_row": 1}}),
+    ("groups_key_group", {"groups": {"unique_columns": [["a", "b"]]}}),
+    ("groups_nested", {"groups": {"groups": {"min_rows": 1}}}),
+    ("groups_list", {"groups": ["EMEA"]}),
+    ("groups_bad_inner_value", {"groups": {"min_rows": -1}}),
+    ("groups_require_string", {"groups": {"require": "EMEA"}}),
+    ("groups_require_nested", {"groups": {"require": [["EMEA"]]}}),
+    ("groups_forbid_removed_null", {"min_rows": 1, "groups": {"forbid_removed": None}}),
     ("unknown_key", {"typo": 90}),
     (
         "dollar_schema_key_refused",

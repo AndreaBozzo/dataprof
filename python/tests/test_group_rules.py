@@ -1,0 +1,231 @@
+"""Rules per group (`check(groups=)`), the CLI flags and `compare()` groups (#1154).
+
+`tests/it/group_rules.rs` holds the evidence table; these cover what the Python
+layer adds: the keyword, the result fields, the command line and the outputs.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import dataprof as dp
+import jsonschema
+import pyarrow as pa
+import pytest
+from dataprof.check import __main__ as entrypoint
+
+SCHEMA = Path(__file__).resolve().parents[2] / "docs/schema/gate-result.v1.schema.json"
+CSV = "region,date,amount\nDE,2026-06-19,1\nDE,2026-06-20,2\nIT,2026-06-04,3\nIT,2026-06-05,\n"
+
+
+def _grouped(text: str = CSV, **options: Any) -> dp.ProfileReport:
+    options.setdefault("group_by", "region")
+    return dp.profile(text.encode(), format="csv", reference_date="2026-06-20", **options)
+
+
+def _outcomes(result: dp.QualityGateResult) -> list[tuple[Any, ...]]:
+    return [(check.code, check.column, check.group, check.status) for check in result]
+
+
+def test_a_stopped_group_fails_while_the_table_passes() -> None:
+    report = _grouped()
+    assert report.check(max_date_age={"date": 3}).verdict == "pass"
+    result = report.check(groups={"max_date_age": {"date": 3}, "require": ["DE", "FR", None]})
+    assert result.verdict == "fail"
+    assert _outcomes(result) == [
+        ("groups_listed", None, None, "passed"),
+        ("require_group", None, ("DE",), "passed"),
+        ("require_group", None, ("FR",), "failed"),
+        ("require_group", None, (None,), "failed"),
+        ("max_date_age", "date", ("DE",), "passed"),
+        ("max_date_age", "date", ("IT",), "failed"),
+    ]
+    text = str(result)
+    assert 'failed: max_date_age [date, group "IT"]' in text
+    assert "failed: require_group [group null]" in text
+
+
+def test_the_result_document_is_the_one_rust_writes() -> None:
+    report = _grouped()
+    baseline = _grouped("region,amount\nDE,1\nFR,2\n")
+    result = report.check(
+        baseline=baseline,
+        groups={"require": ["DE"], "forbid_removed": True, "max_row_count_drop": 5},
+    )
+    document = result.to_dict()
+    native = json.loads(
+        report._native_report.quality_gate_json(  # type: ignore[union-attr]
+            dp._gate._Policy(
+                groups={"require": ["DE"], "forbid_removed": True, "max_row_count_drop": 5},
+                baseline=baseline._delta_input(),
+            )._native,  # ty: ignore[unresolved-attribute]
+            baseline._delta_input(),
+        )
+    )
+    for ours, rust in zip(document["checks"], native["checks"], strict=True):
+        assert list(ours.items()) == list(rust.items())
+    jsonschema.Draft202012Validator(json.loads(SCHEMA.read_text(encoding="utf-8"))).validate(
+        document
+    )
+    # A check about the table carries no group.
+    assert "group" not in report.check(min_rows=1).to_json()
+
+
+def test_every_input_gives_the_same_checks(tmp_path: Path) -> None:
+    rows = [
+        {"region": "DE", "code": 1, "amount": 1.5},
+        {"region": "DE", "code": 2, "amount": None},
+        {"region": "IT", "code": 1, "amount": 9.5},
+        {"region": None, "code": 3, "amount": 2.5},
+    ]
+    csv = tmp_path / "rows.csv"
+    csv.write_text("region,code,amount\nDE,1,1.5\nDE,2,\nIT,1,9.5\n,3,2.5\n", encoding="utf-8")
+    jsonl = tmp_path / "rows.jsonl"
+    jsonl.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    groups = {
+        "max_null_count": {"amount": 0},
+        "max_value": {"amount": 5},
+        "unique_columns": ["code"],
+        "require": ["IT", None, "FR"],
+    }
+    results = {
+        name: dp.profile(source, group_by="region").check(groups=groups).to_dict()["checks"]
+        for name, source in {
+            "csv": csv,
+            "jsonl": jsonl,
+            "rows": rows,
+            "arrow": pa.Table.from_pylist(rows),
+        }.items()
+    }
+    assert len(results["csv"]) == 13
+    wrong = [name for name, checks in results.items() if checks != results["csv"]]
+    assert wrong == []
+
+
+def test_group_rules_ask_for_what_they_need() -> None:
+    report = _grouped()
+    with pytest.raises(ValueError, match="forbid_removed in groups"):
+        report.check(groups={"forbid_removed": True})
+    first_run = report.check(groups={"forbid_removed": True}, allow_missing_baseline=True)
+    assert first_run.verdict == "pass"
+    for groups, message in (
+        ({"min_quality_score": 90}, "groups does not take min_quality_score"),
+        ({"min_row": 1}, "groups has no rule min_row"),
+        ({"min_rows": -1}, "groups: min_rows must be"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            report.check(groups=groups)
+    with pytest.raises(ValueError, match="no requirement"):
+        report.check(groups={})
+    ungrouped = dp.profile(CSV.encode(), format="csv").check(groups={"min_rows": 1})
+    assert ungrouped.verdict == "inconclusive"
+    assert ungrouped.unevaluated[0].reason == {
+        "reason": "groups_unavailable",
+        "state": "not_requested",
+    }
+
+
+def test_withheld_keys_stay_out_of_the_result() -> None:
+    text = "email,amount\nleaky-a@example.com,1\nleaky-b@example.com,2\n"
+    report = _grouped(text, group_by="email")
+    result = report.check(
+        baseline=report, groups={"min_rows": 5, "forbid_removed": True, "require": ["x"]}
+    )
+    assert result.verdict == "inconclusive"
+    assert "leaky" not in result.to_json() + str(result) + json.dumps(report.compare(report))
+
+    # A sensitive column inside the groups of another one.
+    text = "region,email\nDE,leaky-a@example.com\nDE,leaky-b@example.com\n"
+    report = _grouped(text, value_counts=["email"])
+    result = report.check(groups={"allowed_values": {"email": ["x"]}})
+    assert "leaky" not in result.to_json() + str(result) + json.dumps(report.compare(report))
+
+
+def test_compare_pairs_groups_from_live_and_saved_reports(tmp_path: Path) -> None:
+    before, after = (
+        _grouped("region,amount\nA,1\nA,2\nB,3\n"),
+        _grouped("region,amount\nA,9\nC,3\n"),
+    )
+    delta = before.compare(after)["groups"]
+    assert (delta["added"], delta["removed"]) == ([["C"]], [["B"]])
+    assert delta["common"][0]["rows"] == {"a": 2, "b": 1}
+    assert delta["common"][0]["columns"]["amount"]["statistics"]["max"]["delta"] == 7
+    saved = tmp_path / "before.json"
+    before.save(saved)
+    assert dp.ProfileReport.load(saved).compare(after)["groups"] == delta
+    assert dp.ProfileReport.from_dict(before.to_dict()).compare(after)["groups"] == delta
+    partial = _grouped("region,amount\nA,1\nA,2\nB,3\n", max_rows=2)
+    assert before.compare(partial)["groups"]["not_observed"] == {"a": [], "b": [["B"]]}
+    plain = dp.profile(b"region,amount\nA,1\n", format="csv")
+    assert "groups" not in plain.compare(plain)
+
+
+def _cli(capsys: pytest.CaptureFixture[str], *argv: object) -> tuple[int, dict[str, Any], str]:
+    code = entrypoint.main([str(arg) for arg in (*argv, "--json")])
+    out, err = capsys.readouterr()
+    return code, json.loads(out), err
+
+
+def test_the_command_line_groups_by_a_column(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = tmp_path / "daily.csv"
+    source.write_text(CSV, encoding="utf-8")
+    policy = tmp_path / "policy.json"
+    policy.write_text(
+        json.dumps({"groups": {"max_date_age": {"date": 3}, "forbid_removed": True}}),
+        encoding="utf-8",
+    )
+    baseline = tmp_path / "baseline.json"
+    _grouped(CSV + "FR,2026-06-20,1\n").save(baseline)
+    flags = ("--policy", policy, "--reference-date", "2026-06-20")
+
+    code, document, err = _cli(
+        capsys, source, *flags, "--baseline", baseline, "--group-by", "region"
+    )
+    assert code == 1
+    failed = [(c["code"], c["group"]) for c in document["checks"] if c["status"] == "failed"]
+    assert failed == [("forbid_removed_group", ["FR"]), ("max_date_age", ["IT"])]
+    assert 'max_date_age [date, group "IT"]' in err
+
+    # Too many groups decide nothing, and the message says what to raise.
+    code, document, err = _cli(
+        capsys, source, *flags, "--baseline", baseline, "--group-by", "region", "--group-limit", 1
+    )
+    assert code == 2
+    assert "group_limit" in err
+
+    code, document, _ = _cli(capsys, source, *flags, "--baseline", baseline)
+    assert code == 3
+    assert document["error"]["kind"] == "policy"
+    assert "pass --group-by COLUMN" in document["error"]["message"]
+
+
+def test_the_command_line_groups_each_of_several_sources(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name, text in (("a.csv", CSV), ("b.csv", CSV.replace("IT,2026-06-04,3\n", ""))):
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    policy = tmp_path / "policy.json"
+    policy.write_text('{"groups": {"min_rows": 2}}', encoding="utf-8")
+    code, document, _ = _cli(
+        capsys, tmp_path / "a.csv", tmp_path / "b.csv", "--policy", policy, "--group-by", "region"
+    )
+    assert code == 1
+    assert [entry["result"]["verdict"] for entry in document["sources"]] == ["pass", "fail"]
+
+
+@pytest.mark.parametrize(
+    "flags", [("--group-limit", "5"), ("--group-by", "region", "--group-limit", "1025")]
+)
+def test_the_command_line_refuses_a_group_limit(
+    flags: tuple[str, ...], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = tmp_path / "daily.csv"
+    source.write_text(CSV, encoding="utf-8")
+    with pytest.raises(SystemExit) as exit_info:
+        entrypoint.main([str(source), "--min-rows", "1", *flags])
+    assert exit_info.value.code == 3
+    assert "group" in capsys.readouterr().err
