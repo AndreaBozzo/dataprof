@@ -14,7 +14,7 @@ use super::canonical_value::{
     sample_value,
 };
 #[cfg(feature = "arrow")]
-use super::canonical_value::{arrow_text, encode_arrow, encode_present_arrow};
+use super::canonical_value::{arrow_text, encode_arrow, encode_present_arrow, pattern_text};
 use super::datetime::{SlashReading, SlashTally, reads_month_first, slash_reading};
 use super::value_counts::detect_sensitive_value_pattern;
 use crate::analysis::patterns::PatternTallies;
@@ -103,8 +103,8 @@ struct Cell {
     slash: SlashTally,
     /// Whether some cell of the column differed between its two readings.
     ambiguous: bool,
-    /// Patterns over the text cells as written, which decide whether the
-    /// column's values may appear in a sample.
+    /// Patterns over the text cells as written and the canonical text of typed
+    /// cells, which decide whether the column's values may appear in a sample.
     written: PatternTallies,
     written_rows: usize,
 }
@@ -127,6 +127,14 @@ impl Cell {
                 self.month_first.clear();
             }
         }
+    }
+
+    #[cfg(feature = "arrow")]
+    fn record_typed_patterns(&mut self) {
+        if let Some(text) = pattern_text(&self.day_first) {
+            self.written.record(&text, false, None);
+        }
+        self.written_rows += 1;
     }
 
     fn record_patterns(&mut self, trimmed: &str) {
@@ -297,13 +305,13 @@ impl CompositeKeyTracker {
                     "Choose scalar key columns.",
                 )
             })?;
-            if cell.day_first.as_slice() != [NULL_TAG]
-                && let Some(text) = arrow_text(array, row)
-            {
-                if normalize_padded_float_encoding(text, &mut cell.day_first) {
-                    cell.record_patterns(text.trim());
-                } else {
-                    cell.read_text(text);
+            if cell.day_first.as_slice() != [NULL_TAG] {
+                match arrow_text(array, row) {
+                    Some(text) if normalize_padded_float_encoding(text, &mut cell.day_first) => {
+                        cell.record_patterns(text.trim());
+                    }
+                    Some(text) => cell.read_text(text),
+                    None => cell.record_typed_patterns(),
                 }
             }
         }
@@ -427,8 +435,10 @@ impl Key {
             _ => &self.day_first,
         };
         let mut summary = counts.summary(self, conflict);
-        summary.samples_withheld =
-            self.sensitive_column(cells, &summary.sample_repeated_keys, locale);
+        if summary.repeated_rows > 0 {
+            summary.samples_withheld =
+                self.sensitive_column(cells, &summary.sample_repeated_keys, locale);
+        }
         if summary.samples_withheld.is_some() {
             summary.sample_repeated_keys.clear();
         }
@@ -451,17 +461,14 @@ impl Key {
     }
 
     /// The first column whose values a sample may not show: its rows match a
-    /// sensitive pattern, or the sampled values themselves do, as for a typed
-    /// column without a written form.
+    /// sensitive pattern, or the sampled values themselves do where few rows
+    /// hold them.
     fn sensitive_column(
         &self,
         cells: &[Cell],
         samples: &[Vec<Option<String>>],
         locale: Option<Locale>,
     ) -> Option<KeySamplesWithheld> {
-        if samples.is_empty() {
-            return None;
-        }
         let columns = self.columns.iter().zip(&self.fields).enumerate();
         columns
             .into_iter()
@@ -646,19 +653,17 @@ mod tests {
 
     #[test]
     fn a_sensitive_column_is_found_however_rows_are_split() {
-        // The repeated key is not an email: only the merged rows tell. Three
-        // copies, so one half always repeats it and holds a sample.
+        // The repeated key is not an email: only the merged rows tell. A cut
+        // between its two copies leaves the repeat without a sample.
         let rows = [
-            ("plain", "1"),
             ("plain", "1"),
             ("plain", "1"),
             ("a@example.com", "2"),
             ("b@example.com", "3"),
             ("c@example.com", "4"),
-            ("d@example.com", "5"),
         ];
         for summary in every_split(&rows) {
-            assert_eq!(summary.repeated_rows, 2);
+            assert_eq!(summary.repeated_rows, 1);
             assert!(summary.sample_repeated_keys.is_empty(), "{summary:?}");
             let withheld = summary.samples_withheld.expect("withheld");
             assert_eq!((&*withheld.column, &*withheld.reason), ("a", "Email"));

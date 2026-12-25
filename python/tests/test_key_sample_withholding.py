@@ -40,6 +40,26 @@ def test_every_input_withholds_the_samples(tmp_path: Path) -> None:
         assert loaded.to_dict()["composite_keys"] == report.composite_keys, name
 
 
+def test_a_frequent_number_is_withheld_among_other_repeats() -> None:
+    # One of five sampled keys is a card number, and it fills most rows.
+    values = [4111111111111111] * 95 + [1, 1, 2, 2, 3, 3, 4, 4]
+    ints = pa.array(values, pa.int64())
+    exposed = []
+    for name, data in {
+        "rows": [{"card": value} for value in values],
+        "int64": pa.table({"card": ints}),
+        "float64": pa.table({"card": ints.cast(pa.float64())}),
+        "decimal128": pa.table({"card": ints.cast(pa.decimal128(20, 0))}),
+        "dictionary": pa.table({"card": ints.dictionary_encode()}),
+        "pandas": pd.DataFrame({"card": values}),
+    }.items():
+        keys = dp.profile(data, unique_keys=[["card"]]).composite_keys
+        assert keys is not None
+        if keys[0].get("samples_withheld") != {"column": "card", "reason": "Credit Card"}:
+            exposed.append(name)
+    assert exposed == []
+
+
 def test_a_number_column_is_read_by_its_sampled_values() -> None:
     cards = pa.table({"card": pa.array([4111111111111111, 4111111111111111, 7], pa.int64())})
     report = dp.profile(cards, unique_keys=[["card"]])

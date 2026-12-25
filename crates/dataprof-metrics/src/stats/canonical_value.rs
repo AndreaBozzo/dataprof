@@ -632,6 +632,21 @@ fn timestamp(seconds: i64, subsecond: u32, tag: u8, output: &mut Vec<u8>) {
     tagged(tag, &nanos.to_be_bytes(), output);
 }
 
+/// The canonical text of a typed cell, for matching patterns. `None` for null,
+/// boolean, date, timestamp and binary cells, whose form no sensitive pattern takes.
+#[cfg(feature = "arrow")]
+pub(crate) fn pattern_text(encoded: &[u8]) -> Option<std::borrow::Cow<'_, str>> {
+    match *encoded.first()? {
+        NULL_TAG | BOOLEAN | DATE | ZONED | NAIVE | BINARY => None,
+        FLOAT | WIDE_DECIMAL => sample_value(encoded).map(Into::into),
+        _ => Some(
+            std::str::from_utf8(&encoded[1..])
+                .expect("cell payload is UTF-8")
+                .into(),
+        ),
+    }
+}
+
 pub(crate) fn sample_value(encoded: &[u8]) -> Option<String> {
     use fmt::Write as _;
 
