@@ -138,6 +138,15 @@
         "unique_keys": {
           "$ref": "#/$defs/UniqueKeySettings",
           "description": "Requested key groups and their effective distinct limit."
+        },
+        "value_counts": {
+          "additionalProperties": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "description": "Caller-chosen exact value-counts caps, by profiled column name (#1067).",
+          "type": "object"
         }
       },
       "required": [
@@ -313,6 +322,17 @@
             "null"
           ]
         },
+        "value_counts": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ColumnValueCounts"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Bounded exact counts of canonical non-null values when the caller named\nthis column in `value_counts` (#1067). Absent when not requested."
+        },
         "zero_padded_count": {
           "description": "Of the values `type_homogeneity` counted as `numeric`, how many keep a\nleading zero: `007`, a postal code `08001` (#788).\n\nAt least 1% of them makes the column digit codes, typed `string` with\nno mean (#814). Fewer are strays among quantities: the column stays\nnumeric and reads each as the number it spells, so `007` counts as 7.\n\nCounted over the same values as `type_homogeneity`, and present\nwhenever it is. `None` means the count did not run, including a report\nwritten before dataprof recorded it; `Some(0)` means none were found.",
           "format": "uint",
@@ -423,6 +443,79 @@
           },
           "required": [
             "Boolean"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ColumnValueCounts": {
+      "description": "Bounded exact value counts for a caller-named column (#1067).\n\nValues use the canonical cell encoding shared with `unique_keys`, so CSV\ntext and typed Arrow columns agree. Ordered by `count` descending, then by\n`value`. Nulls are not listed (`null_count` holds them under the report's\nnull vocabulary). Because equivalent canonical spellings collapse (`1`,\n`1.0`, `1e0`), the number of listed values can be fewer than `unique_count`.",
+      "oneOf": [
+        {
+          "description": "Every distinct non-null value of the rows read is listed.",
+          "properties": {
+            "limit": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "state": {
+              "const": "complete",
+              "type": "string"
+            },
+            "values": {
+              "items": {
+                "$ref": "#/$defs/ValueCountItem"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "state",
+            "limit",
+            "values"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "More than `limit` distinct non-null values were seen; no values are retained.",
+          "properties": {
+            "limit": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "state": {
+              "const": "exceeded",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "limit"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A sensitive pattern matched the held values; no values are retained and\n`reason` names the pattern.",
+          "properties": {
+            "limit": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "state": {
+              "const": "withheld",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "limit",
+            "reason"
           ],
           "type": "object"
         }
@@ -2584,6 +2677,16 @@
             "null"
           ]
         },
+        "value_counts": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ColumnValueCounts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "zero_padded_count": {
           "format": "uint",
           "minimum": 0,
@@ -4602,6 +4705,24 @@
           "type": "string"
         }
       ]
+    },
+    "ValueCountItem": {
+      "description": "One distinct non-null canonical value and its row count in a column (#1067).",
+      "properties": {
+        "count": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "value",
+        "count"
+      ],
+      "type": "object"
     },
     "ValueFacts": {
       "description": "Which values are counted by column type inference and quality checks,\nand which dimensions carry `score_bounds` intervals.\n\nThrough 0.14, engines with bounded samples used those samples for type\ninference, lexical forms, consistency, precision, accuracy rules and\ntimeliness. Reports from those releases omit this definition.",

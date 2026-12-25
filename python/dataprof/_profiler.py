@@ -6,7 +6,7 @@ from datetime import date as _date
 from typing import Any as _Any, NoReturn as _NoReturn
 
 from ._api import profile
-from ._arguments import _NullValuesInput, _removed_option_error
+from ._arguments import _NullValuesInput, _removed_option_error, _ValueCountsInput
 from ._dataprof import ProfilerConfig, StopCondition
 from ._report import ProfileReport
 
@@ -196,6 +196,16 @@ class Profiler:
     def unique_count_exact_limits(self, limits: dict[str, int]) -> Profiler:
         """Keep exact distinct counts for the named columns up to their limits."""
         self._kwargs["unique_count_exact_limits"] = dict(limits)
+        return self
+
+    def value_counts(self, columns: _ValueCountsInput) -> Profiler:
+        """Collect bounded exact value counts for the named columns (default cap 64, max 1024)."""
+        if isinstance(columns, dict):
+            self._kwargs["value_counts"] = dict(columns)
+        elif isinstance(columns, (list, tuple)):
+            self._kwargs["value_counts"] = list(columns)
+        else:
+            self._kwargs["value_counts"] = columns
         return self
 
     def null_values(self, values: _NullValuesInput | None) -> Profiler:

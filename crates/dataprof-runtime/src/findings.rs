@@ -37,8 +37,8 @@ use std::fmt;
 
 use dataprof_core::serde_helpers::rounded_2;
 use dataprof_core::{
-    DataSource, DataType, DelimiterDetection, FileFormat, KeyColumnSource, PatternCategory,
-    TypeHomogeneity, ValueFacts,
+    DataSource, DataType, DelimiterDetection, FileFormat, KeyColumnSource,
+    SENSITIVE_PATTERN_MIN_CONFIDENCE, TypeHomogeneity, ValueFacts, is_sensitive_pattern_name,
 };
 
 use crate::profile_report::ProfileReport;
@@ -54,14 +54,6 @@ pub const DEFAULT_NULL_HEAVY_PERCENTAGE: f64 = 20.0;
 /// Default for [`FindingPolicy::mixed_types_percentage`]. Matches the
 /// `mixed types` flag in the Python binding's `to_llm_context()`.
 pub const DEFAULT_MIXED_TYPES_PERCENTAGE: f64 = 5.0;
-
-/// Pattern confidence a detection needs before a finding reports it: the
-/// threshold validity scoring and the report summaries already use.
-const MIN_PATTERN_CONFIDENCE: f64 = 0.5;
-
-/// Identifier patterns that name a person. The rest of the identifier
-/// category (UUIDs, product codes, VAT numbers) identifies things.
-const PERSONAL_IDENTIFIER_PATTERNS: [&str; 2] = ["Codice Fiscale (IT)", "SSN (US)"];
 
 /// How much attention a finding asks for.
 ///
@@ -1552,14 +1544,6 @@ fn skip_unless_complete(
     }
 }
 
-/// Whether a detected pattern names personal or financial data.
-fn is_sensitive(category: &str, name: &str) -> bool {
-    [PatternCategory::Contact, PatternCategory::Financial]
-        .iter()
-        .any(|sensitive| sensitive.to_string() == category)
-        || PERSONAL_IDENTIFIER_PATTERNS.contains(&name)
-}
-
 fn sensitive_patterns(index: usize, column: &ColumnFacts, non_null: usize, out: &mut Collector) {
     let Some(patterns) = column.patterns.as_ref() else {
         out.skip(
@@ -1579,8 +1563,8 @@ fn sensitive_patterns(index: usize, column: &ColumnFacts, non_null: usize, out: 
         return;
     }
     for pattern in patterns {
-        if pattern.confidence < MIN_PATTERN_CONFIDENCE
-            || !is_sensitive(&pattern.category, &pattern.name)
+        if pattern.confidence < SENSITIVE_PATTERN_MIN_CONFIDENCE
+            || !is_sensitive_pattern_name(&pattern.category, &pattern.name)
         {
             continue;
         }
@@ -1730,7 +1714,7 @@ impl Collector {
 mod tests {
     use dataprof_core::{
         ColumnProfile, CsvSourceMetadata, DataSource, ExecutionMetadata, FileFormat, Pattern,
-        TruncationReason, TypeHomogeneity,
+        PatternCategory, TruncationReason, TypeHomogeneity,
     };
     use dataprof_metrics::{
         MetricConfidence, QualityAssessment, QualityMetrics, TimelinessMetrics, UniquenessMetrics,

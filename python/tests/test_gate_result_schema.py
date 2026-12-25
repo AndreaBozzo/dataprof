@@ -27,8 +27,8 @@ def validator() -> Any:
 
 def _results() -> dict[str, dp.QualityGateResult]:
     keys = [["id", "amount"]]
-    base = dp.profile(BASE, format="csv", unique_keys=keys)
-    following = dp.profile(NEXT, format="csv", unique_keys=keys)
+    base = dp.profile(BASE, format="csv", unique_keys=keys, value_counts=["amount"])
+    following = dp.profile(NEXT, format="csv", unique_keys=keys, value_counts=["amount"])
     rules: dict[str, Any] = {
         "max_row_count_drop": 50,
         "max_quality_score_drop": 5,
@@ -38,6 +38,8 @@ def _results() -> dict[str, dp.QualityGateResult]:
         "max_invalid_percentage": {"amount": 0},
         "max_invalid_count": {"amount": 0},
         "column_types": {"amount": "integer"},
+        "allowed_values": {"amount": [10, 20, 30, 40]},
+        "forbid_new_values": ["amount"],
     }
     return {
         "pass": base.check(min_rows=1),

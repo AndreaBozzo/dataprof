@@ -156,6 +156,7 @@ class ColumnProfile(_View):
     numeric_date_form = _Field[str | None]()
     pattern_values_checked = _Field[int | None]()
     native_type = _Field[dict[str, str] | None]()
+    value_counts = _Field[dict[str, Any] | None]()
     fingerprint = _Field[str | None]()
     null_percentage = _Field[float | None]()
     #: Distinct-value ratio over non-null values

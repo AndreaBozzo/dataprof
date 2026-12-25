@@ -74,6 +74,8 @@ pub struct ProfilerConfig {
     pub duplicate_rows_exact_limit: Option<usize>,
     /// Explicit distinct-count limits by column name.
     pub unique_count_exact_limits: std::collections::BTreeMap<String, usize>,
+    /// Exact value-counts caps by column name (#1067).
+    pub value_counts: std::collections::BTreeMap<String, usize>,
     /// Requested groups of key columns.
     pub unique_keys: Vec<Vec<String>>,
     /// Maximum distinct keys retained per group.
@@ -113,6 +115,7 @@ impl Default for ProfilerConfig {
             reference_date: None,
             duplicate_rows_exact_limit: None,
             unique_count_exact_limits: std::collections::BTreeMap::new(),
+            value_counts: std::collections::BTreeMap::new(),
             unique_keys: Vec::new(),
             unique_keys_exact_limit: None,
             positive_columns: Vec::new(),
@@ -360,6 +363,42 @@ impl Profiler {
         limits: std::collections::BTreeMap<String, usize>,
     ) -> Self {
         self.config.unique_count_exact_limits = limits;
+        self
+    }
+
+    /// Collect exact value counts for the named columns, each up to its cap
+    /// (`1..=MAX_VALUE_COUNTS_LIMIT`) (#1067).
+    pub fn value_counts(mut self, limits: std::collections::BTreeMap<String, usize>) -> Self {
+        self.config.value_counts = limits;
+        self
+    }
+
+    /// Collect exact value counts for the named columns using the default cap
+    /// (`DEFAULT_VALUE_COUNTS_LIMIT`, 64) (#1067).
+    pub fn value_counts_columns<I, S>(mut self, columns: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        for column in columns {
+            self.config
+                .value_counts
+                .entry(column.into())
+                .or_insert(dataprof_core::DEFAULT_VALUE_COUNTS_LIMIT);
+        }
+        self
+    }
+
+    /// Add the value-counts requirements of a quality policy (`allowed_values`
+    /// and `forbid_new_values`) to the profiling options.
+    pub fn value_counts_from_policy(mut self, policy: &QualityPolicy) -> Self {
+        for (column, needed) in policy.value_counts_requirements() {
+            self.config
+                .value_counts
+                .entry(column)
+                .and_modify(|existing| *existing = (*existing).max(needed))
+                .or_insert(needed);
+        }
         self
     }
 
@@ -861,6 +900,7 @@ impl Profiler {
 
     fn validate_source_version(&self) -> Result<(), DataProfilerError> {
         self.config.null_values.validate()?;
+        self.analysis_options().validate_value_counts_limits()?;
         if let Some(ref version) = self.config.source_version
             && version.trim().is_empty()
         {
@@ -931,6 +971,7 @@ impl Profiler {
             .with_reference_date(self.config.reference_date)
             .with_duplicate_rows_exact_limit(self.config.duplicate_rows_exact_limit)
             .with_unique_count_exact_limits(self.config.unique_count_exact_limits.clone())
+            .with_value_counts(self.config.value_counts.clone())
             .with_unique_keys(self.config.unique_keys.clone())
             .with_unique_keys_exact_limit(self.config.unique_keys_exact_limit)
             .with_semantic_hints(hints)

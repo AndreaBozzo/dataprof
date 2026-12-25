@@ -1483,6 +1483,35 @@ dates and settle on opposite orders, the entry has
 `"slash_order_conflict": true`, its counts read the dates day first, and a gate
 leaves the group not evaluated. The field is omitted otherwise.
 
+## v1 additive change: `value_counts` and `analysis_settings.value_counts`
+
+A report profiled with `value_counts` carries an optional `value_counts` object
+on each named column profile in both report dialects (#1067), and records the
+requested caps in `analysis_settings.value_counts`. Both are omitted when not
+requested, including on older reports: absent means not requested.
+
+`value_counts` is a tagged object with `state` and `limit` (1 to 1,024, default
+64):
+
+- `{"state": "complete", "limit": 64, "values": [{"value": "active", "count": 812}, ...]}`:
+  every distinct non-null canonical value of the rows read, ordered by `count`
+  descending then `value`. Nulls are not listed (`null_count` holds them under
+  the report's null vocabulary).
+- `{"state": "exceeded", "limit": 64}`: more than `limit` distinct non-null
+  canonical values were seen; `values` is absent and the map was released.
+- `{"state": "withheld", "limit": 64, "reason": "Email"}`: pattern detection
+  over the held distinct values matched a pattern treated as sensitive by
+  `sensitive_pattern` (contact, financial, US SSN, or Italian codice fiscale),
+  regardless of whether the `patterns` metric pack ran; `values` is absent and
+  `reason` names the pattern.
+
+Values use the canonical cell encoding shared with `unique_keys` (`1`, `1.0`,
+and `1e0` collapse to `"1"`; `"01"` stays separate; booleans normalize to
+`"true"`/`"false"`; text preserves case and surrounding spaces), so CSV text
+and typed Arrow columns produce identical counts. Because `unique_count`
+compares cells as written, the number of listed values in `value_counts.values`
+can be fewer than `unique_count`.
+
 ## v1 additive change: `metric_semantics.date_forms`
 
 `metric_semantics` gains one definition:

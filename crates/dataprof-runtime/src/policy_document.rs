@@ -537,7 +537,7 @@ fn exponent_in_range(number: &str) -> bool {
 
 /// Every key a policy document can hold, in the order they are checked.
 #[doc(hidden)]
-pub const POLICY_KEYS: [&str; 34] = [
+pub const POLICY_KEYS: [&str; 36] = [
     "scope",
     "timeliness_clock",
     "min_rows",
@@ -554,6 +554,7 @@ pub const POLICY_KEYS: [&str; 34] = [
     "min_value",
     "max_value",
     "column_types",
+    "allowed_values",
     "max_quality_score_drop",
     "max_dimension_score_drops",
     "max_null_percentage_increase",
@@ -563,6 +564,7 @@ pub const POLICY_KEYS: [&str; 34] = [
     "max_row_count_growth",
     "require_columns",
     "forbid_value_changes",
+    "forbid_new_values",
     "forbid_date_regression",
     "max_date_lag_increase",
     "max_unchanged_days",
@@ -688,6 +690,13 @@ impl PolicyDocument {
                         p = p.column_type(column, expected);
                     }
                 }
+                "allowed_values" => {
+                    for (column, allowed) in
+                        column_map(key, value, "lists of allowed values", allowed_value_set)?
+                    {
+                        p = p.allowed_values_canonical(column, allowed);
+                    }
+                }
                 "max_quality_score_drop" if given => {
                     p = p.max_quality_score_drop(percentage(key, None, value)?);
                 }
@@ -731,6 +740,9 @@ impl PolicyDocument {
                 "require_columns" => p = p.require_columns(names(key, value, "column names")?),
                 "forbid_value_changes" => {
                     p = p.forbid_value_changes(names(key, value, "column names")?);
+                }
+                "forbid_new_values" => {
+                    p = p.forbid_new_values(names(key, value, "column names")?);
                 }
                 "forbid_date_regression" => {
                     p = p.forbid_date_regression(names(key, value, "column names")?);
@@ -935,6 +947,81 @@ fn column_type(
             listed(DataType::ALL.iter().map(DataType::name))
         ),
     )
+}
+
+fn allowed_value_set(
+    key: Key,
+    subject: Option<&str>,
+    value: &PolicyValue,
+) -> Result<BTreeSet<String>, ErrorKind> {
+    let PolicyValue::List(items) = value else {
+        return refuse(
+            key,
+            format!(
+                "{key}{} must be a list of allowed values, got {value}",
+                named(subject)
+            ),
+        );
+    };
+    let mut allowed = BTreeSet::new();
+    for item in items {
+        let canonical = match item {
+            PolicyValue::Text(text) => {
+                dataprof_metrics::stats::canonical_value::canonicalize_present_text(text)
+            }
+            PolicyValue::Bool(flag) => {
+                dataprof_metrics::stats::canonical_value::canonicalize_bool(*flag)
+            }
+            PolicyValue::Number(number) => {
+                if !number.value.is_finite() {
+                    return refuse(
+                        key,
+                        format!(
+                            "{key}{} entries must be finite values, got {item}",
+                            named(subject)
+                        ),
+                    );
+                }
+                if let Some(written) = number.written() {
+                    dataprof_metrics::stats::canonical_value::canonicalize_present_text(written)
+                } else {
+                    match dataprof_metrics::stats::canonical_value::canonicalize_float(number.value)
+                    {
+                        Some(encoded) => encoded,
+                        None => {
+                            return refuse(
+                                key,
+                                format!(
+                                    "{key}{} entries must be finite values, got {item}",
+                                    named(subject)
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+            PolicyValue::Null => {
+                return refuse(
+                    key,
+                    format!(
+                        "{key}{} cannot contain null; use max_null_percentage or max_null_count to control nulls",
+                        named(subject)
+                    ),
+                );
+            }
+            other => {
+                return refuse(
+                    key,
+                    format!(
+                        "{key}{} entries must be strings, finite numbers, or booleans, got {other}",
+                        named(subject)
+                    ),
+                );
+            }
+        };
+        allowed.insert(canonical);
+    }
+    Ok(allowed)
 }
 
 /// The entries of a mapping; a null has none.

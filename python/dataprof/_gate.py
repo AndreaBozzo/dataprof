@@ -98,6 +98,9 @@ class QualityCheck:
     findings: tuple[dict[str, _Any], ...] = ()
     #: Ordered columns and, on failure, evidence of repeated tuples.
     key: dict[str, _Any] | None = None
+    #: Unexpected-value evidence carried on a failed ``allowed_values`` or
+    #: ``forbid_new_values`` check.
+    unexpected_values: dict[str, _Any] | None = None
     #: The baseline column name read when it differed from ``column`` (after
     #: trimming header whitespace). ``None`` when names matched exactly or
     #: when no baseline column was paired.
@@ -132,6 +135,8 @@ class QualityCheck:
             document["findings"] = [dict(finding) for finding in self.findings]
         if self.key is not None:
             document["key"] = dict(self.key)
+        if self.unexpected_values is not None:
+            document["unexpected_values"] = dict(self.unexpected_values)
         document["status"] = self.status
         if self.reason is not None:
             document.update(self.reason)
@@ -408,15 +413,17 @@ class _Policy:
                 "baseline",
                 "a rule about change (max_quality_score_drop, max_dimension_score_drops, "
                 "max_null_percentage_increase, max_null_count_increase, max_distinct_drop, "
-                "forbid_value_changes, forbid_date_regression, max_date_lag_increase, "
-                "max_unchanged_days, max_row_count_drop, max_row_count_growth, "
-                "forbid_removed_columns, forbid_added_columns) needs a baseline report "
-                "to compare against",
+                "forbid_value_changes, forbid_new_values, forbid_date_regression, "
+                "max_date_lag_increase, max_unchanged_days, max_row_count_drop, "
+                "max_row_count_growth, forbid_removed_columns, forbid_added_columns) needs "
+                "a baseline report to compare against",
             )
         self._native.require_rules()
         self.baseline = baseline
         #: The column groups of `unique_columns`, for the profile to count.
         self.unique_keys = self._native.unique_keys
+        #: The columns and caps needed for `allowed_values` and `forbid_new_values`.
+        self.value_counts = self._native.value_counts
 
     def evaluate(self, native: _RustProfileReport | None) -> QualityGateResult:
         """Evaluate against a report's runtime object, ``None`` for a report
@@ -451,6 +458,7 @@ _CHECK_FIELDS = (
     "finding",
     "findings",
     "key",
+    "unexpected_values",
     "status",
     "message",
 )
@@ -472,6 +480,7 @@ def _check_from_document(document: dict[str, _Any]) -> QualityCheck:
         finding=document.get("finding"),
         findings=tuple(document.get("findings", ())),
         key=document.get("key"),
+        unexpected_values=document.get("unexpected_values"),
         status=document["status"],
         reason=reason or None,
         message=document["message"],

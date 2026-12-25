@@ -59,6 +59,7 @@ _POLICY_DEFAULTS: dict[str, Any] = {
     "min_value": None,
     "max_value": None,
     "column_types": None,
+    "allowed_values": None,
     "require_metrics": None,
     "require_columns": None,
     "scope": "full_source",
@@ -67,6 +68,7 @@ _POLICY_DEFAULTS: dict[str, Any] = {
     "max_null_percentage_increase": None,
     "max_null_count_increase": None,
     "forbid_value_changes": None,
+    "forbid_new_values": None,
     "forbid_date_regression": None,
     "max_date_lag_increase": None,
     "max_unchanged_days": None,
@@ -174,6 +176,29 @@ def _named_type(text: str) -> tuple[str, str]:
     if not separator or not name:
         raise argparse.ArgumentTypeError("expected COLUMN=TYPE")
     return name, data_type
+
+
+def _named_allowed_values(text: str) -> tuple[str, list[str]]:
+    name, separator, raw = text.partition("=")
+    if not separator or not name:
+        raise argparse.ArgumentTypeError("expected COLUMN=V1,V2,...")
+    if raw == "":
+        return name, []
+    try:
+        values = next(csv.reader([raw], strict=True))
+    except csv.Error as exc:
+        raise argparse.ArgumentTypeError("expected COLUMN=V1,V2,... with CSV quoting") from exc
+    return name, values
+
+
+def _value_counts_limit(value: str) -> tuple[str, int]:
+    name, separator, limit_text = value.rpartition("=")
+    if not separator or not name:
+        raise argparse.ArgumentTypeError("expected COLUMN=LIMIT")
+    limit = _positive_int(limit_text)
+    if limit > 1_024:
+        raise argparse.ArgumentTypeError("value_counts limit must be between 1 and 1024")
+    return name, limit
 
 
 # The names profile_file() accepts for --format/--metric, mirroring
@@ -596,6 +621,21 @@ def _parser(argv: list[str] | None = None) -> _CheckArgumentParser:
         help="count distinct values exactly up to LIMIT for COLUMN; repeatable",
     )
     parser.add_argument(
+        "--value-counts-limit",
+        action="append",
+        metavar="COLUMN=LIMIT",
+        type=_value_counts_limit,
+        help="cap exact value counts at LIMIT (1-1024) for COLUMN; repeatable",
+    )
+    parser.add_argument(
+        "--allowed-values",
+        dest="allowed_values",
+        action="append",
+        metavar="COLUMN=V1,V2,...",
+        type=_named_allowed_values,
+        help="require every non-null value of COLUMN to be in this CSV-quoted list; repeatable",
+    )
+    parser.add_argument(
         "--unique-keys-exact-limit",
         type=_positive_int,
         metavar="LIMIT",
@@ -744,6 +784,13 @@ def _parser(argv: list[str] | None = None) -> _CheckArgumentParser:
         help="require a column's canonical values to match the baseline; repeatable",
     )
     parser.add_argument(
+        "--forbid-new-values",
+        dest="forbid_new_values",
+        action="append",
+        metavar="COLUMN",
+        help="fail when a column holds a non-null value absent from the baseline; repeatable",
+    )
+    parser.add_argument(
         "--forbid-date-regression",
         dest="forbid_date_regression",
         action="append",
@@ -814,6 +861,7 @@ def _policy(args: argparse.Namespace) -> dict[str, Any]:
                 "min_value",
                 "max_value",
                 "column_types",
+                "allowed_values",
                 "max_dimension_score_drops",
                 "max_null_percentage_increase",
                 "max_null_count_increase",
@@ -1019,6 +1067,9 @@ def _validate_policy(
 def _profile_for_policy(
     source: Path, args: argparse.Namespace, policy: _Policy
 ) -> dataprof.ProfileReport:
+    value_counts = dict(policy.value_counts)
+    for column, limit in args.value_counts_limit or ():
+        value_counts[column] = limit
     return profile_file(
         source,
         format=args.format,
@@ -1033,6 +1084,7 @@ def _profile_for_policy(
         temporal_pairs=args.temporal_pairs,
         duplicate_rows_exact_limit=args.duplicate_rows_exact_limit,
         unique_count_exact_limits=dict(args.unique_count_exact_limit or ()),
+        value_counts=value_counts or None,
         unique_keys=policy.unique_keys or None,
         unique_keys_exact_limit=args.unique_keys_exact_limit,
         source_version=args.source_version,

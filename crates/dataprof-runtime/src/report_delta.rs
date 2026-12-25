@@ -659,6 +659,10 @@ pub struct ConfigurationComparison {
     /// used the option. Exact counts remain comparable across limit changes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unique_count_exact_limits: Option<SettingComparison<BTreeMap<String, usize>>>,
+    /// The explicitly configured value-counts caps. Absent when neither report
+    /// used the option.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_counts: Option<SettingComparison<BTreeMap<String, usize>>>,
     /// Requested key groups and effective distinct limits.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unique_keys: Option<SettingComparison<crate::UniqueKeySettings>>,
@@ -908,6 +912,12 @@ impl ReportDelta {
                         b.unique_count_exact_limits.clone(),
                     )
                 }),
+                value_counts: [&a.value_counts, &b.value_counts]
+                    .into_iter()
+                    .any(|limits| limits.as_ref().is_some_and(|limits| !limits.is_empty()))
+                    .then(|| {
+                        SettingComparison::new(a.value_counts.clone(), b.value_counts.clone())
+                    }),
                 unique_keys: [&a.unique_keys, &b.unique_keys]
                     .into_iter()
                     .any(|keys| keys.as_ref().is_some_and(|keys| !keys.groups.is_empty()))
@@ -1051,6 +1061,7 @@ pub struct ReportSide {
     /// became an estimate, `None` when not recorded.
     duplicate_rows_exact_limit: Option<usize>,
     unique_count_exact_limits: Option<BTreeMap<String, usize>>,
+    value_counts: Option<BTreeMap<String, usize>>,
     unique_keys: Option<crate::UniqueKeySettings>,
     /// Whether the source declares its columns up front, so the column set
     /// does not depend on how many rows were read.
@@ -1135,6 +1146,7 @@ pub(crate) struct ColumnSide {
     /// The type the source declared, `None` when it recorded none.
     pub(crate) native_type: Option<NativeType>,
     pub(crate) fingerprint: Option<String>,
+    pub(crate) value_counts: Option<dataprof_core::ColumnValueCounts>,
     mixed_slash_order: bool,
     /// Distinct values among the non-null values read, `None` when the side
     /// did not count them or did not record the count.
@@ -1815,6 +1827,7 @@ impl ReportSide {
                     counts: Some((column.total_count, column.null_count)),
                     native_type: column.native_type.clone(),
                     fingerprint: column.fingerprint.clone(),
+                    value_counts: column.value_counts.clone(),
                     mixed_slash_order: matches!(
                         &column.stats,
                         ColumnStats::DateTime(stats)
@@ -1901,6 +1914,10 @@ impl ReportSide {
                 .analysis_settings
                 .as_ref()
                 .map(|settings| settings.unique_count_exact_limits.clone()),
+            value_counts: report
+                .analysis_settings
+                .as_ref()
+                .map(|settings| settings.value_counts.clone()),
             unique_keys: report
                 .analysis_settings
                 .as_ref()
@@ -2355,6 +2372,7 @@ impl ReportSide {
                     counts,
                     native_type: column.native_type.clone(),
                     fingerprint: column.fingerprint.clone(),
+                    value_counts: column.value_counts.clone(),
                     mixed_slash_order,
                     unique_count: column.unique_count,
                     unique_count_is_approximate: column.unique_count_is_approximate,
@@ -2447,6 +2465,10 @@ impl ReportSide {
                 .analysis_settings
                 .as_ref()
                 .map(|settings| settings.unique_count_exact_limits.clone()),
+            value_counts: summary
+                .analysis_settings
+                .as_ref()
+                .map(|settings| settings.value_counts.clone()),
             unique_keys: summary
                 .analysis_settings
                 .as_ref()

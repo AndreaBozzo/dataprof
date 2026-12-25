@@ -47,6 +47,26 @@ def _pattern_cell(col: ColumnProfile) -> str:
     return ""
 
 
+def _value_counts_summary(col: ColumnProfile) -> str | None:
+    """State and count summary for ``col.value_counts``, never echoing raw values."""
+    vc = col.value_counts
+    if not isinstance(vc, dict):
+        return None
+    state = vc.get("state")
+    limit = vc.get("limit")
+    if state == "complete":
+        values = vc.get("values") or []
+        n = len(values)
+        noun = "value" if n == 1 else "values"
+        return f"complete ({n} {noun})"
+    if state == "exceeded":
+        return f"exceeded (limit={limit})"
+    if state == "withheld":
+        reason = _one_line(vc.get("reason", "sensitive"))
+        return f"withheld ({reason})"
+    return _one_line(state) if state is not None else None
+
+
 # --- LLM context helpers (see ProfileReport.to_llm_context) ---
 
 #: Characters per token. A deliberately rough, dependency-free approximation --

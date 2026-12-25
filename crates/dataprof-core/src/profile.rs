@@ -193,6 +193,10 @@ pub struct ColumnProfile {
     /// serialized-value parity comparison.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_type: Option<NativeType>,
+    /// Bounded exact counts of canonical non-null values when the caller named
+    /// this column in `value_counts` (#1067). Absent when not requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value_counts: Option<ColumnValueCounts>,
     pub stats: ColumnStats,
     /// Detected patterns, or `None` when pattern detection did not run.
     ///
@@ -230,6 +234,7 @@ impl ColumnProfile {
             numeric_date_form: None,
             pattern_values_checked: None,
             native_type: None,
+            value_counts: None,
             stats: ColumnStats::None,
             patterns: None,
         }
@@ -601,6 +606,88 @@ impl ExactNumericStats {
             q2: None,
             q3: None,
             mode: None,
+        }
+    }
+}
+
+/// One distinct non-null canonical value and its row count in a column (#1067).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[non_exhaustive]
+pub struct ValueCountItem {
+    pub value: String,
+    pub count: usize,
+}
+
+impl ValueCountItem {
+    /// Create a value count entry.
+    pub fn new(value: impl Into<String>, count: usize) -> Self {
+        Self {
+            value: value.into(),
+            count,
+        }
+    }
+}
+
+/// Bounded exact value counts for a caller-named column (#1067).
+///
+/// Values use the canonical cell encoding shared with `unique_keys`, so CSV
+/// text and typed Arrow columns agree. Ordered by `count` descending, then by
+/// `value`. Nulls are not listed (`null_count` holds them under the report's
+/// null vocabulary). Because equivalent canonical spellings collapse (`1`,
+/// `1.0`, `1e0`), the number of listed values can be fewer than `unique_count`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ColumnValueCounts {
+    /// Every distinct non-null value of the rows read is listed.
+    #[non_exhaustive]
+    Complete {
+        limit: usize,
+        values: Vec<ValueCountItem>,
+    },
+    /// More than `limit` distinct non-null values were seen; no values are retained.
+    #[non_exhaustive]
+    Exceeded { limit: usize },
+    /// A sensitive pattern matched the held values; no values are retained and
+    /// `reason` names the pattern.
+    #[non_exhaustive]
+    Withheld { limit: usize, reason: String },
+}
+
+impl ColumnValueCounts {
+    /// Create a complete value-counts record.
+    pub fn complete(limit: usize, values: Vec<ValueCountItem>) -> Self {
+        Self::Complete { limit, values }
+    }
+
+    /// Create an exceeded value-counts record.
+    pub fn exceeded(limit: usize) -> Self {
+        Self::Exceeded { limit }
+    }
+
+    /// Create a withheld value-counts record.
+    pub fn withheld(limit: usize, reason: impl Into<String>) -> Self {
+        Self::Withheld {
+            limit,
+            reason: reason.into(),
+        }
+    }
+
+    /// The configured cap for this column.
+    pub fn limit(&self) -> usize {
+        match self {
+            Self::Complete { limit, .. }
+            | Self::Exceeded { limit }
+            | Self::Withheld { limit, .. } => *limit,
+        }
+    }
+
+    /// The serialized state name (`"complete"`, `"exceeded"`, or `"withheld"`).
+    pub fn state_name(&self) -> &'static str {
+        match self {
+            Self::Complete { .. } => "complete",
+            Self::Exceeded { .. } => "exceeded",
+            Self::Withheld { .. } => "withheld",
         }
     }
 }
@@ -1249,6 +1336,7 @@ mod tests {
             numeric_date_form: None,
             pattern_values_checked: None,
             native_type: None,
+            value_counts: None,
             stats: ColumnStats::Numeric(NumericStats {
                 min: 1.0,
                 max: 100.0,
@@ -1313,6 +1401,7 @@ mod tests {
             numeric_date_form: None,
             pattern_values_checked: None,
             native_type: None,
+            value_counts: None,
             stats: ColumnStats::Text(TextStats {
                 min_length: 3,
                 max_length: 7,
@@ -1355,6 +1444,7 @@ mod tests {
             numeric_date_form: None,
             pattern_values_checked: None,
             native_type: None,
+            value_counts: None,
             stats: ColumnStats::None,
             patterns: None,
         };

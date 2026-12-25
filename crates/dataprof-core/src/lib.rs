@@ -42,7 +42,7 @@ pub mod validation;
 /// the same way on every route, whether a column reaches past the sample.
 pub const COLUMN_SAMPLE_CAPACITY: usize = 10_000;
 
-pub use analysis_options::AnalysisOptions;
+pub use analysis_options::{AnalysisOptions, DEFAULT_VALUE_COUNTS_LIMIT, MAX_VALUE_COUNTS_LIMIT};
 pub use classification::{DataType, LexicalClass, PatternCategory, TypeHomogeneity};
 pub use config::{IsoQualityConfig, QualityScoreWeights};
 pub use errors::DataProfilerError;
@@ -55,11 +55,14 @@ pub use null_tokens::{
     ColumnNullMatcher, NULL_MARKERS, NullTokenDefinition, NullTokenRule, NullTokenSet,
     NullTokensComparison, NullValues, NumericNullRule, TrimRule, TypedNullRule, is_null_like_token,
 };
-pub use pattern::{Pattern, PatternMatchCount};
+pub use pattern::{
+    PERSONAL_IDENTIFIER_PATTERNS, Pattern, PatternMatchCount, SENSITIVE_PATTERN_MIN_CONFIDENCE,
+    is_sensitive_pattern, is_sensitive_pattern_name,
+};
 pub use profile::{
-    BooleanStats, ColumnProfile, ColumnStats, DATE_GAP_YEAR_LIMIT, DateGap, DateTimeStats,
-    ExactNumericStats, FrequencyItem, NativeType, NumericDateForm, NumericStats, Quartiles,
-    ShapeMomentEstimator, SlashDateOrder, StatisticRounding, TextStats,
+    BooleanStats, ColumnProfile, ColumnStats, ColumnValueCounts, DATE_GAP_YEAR_LIMIT, DateGap,
+    DateTimeStats, ExactNumericStats, FrequencyItem, NativeType, NumericDateForm, NumericStats,
+    Quartiles, ShapeMomentEstimator, SlashDateOrder, StatisticRounding, TextStats, ValueCountItem,
 };
 #[doc(hidden)]
 pub use progress::ProgressTracker;

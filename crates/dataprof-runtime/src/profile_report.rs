@@ -792,6 +792,9 @@ pub struct AnalysisSettings {
     /// Caller-chosen exact distinct limits, by profiled column name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub unique_count_exact_limits: BTreeMap<String, usize>,
+    /// Caller-chosen exact value-counts caps, by profiled column name (#1067).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub value_counts: BTreeMap<String, usize>,
     /// Requested key groups and their effective distinct limit.
     #[serde(
         default,
@@ -893,6 +896,7 @@ impl AnalysisSettings {
                 &options.semantic_hints().temporal_pairs,
             )),
             unique_count_exact_limits: options.unique_count_exact_limits().clone(),
+            value_counts: options.value_counts().clone(),
             unique_keys: crate::UniqueKeySettings::from_options(options),
         }
     }
@@ -1435,6 +1439,8 @@ struct PythonColumnDocument {
     #[serde(skip_serializing_if = "Option::is_none")]
     native_type: Option<dataprof_core::NativeType>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    value_counts: Option<dataprof_core::ColumnValueCounts>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     stats: Option<PythonColumnStatsDocument>,
     #[serde(skip_serializing_if = "Option::is_none")]
     patterns: Option<Vec<PythonPatternDocument>>,
@@ -1778,6 +1784,7 @@ impl PythonProfileReportDocument {
                     numeric_date_form: column.numeric_date_form,
                     pattern_values_checked: column.pattern_values_checked,
                     native_type: column.native_type.clone(),
+                    value_counts: column.value_counts.clone(),
                     stats,
                     patterns: column.patterns.as_ref().map(|patterns| {
                         patterns

@@ -188,6 +188,10 @@
         "scope": {
           "$ref": "#/$defs/PolicyScope",
           "description": "What the requirement is a statement about."
+        },
+        "unexpected_values": {
+          "$ref": "#/$defs/UnexpectedValuesEvidence",
+          "description": "Unexpected-value evidence for a failed `allowed_values` or\n`forbid_new_values` check (#1067)."
         }
       },
       "required": [
@@ -304,6 +308,11 @@
           "type": "string"
         },
         {
+          "const": "allowed_values",
+          "description": "Every non-null value of a column must belong to the allowed set (#1067).",
+          "type": "string"
+        },
+        {
           "const": "require_metric",
           "description": "A metric must have been analyzed at all.",
           "type": "string"
@@ -341,6 +350,11 @@
         {
           "const": "forbid_value_changes",
           "description": "The canonical values of a named column must match the baseline.",
+          "type": "string"
+        },
+        {
+          "const": "forbid_new_values",
+          "description": "No non-null value absent from the baseline may appear in a named column (#1067).",
           "type": "string"
         },
         {
@@ -784,6 +798,24 @@
           },
           "required": [
             "comparison"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Every non-null value of the column must belong to the allowed set of\n`value` distinct canonical values (#1067).",
+          "properties": {
+            "comparison": {
+              "const": "in_allowed_set",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/MetricValue",
+              "description": "Number of distinct canonical values in the allowed set."
+            }
+          },
+          "required": [
+            "comparison",
+            "value"
           ],
           "type": "object"
         }
@@ -1593,6 +1625,55 @@
       ],
       "type": "object"
     },
+    "UnexpectedValuesEvidence": {
+      "description": "Evidence of values outside an allowed set or new since the baseline (#1067).",
+      "properties": {
+        "allowed_count": {
+          "description": "Number of distinct canonical values in the allowed set or baseline.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "distinct_unexpected": {
+          "description": "Total distinct unexpected values seen when the value-counts map was\ncomplete. Absent when the cap was exceeded.",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "limit": {
+          "description": "Value-counts cap configured on the column, when recorded.",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "samples": {
+          "description": "Up to five unexpected values with their row counts, ordered by count\ndescending then value. Absent when the cap was exceeded.",
+          "items": {
+            "$ref": "#/$defs/ValueCountItem"
+          },
+          "type": "array"
+        },
+        "unexpected_rows": {
+          "description": "Total rows holding an unexpected value when the value-counts map was\ncomplete. Absent when the cap was exceeded.",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "allowed_count"
+      ],
+      "type": "object"
+    },
     "UniqueKeyEvidence": {
       "description": "Subject and repeat evidence of a [`CheckCode::UniqueKey`] check.",
       "properties": {
@@ -1610,6 +1691,24 @@
       },
       "required": [
         "columns"
+      ],
+      "type": "object"
+    },
+    "ValueCountItem": {
+      "description": "One distinct non-null canonical value and its row count in a column (#1067).",
+      "properties": {
+        "count": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "value",
+        "count"
       ],
       "type": "object"
     },

@@ -11,7 +11,8 @@ use std::fmt;
 
 use dataprof_core::ingested::{CellKind, IngestedCell};
 use dataprof_core::{
-    AnalysisOptions, ColumnNullMatcher, ColumnProfile, DataType, Locale, NativeType, char_len,
+    AnalysisOptions, ColumnNullMatcher, ColumnProfile, DataProfilerError, DataType, Locale,
+    NativeType, char_len,
 };
 
 use crate::analysis::inference::LexicalTally;
@@ -22,6 +23,7 @@ use crate::stats::canonical_value::ColumnFingerprint;
 use crate::stats::{
     COLUMN_SAMPLE_CAPACITY, CardinalityEstimator, DateTimeAccumulator, DualDate,
     NumericAccumulator, ParsedNumber, StreamReservoirSampler, TextLengthStats, TimelinessWindow,
+    ValueCountsAccumulator,
 };
 
 /// Retention policy for a [`ColumnState`].
@@ -91,6 +93,7 @@ pub struct ColumnPlan {
     pub identifier: bool,
     pub timeliness_window: Option<TimelinessWindow>,
     pub retention: ColumnRetention,
+    pub value_counts_limit: Option<usize>,
 }
 
 impl ColumnPlan {
@@ -112,6 +115,7 @@ impl ColumnPlan {
             identifier: false,
             timeliness_window: None,
             retention: ColumnRetention::bounded(None),
+            value_counts_limit: None,
         }
     }
 
@@ -132,6 +136,7 @@ impl ColumnPlan {
             locale: options.locale(),
             identifier: options.semantic_hints().is_identifier_column(&name),
             retention: ColumnRetention::bounded(options.unique_count_exact_limit(&name)),
+            value_counts_limit: options.value_counts_limit(&name),
             timeliness_window,
             declared_type: None,
             native_type: None,
@@ -145,6 +150,11 @@ impl ColumnPlan {
 
     pub fn with_retention(mut self, retention: ColumnRetention) -> Self {
         self.retention = retention;
+        self
+    }
+
+    pub fn with_value_counts_limit(mut self, limit: Option<usize>) -> Self {
+        self.value_counts_limit = limit;
         self
     }
 
@@ -273,6 +283,11 @@ impl ColumnPlan {
         if self.retention != other.retention {
             return Err(ColumnStateMergeError::IncompatiblePlan { field: "retention" });
         }
+        if self.value_counts_limit != other.value_counts_limit {
+            return Err(ColumnStateMergeError::IncompatiblePlan {
+                field: "value_counts_limit",
+            });
+        }
         Ok(())
     }
 }
@@ -380,6 +395,7 @@ pub struct ColumnState {
     text_lengths: TextLengthStats,
     dates: DateTimeAccumulator,
     lexical: LexicalTally,
+    value_counts: Option<ValueCountsAccumulator>,
 }
 
 impl ColumnState {
@@ -407,8 +423,12 @@ impl ColumnState {
             None => DateTimeAccumulator::new(),
         };
         let mut fingerprint = ColumnFingerprint::default();
+        let mut value_counts = plan.value_counts_limit.map(ValueCountsAccumulator::new);
         if plan.declared_type == Some(DataType::Nested) {
             fingerprint.withhold();
+            if let Some(vc) = &mut value_counts {
+                vc.mark_unsupported();
+            }
         }
         Self {
             plan,
@@ -419,6 +439,7 @@ impl ColumnState {
             text_lengths: TextLengthStats::new(),
             dates,
             lexical: LexicalTally::new(),
+            value_counts,
         }
     }
 
@@ -599,6 +620,47 @@ impl ColumnState {
         self.fingerprint.update_arrow(array)
     }
 
+    /// Feed a decoded, null-classified Arrow array into the value-counts
+    /// accumulator when `value_counts` is requested for this column (#1067).
+    #[cfg(feature = "arrow")]
+    #[doc(hidden)]
+    pub fn update_arrow_value_counts(
+        &mut self,
+        array: &dyn arrow_array::Array,
+    ) -> Result<(), arrow_schema::ArrowError> {
+        if let Some(vc) = &mut self.value_counts {
+            vc.observe_arrow(array)?;
+        }
+        Ok(())
+    }
+
+    /// Mark that this column received a value without a canonical scalar
+    /// encoding (for example a serialized container in a mixed string column).
+    #[doc(hidden)]
+    pub fn mark_value_counts_unsupported(&mut self) {
+        if let Some(vc) = &mut self.value_counts {
+            vc.mark_unsupported();
+        }
+    }
+
+    /// Refuse if `value_counts` was requested on a column that observed an
+    /// unsupported value type.
+    pub fn validate_value_counts(&self) -> Result<(), DataProfilerError> {
+        if let Some(vc) = &self.value_counts {
+            vc.validate(&self.plan.name)?;
+        }
+        Ok(())
+    }
+
+    /// Number of distinct values currently held by this column's value-counts
+    /// accumulator (0 when not requested or once exceeded).
+    #[doc(hidden)]
+    pub fn value_counts_held_count(&self) -> usize {
+        self.value_counts
+            .as_ref()
+            .map_or(0, ValueCountsAccumulator::held_value_count)
+    }
+
     /// Record `effective_nulls` already-classified null cells for a batch, of
     /// which `source_missing` were already missing at source before text
     /// null-vocabulary matching (#886).
@@ -629,6 +691,9 @@ impl ColumnState {
         if is_container {
             self.counters.container_count += 1;
             self.fingerprint.withhold();
+            if let Some(vc) = &mut self.value_counts {
+                vc.mark_unsupported();
+            }
         }
 
         let is_bounded = match &mut self.retention {
@@ -682,6 +747,14 @@ impl ColumnState {
                     .update_classified_decimal_cell(value, classified);
             } else {
                 self.fingerprint.update_classified_cell(value, classified);
+            }
+            if let Some(vc) = &mut self.value_counts {
+                vc.observe_classified_cell(
+                    value,
+                    classified,
+                    self.plan.decimal_values,
+                    self.plan.float32_values,
+                );
             }
         }
 
@@ -740,6 +813,14 @@ impl ColumnState {
             if other.fingerprint.is_unavailable() {
                 self.fingerprint.withhold();
             }
+            if other
+                .value_counts
+                .as_ref()
+                .is_some_and(ValueCountsAccumulator::is_unsupported)
+                && let Some(vc) = &mut self.value_counts
+            {
+                vc.mark_unsupported();
+            }
             return Ok(());
         }
 
@@ -748,6 +829,10 @@ impl ColumnState {
         // Under a different plan the accumulators decide what still combines.
         if self.counters.count == 0 && self.plan == other.plan {
             let was_unavailable = self.fingerprint.is_unavailable();
+            let was_unsupported = self
+                .value_counts
+                .as_ref()
+                .is_some_and(ValueCountsAccumulator::is_unsupported);
             self.counters = other.counters;
             self.fingerprint = other.fingerprint.clone();
             if was_unavailable {
@@ -758,6 +843,10 @@ impl ColumnState {
             self.text_lengths = other.text_lengths.clone();
             self.dates = other.dates.clone();
             self.lexical = other.lexical.clone();
+            self.value_counts = other.value_counts.clone();
+            if was_unsupported && let Some(vc) = &mut self.value_counts {
+                vc.mark_unsupported();
+            }
             return Ok(());
         }
 
@@ -789,6 +878,9 @@ impl ColumnState {
         self.dates.merge(&other.dates);
         self.lexical.merge(&other.lexical);
         self.fingerprint.merge(&other.fingerprint);
+        if let (Some(own), Some(incoming)) = (&mut self.value_counts, &other.value_counts) {
+            own.merge(incoming);
+        }
         Ok(())
     }
 
@@ -1015,6 +1107,10 @@ impl ColumnState {
             + self.dates.heap_bytes()
             + self.lexical.heap_bytes()
             + self.fingerprint.heap_bytes()
+            + self
+                .value_counts
+                .as_ref()
+                .map_or(0, ValueCountsAccumulator::heap_bytes)
     }
 
     fn resolved_data_type(&self, identifier: bool) -> DataType {
@@ -1092,6 +1188,7 @@ impl ColumnState {
             decimal_values: self.plan.decimal_values && data_type == DataType::Float,
             fingerprint: self.fingerprint(),
             native_type: self.plan.native_type.clone(),
+            value_counts: self.value_counts.as_ref().map(|vc| vc.finish(locale)),
         })
     }
 
@@ -1217,6 +1314,10 @@ impl ColumnState {
             decimal_values: self.plan.decimal_values && data_type == DataType::Float,
             fingerprint: self.fingerprint(),
             native_type: self.plan.native_type.clone(),
+            value_counts: self
+                .value_counts
+                .as_ref()
+                .map(|vc| vc.finish(self.plan.locale)),
         })
     }
 }

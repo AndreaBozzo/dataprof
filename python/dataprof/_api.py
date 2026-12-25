@@ -11,7 +11,13 @@ from collections.abc import Callable as _Callable, Iterable as _Iterable
 from datetime import date as _date
 from typing import Any as _Any
 
-from ._arguments import _REMOVED, _check_profile_options, _check_removed_options, _NullValuesInput
+from ._arguments import (
+    _REMOVED,
+    _check_profile_options,
+    _check_removed_options,
+    _NullValuesInput,
+    _ValueCountsInput,
+)
 from ._dataprof import (
     ProfilerConfig,
     ProgressEvent,
@@ -123,6 +129,7 @@ def profile_file(
     reference_date: _date | str | None = None,
     duplicate_rows_exact_limit: int | None = None,
     unique_count_exact_limits: dict[str, int] | None = None,
+    value_counts: _ValueCountsInput | None = None,
     unique_keys: list[list[str]] | None = None,
     unique_keys_exact_limit: int | None = None,
     null_values: _NullValuesInput | None = None,
@@ -264,6 +271,7 @@ def profile_file(
             "temporal_pairs": temporal_pairs,
             "duplicate_rows_exact_limit": duplicate_rows_exact_limit,
             "unique_count_exact_limits": unique_count_exact_limits,
+            "value_counts": value_counts,
             "unique_keys": unique_keys,
             "unique_keys_exact_limit": unique_keys_exact_limit,
         }
@@ -291,6 +299,7 @@ def profile_file(
         reference_date=reference_date,
         duplicate_rows_exact_limit=duplicate_rows_exact_limit,
         unique_count_exact_limits=unique_count_exact_limits,
+        value_counts=value_counts,
         null_values=null_values,
         unique_keys=unique_keys,
         unique_keys_exact_limit=unique_keys_exact_limit,
@@ -329,6 +338,7 @@ def profile(
     reference_date: _date | str | None = None,
     duplicate_rows_exact_limit: int | None = None,
     unique_count_exact_limits: dict[str, int] | None = None,
+    value_counts: _ValueCountsInput | None = None,
     unique_keys: list[list[str]] | None = None,
     unique_keys_exact_limit: int | None = None,
     null_values: _NullValuesInput | None = None,
@@ -483,6 +493,7 @@ def profile(
             "temporal_pairs": temporal_pairs,
             "duplicate_rows_exact_limit": duplicate_rows_exact_limit,
             "unique_count_exact_limits": unique_count_exact_limits,
+            "value_counts": value_counts,
             "unique_keys": unique_keys,
             "unique_keys_exact_limit": unique_keys_exact_limit,
         }
@@ -512,6 +523,7 @@ def profile(
             reference_date=reference_date,
             duplicate_rows_exact_limit=duplicate_rows_exact_limit,
             unique_count_exact_limits=unique_count_exact_limits,
+            value_counts=value_counts,
             null_values=null_values,
             unique_keys=unique_keys,
             unique_keys_exact_limit=unique_keys_exact_limit,
@@ -546,6 +558,7 @@ def profile(
                 reference_date,
                 duplicate_rows_exact_limit,
                 unique_count_exact_limits,
+                value_counts,
                 null_values,
                 unique_keys,
                 unique_keys_exact_limit,
@@ -564,6 +577,7 @@ def profile(
                 reference_date=reference_date,
                 duplicate_rows_exact_limit=duplicate_rows_exact_limit,
                 unique_count_exact_limits=unique_count_exact_limits,
+                value_counts=value_counts,
                 null_values=null_values,
                 unique_keys=unique_keys,
                 unique_keys_exact_limit=unique_keys_exact_limit,

@@ -11,8 +11,8 @@ use std::fmt;
 
 use dataprof_core::execution::RecoveryEvent;
 use dataprof_core::{
-    CsvSourceMetadata, DateGap, FileFormat, NativeType, QualityDimension, QualityScoreWeights,
-    SemanticHintBinding, SlashDateOrder, TypeHomogeneity,
+    ColumnValueCounts, CsvSourceMetadata, DateGap, FileFormat, NativeType, QualityDimension,
+    QualityScoreWeights, SemanticHintBinding, SlashDateOrder, TypeHomogeneity,
 };
 use dataprof_metrics::{
     AccuracyMetrics, ColumnWithoutValueChecks, CompletenessMetrics, ConsistencyMetrics,
@@ -1270,6 +1270,7 @@ pub struct FlatColumn {
     pub numeric_date_form: Option<dataprof_core::NumericDateForm>,
     pub pattern_values_checked: Option<usize>,
     pub native_type: Option<NativeType>,
+    pub value_counts: Option<ColumnValueCounts>,
     pub stats: Option<FlatColumnStats>,
     pub patterns: Option<Vec<FlatPattern>>,
 }
@@ -1684,6 +1685,10 @@ fn decode_column(raw: &RawValue, path: &str) -> Result<FlatColumn, FlatSummaryEr
         "native_type",
         "a mapping with string 'system' and 'name', or null",
     )?;
+    let value_counts: Option<ColumnValueCounts> = reader.opt_nullable(
+        "value_counts",
+        "a value_counts mapping with state 'complete', 'exceeded', or 'withheld', or null",
+    )?;
     let stats = match reader.get("stats") {
         None | Some(RawValue::Null) => None,
         Some(raw_stats) => Some(decode_stats(raw_stats, &format!("{path}.stats"))?),
@@ -1712,6 +1717,7 @@ fn decode_column(raw: &RawValue, path: &str) -> Result<FlatColumn, FlatSummaryEr
         numeric_date_form,
         pattern_values_checked,
         native_type,
+        value_counts,
         stats,
         patterns,
     })

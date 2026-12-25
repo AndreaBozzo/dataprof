@@ -124,6 +124,7 @@ pub struct PyColumnProfile {
     /// (CSV, JSON, JSONL, Python objects, SQLite), or the report predates it.
     #[pyo3(get)]
     pub native_type: Option<std::collections::BTreeMap<String, String>>,
+    value_counts: Option<dataprof::ColumnValueCounts>,
     /// Percentage of null values, or `None` for a zero-row column where the
     /// ratio (`null_count / total_count`) is undefined — absent means "not
     /// measured", never "0% nulls".
@@ -393,6 +394,7 @@ impl From<&ColumnProfile> for PyColumnProfile {
                     ("name".to_string(), native_type.name.clone()),
                 ])
             }),
+            value_counts: profile.value_counts.clone(),
             null_percentage,
             uniqueness_ratio,
             min,
@@ -431,6 +433,14 @@ impl From<&ColumnProfile> for PyColumnProfile {
 
 #[pymethods]
 impl PyColumnProfile {
+    #[getter]
+    fn value_counts<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+        self.value_counts
+            .as_ref()
+            .map(|counts| value_counts_py(py, counts))
+            .transpose()
+    }
+
     #[getter]
     fn largest_gap<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
         let Some(gap) = &self.largest_gap else {
@@ -2143,11 +2153,49 @@ pub(crate) fn analysis_settings_py<'py>(
             &settings.unique_count_exact_limits,
         )?;
     }
+    if !settings.value_counts.is_empty() {
+        dict.set_item("value_counts", &settings.value_counts)?;
+    }
     if let Some(keys) = &settings.unique_keys {
         let item = PyDict::new(py);
         item.set_item("groups", &keys.groups)?;
         item.set_item("exact_limit", keys.exact_limit)?;
         dict.set_item("unique_keys", item)?;
+    }
+    Ok(dict)
+}
+
+pub(crate) fn value_counts_py<'py>(
+    py: Python<'py>,
+    counts: &dataprof::ColumnValueCounts,
+) -> PyResult<Bound<'py, PyDict>> {
+    let dict = PyDict::new(py);
+    match counts {
+        dataprof::ColumnValueCounts::Complete { limit, values, .. } => {
+            dict.set_item("state", "complete")?;
+            dict.set_item("limit", *limit)?;
+            let list = pyo3::types::PyList::empty(py);
+            for item in values {
+                let entry = PyDict::new(py);
+                entry.set_item("value", &item.value)?;
+                entry.set_item("count", item.count)?;
+                list.append(entry)?;
+            }
+            dict.set_item("values", list)?;
+        }
+        dataprof::ColumnValueCounts::Exceeded { limit, .. } => {
+            dict.set_item("state", "exceeded")?;
+            dict.set_item("limit", *limit)?;
+        }
+        dataprof::ColumnValueCounts::Withheld { limit, reason, .. } => {
+            dict.set_item("state", "withheld")?;
+            dict.set_item("limit", *limit)?;
+            dict.set_item("reason", reason)?;
+        }
+        _ => {
+            dict.set_item("state", counts.state_name())?;
+            dict.set_item("limit", counts.limit())?;
+        }
     }
     Ok(dict)
 }

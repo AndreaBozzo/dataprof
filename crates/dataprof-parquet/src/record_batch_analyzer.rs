@@ -979,6 +979,9 @@ impl RecordBatchAnalyzer {
         let duplicates = self.row_duplicate_summary();
         let completeness = self.row_completeness_summary();
         let keys = self.composite_key_summaries()?;
+        for analyzer in self.column_analyzers.values() {
+            analyzer.state.validate_value_counts()?;
+        }
         let row_fingerprint = self
             .row_fingerprint
             .finish(self.column_analyzers.values().map(|c| &c.state));
@@ -1050,16 +1053,28 @@ impl RecordBatchAnalyzer {
 
         self.options.validate_unique_count_exact_limits(&names)?;
         self.options.validate_unique_keys(&names)?;
+        self.options.validate_value_counts(&names)?;
         for field in schema.fields() {
+            let logical = logical_arrow_type(field.data_type());
             if self.key_tracker.contains(field.name())
-                && !dataprof_metrics::stats::canonical_value::supports_arrow_type(
-                    &logical_arrow_type(field.data_type()),
-                )
+                && !dataprof_metrics::stats::canonical_value::supports_arrow_type(&logical)
             {
                 self.key_tracker.unsupported_field(field.name());
             }
+            if self.options.value_counts_limit(field.name()).is_some()
+                && !dataprof_metrics::stats::canonical_value::supports_arrow_type(&logical)
+            {
+                return Err(DataProfilerError::invalid_config(
+                    &format!(
+                        "value_counts names column {:?} with an unsupported value type",
+                        field.name()
+                    ),
+                    "Choose scalar columns for value_counts.",
+                ));
+            }
             let column_name = field.name().to_string();
             let exact_limit = self.options.unique_count_exact_limit(&column_name);
+            let value_counts_limit = self.options.value_counts_limit(&column_name);
             let matcher = self.options.null_values().for_column(&column_name).clone();
             if let Entry::Vacant(entry) = self.column_analyzers.entry(column_name.clone()) {
                 self.column_order.push(column_name.clone());
@@ -1072,6 +1087,7 @@ impl RecordBatchAnalyzer {
                     field.data_type(),
                     matcher,
                     exact_limit,
+                    value_counts_limit,
                     self.timeliness_window,
                     Some(NativeType::new(NativeType::ARROW, arrow_type_name(field))),
                 );
@@ -1228,6 +1244,7 @@ impl RecordBatchAnalyzer {
                 markers.is_some_and(|markers| markers.iter().any(|&marked| marked))
             }) {
                 analyzer.state.withhold_fingerprint();
+                analyzer.state.mark_value_counts_unsupported();
             }
             // A later batch may carry a column in another type; profile it in
             // the type the first batch fixed, as `process_array` does.
@@ -1595,6 +1612,7 @@ impl ColumnAnalyzer {
             data_type,
             dataprof_core::ColumnNullMatcher::default(),
             None,
+            None,
             TimelinessWindow::from_config(&IsoQualityConfig::default(), None).0,
             None,
         )
@@ -1608,11 +1626,13 @@ impl ColumnAnalyzer {
         options: &AnalysisOptions,
     ) -> Result<Self, DataProfilerError> {
         options.validate_null_values(&[name.to_owned()])?;
+        options.validate_value_counts_limits()?;
         Ok(Self::from_parts(
             name.to_owned(),
             data_type,
             options.null_values().for_column(name).clone(),
             options.unique_count_exact_limit(name),
+            options.value_counts_limit(name),
             TimelinessWindow::from_config(&IsoQualityConfig::default(), options.reference_date()).0,
             None,
         ))
@@ -1623,6 +1643,7 @@ impl ColumnAnalyzer {
         data_type: &arrow::datatypes::DataType,
         matcher: dataprof_core::ColumnNullMatcher,
         exact_limit: Option<usize>,
+        value_counts_limit: Option<usize>,
         timeliness_window: TimelinessWindow,
         native_type: Option<NativeType>,
     ) -> Self {
@@ -1641,7 +1662,8 @@ impl ColumnAnalyzer {
             .with_encoded_bytes(renders_values_as_encoded_bytes(&data_type))
             .with_matcher(matcher)
             .with_timeliness_window(Some(timeliness_window))
-            .with_retention(ColumnRetention::bounded(exact_limit));
+            .with_retention(ColumnRetention::bounded(exact_limit))
+            .with_value_counts_limit(value_counts_limit);
         let mut state = ColumnState::bind(plan);
         if !supports_arrow_type(&data_type) {
             state.withhold_fingerprint();
@@ -1805,6 +1827,12 @@ fn observe_decoded_array(
         ArrowDataType::Utf8 | ArrowDataType::LargeUtf8 | ArrowDataType::Float32
     ) {
         state.update_arrow_fingerprint(array)?;
+    }
+    if !matches!(
+        array.data_type(),
+        ArrowDataType::Utf8 | ArrowDataType::LargeUtf8
+    ) {
+        state.update_arrow_value_counts(array)?;
     }
 
     Ok(())

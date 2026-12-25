@@ -635,6 +635,8 @@ pub enum CheckCode {
     MaxValue,
     /// A column's inferred type must match the declared type.
     ColumnType,
+    /// Every non-null value of a column must belong to the allowed set (#1067).
+    AllowedValues,
     /// A metric must have been analyzed at all.
     RequireMetric,
     /// The overall quality score may drop at most the threshold's number of
@@ -657,6 +659,8 @@ pub enum CheckCode {
     MaxNullCountIncrease,
     /// The canonical values of a named column must match the baseline.
     ForbidValueChanges,
+    /// No non-null value absent from the baseline may appear in a named column (#1067).
+    ForbidNewValues,
     /// A date column's newest date must not move earlier than the baseline's.
     ForbidDateRegression,
     /// A date column's lag behind the timeliness reference date may exceed the
@@ -696,6 +700,7 @@ impl fmt::Display for CheckCode {
             Self::MinValue => write!(f, "min_value"),
             Self::MaxValue => write!(f, "max_value"),
             Self::ColumnType => write!(f, "column_type"),
+            Self::AllowedValues => write!(f, "allowed_values"),
             Self::RequireMetric => write!(f, "require_metric"),
             Self::MaxQualityScoreDrop => write!(f, "max_quality_score_drop"),
             Self::MaxDimensionScoreDrop => write!(f, "max_dimension_score_drop"),
@@ -704,6 +709,7 @@ impl fmt::Display for CheckCode {
             Self::MaxNullPercentageIncrease => write!(f, "max_null_percentage_increase"),
             Self::MaxNullCountIncrease => write!(f, "max_null_count_increase"),
             Self::ForbidValueChanges => write!(f, "forbid_value_changes"),
+            Self::ForbidNewValues => write!(f, "forbid_new_values"),
             Self::ForbidDateRegression => write!(f, "forbid_date_regression"),
             Self::MaxDateLagIncrease => write!(f, "max_date_lag_increase"),
             Self::MaxUnchangedDays => write!(f, "max_unchanged_days"),
@@ -824,6 +830,13 @@ pub enum Expectation {
     InBaseline,
     /// The column's fingerprint must equal the baseline's.
     Unchanged,
+    /// Every non-null value of the column must belong to the allowed set of
+    /// `value` distinct canonical values (#1067).
+    #[non_exhaustive]
+    InAllowedSet {
+        /// Number of distinct canonical values in the allowed set.
+        value: MetricValue,
+    },
 }
 
 impl fmt::Display for Expectation {
@@ -844,6 +857,7 @@ impl fmt::Display for Expectation {
             Self::Present => write!(f, "present"),
             Self::InBaseline => write!(f, "in the baseline"),
             Self::Unchanged => write!(f, "unchanged from the baseline"),
+            Self::InAllowedSet { value } => write!(f, "in the allowed set of {value} values"),
         }
     }
 }
@@ -986,6 +1000,29 @@ pub struct KeyRepeats {
     pub is_exact: bool,
 }
 
+/// Evidence of values outside an allowed set or new since the baseline (#1067).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[non_exhaustive]
+pub struct UnexpectedValuesEvidence {
+    /// Up to five unexpected values with their row counts, ordered by count
+    /// descending then value. Absent when the cap was exceeded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub samples: Vec<dataprof_core::ValueCountItem>,
+    /// Total distinct unexpected values seen when the value-counts map was
+    /// complete. Absent when the cap was exceeded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub distinct_unexpected: Option<usize>,
+    /// Total rows holding an unexpected value when the value-counts map was
+    /// complete. Absent when the cap was exceeded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unexpected_rows: Option<usize>,
+    /// Number of distinct canonical values in the allowed set or baseline.
+    pub allowed_count: usize,
+    /// Value-counts cap configured on the column, when recorded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+}
+
 /// One requirement and what the report said about it.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, schemars::JsonSchema)]
 #[non_exhaustive]
@@ -1043,6 +1080,11 @@ pub struct Check {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "UniqueKeyEvidence")]
     pub key: Option<UniqueKeyEvidence>,
+    /// Unexpected-value evidence for a failed `allowed_values` or
+    /// `forbid_new_values` check (#1067).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "UnexpectedValuesEvidence")]
+    pub unexpected_values: Option<UnexpectedValuesEvidence>,
     /// Passed, failed, not evaluated, or not applicable.
     #[serde(flatten)]
     pub status: CheckStatus,
@@ -1409,6 +1451,7 @@ pub struct QualityPolicy {
     min_value: BTreeMap<String, f64>,
     max_value: BTreeMap<String, f64>,
     column_types: BTreeMap<String, DataType>,
+    allowed_values: BTreeMap<String, BTreeSet<String>>,
     require_metrics: Vec<RequiredMetric>,
     max_quality_score_drop: Option<f64>,
     max_dimension_score_drops: BTreeMap<String, (QualityDimension, f64)>,
@@ -1417,6 +1460,7 @@ pub struct QualityPolicy {
     max_null_count_increase: BTreeMap<String, usize>,
     max_null_count_increase_any: Option<usize>,
     forbid_value_changes: BTreeSet<String>,
+    forbid_new_values: BTreeSet<String>,
     forbid_date_regression: BTreeSet<String>,
     max_date_lag_increase: BTreeMap<String, u32>,
     max_unchanged_days: Option<u32>,
@@ -1891,6 +1935,67 @@ impl QualityPolicy {
         self
     }
 
+    /// Require every non-null value of `column` to belong to `values` (#1067).
+    ///
+    /// Allowed values pass through the same canonical encoding `value_counts`
+    /// uses (`"1"`, `"1.0"`, `"1e0"` collapse to `"1"`, `"01"` stays distinct,
+    /// and text preserves case and surrounding spaces).
+    pub fn allowed_values<I, S>(mut self, column: impl Into<String>, values: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let canonical = values
+            .into_iter()
+            .map(|value| {
+                dataprof_metrics::stats::canonical_value::canonicalize_present_text(value.as_ref())
+            })
+            .collect();
+        self.allowed_values.insert(column.into(), canonical);
+        self
+    }
+
+    pub(crate) fn allowed_values_canonical(
+        mut self,
+        column: String,
+        values: BTreeSet<String>,
+    ) -> Self {
+        self.allowed_values.insert(column, values);
+        self
+    }
+
+    /// Forbid any non-null value absent from the baseline for each named column (#1067).
+    /// Requires a baseline with a complete full-scan `value_counts` map.
+    pub fn forbid_new_values<I, S>(mut self, columns: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.forbid_new_values
+            .extend(columns.into_iter().map(Into::into));
+        self
+    }
+
+    /// Columns that require `value_counts` for this policy, mapped to the
+    /// minimum cap each column needs (`64` by default, raised to the allowed
+    /// set size up to `1,024`).
+    pub fn value_counts_requirements(&self) -> BTreeMap<String, usize> {
+        let mut limits = BTreeMap::new();
+        for (column, allowed) in &self.allowed_values {
+            let needed = allowed.len().clamp(
+                dataprof_core::DEFAULT_VALUE_COUNTS_LIMIT,
+                dataprof_core::MAX_VALUE_COUNTS_LIMIT,
+            );
+            limits.insert(column.clone(), needed);
+        }
+        for column in &self.forbid_new_values {
+            limits
+                .entry(column.clone())
+                .or_insert(dataprof_core::DEFAULT_VALUE_COUNTS_LIMIT);
+        }
+        limits
+    }
+
     /// Fail when any named date column's newest date (`max_datetime`) moves
     /// earlier than the baseline's (#1523). Needs
     /// [`evaluate_against`](Self::evaluate_against).
@@ -2130,6 +2235,7 @@ impl QualityPolicy {
             && self.min_value.is_empty()
             && self.max_value.is_empty()
             && self.column_types.is_empty()
+            && self.allowed_values.is_empty()
             && self.require_metrics.is_empty()
             && self.require_columns.is_empty()
             && self.forbid_findings.is_empty()
@@ -2145,6 +2251,7 @@ impl QualityPolicy {
             || !self.max_null_count_increase.is_empty()
             || self.max_null_count_increase_any.is_some()
             || !self.forbid_value_changes.is_empty()
+            || !self.forbid_new_values.is_empty()
             || !self.forbid_date_regression.is_empty()
             || !self.max_date_lag_increase.is_empty()
             || self.max_unchanged_days.is_some()
@@ -2212,6 +2319,7 @@ impl QualityPolicy {
                 finding: None,
                 findings: Vec::new(),
                 key: None,
+                unexpected_values: None,
                 expected,
                 observed: None,
                 scope: self.scope,
@@ -2297,6 +2405,14 @@ impl QualityPolicy {
                 Some(column),
                 None,
                 Expectation::Unchanged,
+            );
+        }
+        for column in &self.forbid_new_values {
+            record(
+                CheckCode::ForbidNewValues,
+                Some(column),
+                None,
+                Expectation::InBaseline,
             );
         }
         for column in &self.forbid_date_regression {
@@ -2410,6 +2526,7 @@ impl QualityPolicy {
         checks.extend(self.null_increase_checks(&delta, baseline, &current));
         checks.extend(self.null_count_increase_checks(&delta, baseline, &current));
         checks.extend(self.fingerprint_checks(&delta, &sides));
+        checks.extend(self.forbid_new_values_checks(&delta, &sides));
         checks.extend(self.date_regression_checks(&delta, &sides));
         checks.extend(self.date_lag_increase_checks(report, &delta, &sides));
         if let Some(days) = self.max_unchanged_days {
@@ -2504,6 +2621,7 @@ impl QualityPolicy {
                     finding: None,
                     findings: Vec::new(),
                     key: None,
+                    unexpected_values: None,
                     expected: Expectation::Unchanged,
                     observed: None,
                     scope: self.scope,
@@ -2561,6 +2679,356 @@ impl QualityPolicy {
             .collect()
     }
 
+    fn forbid_new_values_checks(
+        &self,
+        delta: &ReportDelta,
+        sides: &Sides<&ReportSide>,
+    ) -> Vec<Check> {
+        if self.forbid_new_values.is_empty() {
+            return Vec::new();
+        }
+        let baseline = columns_by_name(sides.a);
+        let current = columns_by_name(sides.b);
+        self.forbid_new_values
+            .iter()
+            .map(|column| {
+                let name = column.as_str();
+                let mut check = Check {
+                    code: CheckCode::ForbidNewValues,
+                    column: Some(column.clone()),
+                    baseline_column: None,
+                    dimension: None,
+                    finding: None,
+                    findings: Vec::new(),
+                    key: None,
+                    unexpected_values: None,
+                    expected: Expectation::InBaseline,
+                    observed: None,
+                    scope: self.scope,
+                    evidence: delta.reports.b.evidence,
+                    bounds: None,
+                    baseline: Some(BaselineReading {
+                        observed: None,
+                        evidence: delta.reports.a.evidence,
+                        change: None,
+                        bounds: None,
+                    }),
+                    status: CheckStatus::Passed,
+                    message: String::new(),
+                };
+                let subject = "this column's value counts";
+                let Some(b) = current.get(name).copied() else {
+                    return not_evaluated_change(check, NotEvaluated::ColumnNotProfiled, subject);
+                };
+                let (a, baseline_name) =
+                    match find_baseline_column(sides.a, &baseline, sides.b, name) {
+                        BaselineColumnMatch::Exact(col) => (col, name),
+                        BaselineColumnMatch::Trimmed {
+                            column: col,
+                            name: matched,
+                        } => {
+                            check.baseline_column = Some(matched.to_string());
+                            (col, matched)
+                        }
+                        BaselineColumnMatch::Ambiguous(candidates) => {
+                            return ambiguous_baseline_check(check, candidates);
+                        }
+                        BaselineColumnMatch::Missing => {
+                            return not_evaluated_change(
+                                check,
+                                NotEvaluated::NotInBaseline,
+                                subject,
+                            );
+                        }
+                    };
+                if !sides
+                    .a
+                    .struct_parent_nulls_comparable(baseline_name, sides.b, name)
+                {
+                    return not_evaluated_change(check, struct_parent_nulls_gap(), subject);
+                }
+                if !delta.paired_column_null_tokens_comparable(baseline_name, name) {
+                    return not_evaluated_change(check, null_tokens_gap(), subject);
+                }
+                let Some(base_counts) = a.value_counts.as_ref() else {
+                    check.status = CheckStatus::NotEvaluated(NotEvaluated::NotInBaseline);
+                    check.message = "the baseline has no value counts for this column. Profile \
+                                     the baseline with this column in value_counts."
+                        .to_string();
+                    return check;
+                };
+                let base_values = match base_counts {
+                    dataprof_core::ColumnValueCounts::Complete { values, .. } => values,
+                    dataprof_core::ColumnValueCounts::Exceeded { limit, .. } => {
+                        check.status = CheckStatus::NotEvaluated(NotEvaluated::ApproximateCount);
+                        check.message = format!(
+                            "the baseline's value counts exceeded the cap of {limit}. Raise the \
+                             value_counts cap for this column."
+                        );
+                        return check;
+                    }
+                    dataprof_core::ColumnValueCounts::Withheld { reason, .. } => {
+                        check.status = CheckStatus::NotEvaluated(NotEvaluated::NotInBaseline);
+                        check.message = format!(
+                            "the baseline's value counts for this column were withheld \
+                             (sensitive pattern: {reason})"
+                        );
+                        return check;
+                    }
+                    _ => {
+                        check.status = CheckStatus::NotEvaluated(NotEvaluated::NotInBaseline);
+                        check.message =
+                            "the baseline's value counts are in an unrecognized state".to_string();
+                        return check;
+                    }
+                };
+                if let (PolicyScope::FullSource, Some(gap)) =
+                    (self.scope, delta.reports.a.evidence.gap())
+                {
+                    check.status =
+                        CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete { gap });
+                    check.message = "the baseline did not read the full source, so unread \
+                                     baseline rows may have contained values seen here"
+                        .to_string();
+                    return check;
+                }
+                let allowed: BTreeSet<&str> =
+                    base_values.iter().map(|item| item.value.as_str()).collect();
+                let allowed_count = allowed.len();
+                if let Some(baseline_reading) = check.baseline.as_mut() {
+                    baseline_reading.observed = Some(MetricValue::Count(allowed_count));
+                }
+                let Some(curr_counts) = b.value_counts.as_ref() else {
+                    check.status = CheckStatus::NotEvaluated(NotEvaluated::NotAssessed);
+                    check.message = "value counts were not requested for this column. Profile \
+                                     again with this column in value_counts."
+                        .to_string();
+                    return check;
+                };
+                match curr_counts {
+                    dataprof_core::ColumnValueCounts::Withheld { reason, .. } => {
+                        check.status = CheckStatus::NotEvaluated(NotEvaluated::NotAssessed);
+                        check.message = format!(
+                            "value counts for this column were withheld (sensitive pattern: \
+                             {reason})"
+                        );
+                    }
+                    dataprof_core::ColumnValueCounts::Exceeded { limit, .. } => {
+                        if *limit >= allowed_count {
+                            check.status = CheckStatus::Failed;
+                            check.unexpected_values = Some(UnexpectedValuesEvidence {
+                                samples: Vec::new(),
+                                distinct_unexpected: None,
+                                unexpected_rows: None,
+                                allowed_count,
+                                limit: Some(*limit),
+                            });
+                            check.message = format!(
+                                "more than {limit} distinct values were observed, exceeding the \
+                                 baseline's {allowed_count} {}",
+                                if allowed_count == 1 {
+                                    "value"
+                                } else {
+                                    "values"
+                                }
+                            );
+                        } else {
+                            check.status =
+                                CheckStatus::NotEvaluated(NotEvaluated::ApproximateCount);
+                            check.message =
+                                if allowed_count <= dataprof_core::MAX_VALUE_COUNTS_LIMIT {
+                                    format!(
+                                        "value counts exceeded the cap of {limit} against \
+                                     {allowed_count} baseline values. Raise the value_counts cap \
+                                     for this column to at least {allowed_count}."
+                                    )
+                                } else {
+                                    format!(
+                                        "value counts exceeded the cap of {limit} against \
+                                     {allowed_count} baseline values, which is above the maximum \
+                                     cap of {}",
+                                        dataprof_core::MAX_VALUE_COUNTS_LIMIT
+                                    )
+                                };
+                        }
+                    }
+                    dataprof_core::ColumnValueCounts::Complete { limit, values, .. } => {
+                        let unexpected: Vec<&dataprof_core::ValueCountItem> = values
+                            .iter()
+                            .filter(|item| !allowed.contains(item.value.as_str()))
+                            .collect();
+                        if !unexpected.is_empty() {
+                            let distinct_unexpected = unexpected.len();
+                            let unexpected_rows: usize =
+                                unexpected.iter().map(|item| item.count).sum();
+                            let samples: Vec<dataprof_core::ValueCountItem> =
+                                unexpected.into_iter().take(5).cloned().collect();
+                            check.status = CheckStatus::Failed;
+                            check.observed = Some(MetricValue::Count(unexpected_rows));
+                            check.message = format_unexpected_values_message(
+                                "new",
+                                "not in the baseline",
+                                distinct_unexpected,
+                                &samples,
+                            );
+                            check.unexpected_values = Some(UnexpectedValuesEvidence {
+                                samples,
+                                distinct_unexpected: Some(distinct_unexpected),
+                                unexpected_rows: Some(unexpected_rows),
+                                allowed_count,
+                                limit: Some(*limit),
+                            });
+                        } else if let (PolicyScope::FullSource, Some(gap)) =
+                            (self.scope, delta.reports.b.evidence.gap())
+                        {
+                            check.status =
+                                CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete { gap });
+                            check.message = "no new value was observed, and the rows that were \
+                                             not read may contain one"
+                                .to_string();
+                        } else {
+                            check.observed = Some(MetricValue::Count(0));
+                            check.message =
+                                "all observed values were present in the baseline".to_string();
+                        }
+                    }
+                    _ => {
+                        check.status = CheckStatus::NotEvaluated(NotEvaluated::NotAssessed);
+                        check.message = "value counts are in an unrecognized state".to_string();
+                    }
+                }
+                check
+            })
+            .collect()
+    }
+
+    fn allowed_values_check(
+        &self,
+        column: &str,
+        profile: Option<&ColumnProfile>,
+        scan: Evidence,
+        allowed: &BTreeSet<String>,
+    ) -> Check {
+        let allowed_count = allowed.len();
+        let mut check = Check {
+            code: CheckCode::AllowedValues,
+            column: Some(column.to_string()),
+            baseline_column: None,
+            dimension: None,
+            finding: None,
+            findings: Vec::new(),
+            key: None,
+            unexpected_values: None,
+            expected: Expectation::InAllowedSet {
+                value: MetricValue::Count(allowed_count),
+            },
+            observed: None,
+            scope: self.scope,
+            evidence: scan,
+            bounds: None,
+            baseline: None,
+            status: CheckStatus::Passed,
+            message: String::new(),
+        };
+        let Some(profile) = profile else {
+            check.status = CheckStatus::NotEvaluated(NotEvaluated::ColumnNotProfiled);
+            check.message = "this column has no profile in the report".to_string();
+            return check;
+        };
+        let Some(counts) = profile.value_counts.as_ref() else {
+            check.status = CheckStatus::NotEvaluated(NotEvaluated::NotAssessed);
+            check.message = "value counts were not requested for this column. Profile again with \
+                             this column in value_counts."
+                .to_string();
+            return check;
+        };
+        match counts {
+            dataprof_core::ColumnValueCounts::Withheld { reason, .. } => {
+                check.status = CheckStatus::NotEvaluated(NotEvaluated::NotAssessed);
+                check.message = format!(
+                    "value counts for this column were withheld (sensitive pattern: {reason})"
+                );
+            }
+            dataprof_core::ColumnValueCounts::Exceeded { limit, .. } => {
+                if *limit >= allowed_count {
+                    check.status = CheckStatus::Failed;
+                    check.unexpected_values = Some(UnexpectedValuesEvidence {
+                        samples: Vec::new(),
+                        distinct_unexpected: None,
+                        unexpected_rows: None,
+                        allowed_count,
+                        limit: Some(*limit),
+                    });
+                    check.message = format!(
+                        "more than {limit} distinct values were observed, exceeding the allowed \
+                         set of {allowed_count} {}",
+                        if allowed_count == 1 {
+                            "value"
+                        } else {
+                            "values"
+                        }
+                    );
+                } else {
+                    check.status = CheckStatus::NotEvaluated(NotEvaluated::ApproximateCount);
+                    check.message = if allowed_count <= dataprof_core::MAX_VALUE_COUNTS_LIMIT {
+                        format!(
+                            "value counts exceeded the cap of {limit} for an allowed set of \
+                             {allowed_count} values. Raise the value_counts cap for this column \
+                             to at least {allowed_count}."
+                        )
+                    } else {
+                        format!(
+                            "value counts exceeded the cap of {limit} for an allowed set of \
+                             {allowed_count} values, which is above the maximum cap of {}",
+                            dataprof_core::MAX_VALUE_COUNTS_LIMIT
+                        )
+                    };
+                }
+            }
+            dataprof_core::ColumnValueCounts::Complete { limit, values, .. } => {
+                let unexpected: Vec<&dataprof_core::ValueCountItem> = values
+                    .iter()
+                    .filter(|item| !allowed.contains(&item.value))
+                    .collect();
+                if !unexpected.is_empty() {
+                    let distinct_unexpected = unexpected.len();
+                    let unexpected_rows: usize = unexpected.iter().map(|item| item.count).sum();
+                    let samples: Vec<dataprof_core::ValueCountItem> =
+                        unexpected.into_iter().take(5).cloned().collect();
+                    check.status = CheckStatus::Failed;
+                    check.observed = Some(MetricValue::Count(unexpected_rows));
+                    check.message = format_unexpected_values_message(
+                        "unexpected",
+                        "outside the allowed set",
+                        distinct_unexpected,
+                        &samples,
+                    );
+                    check.unexpected_values = Some(UnexpectedValuesEvidence {
+                        samples,
+                        distinct_unexpected: Some(distinct_unexpected),
+                        unexpected_rows: Some(unexpected_rows),
+                        allowed_count,
+                        limit: Some(*limit),
+                    });
+                } else if let (PolicyScope::FullSource, Some(gap)) = (self.scope, scan.gap()) {
+                    check.status =
+                        CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete { gap });
+                    check.message = "no unexpected value was observed, and the rows that were not \
+                                     read may contain one"
+                        .to_string();
+                } else {
+                    check.observed = Some(MetricValue::Count(0));
+                    check.message = "all observed values are in the allowed set".to_string();
+                }
+            }
+            _ => {
+                check.status = CheckStatus::NotEvaluated(NotEvaluated::NotAssessed);
+                check.message = "value counts are in an unrecognized state".to_string();
+            }
+        }
+        check
+    }
+
     /// One check per named date column, in name order, requiring its newest
     /// date (`max_datetime`) not to move earlier than the baseline's (#1523).
     fn date_regression_checks(
@@ -2604,6 +3072,7 @@ impl QualityPolicy {
             finding: None,
             findings: Vec::new(),
             key: None,
+            unexpected_values: None,
             expected: date_regression_expectation(),
             observed: newest_b.map(MetricValue::Date),
             scope: self.scope,
@@ -2880,6 +3349,7 @@ impl QualityPolicy {
             finding: None,
             findings: Vec::new(),
             key: None,
+            unexpected_values: None,
             expected: date_lag_increase_expectation(max_days),
             observed: current_lag.map(MetricValue::Days),
             scope: self.scope,
@@ -3217,6 +3687,13 @@ impl QualityPolicy {
                 .find(|candidate| &candidate.name == column);
             checks.push(self.column_type_check(report, column, profile, scan, expected));
         }
+        for (column, allowed) in &self.allowed_values {
+            let profile = report
+                .column_profiles
+                .iter()
+                .find(|candidate| &candidate.name == column);
+            checks.push(self.allowed_values_check(column, profile, scan, allowed));
+        }
         if !self.forbid_findings.is_empty() {
             let input = FindingsInput::from(report);
             let findings = FindingPolicy::default().collect(&input);
@@ -3346,6 +3823,7 @@ impl QualityPolicy {
             baseline: None,
             findings: found,
             key: None,
+            unexpected_values: None,
             status,
             message: with_exact_count_hint(message, report, estimated_duplicates),
         }
@@ -3397,6 +3875,7 @@ impl QualityPolicy {
             finding: None,
             findings: Vec::new(),
             key: None,
+            unexpected_values: None,
             expected: Expectation::Analyzed,
             observed: None,
             scope: self.scope,
@@ -3444,6 +3923,7 @@ impl QualityPolicy {
             finding: None,
             findings: Vec::new(),
             key: None,
+            unexpected_values: None,
             expected: Expectation::AtLeast {
                 value: MetricValue::Count(min),
             },
@@ -3466,6 +3946,7 @@ impl QualityPolicy {
             finding: None,
             findings: Vec::new(),
             key: None,
+            unexpected_values: None,
             expected: Expectation::AtLeast {
                 value: MetricValue::Percentage(min),
             },
@@ -3518,6 +3999,7 @@ impl QualityPolicy {
             finding: None,
             findings: Vec::new(),
             key: None,
+            unexpected_values: None,
             expected: Expectation::AtLeast {
                 value: MetricValue::Percentage(min),
             },
@@ -3661,6 +4143,7 @@ impl QualityPolicy {
             finding: None,
             findings: Vec::new(),
             key: None,
+            unexpected_values: None,
             expected: Expectation::AtMost {
                 value: MetricValue::Percentage(max),
             },
@@ -3723,6 +4206,7 @@ impl QualityPolicy {
             finding: None,
             findings: Vec::new(),
             key: None,
+            unexpected_values: None,
             expected: Expectation::AtMost { value: max },
             observed: None,
             scope: self.scope,
@@ -3783,6 +4267,7 @@ impl QualityPolicy {
             finding: None,
             findings: Vec::new(),
             key: None,
+            unexpected_values: None,
             expected: Expectation::AtMost {
                 value: MetricValue::Count(max),
             },
@@ -3861,6 +4346,7 @@ impl QualityPolicy {
             finding: None,
             findings: Vec::new(),
             key: None,
+            unexpected_values: None,
             expected: Expectation::AtMost {
                 value: MetricValue::Percentage(max),
             },
@@ -3950,6 +4436,7 @@ impl QualityPolicy {
             finding: None,
             findings: Vec::new(),
             key: None,
+            unexpected_values: None,
             expected: Expectation::AtMost {
                 value: MetricValue::Count(max),
             },
@@ -4019,6 +4506,7 @@ impl QualityPolicy {
             finding: None,
             findings: Vec::new(),
             key: None,
+            unexpected_values: None,
             expected: Expectation::AtMost {
                 value: MetricValue::Count(max),
             },
@@ -4108,6 +4596,7 @@ impl QualityPolicy {
             finding: None,
             findings: Vec::new(),
             key: None,
+            unexpected_values: None,
             expected: Expectation::AtMost {
                 value: MetricValue::Count(0),
             },
@@ -4203,6 +4692,7 @@ impl QualityPolicy {
                     is_exact: summary.is_exact,
                 }),
             }),
+            unexpected_values: None,
             expected: Expectation::AtMost {
                 value: MetricValue::Count(0),
             },
@@ -4279,6 +4769,7 @@ impl QualityPolicy {
             finding: None,
             findings: Vec::new(),
             key: None,
+            unexpected_values: None,
             expected: Expectation::AtMost {
                 value: MetricValue::Days(i64::from(max_days)),
             },
@@ -4394,6 +4885,7 @@ impl QualityPolicy {
             finding: None,
             findings: Vec::new(),
             key: None,
+            unexpected_values: None,
             expected: Expectation::AtMost {
                 value: MetricValue::Days(i64::from(max_days)),
             },
@@ -4501,6 +4993,7 @@ impl QualityPolicy {
             finding: None,
             findings: Vec::new(),
             key: None,
+            unexpected_values: None,
             expected,
             observed: None,
             scope: self.scope,
@@ -4688,6 +5181,7 @@ impl QualityPolicy {
             finding: None,
             findings: Vec::new(),
             key: None,
+            unexpected_values: None,
             expected: Expectation::IsType {
                 value: MetricValue::Type(expected.name()),
             },
@@ -4880,6 +5374,7 @@ impl QualityPolicy {
             finding: None,
             findings: Vec::new(),
             key: None,
+            unexpected_values: None,
             expected: score_drop_expectation(points),
             observed: change.b.map(MetricValue::Percentage),
             scope: self.scope,
@@ -5148,6 +5643,7 @@ impl QualityPolicy {
             finding: None,
             findings: Vec::new(),
             key: None,
+            unexpected_values: None,
             expected: Expectation::ChangeAtMost {
                 value: MetricValue::Percentage(points),
             },
@@ -5297,6 +5793,7 @@ impl QualityPolicy {
             finding: None,
             findings: Vec::new(),
             key: None,
+            unexpected_values: None,
             expected: Expectation::ChangeAtMost {
                 value: MetricValue::Count(nulls),
             },
@@ -5406,6 +5903,7 @@ impl QualityPolicy {
             finding: None,
             findings: Vec::new(),
             key: None,
+            unexpected_values: None,
             expected,
             observed: b.rows_processed.map(MetricValue::Count),
             scope: self.scope,
@@ -5590,6 +6088,7 @@ impl QualityPolicy {
             finding: None,
             findings: Vec::new(),
             key: None,
+            unexpected_values: None,
             expected: distinct_drop_expectation(percent),
             observed: count_b.map(MetricValue::Count),
             scope: self.scope,
@@ -5975,6 +6474,7 @@ impl QualityPolicy {
             finding: None,
             findings: Vec::new(),
             key: None,
+            unexpected_values: None,
             expected,
             observed: None,
             scope: self.scope,
@@ -6568,6 +7068,34 @@ fn struct_parent_nulls_gap() -> NotEvaluated {
 fn null_tokens_gap() -> NotEvaluated {
     NotEvaluated::DefinitionNotComparable {
         definition: "null_tokens".to_string(),
+    }
+}
+
+/// Format up to five unexpected or new values with their row counts for a
+/// failed `allowed_values` or `forbid_new_values` check message (#1067).
+fn format_unexpected_values_message(
+    adjective: &str,
+    where_text: &str,
+    distinct_unexpected: usize,
+    samples: &[dataprof_core::ValueCountItem],
+) -> String {
+    let noun = if distinct_unexpected == 1 {
+        "value"
+    } else {
+        "values"
+    };
+    let listed = samples
+        .iter()
+        .map(|item| format!("{:?} ({})", item.value, item.count))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if distinct_unexpected > samples.len() {
+        format!(
+            "{distinct_unexpected} {adjective} {noun} {where_text} (showing {}): {listed}",
+            samples.len()
+        )
+    } else {
+        format!("{distinct_unexpected} {adjective} {noun} {where_text}: {listed}")
     }
 }
 

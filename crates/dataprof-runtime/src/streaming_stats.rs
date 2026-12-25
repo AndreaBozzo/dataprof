@@ -507,6 +507,7 @@ pub struct StreamingColumnCollection {
     /// Rows with no source-missing cell (before text null-token matching).
     typed_completeness_tracker: RowCompletenessTracker,
     unique_count_exact_limits: BTreeMap<String, usize>,
+    value_counts: BTreeMap<String, usize>,
     composite_keys: crate::CompositeKeyTracker,
     timeliness_window: TimelinessWindow,
     timeliness_clock_mode: TimelinessClockMode,
@@ -538,6 +539,7 @@ impl StreamingColumnCollection {
             completeness_tracker: RowCompletenessTracker::default(),
             typed_completeness_tracker: RowCompletenessTracker::default(),
             unique_count_exact_limits: BTreeMap::new(),
+            value_counts: BTreeMap::new(),
             composite_keys: crate::CompositeKeyTracker::default(),
             timeliness_window,
             timeliness_clock_mode,
@@ -556,6 +558,7 @@ impl StreamingColumnCollection {
             .with_duplicate_rows_exact_limit(options.duplicate_rows_exact_limit())
             .with_null_values(options.null_values().clone())
             .with_unique_count_exact_limits(options.unique_count_exact_limits())
+            .with_value_counts(options.value_counts())
             .with_unique_keys(options)
             .with_timeliness(options)
     }
@@ -592,6 +595,12 @@ impl StreamingColumnCollection {
     /// Configure exact distinct sets before any columns are initialized.
     pub fn with_unique_count_exact_limits(mut self, limits: &BTreeMap<String, usize>) -> Self {
         self.unique_count_exact_limits = limits.clone();
+        self
+    }
+
+    /// Configure exact value-counts caps before any columns are initialized.
+    pub fn with_value_counts(mut self, limits: &BTreeMap<String, usize>) -> Self {
+        self.value_counts = limits.clone();
         self
     }
 
@@ -639,6 +648,7 @@ impl StreamingColumnCollection {
             .with_retention(ColumnRetention::bounded(
                 self.unique_count_exact_limits.get(name).copied(),
             ))
+            .with_value_counts_limit(self.value_counts.get(name).copied())
     }
 
     fn new_column(&self, name: &str) -> StreamingStatistics {
@@ -925,6 +935,9 @@ impl StreamingColumnCollection {
         options: &AnalysisOptions,
     ) -> Result<FinishedStreamingCollection, DataProfilerError> {
         let composite_keys = self.composite_keys.summaries()?;
+        for stats in self.columns.values() {
+            stats.state.validate_value_counts()?;
+        }
         let row_duplicates = self.row_tracker.summary();
         let row_completeness = self.completeness_tracker.summary();
         let row_fingerprint = self
@@ -1021,6 +1034,7 @@ impl StreamingColumnCollection {
             mut completeness_tracker,
             mut typed_completeness_tracker,
             unique_count_exact_limits,
+            value_counts,
             composite_keys,
             timeliness_window,
             timeliness_clock_mode,
@@ -1031,6 +1045,9 @@ impl StreamingColumnCollection {
         if self_rows == 0 && self.columns.is_empty() && self.unique_count_exact_limits.is_empty() {
             self.include_statistics = include_statistics;
             self.unique_count_exact_limits = unique_count_exact_limits;
+            if self.value_counts.is_empty() {
+                self.value_counts = value_counts;
+            }
             self.timeliness_window = timeliness_window;
             self.timeliness_clock_mode = timeliness_clock_mode;
             self.locale = locale;

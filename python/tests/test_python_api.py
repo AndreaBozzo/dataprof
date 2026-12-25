@@ -802,6 +802,7 @@ class TestNamespace:
             "reference_date",
             "duplicate_rows_exact_limit",
             "unique_count_exact_limits",
+            "value_counts",
             "unique_keys",
             "unique_keys_exact_limit",
             "null_values",

@@ -18,6 +18,8 @@ from ._dataprof import NullValues as _NullValues
 
 _NullRule = _Sequence[str] | _NullValues
 _NullValuesInput = _NullRule | dict[str, _NullRule]
+_ValueCountsInput = _Sequence[str] | _Mapping[str, int]
+_VALUE_COUNTS_MAX_LIMIT = 1_024
 
 _U64_MAX = 2**64 - 1
 _USIZE_MAX = _sys.maxsize * 2 + 1
@@ -165,12 +167,55 @@ def _check_unique_count_exact_limits(value: _Any) -> None:
             )
 
 
+def _check_value_counts(value: _Any) -> None:
+    if value is None:
+        return
+    if isinstance(value, (str, bytes)):
+        kind = type(value).__name__
+        raise TypeError(
+            f"value_counts must be a list of column names or a dict mapping column names to "
+            f"limits, got {kind}; did you mean [{value!r}]?"
+        )
+    if isinstance(value, _Mapping):
+        for name, limit in value.items():
+            if not isinstance(name, str):
+                raise TypeError(
+                    "value_counts dict keys must be column name strings, "
+                    f"got {type(name).__name__} {name!r}."
+                )
+            if isinstance(limit, bool) or not isinstance(limit, int):
+                raise TypeError(
+                    f"value_counts[{name!r}] must be an integer between 1 and "
+                    f"{_VALUE_COUNTS_MAX_LIMIT}, got {type(limit).__name__}."
+                )
+            if not 1 <= limit <= _VALUE_COUNTS_MAX_LIMIT:
+                raise ValueError(
+                    f"value_counts[{name!r}] must be between 1 and "
+                    f"{_VALUE_COUNTS_MAX_LIMIT}, got {limit}."
+                )
+        return
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            if not isinstance(item, str):
+                raise TypeError(
+                    f"value_counts must be a list of column names, got "
+                    f"{type(item).__name__} {item!r}."
+                )
+        return
+    if _non_sequence(value):
+        raise TypeError(
+            "value_counts must be a list of column names or a dict mapping column names to "
+            f"limits, got {type(value).__name__}."
+        )
+
+
 def _check_profile_options(options: _Mapping[str, _Any]) -> None:
     """Reject a bad list option or integer option before native conversion."""
     for name in _NAME_LISTS:
         _check_name_list(name, options.get(name))
     _check_temporal_pairs(options.get("temporal_pairs"))
     _check_unique_count_exact_limits(options.get("unique_count_exact_limits"))
+    _check_value_counts(options.get("value_counts"))
     groups = options.get("unique_keys")
     if groups is not None:
         if not isinstance(groups, (list, tuple)):

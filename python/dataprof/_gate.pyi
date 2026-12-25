@@ -26,6 +26,7 @@ class QualityCheck:
     finding: str | None
     findings: tuple[dict[str, Any], ...]
     key: dict[str, Any] | None
+    unexpected_values: dict[str, Any] | None
     baseline_column: str | None
 
     def __init__(
@@ -45,6 +46,7 @@ class QualityCheck:
         finding: str | None = ...,
         findings: tuple[dict[str, Any], ...] = ...,
         key: dict[str, Any] | None = ...,
+        unexpected_values: dict[str, Any] | None = ...,
         baseline_column: str | None = ...,
     ) -> None: ...
     @property
@@ -107,6 +109,7 @@ class _PolicyFieldError(ValueError):
 
 class _Policy:
     unique_keys: list[list[str]]
+    value_counts: dict[str, int]
 
     def __init__(self, *, baseline: Any = ..., **keywords: Any) -> None: ...
     # Takes the report's runtime object, or `None` for a report restored
