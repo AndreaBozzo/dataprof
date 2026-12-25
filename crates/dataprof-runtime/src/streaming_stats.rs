@@ -1088,6 +1088,9 @@ impl StreamingColumnCollection {
                     let mut stats = other_stats;
                     // Records this side already read had no such field.
                     stats.state.pad_missing(self_rows);
+                    stats
+                        .state
+                        .restrict_value_counts(self.value_counts.get(&column_name).copied());
                     self.columns.insert(column_name, stats);
                 }
             }

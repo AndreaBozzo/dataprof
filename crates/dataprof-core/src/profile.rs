@@ -651,7 +651,13 @@ pub enum ColumnValueCounts {
     },
     /// More than `limit` distinct non-null values were seen; no values are retained.
     #[non_exhaustive]
-    Exceeded { limit: usize },
+    Exceeded {
+        limit: usize,
+        /// Present only when reading the column's ambiguous slash dates in the
+        /// other day/month order stays within `limit`: the order this count used.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slash_date_order: Option<SlashDateOrder>,
+    },
     /// A sensitive pattern matched the held values; no values are retained and
     /// `reason` names the pattern.
     #[non_exhaustive]
@@ -674,7 +680,18 @@ impl ColumnValueCounts {
 
     /// Create an exceeded value-counts record.
     pub fn exceeded(limit: usize) -> Self {
-        Self::Exceeded { limit }
+        Self::Exceeded {
+            limit,
+            slash_date_order: None,
+        }
+    }
+
+    /// Create an exceeded record whose other day/month reading did not exceed.
+    pub fn exceeded_in_order(limit: usize, slash_date_order: Option<SlashDateOrder>) -> Self {
+        Self::Exceeded {
+            limit,
+            slash_date_order,
+        }
     }
 
     /// Create a withheld value-counts record.
@@ -689,7 +706,7 @@ impl ColumnValueCounts {
     pub fn limit(&self) -> usize {
         match self {
             Self::Complete { limit, .. }
-            | Self::Exceeded { limit }
+            | Self::Exceeded { limit, .. }
             | Self::Withheld { limit, .. } => *limit,
         }
     }

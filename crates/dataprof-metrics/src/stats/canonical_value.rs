@@ -682,6 +682,14 @@ pub fn canonicalize_present_text(raw: &str) -> String {
     sample_value(&output).expect("present text cell is non-null")
 }
 
+/// [`canonicalize_present_text`] keeping every digit of a long literal, as a
+/// decimal column does.
+pub fn canonicalize_exact_text(raw: &str) -> String {
+    let mut output = Vec::new();
+    encode_present_text(raw, &mut output);
+    sample_value(&output).expect("present text cell is non-null")
+}
+
 /// [`canonicalize_present_text`] with an ambiguous slash date read month first,
 /// as `value_counts` reads a column whose other dates are month-first.
 pub fn canonicalize_present_text_month_first(raw: &str) -> String {

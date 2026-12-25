@@ -2765,8 +2765,8 @@ impl QualityPolicy {
                     dataprof_core::ColumnValueCounts::Exceeded { limit, .. } => {
                         check.status = CheckStatus::NotEvaluated(NotEvaluated::ApproximateCount);
                         check.message = format!(
-                            "the baseline's value counts exceeded the cap of {limit}. Raise the \
-                             value_counts cap for this column."
+                            "the baseline's value counts exceeded the cap of {limit}. Profile \
+                             the baseline again with a higher value_counts cap for this column."
                         );
                         return check;
                     }
@@ -2816,8 +2816,23 @@ impl QualityPolicy {
                              {reason})"
                         );
                     }
-                    dataprof_core::ColumnValueCounts::Exceeded { limit, .. } => {
-                        if *limit >= allowed_count {
+                    dataprof_core::ColumnValueCounts::Exceeded {
+                        limit,
+                        slash_date_order,
+                        ..
+                    } => {
+                        if slash_readings_conflict(base_order, *slash_date_order) {
+                            check.status =
+                                CheckStatus::NotEvaluated(NotEvaluated::SlashOrderConflict);
+                            check.message = SLASH_READINGS_CONFLICT.to_string();
+                        } else if let (PolicyScope::FullSource, Some(gap)) =
+                            (self.scope, delta.reports.b.evidence.gap())
+                            && !date_order_settled(*slash_date_order)
+                        {
+                            check.status =
+                                CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete { gap });
+                            check.message = UNSETTLED_SLASH_ORDER.to_string();
+                        } else if *limit >= allowed_count {
                             check.status = CheckStatus::Failed;
                             check.unexpected_values = Some(UnexpectedValuesEvidence {
                                 samples: Vec::new(),
@@ -2871,11 +2886,7 @@ impl QualityPolicy {
                         {
                             check.status =
                                 CheckStatus::NotEvaluated(NotEvaluated::SlashOrderConflict);
-                            check.message = "the slash dates of this column are read month first \
-                                             in one report and day first by default in the other, \
-                                             so its values cannot be compared. Write them as ISO \
-                                             dates."
-                                .to_string();
+                            check.message = SLASH_READINGS_CONFLICT.to_string();
                         } else if let (PolicyScope::FullSource, Some(gap)) =
                             (self.scope, delta.reports.b.evidence.gap())
                             && !date_order_settled(*slash_date_order)
@@ -2977,8 +2988,18 @@ impl QualityPolicy {
                     "value counts for this column were withheld (sensitive pattern: {reason})"
                 );
             }
-            dataprof_core::ColumnValueCounts::Exceeded { limit, .. } => {
-                if *limit >= allowed_count {
+            dataprof_core::ColumnValueCounts::Exceeded {
+                limit,
+                slash_date_order,
+                ..
+            } => {
+                if let (PolicyScope::FullSource, Some(gap)) = (self.scope, scan.gap())
+                    && !date_order_settled(*slash_date_order)
+                {
+                    check.status =
+                        CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete { gap });
+                    check.message = UNSETTLED_SLASH_ORDER.to_string();
+                } else if *limit >= allowed_count {
                     check.status = CheckStatus::Failed;
                     check.unexpected_values = Some(UnexpectedValuesEvidence {
                         samples: Vec::new(),
@@ -3019,10 +3040,17 @@ impl QualityPolicy {
                 slash_date_order,
                 ..
             } => {
-                let allowed = allowed.read_in(*slash_date_order);
+                let decimal = profile
+                    .native_type
+                    .as_ref()
+                    .is_some_and(NativeType::declares_decimal);
+                let allowed_count = allowed.read_in(*slash_date_order, decimal).len();
+                check.expected = Expectation::InAllowedSet {
+                    value: MetricValue::Count(allowed_count),
+                };
                 let mut unexpected: Vec<&dataprof_core::ValueCountItem> = values
                     .iter()
-                    .filter(|item| !allowed.contains(&item.value))
+                    .filter(|item| !allowed.contains(&item.value, *slash_date_order, decimal))
                     .collect();
                 let any_unexpected = !unexpected.is_empty();
                 if let (PolicyScope::FullSource, Some(gap)) = (self.scope, scan.gap())
@@ -7123,6 +7151,9 @@ const MESSAGE_VALUE_CHARS: usize = 80;
 pub(crate) struct AllowedValues {
     day_first: BTreeSet<String>,
     month_first: BTreeSet<String>,
+    /// With every digit of a long literal, which a decimal column keeps and
+    /// every other column reads as the nearest float.
+    exact: BTreeSet<String>,
 }
 
 impl AllowedValues {
@@ -7132,20 +7163,35 @@ impl AllowedValues {
             .insert(canonical_value::canonicalize_present_text(raw));
         self.month_first
             .insert(canonical_value::canonicalize_present_text_month_first(raw));
+        self.exact
+            .insert(canonical_value::canonicalize_exact_text(raw));
     }
 
     pub(crate) fn insert_canonical(&mut self, value: String) {
         self.day_first.insert(value.clone());
-        self.month_first.insert(value);
+        self.month_first.insert(value.clone());
+        self.exact.insert(value);
     }
 
     /// The distinct values under the reading that leaves more of them.
     fn len(&self) -> usize {
-        self.day_first.len().max(self.month_first.len())
+        self.day_first
+            .len()
+            .max(self.month_first.len())
+            .max(self.exact.len())
     }
 
-    fn read_in(&self, order: Option<SlashDateOrder>) -> &BTreeSet<String> {
-        if order == Some(SlashDateOrder::MonthFirst) {
+    /// A column can hold decimals without declaring them (a pandas `object`
+    /// column), so an exact number is allowed in any column.
+    fn contains(&self, value: &str, order: Option<SlashDateOrder>, decimal: bool) -> bool {
+        self.read_in(order, decimal).contains(value)
+            || (!reads_as_date(value) && self.exact.contains(value))
+    }
+
+    fn read_in(&self, order: Option<SlashDateOrder>, decimal: bool) -> &BTreeSet<String> {
+        if decimal {
+            &self.exact
+        } else if order == Some(SlashDateOrder::MonthFirst) {
             &self.month_first
         } else {
             &self.day_first
@@ -8465,6 +8511,10 @@ pub(crate) fn newest_date(profile: &ColumnProfile) -> NewestDate {
         _ => NewestDate::Absent,
     }
 }
+
+const SLASH_READINGS_CONFLICT: &str = "the slash dates of this column are read month first in one \
+    report and day first by default in the other, so its values cannot be compared. Write them as \
+    ISO dates.";
 
 const UNSETTLED_SLASH_ORDER: &str =
     "the slash-date order is not settled by the rows read. Read every row to decide this check.";

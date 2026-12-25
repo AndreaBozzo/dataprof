@@ -496,6 +496,17 @@
               "minimum": 0,
               "type": "integer"
             },
+            "slash_date_order": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SlashDateOrder"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Present only when reading the column's ambiguous slash dates in the\nother day/month order stays within `limit`: the order this count used."
+            },
             "state": {
               "const": "exceeded",
               "type": "string"

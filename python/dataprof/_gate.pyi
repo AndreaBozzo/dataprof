@@ -26,8 +26,8 @@ class QualityCheck:
     finding: str | None
     findings: tuple[dict[str, Any], ...]
     key: dict[str, Any] | None
-    unexpected_values: dict[str, Any] | None
     baseline_column: str | None
+    unexpected_values: dict[str, Any] | None
 
     def __init__(
         self,
@@ -46,8 +46,8 @@ class QualityCheck:
         finding: str | None = ...,
         findings: tuple[dict[str, Any], ...] = ...,
         key: dict[str, Any] | None = ...,
-        unexpected_values: dict[str, Any] | None = ...,
         baseline_column: str | None = ...,
+        unexpected_values: dict[str, Any] | None = ...,
     ) -> None: ...
     @property
     def is_violation(self) -> bool: ...

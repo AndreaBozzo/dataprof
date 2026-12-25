@@ -150,6 +150,8 @@ def column_to_dict(col: ColumnProfile | _NativeColumn) -> dict[str, _Any]:
             vc_out["values"] = [
                 {"value": item["value"], "count": item["count"]} for item in vc["values"]
             ]
+        if "slash_date_order" in vc:
+            vc_out["slash_date_order"] = vc["slash_date_order"]
         if "reason" in vc:
             vc_out["reason"] = vc["reason"]
         col_data["value_counts"] = vc_out

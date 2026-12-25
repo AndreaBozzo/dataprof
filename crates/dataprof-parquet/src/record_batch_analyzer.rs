@@ -1061,17 +1061,7 @@ impl RecordBatchAnalyzer {
             {
                 self.key_tracker.unsupported_field(field.name());
             }
-            if self.options.value_counts_limit(field.name()).is_some()
-                && !dataprof_metrics::stats::canonical_value::supports_arrow_type(&logical)
-            {
-                return Err(DataProfilerError::invalid_config(
-                    &format!(
-                        "value_counts names column {:?} with an unsupported value type",
-                        field.name()
-                    ),
-                    "Choose scalar columns for value_counts.",
-                ));
-            }
+            validate_value_counts_type(&self.options, field.name(), &logical)?;
             let column_name = field.name().to_string();
             let exact_limit = self.options.unique_count_exact_limit(&column_name);
             let value_counts_limit = self.options.value_counts_limit(&column_name);
@@ -1605,6 +1595,22 @@ fn is_decimal_arrow_type(data_type: &arrow::datatypes::DataType) -> bool {
     )
 }
 
+fn validate_value_counts_type(
+    options: &AnalysisOptions,
+    name: &str,
+    logical: &arrow::datatypes::DataType,
+) -> Result<(), DataProfilerError> {
+    if options.value_counts_limit(name).is_some()
+        && !dataprof_metrics::stats::canonical_value::supports_arrow_type(logical)
+    {
+        return Err(DataProfilerError::invalid_config(
+            &format!("value_counts names column {name:?} with an unsupported value type"),
+            "Choose scalar columns for value_counts.",
+        ));
+    }
+    Ok(())
+}
+
 impl ColumnAnalyzer {
     pub fn new(data_type: &arrow::datatypes::DataType) -> Self {
         Self::from_parts(
@@ -1627,6 +1633,7 @@ impl ColumnAnalyzer {
     ) -> Result<Self, DataProfilerError> {
         options.validate_null_values(&[name.to_owned()])?;
         options.validate_value_counts_limits()?;
+        validate_value_counts_type(options, name, &logical_arrow_type(data_type))?;
         Ok(Self::from_parts(
             name.to_owned(),
             data_type,

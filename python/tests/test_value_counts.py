@@ -507,8 +507,25 @@ def test_month_first_dates_and_signed_phones(tmp_path: Path) -> None:
     assert counts["slash_date_order"] == "month_first"
     assert [item["value"] for item in counts["values"]] == ["2026-03-04", "2026-03-25"]
     assert report.check(allowed_values={"day": ["03/04/2026", "03/25/2026"]}).passed
+    restored = dp.ProfileReport.from_dict(report.to_dict())
+    assert restored.to_dict() == report.to_dict()
     assert report["phone"].value_counts == {
         "state": "withheld",
         "limit": 64,
         "reason": "Phone (IT)",
     }
+
+
+def test_allowed_decimals_keep_every_digit(tmp_path: Path) -> None:
+    exact = "0.10000000000000001"
+    column = pa.array([decimal.Decimal(exact)], pa.decimal128(20, 17))
+    frame = pd.DataFrame({"v": [decimal.Decimal(exact)]})
+    for source in (pa.table({"v": column}), frame):
+        report = dp.profile(source, value_counts=["v"])
+        assert report.check(allowed_values={"v": [exact]}).passed
+    report = dp.profile(pa.table({"v": column}), value_counts=["v"])
+    assert not report.check(allowed_values={"v": ["0.1"]}).passed
+    policy = _write(tmp_path / "policy.json", f'{{"allowed_values": {{"v": [{exact}]}}}}')
+    assert report.check(policy=policy).passed
+    floats = dp.profile(pa.table({"v": [0.1]}), value_counts=["v"])
+    assert floats.check(allowed_values={"v": [exact]}).passed

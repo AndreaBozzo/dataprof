@@ -1502,6 +1502,8 @@ requested, including on older reports: absent means not requested.
   reports that read them in different orders list different values for one cell.
 - `{"state": "exceeded", "limit": 64}`: more than `limit` distinct non-null
   canonical values were seen; `values` is absent and the map was released.
+  `slash_date_order` is added only when the other day/month reading of its slash
+  dates stays within `limit`.
 - `{"state": "withheld", "limit": 64, "reason": "Email"}`: pattern detection
   over the rows or the held distinct values matched a pattern treated as sensitive by
   `sensitive_pattern` (contact, financial, US SSN, or Italian codice fiscale),

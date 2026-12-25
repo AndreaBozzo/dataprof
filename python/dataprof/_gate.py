@@ -98,13 +98,13 @@ class QualityCheck:
     findings: tuple[dict[str, _Any], ...] = ()
     #: Ordered columns and, on failure, evidence of repeated tuples.
     key: dict[str, _Any] | None = None
-    #: Unexpected-value evidence carried on a failed ``allowed_values`` or
-    #: ``forbid_new_values`` check.
-    unexpected_values: dict[str, _Any] | None = None
     #: The baseline column name read when it differed from ``column`` (after
     #: trimming header whitespace). ``None`` when names matched exactly or
     #: when no baseline column was paired.
     baseline_column: str | None = None
+    #: Unexpected-value evidence carried on a failed ``allowed_values`` or
+    #: ``forbid_new_values`` check.
+    unexpected_values: dict[str, _Any] | None = None
 
     @property
     def is_violation(self) -> bool:

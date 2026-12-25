@@ -2193,9 +2193,16 @@ pub(crate) fn value_counts_py<'py>(
                 dict.set_item("slash_date_order", slash_date_order_name(*order))?;
             }
         }
-        dataprof::ColumnValueCounts::Exceeded { limit, .. } => {
+        dataprof::ColumnValueCounts::Exceeded {
+            limit,
+            slash_date_order,
+            ..
+        } => {
             dict.set_item("state", "exceeded")?;
             dict.set_item("limit", *limit)?;
+            if let Some(order) = slash_date_order {
+                dict.set_item("slash_date_order", slash_date_order_name(*order))?;
+            }
         }
         dataprof::ColumnValueCounts::Withheld { limit, reason, .. } => {
             dict.set_item("state", "withheld")?;

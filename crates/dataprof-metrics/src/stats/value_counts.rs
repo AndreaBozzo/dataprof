@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 
 #[cfg(feature = "arrow")]
-use arrow_array::Array;
+use arrow_array::{Array, cast::AsArray};
 use dataprof_core::{
     ColumnValueCounts, DataProfilerError, Locale, SENSITIVE_PATTERN_MIN_CONFIDENCE, ValueCountItem,
     is_sensitive_pattern,
@@ -27,6 +27,8 @@ use super::canonical_value::{
 #[cfg(feature = "arrow")]
 use super::canonical_value::{encode_present_arrow, supports_arrow_type};
 use super::datetime::{SlashReading, SlashTally, reads_month_first, slash_reading};
+#[cfg(feature = "arrow")]
+use crate::analysis::inference::LexicalTally;
 use crate::analysis::inference::{ClassifiedCell, NumericToken};
 use crate::analysis::patterns::PatternTallies;
 
@@ -262,6 +264,22 @@ impl ValueCountsAccumulator {
         {
             return Ok(());
         }
+        // Text needs the slash-date order and the patterns of its written form.
+        match array.data_type() {
+            arrow_schema::DataType::Utf8 => {
+                self.observe_strings(array.as_string::<i32>().iter());
+                return Ok(());
+            }
+            arrow_schema::DataType::LargeUtf8 => {
+                self.observe_strings(array.as_string::<i64>().iter());
+                return Ok(());
+            }
+            arrow_schema::DataType::Utf8View => {
+                self.observe_strings(array.as_string_view().iter());
+                return Ok(());
+            }
+            _ => {}
+        }
         for index in 0..array.len() {
             if array.is_valid(index) {
                 self.buf.clear();
@@ -281,9 +299,34 @@ impl ValueCountsAccumulator {
         Ok(())
     }
 
-    /// Fold another partition's accumulator into `self`.
+    #[cfg(feature = "arrow")]
+    fn observe_strings<'a>(&mut self, values: impl Iterator<Item = Option<&'a str>>) {
+        let mut lexical = LexicalTally::new();
+        for value in values.flatten() {
+            let cell = lexical.record_present_for_packs_classified(value, false, false, true);
+            self.observe_classified_cell(value, cell, false, false);
+        }
+    }
+
+    /// Lower the cap to `limit`, dropping a map that no longer fits. A higher
+    /// `limit` changes nothing: values past the old cap were never held.
+    pub fn restrict(&mut self, limit: usize) {
+        if limit >= self.limit {
+            return;
+        }
+        self.limit = limit;
+        for map in std::iter::once(&mut self.day_first).chain(&mut self.month_first) {
+            if map.len() > limit {
+                *map = CountMap::Exceeded;
+            }
+        }
+        self.drop_if_exceeded();
+    }
+
+    /// Fold another partition's accumulator into `self`. Under different caps
+    /// the lower one holds for both.
     pub fn merge(&mut self, other: &Self) {
-        debug_assert_eq!(self.limit, other.limit);
+        self.restrict(other.limit);
         if self.unsupported || other.unsupported {
             self.mark_unsupported();
             return;
@@ -317,7 +360,13 @@ impl ValueCountsAccumulator {
             _ => &self.day_first,
         };
         let CountMap::Complete(map) = active else {
-            return ColumnValueCounts::exceeded(self.limit);
+            // Both maps are dropped once both pass the cap, so a second one
+            // still here means the other reading stayed within it.
+            return if self.month_first.is_some() {
+                ColumnValueCounts::exceeded_in_order(self.limit, self.slash.order())
+            } else {
+                ColumnValueCounts::exceeded(self.limit)
+            };
         };
 
         let mut values: Vec<ValueCountItem> = map
@@ -492,6 +541,37 @@ mod tests {
             acc.finish(None),
             ColumnValueCounts::withheld(64, "Credit Card")
         );
+    }
+
+    #[cfg(feature = "arrow")]
+    #[test]
+    fn arrow_strings_read_slash_dates_as_text_does() {
+        let rows = ["01/02/2024", "12/31/2024"];
+        let mut text = ValueCountsAccumulator::new(64);
+        observe_text(&mut text, &rows);
+        for array in [
+            std::sync::Arc::new(arrow_array::StringArray::from(rows.to_vec()))
+                as arrow_array::ArrayRef,
+            std::sync::Arc::new(arrow_array::LargeStringArray::from(rows.to_vec())),
+            std::sync::Arc::new(arrow_array::StringViewArray::from(rows.to_vec())),
+        ] {
+            let mut arrow = ValueCountsAccumulator::new(64);
+            arrow.observe_arrow(&array).unwrap();
+            assert_eq!(arrow.finish(None), text.finish(None));
+        }
+    }
+
+    #[test]
+    fn different_caps_merge_under_the_lower_one() {
+        let mut wide = ValueCountsAccumulator::new(64);
+        observe_text(&mut wide, &["a", "b", "c"]);
+        let mut narrow = ValueCountsAccumulator::new(2);
+        observe_text(&mut narrow, &["a"]);
+        let mut other_way = narrow.clone();
+        other_way.merge(&wide);
+        wide.merge(&narrow);
+        assert_eq!(wide.finish(None), ColumnValueCounts::exceeded(2));
+        assert_eq!(other_way.finish(None), ColumnValueCounts::exceeded(2));
     }
 
     #[test]

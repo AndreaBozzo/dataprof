@@ -984,7 +984,8 @@ fn allowed_value_set(
                     );
                 }
                 if let Some(written) = number.written() {
-                    dataprof_metrics::stats::canonical_value::canonicalize_present_text(written)
+                    allowed.insert_text(written);
+                    continue;
                 } else {
                     match dataprof_metrics::stats::canonical_value::canonicalize_float(number.value)
                     {

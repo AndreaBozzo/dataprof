@@ -643,6 +643,21 @@ impl ColumnState {
         }
     }
 
+    /// Apply another collection's request to this column's counts: a lower cap
+    /// drops a map that no longer fits, and no request drops the counts.
+    #[doc(hidden)]
+    pub fn restrict_value_counts(&mut self, limit: Option<usize>) {
+        match (limit, &mut self.value_counts) {
+            (Some(limit), Some(vc)) => vc.restrict(limit),
+            (None, counts) => *counts = None,
+            (Some(_), None) => {}
+        }
+        self.plan.value_counts_limit = self
+            .value_counts
+            .as_ref()
+            .map(ValueCountsAccumulator::limit);
+    }
+
     /// Refuse if `value_counts` was requested on a column that observed an
     /// unsupported value type.
     pub fn validate_value_counts(&self) -> Result<(), DataProfilerError> {
@@ -878,9 +893,15 @@ impl ColumnState {
         self.dates.merge(&other.dates);
         self.lexical.merge(&other.lexical);
         self.fingerprint.merge(&other.fingerprint);
-        if let (Some(own), Some(incoming)) = (&mut self.value_counts, &other.value_counts) {
-            own.merge(incoming);
+        // Rows read without counting leave no complete map.
+        match (&mut self.value_counts, &other.value_counts) {
+            (Some(own), Some(incoming)) => own.merge(incoming),
+            (own, _) => *own = None,
         }
+        self.plan.value_counts_limit = self
+            .value_counts
+            .as_ref()
+            .map(ValueCountsAccumulator::limit);
         Ok(())
     }
 

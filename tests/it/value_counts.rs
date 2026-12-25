@@ -8,8 +8,8 @@ use std::io::{Cursor, Write as _};
 use dataprof::{
     AnalysisOptions, CheckCode, CheckStatus, ColumnValueCounts, DEFAULT_VALUE_COUNTS_LIMIT,
     FileFormat, MAX_VALUE_COUNTS_LIMIT, MetricPack, NotEvaluated, NullValues, PolicyDocument,
-    PolicyScope, ProfileReport, Profiler, QualityPolicy, ReportSide, StopCondition, ValueCountItem,
-    Verdict, analyze_column_with_analysis_options, analyze_csv_file_with_options,
+    PolicyScope, ProfileReport, Profiler, QualityPolicy, ReportSide, SlashDateOrder, StopCondition,
+    ValueCountItem, Verdict, analyze_column_with_analysis_options, analyze_csv_file_with_options,
     analyze_csv_from_reader_with_options,
 };
 use dataprof_core::ingested::IngestedCell;
@@ -1237,4 +1237,101 @@ fn a_signed_phone_column_is_withheld() {
         col_vc(&report, "v"),
         Some(&ColumnValueCounts::withheld(64, "Phone (IT)"))
     );
+}
+
+/// `01/02/2026` and `02/01/2026` with their ISO twins are two dates read day
+/// first and one read month first, so passing the cap can depend on the order.
+#[test]
+fn an_exceeded_cap_that_depends_on_the_slash_order_is_undecided() {
+    let rows = "v\n01/02/2026\n2026-01-02\n01/25/2026\n";
+    let profile = |csv: &str, max_rows| {
+        let mut profiler = Profiler::new().value_counts(BTreeMap::from([("v".to_string(), 1)]));
+        if let Some(rows) = max_rows {
+            profiler = profiler.stop_when(StopCondition::MaxRows(rows));
+        }
+        profiler
+            .analyze_bytes(csv.as_bytes().to_vec(), FileFormat::Csv, "cap.csv")
+            .unwrap()
+    };
+    let partial = profile(rows, Some(2));
+    assert_eq!(
+        col_vc(&partial, "v"),
+        Some(&ColumnValueCounts::exceeded_in_order(
+            1,
+            Some(SlashDateOrder::AssumedDayFirst)
+        ))
+    );
+    let allowed = QualityPolicy::new().allowed_values("v", ["2026-01-02"]);
+    assert_eq!(
+        allowed.evaluate(&partial).unwrap().verdict,
+        Verdict::Inconclusive
+    );
+    let baseline = slash_report(&["2026-01-02"]);
+    let new = QualityPolicy::new().forbid_new_values(["v"]);
+    assert_eq!(
+        new.evaluate_against(&partial, &ReportSide::from_report(&baseline))
+            .unwrap()
+            .verdict,
+        Verdict::Inconclusive
+    );
+    // Past the cap in both readings, the failure holds whatever is left unread.
+    let both = profile("v\na\nb\n01/25/2026\n", Some(2));
+    assert_eq!(col_vc(&both, "v"), Some(&ColumnValueCounts::exceeded(1)));
+    assert_eq!(allowed.evaluate(&both).unwrap().verdict, Verdict::Fail);
+}
+
+#[test]
+fn the_expected_count_follows_the_reading_of_the_column() {
+    let result = QualityPolicy::new()
+        .allowed_values("v", ["03/04/2026", "2026-03-04", "03/25/2026"])
+        .evaluate(&slash_report(&["03/04/2026", "03/25/2026", "ND"]))
+        .unwrap();
+    let evidence = result.checks[0].unexpected_values.as_ref().unwrap();
+    assert_eq!(evidence.allowed_count, 2);
+}
+
+/// Rows read without counting leave no complete map, and a collection keeps the
+/// cap it was configured with for a column the other one introduces.
+#[test]
+fn merging_under_different_requests_never_claims_a_complete_map() {
+    use dataprof_runtime::streaming_stats::StreamingColumnCollection;
+
+    let state = |limit, value: &str| {
+        let mut state = ColumnState::bind(ColumnPlan::for_text("v").with_value_counts_limit(limit));
+        state.observe_value(value);
+        state
+    };
+    for (left, right) in [(Some(64), None), (None, Some(64))] {
+        let mut merged = state(left, "a");
+        merged.merge(&state(right, "b"));
+        assert_eq!(merged.plan().value_counts_limit, None);
+    }
+
+    let collection = |limit: usize, values: &[&str]| {
+        let mut collection = StreamingColumnCollection::new()
+            .with_value_counts(&BTreeMap::from([("v".to_string(), limit)]));
+        for value in values {
+            collection.process_record(&["v".to_string()], [value.to_string()]);
+        }
+        collection
+    };
+    let mut narrow = collection(1, &[]);
+    narrow.merge(collection(2, &["a", "b"]));
+    let state = narrow.get_column_state("v").unwrap();
+    assert_eq!(state.plan().value_counts_limit, Some(1));
+    assert_eq!(state.value_counts_held_count(), 0);
+}
+
+#[test]
+fn a_standalone_analyzer_refuses_a_type_it_cannot_count() {
+    use arrow::datatypes::{DataType, TimeUnit};
+    let options =
+        AnalysisOptions::default().with_value_counts(BTreeMap::from([("v".to_string(), 64)]));
+    let analyzer = |data_type| {
+        dataprof_parquet::record_batch_analyzer::ColumnAnalyzer::new_with_options(
+            "v", &data_type, &options,
+        )
+    };
+    assert!(analyzer(DataType::Duration(TimeUnit::Second)).is_err());
+    assert!(analyzer(DataType::Int64).is_ok());
 }
