@@ -1026,8 +1026,14 @@ pub struct UniqueKeyEvidence {
 pub struct KeyRepeats {
     /// Number of distinct tuples observed at least twice.
     pub distinct_repeated_keys: usize,
-    /// Up to five repeated tuples, with null cells preserved.
+    /// Up to five repeated tuples, with null cells preserved. Empty when
+    /// `samples_withheld` is set.
     pub sample_repeated_keys: Vec<Vec<Option<String>>>,
+    /// The column and sensitive pattern the samples were withheld for. Absent
+    /// otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "crate::KeySamplesWithheld")]
+    pub samples_withheld: Option<crate::KeySamplesWithheld>,
     /// Whether the counts are exact over the scanned rows. Otherwise the
     /// counts are lower bounds. The check's scan evidence describes coverage.
     pub is_exact: bool,
@@ -4868,6 +4874,7 @@ impl QualityPolicy {
                 repeats: witnessed.map(|summary| KeyRepeats {
                     distinct_repeated_keys: summary.distinct_repeated_keys,
                     sample_repeated_keys: summary.sample_repeated_keys.clone(),
+                    samples_withheld: summary.samples_withheld.clone(),
                     is_exact: summary.is_exact,
                 }),
             }),

@@ -24,7 +24,7 @@ pub mod scan;
 pub mod streaming_stats;
 
 pub use dataprof_metrics::stats::composite_keys::{
-    CompositeKeySummary, CompositeKeyTracker, UniqueKeySettings,
+    CompositeKeySummary, CompositeKeyTracker, KeySamplesWithheld, UniqueKeySettings,
 };
 pub use dataprof_metrics::{
     DualDate, LexicalTally, PairOrderCounts, TemporalPairTracker, TimelinessClockMode,

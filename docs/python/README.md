@@ -1190,7 +1190,8 @@ An explicit one-column group such as `["id"]` uses the same tuple tracker.
 A group skips all-null tuples and counts tuples with at least one non-null
 value. A repeat fails even on a partial scan or when the tracker exceeded
 its distinct limit. The check puts repeated rows in `observed` and the
-distinct repeat count and up to five sample tuples in `key.repeats`. These
+distinct repeat count and up to five sample tuples in `key.repeats`, or
+`samples_withheld` when a column of the group looks sensitive. These
 counts are lower bounds on a partial scan or after the limit is exceeded.
 Passing requires an exact count, and under `scope="full_source"` a complete
 scan, as for a single column.
@@ -1470,7 +1471,10 @@ Set `unique_keys=[["country", "year"]]` to count repeated keys over several
 columns. Each group is counted over every row read, and the report holds one
 entry per group in `report.composite_keys`: the columns, rows counted, rows
 skipped because every key cell was null, distinct keys, repeated rows, distinct
-repeated keys, `is_exact`, and up to five repeated keys as samples. A row whose
+repeated keys, `is_exact`, and up to five repeated keys as samples. If a column
+of the group matches a sensitive pattern (contact, financial, US SSN, or codice
+fiscale), no sample is listed and `samples_withheld` names the column and the
+pattern; the counts stay. A row whose
 key is null in every column is skipped; a partly null key counts, so
 `("IT", None)` twice is a repeat. Each group keeps up to
 `unique_keys_exact_limit` distinct keys (one million by default) as XXH3-128

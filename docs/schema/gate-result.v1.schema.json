@@ -1011,7 +1011,7 @@
           "type": "boolean"
         },
         "sample_repeated_keys": {
-          "description": "Up to five repeated tuples, with null cells preserved.",
+          "description": "Up to five repeated tuples, with null cells preserved. Empty when\n`samples_withheld` is set.",
           "items": {
             "items": {
               "type": [
@@ -1022,12 +1022,34 @@
             "type": "array"
           },
           "type": "array"
+        },
+        "samples_withheld": {
+          "$ref": "#/$defs/KeySamplesWithheld",
+          "description": "The column and sensitive pattern the samples were withheld for. Absent\notherwise."
         }
       },
       "required": [
         "distinct_repeated_keys",
         "sample_repeated_keys",
         "is_exact"
+      ],
+      "type": "object"
+    },
+    "KeySamplesWithheld": {
+      "description": "Why a key group lists no sample keys.",
+      "properties": {
+        "column": {
+          "description": "The first column of the group that holds sensitive values.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "The pattern its values match, one the `sensitive_pattern` finding reports.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "column",
+        "reason"
       ],
       "type": "object"
     },

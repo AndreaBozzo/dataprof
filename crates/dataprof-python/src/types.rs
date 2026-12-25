@@ -2252,6 +2252,12 @@ pub(crate) fn composite_keys_py<'py>(
             item.set_item("distinct_repeated_keys", key.distinct_repeated_keys)?;
             item.set_item("is_exact", key.is_exact)?;
             item.set_item("sample_repeated_keys", &key.sample_repeated_keys)?;
+            if let Some(withheld) = &key.samples_withheld {
+                let reason = PyDict::new(py);
+                reason.set_item("column", &withheld.column)?;
+                reason.set_item("reason", &withheld.reason)?;
+                item.set_item("samples_withheld", reason)?;
+            }
             if key.slash_order_conflict {
                 item.set_item("slash_order_conflict", true)?;
             }

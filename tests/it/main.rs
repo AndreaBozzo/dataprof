@@ -92,6 +92,7 @@ mod json_unicode_whitespace;
 mod json_wide_integers;
 mod jsonl_error_reasons;
 mod key_column_source;
+mod key_sample_withholding;
 mod key_uniqueness_units;
 mod large_magnitude_parity;
 mod large_spread_variance;

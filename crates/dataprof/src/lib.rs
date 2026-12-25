@@ -85,4 +85,4 @@ pub use dataprof_runtime::{
     GroupsDelta, RecordedHints, ReportDelta, ReportPair, ReportReference, ReportSide, SchemaChange,
     ScoreChange, SemanticsComparison, SettingComparison, Sides, StatisticChange, StatisticValue,
 };
-pub use dataprof_runtime::{CompositeKeySummary, UniqueKeySettings};
+pub use dataprof_runtime::{CompositeKeySummary, KeySamplesWithheld, UniqueKeySettings};

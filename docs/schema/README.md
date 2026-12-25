@@ -1483,6 +1483,15 @@ dates and settle on opposite orders, the entry has
 `"slash_order_conflict": true`, its counts read the dates day first, and a gate
 leaves the group not evaluated. The field is omitted otherwise.
 
+When a column of the group matches a pattern that the `sensitive_pattern`
+finding treats as sensitive (contact, financial, US SSN, or Italian codice
+fiscale), the entry lists no sample: `sample_repeated_keys` is empty and
+`samples_withheld` holds the `column` and, as `reason`, the pattern name. The
+check runs over the rows and over the sampled values, whether or not the
+`patterns` pack ran, and the counts are unchanged. A gate result carries the
+same field in `key.repeats`. It is omitted otherwise. Reports saved before this
+change keep the samples they hold.
+
 ## v1 additive change: `value_counts` and `analysis_settings.value_counts`
 
 A report profiled with `value_counts` carries an optional `value_counts` object

@@ -731,7 +731,10 @@ class ProfileReport:
 
     @property
     def composite_keys(self) -> list[dict[str, _Any]] | None:
-        """Repeat counts and samples for the requested key groups."""
+        """Repeat counts and samples for the requested key groups.
+
+        A group with a sensitive column has ``samples_withheld`` and no samples.
+        """
         return self._report.composite_keys
 
     @property
