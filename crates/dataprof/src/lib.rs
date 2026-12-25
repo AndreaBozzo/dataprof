@@ -73,16 +73,16 @@ pub use dataprof_runtime::{
     DEFAULT_MIXED_TYPES_PERCENTAGE, DEFAULT_NULL_HEAVY_PERCENTAGE, Diagnostic, DiagnosticCode,
     Evidence, EvidenceGap, EvidenceValue, Expectation, Finding, FindingCode, FindingPolicy,
     FindingPolicyError, FindingsInput, FindingsResult, GATE_RESULT_SCHEMA_VERSION, GateResult,
-    HttpSourceIdentity, KeyRepeats, MetricSemantics, MetricValue, NotEvaluated, NotEvaluatedReason,
-    PatternLocale, PolicyDocument, PolicyDocumentError, PolicyError, PolicyScope, ProfileReport,
-    QualityAnalysisStatus, QualityPolicy, REPORT_SCHEMA_VERSION, ReportGenerator, RequiredMetric,
-    RowFingerprintAlgorithm, SettingDifference, Severity, SourceIdentity, StructParentNulls,
-    TemporalPair, TimelinessClockRule, UnevaluatedRule, UnexpectedValuesEvidence,
-    UniqueKeyEvidence, Verdict,
+    GroupPolicy, HttpSourceIdentity, KeyRepeats, MetricSemantics, MetricValue, NotEvaluated,
+    NotEvaluatedReason, PatternLocale, PolicyDocument, PolicyDocumentError, PolicyError,
+    PolicyScope, ProfileReport, QualityAnalysisStatus, QualityPolicy, REPORT_SCHEMA_VERSION,
+    ReportGenerator, RequiredMetric, RowFingerprintAlgorithm, SettingDifference, Severity,
+    SourceIdentity, StructParentNulls, TemporalPair, TimelinessClockRule, UnevaluatedRule,
+    UnexpectedValuesEvidence, UniqueKeyEvidence, Verdict,
 };
 pub use dataprof_runtime::{
-    ColumnChange, ColumnStatistic, ConfigurationComparison, DimensionChange, RecordedHints,
-    ReportDelta, ReportPair, ReportReference, ReportSide, SchemaChange, ScoreChange,
-    SemanticsComparison, SettingComparison, Sides, StatisticChange, StatisticValue,
+    ColumnChange, ColumnStatistic, ConfigurationComparison, DimensionChange, GroupChange,
+    GroupsDelta, RecordedHints, ReportDelta, ReportPair, ReportReference, ReportSide, SchemaChange,
+    ScoreChange, SemanticsComparison, SettingComparison, Sides, StatisticChange, StatisticValue,
 };
 pub use dataprof_runtime::{CompositeKeySummary, UniqueKeySettings};

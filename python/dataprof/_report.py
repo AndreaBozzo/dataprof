@@ -286,6 +286,7 @@ _CHECK_POLICY_DEFAULTS: dict[str, _Any] = {
     "forbid_removed_columns": False,
     "forbid_added_columns": False,
     "forbid_findings": None,
+    "groups": None,
     "timeliness_clock": "fixed",
 }
 
@@ -1293,6 +1294,7 @@ class ProfileReport:
         forbid_removed_columns: bool = _FORBID_REMOVED_COLUMNS_UNSET,
         forbid_added_columns: bool = _FORBID_ADDED_COLUMNS_UNSET,
         forbid_findings: _Sequence[str] | None = None,
+        groups: _Mapping[str, _Any] | None = None,
         timeliness_clock: str = _TIMELINESS_CLOCK_UNSET,
     ) -> _QualityGateResult:
         """Evaluate a quality policy against this report.
@@ -1596,6 +1598,26 @@ class ProfileReport:
                 A rule :meth:`findings` lists in ``not_evaluated`` that
                 found nothing leaves the check ``finding_not_evaluated``,
                 with its entries under ``rules``. Needs no baseline.
+            groups: Rules for each group of a report profiled with
+                ``group_by``: ``{"max_date_age": {"date": 3}, "require":
+                ["EMEA", "APAC"], "forbid_removed": True}``. A rule inside is
+                the ``check()`` rule of the same name read on one group's rows,
+                as the same key of a policy file: ``min_rows``, the null,
+                invalid-value, date, value, type, distinct and row-count
+                rules, and ``unique_columns`` with single columns. It gives
+                one check per group, whose ``group`` names it.
+                ``require`` lists keys that must have rows, ``None`` for the
+                null key, and ``forbid_removed`` keeps every group the
+                baseline lists. A rule about the whole table, such as a score
+                or a finding, is refused here.
+                A group the scan did not reach never passes unseen: a
+                ``groups_listed`` check says whether every group was listed,
+                and under ``"full_source"`` a partial scan leaves it, and a
+                missing group, ``evidence_incomplete``. A report without
+                groups, or with none listed (over ``group_limit``, or a
+                sensitive grouping column), is ``groups_unavailable``. Rules
+                about change compare the group with the baseline's group of
+                the same key, and do not apply to a group that is new.
             timeliness_clock: How the timeliness clocks of the baseline and
                 this report may differ, for the overall and timeliness score
                 drop rules. ``"fixed"`` (the default) needs the same
@@ -1692,6 +1714,7 @@ class ProfileReport:
             "forbid_removed_columns": forbid_removed_columns,
             "forbid_added_columns": forbid_added_columns,
             "forbid_findings": forbid_findings,
+            "groups": groups,
             "timeliness_clock": timeliness_clock,
         }
         policy_path: str | None = None
@@ -2188,6 +2211,12 @@ class ProfileReport:
           ``mean`` and ``std_dev`` round to 4 decimals with at most 12
           significant digits.
         - ``schema``: column names ``added`` / ``removed`` / ``common``.
+        - ``groups``: only when either side was profiled with ``group_by``.
+          ``columns`` and ``state`` of each side, the group keys ``added`` and
+          ``removed``, and ``common``, whose entries have ``key``, ``rows``
+          (``a`` and ``b``) and ``columns`` as above. ``not_observed`` lists,
+          under the side that did not see them, the groups a partial scan, an
+          exceeded limit or withheld keys may hide.
         - ``metric_semantics``: each side's :attr:`metric_semantics` and
           ``comparable``: ``True`` when both record every definition this
           build knows, with the same values, and ``None`` when either side

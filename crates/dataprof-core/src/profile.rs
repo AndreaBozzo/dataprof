@@ -774,7 +774,7 @@ impl GroupProfile {
 /// Rows with a null in the grouping column form their own group (`key: [null]`)
 /// and count towards `limit`. Items are ordered by key (non-null keys in
 /// lexicographic order, null last) so row order does not change the report.
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 #[serde(tag = "state", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ProfileGroups {
@@ -807,6 +807,50 @@ pub enum ProfileGroups {
         limit: usize,
         reason: String,
     },
+}
+
+/// Read by hand: a derived tagged enum buffers its fields, and a buffered map
+/// no longer reads its keys as numbers, which the month, year and hour counts
+/// of a group's date columns need.
+impl<'de> Deserialize<'de> for ProfileGroups {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum State {
+            Complete,
+            Exceeded,
+            Withheld,
+        }
+        #[derive(Deserialize)]
+        struct Fields {
+            state: State,
+            columns: Vec<String>,
+            limit: usize,
+            items: Option<Vec<GroupProfile>>,
+            slash_date_order: Option<SlashDateOrder>,
+            reason: Option<String>,
+        }
+        let fields = Fields::deserialize(deserializer)?;
+        let missing = serde::de::Error::missing_field;
+        Ok(match fields.state {
+            State::Complete => Self::Complete {
+                columns: fields.columns,
+                limit: fields.limit,
+                items: fields.items.ok_or_else(|| missing("items"))?,
+                slash_date_order: fields.slash_date_order,
+            },
+            State::Exceeded => Self::Exceeded {
+                columns: fields.columns,
+                limit: fields.limit,
+                slash_date_order: fields.slash_date_order,
+            },
+            State::Withheld => Self::Withheld {
+                columns: fields.columns,
+                limit: fields.limit,
+                reason: fields.reason.ok_or_else(|| missing("reason"))?,
+            },
+        })
+    }
 }
 
 impl ProfileGroups {

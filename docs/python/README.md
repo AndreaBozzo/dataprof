@@ -1143,6 +1143,7 @@ if not result.passed:
 | `forbid_removed_columns` | `bool` | Every column the baseline profiled must still be profiled |
 | `forbid_added_columns` | `bool` | No column the baseline did not profile: a closed schema |
 | `forbid_findings` | `list[str]` | `findings()` codes the report must not hold, such as `"locale_numbers"`; needs no baseline (0.14+) |
+| `groups` | `dict[str, Any]` | Rules applied to each group of a report profiled with `group_by`: `{"max_date_age": {"date": 3}, "require": ["EMEA"], "forbid_removed": True}`. See [Rules per group](#rules-per-group) |
 | `timeliness_clock` | `str` | `"fixed"` (default) or `"rolling"`: how the timeliness reference dates of the baseline and this report may differ (0.14+) |
 
 Thresholds are percentages on the same 0--100 scale the report reports, not
@@ -1547,6 +1548,61 @@ Memory grows with groups times columns: a column with 10,000 or more distinct
 values in every group takes about 0.7 MB per group, so 64 groups of 8 such
 columns add about 370 MB. On a wide table, pass `columns=` or lower
 `group_limit`.
+
+A group's profile equals a separate profile of its rows, with one exception: in
+a pandas `object` column that mixes lists or dicts with text, the whole column
+becomes text before grouping, so a group holding only lists is `string` where
+its slice is `nested`.
+
+#### Rules per group
+
+`groups=` applies `check()` rules to each group, so a file that looks healthy as
+a whole fails when one region stops moving:
+
+```python
+report = dp.profile("daily.csv", group_by="region")
+result = report.check(
+    baseline=previous,                    # also profiled with group_by="region"
+    groups={
+        "max_date_age": {"date": 3},      # an existing rule, one check per group
+        "max_row_count_drop": 20,
+        "require": ["EMEA", "APAC"],      # these groups must have rows
+        "forbid_removed": True,           # so must every group of the baseline
+    },
+)
+for check in result.violations:
+    print(check.code, check.group, check.column, check.message)
+```
+
+- **Rules.** `min_rows`, `max_null_percentage`, `max_null_count`,
+  `max_invalid_percentage`, `max_invalid_count`, `unique_columns` (single
+  columns), `max_date_age`, `max_date_gap`, `min_value`, `max_value`,
+  `column_types`, `allowed_values`, and against a baseline
+  `max_null_percentage_increase`, `max_null_count_increase`,
+  `max_distinct_drop`, `max_row_count_drop`, `max_row_count_growth`,
+  `forbid_value_changes`, `forbid_new_values` and `forbid_date_regression`.
+  Each takes the value it takes outside `groups` and decides as if the group
+  were a file of its own. A rule about the whole table, such as a score, a
+  finding or the column set, is refused.
+- **Keys.** `check.group` is the group's key, `("EMEA",)`, and `None` on a check
+  about the table. `require` keys are read as the cells are, so `1.0` names the
+  group `1`; `None` names the group of rows with a null key.
+- **Groups that were not seen.** The `groups_listed` check says whether the
+  rules reached every group of the source. Under `scope="full_source"`, a
+  partial scan leaves it, and any missing group, `evidence_incomplete`. Groups that were not requested, exceeded
+  `group_limit` or were withheld are `groups_unavailable`. Neither reads as a
+  group with no rows.
+- **Against a baseline.** Groups pair by key. The change rules of a group that
+  is new are `not_applicable`; `forbid_new_values` on the grouping column, outside
+  `groups`, catches a new one. A baseline without the same groups is
+  `not_in_baseline`.
+
+`python -m dataprof.check` takes the rules from the policy file's `groups` object
+and the column from `--group-by COLUMN` (`--group-limit N` raises the cap):
+
+```console
+python -m dataprof.check daily.csv --policy policy.json --group-by region
+```
 
 `min_rows` reads the report's `execution.rows_processed`. Rows already read do
 not go away when more are read, so a scan that read at least `min_rows` rows
@@ -2464,6 +2520,7 @@ delta["columns"]["email"]               # {"null_pct_a": 1.0, "null_pct_b": 4.5,
                                         #  "statistics": {"null_count": {...}, "unique_count": {...}}}
 delta["columns"]["amount"]["statistics"] # {"null_count", "unique_count", "min", "max", "mean", "std_dev"}
 delta["schema"]                         # {"added": [...], "removed": [...], "common": [...]}
+delta["groups"]                         # only when a side was profiled with group_by; see Groups below
 delta["metric_semantics"]["comparable"] # False when a definition both record differs; else True, or None when either side predates the record
 delta["reports"]["b"]                   # {"id", "timestamp", "source", "rows_processed", "evidence",
                                         #  "generator", "source_identity"}
@@ -2524,6 +2581,14 @@ delta["reports"]["same_build"]          # True, False, or None when it cannot te
   both are dirty builds of one commit. A known difference therefore gives
   `False` even when a later field is missing. A change between two builds can come from a definition that changed between
   them rather than from the data.
+- **Groups.** When either side was profiled with `group_by`, `groups` pairs
+  their groups by key: `columns` and `state` of each side, the keys `added` and
+  `removed`, and `common`, where each entry has its `key`, its `rows`
+  (`{"a", "b"}`) and `columns` in the shape above. A group one side lists and
+  the other did not observe (a partial scan, `group_limit` exceeded, withheld
+  keys, other null rules, or dates that cannot be matched) is in `not_observed` under the side
+  that did not see it, never in `added` or `removed`. A side without groups, or
+  two different grouping columns, gives no lists.
 - **Configuration.** `configuration` lists the recorded settings that move a
   score on unchanged data: `score_weights`, `semantic_hints` (the columns
   named by `positive_columns`, `identifier_columns`, `temporal_columns` and

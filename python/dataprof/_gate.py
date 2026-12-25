@@ -105,6 +105,9 @@ class QualityCheck:
     #: Unexpected-value evidence carried on a failed ``allowed_values`` or
     #: ``forbid_new_values`` check.
     unexpected_values: dict[str, _Any] | None = None
+    #: The key of the group the requirement concerns, one value per grouping
+    #: column, with ``None`` for a null. ``None`` on a check about the table.
+    group: tuple[str | None, ...] | None = None
 
     @property
     def is_violation(self) -> bool:
@@ -118,6 +121,8 @@ class QualityCheck:
             document["column"] = self.column
         if self.baseline_column is not None:
             document["baseline_column"] = self.baseline_column
+        if self.group is not None:
+            document["group"] = list(self.group)
         if self.dimension is not None:
             document["dimension"] = self.dimension
         if self.finding is not None:
@@ -332,6 +337,10 @@ def _check_summary(check: QualityCheck) -> str:
     )
     if check.key is not None:
         subject = ", ".join(repr(column) for column in check.key["columns"])
+    if check.group is not None:
+        # Quoted, so the group "null" and the group of null keys differ.
+        key = ", ".join(_json.dumps(value, ensure_ascii=False) for value in check.group)
+        subject = f"group {key}" if subject is None else f"{subject}, group {key}"
     label = f" [{subject}]" if subject is not None else ""
     line = f"{check.status}: {check.code}{label}: {check.message}"
     if check.baseline_column is not None:
@@ -415,8 +424,8 @@ class _Policy:
                 "max_null_percentage_increase, max_null_count_increase, max_distinct_drop, "
                 "forbid_value_changes, forbid_new_values, forbid_date_regression, "
                 "max_date_lag_increase, max_unchanged_days, max_row_count_drop, "
-                "max_row_count_growth, forbid_removed_columns, forbid_added_columns) needs "
-                "a baseline report to compare against",
+                "max_row_count_growth, forbid_removed_columns, forbid_added_columns, "
+                "forbid_removed in groups) needs a baseline report to compare against",
             )
         self._native.require_rules()
         self.baseline = baseline
@@ -448,6 +457,7 @@ _CHECK_FIELDS = (
     "code",
     "column",
     "baseline_column",
+    "group",
     "dimension",
     "expected",
     "observed",
@@ -466,6 +476,7 @@ _CHECK_FIELDS = (
 
 def _check_from_document(document: dict[str, _Any]) -> QualityCheck:
     reason = {key: value for key, value in document.items() if key not in _CHECK_FIELDS}
+    group = document.get("group")
     return QualityCheck(
         code=document["code"],
         column=document.get("column"),
@@ -481,6 +492,7 @@ def _check_from_document(document: dict[str, _Any]) -> QualityCheck:
         findings=tuple(document.get("findings", ())),
         key=document.get("key"),
         unexpected_values=document.get("unexpected_values"),
+        group=None if group is None else tuple(group),
         status=document["status"],
         reason=reason or None,
         message=document["message"],

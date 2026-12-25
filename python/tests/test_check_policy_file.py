@@ -312,6 +312,19 @@ def test_parity_with_cli_across_all_policy_files_and_keys(
         ),
     ]
 
+    cases.append(
+        (
+            "rules_per_group",
+            rich_datasets["rich_current"],
+            json.dumps(
+                {"groups": {"min_rows": 2, "allowed_values": {"category": ["a", "b"]}}}
+            ).encode("utf-8"),
+            ["--group-by", "category", "--group-limit", "4"],
+            {"group_by": "category", "group_limit": 4, "value_counts": ["category"]},
+            None,
+        )
+    )
+
     # Add every #1608 fixture `documents` entry.
     for doc_case in fixture["documents"]:
         flags = (

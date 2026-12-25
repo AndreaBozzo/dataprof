@@ -55,14 +55,15 @@ pub use quality_gate::gate_result_schema_document;
 pub use quality_gate::{
     BaselineComparison, BaselineReading, Check, CheckBounds, CheckCode, CheckStatus, Diagnostic,
     DiagnosticCode, Evidence, EvidenceGap, Expectation, GATE_RESULT_SCHEMA_VERSION, GateResult,
-    KeyRepeats, MetricValue, NotEvaluated, PolicyError, PolicyScope, QualityPolicy, RequiredMetric,
-    SettingDifference, TimelinessClockRule, UnexpectedValuesEvidence, UniqueKeyEvidence, Verdict,
+    GroupPolicy, KeyRepeats, MetricValue, NotEvaluated, PolicyError, PolicyScope, QualityPolicy,
+    RequiredMetric, SettingDifference, TimelinessClockRule, UnexpectedValuesEvidence,
+    UniqueKeyEvidence, Verdict,
 };
 pub use report_assembler::ReportAssembler;
 pub use report_delta::{
-    ColumnChange, ColumnStatistic, ConfigurationComparison, DimensionChange, RecordedHints,
-    ReportDelta, ReportPair, ReportReference, ReportSide, SchemaChange, ScoreChange,
-    SemanticsComparison, SettingComparison, Sides, StatisticChange, StatisticValue,
+    ColumnChange, ColumnStatistic, ConfigurationComparison, DimensionChange, GroupChange,
+    GroupsDelta, RecordedHints, ReportDelta, ReportPair, ReportReference, ReportSide, SchemaChange,
+    ScoreChange, SemanticsComparison, SettingComparison, Sides, StatisticChange, StatisticValue,
 };
 pub use streaming_stats::{
     COLUMN_SAMPLE_CAPACITY, RowCompletenessTracker, RowSignature, RowUniquenessTracker,

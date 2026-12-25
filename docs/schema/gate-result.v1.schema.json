@@ -116,7 +116,7 @@
           "type": "object"
         },
         {
-          "description": "A change rule on an explicitly allowed first run without a baseline.",
+          "description": "A change rule with nothing to compare with: an explicitly allowed first\nrun without a baseline, or a group that is new since the baseline.",
           "properties": {
             "status": {
               "const": "not_applicable",
@@ -170,6 +170,16 @@
           "description": "The findings a `forbid_finding` check found, each with its column and\nevidence, in the order [`FindingsResult::findings`] lists them. Empty,\nand not serialized, when there are none and on every other rule.",
           "items": {
             "$ref": "#/$defs/Finding"
+          },
+          "type": "array"
+        },
+        "group": {
+          "description": "The group it concerns, as the key values the report's `groups` list\n(`null` for the group of rows with a null key). Absent on a check about\nthe whole table (#1154).",
+          "items": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "type": "array"
         },
@@ -395,6 +405,21 @@
         {
           "const": "forbid_finding",
           "description": "The report must hold no finding with the named code.",
+          "type": "string"
+        },
+        {
+          "const": "groups_listed",
+          "description": "Every group must be listed, so that the rules applied to each group\nwere applied to all of them (#1154).",
+          "type": "string"
+        },
+        {
+          "const": "require_group",
+          "description": "A named group must be in the source (#1154).",
+          "type": "string"
+        },
+        {
+          "const": "forbid_removed_group",
+          "description": "A group the baseline listed must still be in the source (#1154).",
           "type": "string"
         }
       ]
@@ -1221,6 +1246,24 @@
           },
           "required": [
             "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The report lists no groups for a rule about groups to read (#1154).",
+          "properties": {
+            "reason": {
+              "const": "groups_unavailable",
+              "type": "string"
+            },
+            "state": {
+              "description": "`not_requested`, or the report's `groups.state`: `exceeded` or\n`withheld`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason",
+            "state"
           ],
           "type": "object"
         },

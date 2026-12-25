@@ -77,6 +77,7 @@
 //! ```
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::Arc;
 
 use dataprof_core::serde_helpers::{rounded_2, rounded_statistic};
 use dataprof_core::{
@@ -93,7 +94,7 @@ use serde::ser::{SerializeMap, Serializer};
 use dataprof_metrics::analysis::inference::may_hold_compact_date;
 use dataprof_metrics::analysis::metrics::is_likely_date_column;
 
-use crate::flat_summary::{FlatColumnStats, FlatQuality, FlatSummary};
+use crate::flat_summary::{FlatColumn, FlatColumnStats, FlatQuality, FlatSummary};
 use crate::profile_report::{
     ColumnFingerprintAlgorithm, ColumnSelection, ContentSeen, MetricSemantics, PatternLocale,
     ProfileReport, ReportGenerator, SourceIdentity, TemporalPair,
@@ -103,6 +104,12 @@ use crate::quality_gate::{
     date_statistics_evidence, date_statistics_evidence_from, newest_date, normalize_zero,
     overall_left_open, sampled_component_evidence, scan_coverage, scan_evidence, settled_rounded_4,
 };
+
+mod groups;
+
+use groups::GroupsSide;
+pub use groups::{GroupChange, GroupsDelta};
+pub(crate) use groups::{GroupKey, KeyGap, is_date_key, key_gap, same_grouping};
 
 /// The same fact about each side of a comparison.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -701,6 +708,10 @@ pub struct ReportDelta {
     pub configuration: ConfigurationComparison,
     /// Columns added, removed and shared.
     pub schema: SchemaChange,
+    /// How the groups differ, absent when neither report was profiled with
+    /// `group_by` (#1154).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub groups: Option<GroupsDelta>,
     /// Which two reports were compared, and whether one build wrote both.
     pub reports: ReportPair,
     #[serde(skip)]
@@ -928,6 +939,7 @@ impl ReportDelta {
                 removed,
                 common,
             },
+            groups: GroupsDelta::between(a, b),
             reports: ReportPair::new(a.reference.clone(), b.reference.clone()),
             incomparable_struct_null_columns,
         }
@@ -1036,6 +1048,9 @@ pub struct ReportSide {
     /// when the side recorded none: nothing was sampled, or it predates them.
     score_bounds: Option<ScoreBounds>,
     columns: Vec<ColumnSide>,
+    /// The groups of a profile made with `group_by`, `None` otherwise.
+    /// Shared, so a view of one group does not copy them all.
+    groups: Option<Arc<GroupsSide>>,
     unterminated_quote: bool,
     metric_semantics: Option<MetricSemantics>,
     struct_parent_null_columns: BTreeSet<String>,
@@ -1577,15 +1592,13 @@ fn numeric_stats_from_profile(
 fn date_stats_from_profile(
     report: &ProfileReport,
     profile: &ColumnProfile,
+    date_lag_days: Option<&BTreeMap<String, i64>>,
 ) -> Option<DateColumnStats> {
     let ColumnStats::DateTime(stats) = &profile.stats else {
         return None;
     };
     let statistics_evidence = date_statistics_evidence(report, profile);
-    let carried_lag_days = report
-        .date_lag_days
-        .as_ref()
-        .and_then(|lags| lags.get(&profile.name).copied());
+    let carried_lag_days = date_lag_days.and_then(|lags| lags.get(&profile.name).copied());
     match newest_date(profile) {
         NewestDate::Date { date, order } => Some(DateColumnStats {
             max_datetime: Some(date),
@@ -1730,6 +1743,113 @@ fn column_statistics(
     stats
 }
 
+/// What a comparison reads about `profiles`, the table's columns or a group's.
+fn profile_columns(
+    report: &ProfileReport,
+    profiles: &[ColumnProfile],
+    date_lag_days: Option<&BTreeMap<String, i64>>,
+) -> Vec<ColumnSide> {
+    first_of_each_name(profiles.iter().map(|column| {
+        let pct = (column.total_count > 0)
+            .then(|| column.null_count as f64 / column.total_count as f64 * 100.0);
+        ColumnSide {
+            name: column.name.clone(),
+            null_pct: at_precision(pct),
+            data_type: Some(column.data_type.clone()),
+            counts: Some((column.total_count, column.null_count)),
+            native_type: column.native_type.clone(),
+            fingerprint: column.fingerprint.clone(),
+            value_counts: column.value_counts.clone(),
+            mixed_slash_order: matches!(
+                &column.stats,
+                ColumnStats::DateTime(stats)
+                    if stats.slash_date_order == Some(SlashDateOrder::Mixed)
+            ),
+            unique_count: column.unique_count,
+            unique_count_is_approximate: column.unique_count_is_approximate,
+            numeric_stats: numeric_stats_from_profile(
+                &column.stats,
+                column.total_count,
+                column.null_count,
+            ),
+            date_stats: date_stats_from_profile(report, column, date_lag_days),
+            quartiles_differ: match &column.stats {
+                ColumnStats::Numeric(stats) => {
+                    exact_quartiles_differ(stats.quartiles.as_ref(), stats.is_approximate)
+                }
+                _ => false,
+            },
+            max_text_length: match &column.stats {
+                ColumnStats::Text(stats) => Some(stats.max_length),
+                _ => None,
+            },
+            forms: column.type_homogeneity,
+            numeric_date_count: column.numeric_date_count,
+            outside_date_grammar_change: covers_fixed_grammar(
+                column.total_count.checked_sub(column.null_count),
+                column.pattern_values_checked,
+                column
+                    .patterns
+                    .iter()
+                    .flatten()
+                    .map(|p| (p.name.as_str(), p.match_count)),
+            ),
+        }
+    }))
+}
+
+/// [`profile_columns`] for the columns of a flat summary.
+fn flat_columns(summary: &FlatSummary, columns: &[FlatColumn]) -> Vec<ColumnSide> {
+    first_of_each_name(columns.iter().map(|column| {
+        let counts = column.total_count.zip(column.null_count);
+        let populated = counts.is_none_or(|(total, nulls)| nulls < total);
+        let forms = column.type_homogeneity.filter(|f| {
+            f.numeric
+                .checked_add(f.date)
+                .and_then(|sum| sum.checked_add(f.boolean))
+                .and_then(|sum| sum.checked_add(f.text))
+                .is_some()
+        });
+        let date_stats = column.stats.as_ref().and_then(|stats| {
+            flat_date_stats(stats, summary.metric_semantics.as_ref(), counts, forms)
+        });
+        let mixed_slash_order = date_stats
+            .as_ref()
+            .is_some_and(|stats| stats.slash_date_order == Some(SlashDateOrder::Mixed));
+        ColumnSide {
+            name: column.name.clone(),
+            null_pct: at_precision(column.null_percentage),
+            // A name this build does not know comes from a later release and
+            // reads as unrecorded, since this build has no type to name it with.
+            data_type: column.data_type.as_deref().and_then(DataType::from_name),
+            counts,
+            native_type: column.native_type.clone(),
+            fingerprint: column.fingerprint.clone(),
+            value_counts: column.value_counts.clone(),
+            mixed_slash_order,
+            unique_count: column.unique_count,
+            unique_count_is_approximate: column.unique_count_is_approximate,
+            numeric_stats: populated
+                .then(|| column.stats.as_ref().and_then(flat_numeric_stats))
+                .flatten(),
+            date_stats,
+            quartiles_differ: column.stats.as_ref().is_some_and(flat_quartiles_differ),
+            max_text_length: column.stats.as_ref().and_then(|stats| stats.max_length),
+            forms,
+            numeric_date_count: column.numeric_date_count,
+            outside_date_grammar_change: covers_fixed_grammar(
+                counts.and_then(|(total, nulls)| total.checked_sub(nulls)),
+                column.pattern_values_checked,
+                column
+                    .patterns
+                    .iter()
+                    .flatten()
+                    .map(|p| (p.name.as_str(), p.match_count)),
+            ),
+        }
+    }))
+}
+
 impl ReportSide {
     /// The digest of the source's bytes, `None` when the side recorded none.
     pub(crate) fn content_sha256(&self) -> Option<&str> {
@@ -1817,53 +1937,18 @@ impl ReportSide {
             overall_sample_evidence: sample_evidence(Provenance::Overall),
             dimensions,
             score_bounds: quality.and_then(QualityAssessment::score_bounds).cloned(),
-            columns: first_of_each_name(report.column_profiles.iter().map(|column| {
-                let pct = (column.total_count > 0)
-                    .then(|| column.null_count as f64 / column.total_count as f64 * 100.0);
-                ColumnSide {
-                    name: column.name.clone(),
-                    null_pct: at_precision(pct),
-                    data_type: Some(column.data_type.clone()),
-                    counts: Some((column.total_count, column.null_count)),
-                    native_type: column.native_type.clone(),
-                    fingerprint: column.fingerprint.clone(),
-                    value_counts: column.value_counts.clone(),
-                    mixed_slash_order: matches!(
-                        &column.stats,
-                        ColumnStats::DateTime(stats)
-                            if stats.slash_date_order == Some(SlashDateOrder::Mixed)
-                    ),
-                    unique_count: column.unique_count,
-                    unique_count_is_approximate: column.unique_count_is_approximate,
-                    numeric_stats: numeric_stats_from_profile(
-                        &column.stats,
-                        column.total_count,
-                        column.null_count,
-                    ),
-                    date_stats: date_stats_from_profile(report, column),
-                    quartiles_differ: match &column.stats {
-                        ColumnStats::Numeric(stats) => {
-                            exact_quartiles_differ(stats.quartiles.as_ref(), stats.is_approximate)
-                        }
-                        _ => false,
-                    },
-                    max_text_length: match &column.stats {
-                        ColumnStats::Text(stats) => Some(stats.max_length),
-                        _ => None,
-                    },
-                    forms: column.type_homogeneity,
-                    numeric_date_count: column.numeric_date_count,
-                    outside_date_grammar_change: covers_fixed_grammar(
-                        column.total_count.checked_sub(column.null_count),
-                        column.pattern_values_checked,
-                        column
-                            .patterns
-                            .iter()
-                            .flatten()
-                            .map(|p| (p.name.as_str(), p.match_count)),
-                    ),
-                }
-            })),
+            columns: profile_columns(
+                report,
+                &report.column_profiles,
+                report.date_lag_days.as_ref(),
+            ),
+            groups: report.groups.as_ref().map(|groups| {
+                // A group's lag is not carried through a promotion as the
+                // table's is, so none is read.
+                Arc::new(GroupsSide::from_report(groups, |columns| {
+                    profile_columns(report, columns, None)
+                }))
+            }),
             unterminated_quote: report.execution.unterminated_quote == Some(true),
             metric_semantics: report.metric_semantics.clone(),
             struct_parent_null_columns: report.struct_parent_null_columns.clone(),
@@ -2344,58 +2429,6 @@ impl ReportSide {
                 sample_evidence: sample_evidence(Provenance::Dimension(dimension)),
             })
             .collect();
-        let columns: Vec<ColumnSide> = summary
-            .columns
-            .iter()
-            .map(|column| {
-                let counts = column.total_count.zip(column.null_count);
-                let populated = counts.is_none_or(|(total, nulls)| nulls < total);
-                let forms = column.type_homogeneity.filter(|f| {
-                    f.numeric
-                        .checked_add(f.date)
-                        .and_then(|sum| sum.checked_add(f.boolean))
-                        .and_then(|sum| sum.checked_add(f.text))
-                        .is_some()
-                });
-                let date_stats = column.stats.as_ref().and_then(|stats| {
-                    flat_date_stats(stats, summary.metric_semantics.as_ref(), counts, forms)
-                });
-                let mixed_slash_order = date_stats
-                    .as_ref()
-                    .is_some_and(|stats| stats.slash_date_order == Some(SlashDateOrder::Mixed));
-                ColumnSide {
-                    name: column.name.clone(),
-                    null_pct: at_precision(column.null_percentage),
-                    // A name this build does not know comes from a later release and
-                    // reads as unrecorded, since this build has no type to name it with.
-                    data_type: column.data_type.as_deref().and_then(DataType::from_name),
-                    counts,
-                    native_type: column.native_type.clone(),
-                    fingerprint: column.fingerprint.clone(),
-                    value_counts: column.value_counts.clone(),
-                    mixed_slash_order,
-                    unique_count: column.unique_count,
-                    unique_count_is_approximate: column.unique_count_is_approximate,
-                    numeric_stats: populated
-                        .then(|| column.stats.as_ref().and_then(flat_numeric_stats))
-                        .flatten(),
-                    date_stats,
-                    quartiles_differ: column.stats.as_ref().is_some_and(flat_quartiles_differ),
-                    max_text_length: column.stats.as_ref().and_then(|stats| stats.max_length),
-                    forms,
-                    numeric_date_count: column.numeric_date_count,
-                    outside_date_grammar_change: covers_fixed_grammar(
-                        counts.and_then(|(total, nulls)| total.checked_sub(nulls)),
-                        column.pattern_values_checked,
-                        column
-                            .patterns
-                            .iter()
-                            .flatten()
-                            .map(|p| (p.name.as_str(), p.match_count)),
-                    ),
-                }
-            })
-            .collect();
         Self {
             reference: ReportReference {
                 id: None,
@@ -2413,7 +2446,12 @@ impl ReportSide {
             overall_sample_evidence: sample_evidence(Provenance::Overall),
             dimensions,
             score_bounds: quality.and_then(|quality| quality.score_bounds.clone()),
-            columns: first_of_each_name(columns.into_iter()),
+            columns: flat_columns(summary, &summary.columns),
+            groups: summary.groups.as_ref().map(|groups| {
+                Arc::new(GroupsSide::from_flat(groups, |columns| {
+                    flat_columns(summary, columns)
+                }))
+            }),
             unterminated_quote: execution.unterminated_quote == Some(true),
             // A 0.12 summary, the first to record `metric_semantics`, omitted
             // only default weights; earlier ones could drop custom weights too.

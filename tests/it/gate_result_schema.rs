@@ -171,6 +171,9 @@ fn the_schema_keeps_every_published_name() {
                 "forbid_removed_column",
                 "forbid_added_column",
                 "forbid_finding",
+                "groups_listed",
+                "require_group",
+                "forbid_removed_group",
             ],
         ),
         (
@@ -287,6 +290,7 @@ fn the_schema_keeps_every_published_name() {
                 "dimensions_changed",
                 "definition_not_comparable",
                 "fingerprint_unavailable",
+                "groups_unavailable",
                 "setting_changed",
                 "setting_unrecorded",
                 "finding_not_evaluated",

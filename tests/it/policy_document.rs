@@ -34,6 +34,17 @@ fn the_loader_reads_exactly_the_schema_keys() {
     let read = BTreeSet::from(dataprof_runtime::policy_document::POLICY_KEYS);
     assert_eq!(read, described);
 
+    let group_rules: BTreeSet<&str> = schema["$defs"]["GroupRules"]["properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        BTreeSet::from(dataprof_runtime::policy_document::GROUP_KEYS),
+        group_rules
+    );
+
     // Each key has a reader of its own: no rule takes this value, so one that
     // loads was skipped.
     for key in described {
