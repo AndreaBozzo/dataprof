@@ -1386,6 +1386,29 @@ fn sensitivity_withholding_and_report_schema_roundtrip() {
 /// The JSON and text rows have their own per-group accumulators, so the limit
 /// needs its own guard there: the Arrow case above does not reach them.
 #[test]
+fn a_group_with_every_kind_of_column_reloads() {
+    // The date counts are keyed by number, which a buffered enum cannot read.
+    let csv = "g,d,t,n,b,s\na,2026-01-02,2026-01-02 10:00:00,1.5,true,x\n\
+               b,2026-02-03,2026-02-03 11:00:00,2.5,false,y\n";
+    let report = Profiler::new()
+        .group_by("g")
+        .analyze_bytes(csv.as_bytes().to_vec(), FileFormat::Csv, "kinds.csv")
+        .unwrap();
+    let saved = report.to_json().unwrap();
+    let reloaded: ProfileReport = serde_json::from_str(&saved).unwrap();
+    assert_eq!(reloaded.to_json().unwrap(), saved);
+    let flat = FlatSummary::from_json(&report.summary_json().unwrap()).unwrap();
+    assert!(flat.groups.is_some());
+
+    // A state without the fields it needs is still refused.
+    for (state, field) in [("complete", "items"), ("withheld", "reason")] {
+        let block = json!({"state": state, "columns": ["g"], "limit": 64});
+        let error = serde_json::from_value::<ProfileGroups>(block).unwrap_err();
+        assert!(error.to_string().contains(field), "{state}: {error}");
+    }
+}
+
+#[test]
 fn the_group_distinct_limit_applies_to_json_rows() {
     let n = GROUP_EXACT_DISTINCT_LIMIT + 1;
     let rows: String = (0..n)
