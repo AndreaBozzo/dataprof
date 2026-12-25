@@ -5,10 +5,11 @@
 //! the map is dropped immediately so no values remain in memory and the state
 //! becomes [`ColumnValueCounts::Exceeded`].
 //!
-//! At finish, pattern detection runs over the distinct values held (independent
-//! of the `patterns` metric pack). If any pattern treated as sensitive by the
-//! `sensitive_pattern` finding matches, the values are dropped and the state
-//! becomes [`ColumnValueCounts::Withheld`].
+//! Pattern detection runs independently of the `patterns` metric pack, over the
+//! rows as written (the `sensitive_pattern` finding's own reading) and over the
+//! distinct values held. If either matches a pattern that finding treats as
+//! sensitive, the values are dropped and the state becomes
+//! [`ColumnValueCounts::Withheld`].
 
 use std::collections::HashMap;
 
@@ -106,6 +107,10 @@ pub struct ValueCountsAccumulator {
     day_first: CountMap,
     month_first: Option<CountMap>,
     slash: SlashTally,
+    /// Patterns over the text rows as written: the canonical form drops a
+    /// leading `+`, which some phone patterns need.
+    written: PatternTallies,
+    written_rows: usize,
     unsupported: bool,
     buf: Vec<u8>,
     month_buf: Vec<u8>,
@@ -119,6 +124,8 @@ impl ValueCountsAccumulator {
             day_first: CountMap::new(),
             month_first: None,
             slash: SlashTally::default(),
+            written: PatternTallies::default(),
+            written_rows: 0,
             unsupported: false,
             buf: Vec::new(),
             month_buf: Vec::new(),
@@ -168,6 +175,7 @@ impl ValueCountsAccumulator {
     pub fn heap_bytes(&self) -> usize {
         self.day_first.heap_bytes()
             + self.month_first.as_ref().map_or(0, CountMap::heap_bytes)
+            + self.written.heap_bytes()
             + self.buf.capacity()
             + self.month_buf.capacity()
     }
@@ -206,6 +214,13 @@ impl ValueCountsAccumulator {
         if self.buf.is_empty() || self.buf.as_slice() == [NULL_TAG] {
             return;
         }
+
+        let parsed_integer = matches!(
+            cell.numeric,
+            NumericToken::IntegerI64 { .. } | NumericToken::IntegerU64(_)
+        );
+        self.written.record(cell.trimmed, parsed_integer, None);
+        self.written_rows += 1;
 
         if !float32_values && cell.trimmed.contains('/') {
             let reading = slash_reading(cell.trimmed);
@@ -274,6 +289,8 @@ impl ValueCountsAccumulator {
             return;
         }
         self.slash.merge(&other.slash);
+        self.written.merge(&other.written);
+        self.written_rows += other.written_rows;
         if self.month_first.is_some() || other.month_first.is_some() {
             let other_mf = other.month_first.as_ref().unwrap_or(&other.day_first);
             self.month_first
@@ -293,7 +310,7 @@ impl ValueCountsAccumulator {
     }
 
     /// Finalize into the report representation, applying the sensitivity check
-    /// over the held distinct values.
+    /// over the rows and over the held distinct values.
     pub fn finish(&self, locale: Option<Locale>) -> ColumnValueCounts {
         let active = match &self.month_first {
             Some(month_first) if reads_month_first(self.slash.order()) => month_first,
@@ -311,27 +328,42 @@ impl ValueCountsAccumulator {
             .collect();
         values.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.value.cmp(&b.value)));
 
-        if let Some(pattern_name) = sensitive_pattern_reason(&values, locale) {
+        let reason = sensitive_pattern(&self.written, self.written_rows, locale)
+            .or_else(|| sensitive_value_pattern(&values, locale));
+        if let Some(pattern_name) = reason {
             return ColumnValueCounts::withheld(self.limit, pattern_name);
         }
 
-        ColumnValueCounts::complete(self.limit, values)
+        ColumnValueCounts::complete(self.limit, values, self.slash.order())
     }
 }
 
-/// Run pattern detection over the distinct held values and return the
-/// highest-confidence sensitive pattern name (under the `sensitive_pattern`
-/// finding's predicate), if any matches.
-fn sensitive_pattern_reason(values: &[ValueCountItem], locale: Option<Locale>) -> Option<String> {
-    if values.is_empty() {
-        return None;
-    }
-    let mut tallies = PatternTallies::default();
+/// The sensitive pattern the held values match, weighing them by row and then
+/// each once. The first covers typed columns, whose rows have no written form;
+/// the second a column where a few plain values fill most rows.
+fn sensitive_value_pattern(values: &[ValueCountItem], locale: Option<Locale>) -> Option<String> {
+    let mut by_row = PatternTallies::default();
+    let mut by_value = PatternTallies::default();
+    let mut rows = 0;
     for item in values {
-        tallies.record(item.value.trim(), false, locale);
+        let value = item.value.trim();
+        by_row.record_times(value, false, locale, item.count);
+        by_value.record(value, false, locale);
+        rows += item.count;
     }
+    sensitive_pattern(&by_row, rows, locale)
+        .or_else(|| sensitive_pattern(&by_value, values.len(), locale))
+}
+
+/// The highest-confidence pattern of `tallies` that the `sensitive_pattern`
+/// finding reports, if any.
+fn sensitive_pattern(
+    tallies: &PatternTallies,
+    total: usize,
+    locale: Option<Locale>,
+) -> Option<String> {
     let mut sensitive: Vec<_> = tallies
-        .detect(values.len(), locale)
+        .detect(total, locale)
         .into_iter()
         .filter(|pattern| {
             pattern.confidence >= SENSITIVE_PATTERN_MIN_CONFIDENCE
@@ -423,6 +455,43 @@ mod tests {
             &["alice@example.com", "bob@example.org", "carol@test.net"],
         );
         assert_eq!(acc.finish(None), ColumnValueCounts::withheld(64, "Email"));
+    }
+
+    /// The finding weighs rows as written, so a column it reports is withheld
+    /// even when few of its distinct values match, or when the canonical form
+    /// drops the sign the pattern needs.
+    #[test]
+    fn a_column_the_finding_reports_is_withheld() {
+        let mut rows = vec!["alice@example.com"; 95];
+        rows.extend(["w", "x", "y", "z"]);
+        let mut acc = ValueCountsAccumulator::new(64);
+        observe_text(&mut acc, &rows);
+        assert_eq!(acc.finish(None), ColumnValueCounts::withheld(64, "Email"));
+
+        let mut acc = ValueCountsAccumulator::new(64);
+        observe_text(&mut acc, &["+393331234567", "+393331234568"]);
+        let mut other = ValueCountsAccumulator::new(64);
+        observe_text(&mut other, &["+393331234569"]);
+        acc.merge(&other);
+        assert_eq!(
+            acc.finish(None),
+            ColumnValueCounts::withheld(64, "Phone (IT)")
+        );
+    }
+
+    /// A typed column has no written rows, so its values are weighed by count.
+    #[cfg(feature = "arrow")]
+    #[test]
+    fn a_typed_column_is_withheld_by_row_share() {
+        let mut rows = vec![4_111_111_111_111_111_i64; 95];
+        rows.extend([1, 2, 3, 4]);
+        let mut acc = ValueCountsAccumulator::new(64);
+        acc.observe_arrow(&arrow_array::Int64Array::from(rows))
+            .unwrap();
+        assert_eq!(
+            acc.finish(None),
+            ColumnValueCounts::withheld(64, "Credit Card")
+        );
     }
 
     #[test]

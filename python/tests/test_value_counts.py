@@ -494,3 +494,21 @@ def test_check_cli_flags_and_policy_file(
         ]
     )
     assert rc == 0
+
+
+def test_month_first_dates_and_signed_phones(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path / "us.csv",
+        "day,phone\n03/04/2026,+393331234567\n03/25/2026,+393331234568\n",
+    )
+    report = dp.profile(str(path), value_counts=["day", "phone"])
+    counts = report["day"].value_counts
+    assert counts is not None
+    assert counts["slash_date_order"] == "month_first"
+    assert [item["value"] for item in counts["values"]] == ["2026-03-04", "2026-03-25"]
+    assert report.check(allowed_values={"day": ["03/04/2026", "03/25/2026"]}).passed
+    assert report["phone"].value_counts == {
+        "state": "withheld",
+        "limit": 64,
+        "reason": "Phone (IT)",
+    }

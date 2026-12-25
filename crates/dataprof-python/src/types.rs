@@ -339,15 +339,8 @@ impl From<&ColumnProfile> for PyColumnProfile {
                 d.hour_distribution
                     .as_ref()
                     .map(|h| h.iter().map(|(k, v)| (k.to_string(), *v)).collect()),
-                d.slash_date_order.map(|order| {
-                    match order {
-                        SlashDateOrder::DayFirst => "day_first",
-                        SlashDateOrder::MonthFirst => "month_first",
-                        SlashDateOrder::AssumedDayFirst => "assumed_day_first",
-                        SlashDateOrder::Mixed => "mixed",
-                    }
-                    .to_string()
-                }),
+                d.slash_date_order
+                    .map(|order| slash_date_order_name(order).to_string()),
                 d.largest_gap.clone(),
             ),
             _ => (None, None, None, None, None, None, None, None, None),
@@ -2165,13 +2158,27 @@ pub(crate) fn analysis_settings_py<'py>(
     Ok(dict)
 }
 
+fn slash_date_order_name(order: SlashDateOrder) -> &'static str {
+    match order {
+        SlashDateOrder::DayFirst => "day_first",
+        SlashDateOrder::MonthFirst => "month_first",
+        SlashDateOrder::AssumedDayFirst => "assumed_day_first",
+        SlashDateOrder::Mixed => "mixed",
+    }
+}
+
 pub(crate) fn value_counts_py<'py>(
     py: Python<'py>,
     counts: &dataprof::ColumnValueCounts,
 ) -> PyResult<Bound<'py, PyDict>> {
     let dict = PyDict::new(py);
     match counts {
-        dataprof::ColumnValueCounts::Complete { limit, values, .. } => {
+        dataprof::ColumnValueCounts::Complete {
+            limit,
+            values,
+            slash_date_order,
+            ..
+        } => {
             dict.set_item("state", "complete")?;
             dict.set_item("limit", *limit)?;
             let list = pyo3::types::PyList::empty(py);
@@ -2182,6 +2189,9 @@ pub(crate) fn value_counts_py<'py>(
                 list.append(entry)?;
             }
             dict.set_item("values", list)?;
+            if let Some(order) = slash_date_order {
+                dict.set_item("slash_date_order", slash_date_order_name(*order))?;
+            }
         }
         dataprof::ColumnValueCounts::Exceeded { limit, .. } => {
             dict.set_item("state", "exceeded")?;

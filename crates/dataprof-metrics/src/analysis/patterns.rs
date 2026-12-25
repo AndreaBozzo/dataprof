@@ -677,6 +677,17 @@ pub(crate) struct PatternTallies {
 
 impl PatternTallies {
     pub(crate) fn record(&mut self, value: &str, parsed_integer: bool, locale: Option<Locale>) {
+        self.record_times(value, parsed_integer, locale, 1);
+    }
+
+    /// [`Self::record`] for a value that occurs `times` times.
+    pub(crate) fn record_times(
+        &mut self,
+        value: &str,
+        parsed_integer: bool,
+        locale: Option<Locale>,
+        times: usize,
+    ) {
         let candidates = prefilter::candidates(value, parsed_integer);
         if candidates == 0 {
             return;
@@ -690,9 +701,9 @@ impl PatternTallies {
             if self.counts.is_empty() {
                 self.counts.resize(PATTERN_COUNT, 0);
             }
-            self.counts[index] += 1;
+            self.counts[index] += times;
             for earlier in pattern_indices(accepted) {
-                self.add_overlap(pair_index(earlier, index), 1);
+                self.add_overlap(pair_index(earlier, index), times);
             }
             accepted |= 1 << index;
         }

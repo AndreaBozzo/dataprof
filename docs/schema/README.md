@@ -1496,11 +1496,14 @@ requested, including on older reports: absent means not requested.
 - `{"state": "complete", "limit": 64, "values": [{"value": "active", "count": 812}, ...]}`:
   every distinct non-null canonical value of the rows read, ordered by `count`
   descending then `value`. Nulls are not listed (`null_count` holds them under
-  the report's null vocabulary).
+  the report's null vocabulary). A column holding slash dates adds
+  `slash_date_order` (`day_first`, `month_first`, `assumed_day_first` or
+  `mixed`), the order they were read in: `value` carries the ISO date. Two
+  reports that read them in different orders list different values for one cell.
 - `{"state": "exceeded", "limit": 64}`: more than `limit` distinct non-null
   canonical values were seen; `values` is absent and the map was released.
 - `{"state": "withheld", "limit": 64, "reason": "Email"}`: pattern detection
-  over the held distinct values matched a pattern treated as sensitive by
+  over the rows or the held distinct values matched a pattern treated as sensitive by
   `sensitive_pattern` (contact, financial, US SSN, or Italian codice fiscale),
   regardless of whether the `patterns` metric pack ran; `values` is absent and
   `reason` names the pattern.

@@ -525,7 +525,8 @@ fn values_empty_strings_custom_nulls_all_null_empty_source_and_missing_column() 
         col_vc(&default_rep, "v"),
         Some(&ColumnValueCounts::complete(
             64,
-            vec![ValueCountItem::new("ND", 1), ValueCountItem::new("x", 1)]
+            vec![ValueCountItem::new("ND", 1), ValueCountItem::new("x", 1)],
+            None
         ))
     );
 
@@ -542,7 +543,8 @@ fn values_empty_strings_custom_nulls_all_null_empty_source_and_missing_column() 
                 ValueCountItem::new("", 1),
                 ValueCountItem::new("NA", 1),
                 ValueCountItem::new("x", 1),
-            ]
+            ],
+            None
         ))
     );
 
@@ -553,7 +555,7 @@ fn values_empty_strings_custom_nulls_all_null_empty_source_and_missing_column() 
         .unwrap();
     assert_eq!(
         col_vc(&all_null, "v"),
-        Some(&ColumnValueCounts::complete(64, vec![]))
+        Some(&ColumnValueCounts::complete(64, vec![], None))
     );
 
     // Empty source (header only, 0 rows)
@@ -563,7 +565,7 @@ fn values_empty_strings_custom_nulls_all_null_empty_source_and_missing_column() 
         .unwrap();
     assert_eq!(
         col_vc(&empty, "v"),
-        Some(&ColumnValueCounts::complete(64, vec![]))
+        Some(&ColumnValueCounts::complete(64, vec![], None))
     );
 
     // Nonexistent column refused
@@ -1080,5 +1082,159 @@ fn forbid_new_values_evidence_matrix() {
             .unwrap()
             .verdict,
         Verdict::Pass
+    );
+}
+
+fn slash_report(rows: &[&str]) -> dataprof::ProfileReport {
+    let csv = format!("v\n{}\n", rows.join("\n"));
+    Profiler::new()
+        .value_counts_columns(["v"])
+        .analyze_bytes(csv.into_bytes(), FileFormat::Csv, "slash.csv")
+        .unwrap()
+}
+
+/// `03/04/2026` is 4 March in a month-first column, so the allowed list must be
+/// read in the column's order, and two reports read in different orders must
+/// not be compared date by date.
+#[test]
+fn slash_dates_are_compared_in_the_order_the_column_was_read_in() {
+    let us = slash_report(&["03/04/2026", "03/25/2026"]);
+    let eu = slash_report(&["03/04/2026", "25/03/2026"]);
+    let ambiguous = slash_report(&["03/04/2026"]);
+    let mut wrong = Vec::new();
+    for (name, report, allowed, expected) in [
+        ("us", &us, vec!["03/04/2026", "03/25/2026"], Verdict::Pass),
+        (
+            "us iso",
+            &us,
+            vec!["2026-03-04", "2026-03-25"],
+            Verdict::Pass,
+        ),
+        (
+            "us, other day",
+            &us,
+            vec!["04/03/2026", "03/25/2026"],
+            Verdict::Fail,
+        ),
+        ("eu", &eu, vec!["03/04/2026", "25/03/2026"], Verdict::Pass),
+        (
+            "eu iso",
+            &eu,
+            vec!["2026-04-03", "2026-03-25"],
+            Verdict::Pass,
+        ),
+        (
+            "ambiguous",
+            &ambiguous,
+            vec!["03/04/2026", "03/25/2026"],
+            Verdict::Pass,
+        ),
+    ] {
+        let verdict = QualityPolicy::new()
+            .allowed_values("v", allowed)
+            .evaluate(report)
+            .unwrap()
+            .verdict;
+        if verdict != expected {
+            wrong.push((name, verdict));
+        }
+    }
+
+    let policy = QualityPolicy::new().forbid_new_values(["v"]);
+    let us_flipped = slash_report(&["04/03/2026", "03/25/2026"]);
+    let ambiguous_and_new = slash_report(&["03/04/2026", "ND"]);
+    for (name, current, baseline, expected) in [
+        ("same order", &us, &us, Verdict::Pass),
+        (
+            "assumed after month-first",
+            &ambiguous,
+            &us,
+            Verdict::Inconclusive,
+        ),
+        (
+            "month-first after assumed",
+            &us,
+            &ambiguous,
+            Verdict::Inconclusive,
+        ),
+        // 4 March read twice, from different dates: a pass would be false.
+        (
+            "false match",
+            &ambiguous,
+            &us_flipped,
+            Verdict::Inconclusive,
+        ),
+        ("both settled", &eu, &us, Verdict::Fail),
+        ("a new plain value", &ambiguous_and_new, &us, Verdict::Fail),
+    ] {
+        for side in [
+            ReportSide::from_report(baseline),
+            ReportSide::from_summary_json(&baseline.summary_json().unwrap()).unwrap(),
+        ] {
+            let result = policy.evaluate_against(current, &side).unwrap();
+            if result.verdict != expected {
+                wrong.push((name, result.verdict));
+            }
+            if name == "a new plain value" {
+                let evidence = result.checks[0].unexpected_values.as_ref().unwrap();
+                assert_eq!(evidence.samples, vec![ValueCountItem::new("ND", 1)]);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// Rows not read may settle the order the other way, so on a partial scan a
+/// date outside the set is not a failure yet; a plain value is.
+#[test]
+fn an_unsettled_slash_order_is_undecided_on_a_partial_scan() {
+    let partial = |rows: &[&str]| {
+        let csv = format!("v\n{}\n03/25/2026\n", rows.join("\n"));
+        Profiler::new()
+            .value_counts_columns(["v"])
+            .stop_when(StopCondition::MaxRows(rows.len() as u64))
+            .analyze_bytes(csv.into_bytes(), FileFormat::Csv, "partial.csv")
+            .unwrap()
+    };
+    let baseline = slash_report(&["2026-03-04"]);
+    for (rows, expected) in [
+        (&["03/04/2026"][..], Verdict::Inconclusive),
+        (&["03/04/2026", "ND"][..], Verdict::Fail),
+    ] {
+        let report = partial(rows);
+        let allowed = QualityPolicy::new().allowed_values("v", ["2026-03-04"]);
+        assert_eq!(allowed.evaluate(&report).unwrap().verdict, expected);
+        let new = QualityPolicy::new().forbid_new_values(["v"]);
+        let side = ReportSide::from_report(&baseline);
+        assert_eq!(
+            new.evaluate_against(&report, &side).unwrap().verdict,
+            expected
+        );
+    }
+}
+
+#[test]
+fn a_long_unexpected_value_is_cut_in_the_message_only() {
+    let long = "é".repeat(5_000);
+    let result = QualityPolicy::new()
+        .allowed_values("v", ["ok"])
+        .evaluate(&slash_report(&[&long]))
+        .unwrap();
+    let check = &result.checks[0];
+    assert!(check.message.chars().count() < 200, "{}", check.message);
+    assert_eq!(
+        check.unexpected_values.as_ref().unwrap().samples[0].value,
+        long
+    );
+}
+
+/// Every route withholds what the `sensitive_pattern` finding reports, and the
+/// finding needs the `+` that the canonical value drops.
+#[test]
+fn a_signed_phone_column_is_withheld() {
+    let report = slash_report(&["+393331234567", "+393331234568", "+393331234569"]);
+    assert_eq!(
+        col_vc(&report, "v"),
+        Some(&ColumnValueCounts::withheld(64, "Phone (IT)"))
     );
 }

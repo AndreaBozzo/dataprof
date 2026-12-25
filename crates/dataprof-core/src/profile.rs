@@ -644,6 +644,10 @@ pub enum ColumnValueCounts {
     Complete {
         limit: usize,
         values: Vec<ValueCountItem>,
+        /// The day/month order the column's slash dates were read in; absent
+        /// when it holds none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slash_date_order: Option<SlashDateOrder>,
     },
     /// More than `limit` distinct non-null values were seen; no values are retained.
     #[non_exhaustive]
@@ -656,8 +660,16 @@ pub enum ColumnValueCounts {
 
 impl ColumnValueCounts {
     /// Create a complete value-counts record.
-    pub fn complete(limit: usize, values: Vec<ValueCountItem>) -> Self {
-        Self::Complete { limit, values }
+    pub fn complete(
+        limit: usize,
+        values: Vec<ValueCountItem>,
+        slash_date_order: Option<SlashDateOrder>,
+    ) -> Self {
+        Self::Complete {
+            limit,
+            values,
+            slash_date_order,
+        }
     }
 
     /// Create an exceeded value-counts record.

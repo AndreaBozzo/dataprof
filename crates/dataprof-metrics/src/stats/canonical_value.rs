@@ -682,6 +682,15 @@ pub fn canonicalize_present_text(raw: &str) -> String {
     sample_value(&output).expect("present text cell is non-null")
 }
 
+/// [`canonicalize_present_text`] with an ambiguous slash date read month first,
+/// as `value_counts` reads a column whose other dates are month-first.
+pub fn canonicalize_present_text_month_first(raw: &str) -> String {
+    let mut output = Vec::new();
+    encode_text_month_first(raw, &mut output);
+    normalize_padded_float_encoding(raw, &mut output);
+    sample_value(&output).expect("present text cell is non-null")
+}
+
 /// Canonical string form of one floating-point value (`None` for NaN).
 pub fn canonicalize_float(value: f64) -> Option<String> {
     let mut output = Vec::new();

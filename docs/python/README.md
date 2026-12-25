@@ -1496,14 +1496,16 @@ non-null value counts on each named column as `report["status"].value_counts`:
 ordered by count descending then value, `{"state": "exceeded", "limit": 64}`
 once more than `limit` distinct canonical values are seen (dropping all held
 values), or `{"state": "withheld", "limit": 64, "reason": "Email"}` when the
-distinct values match a sensitive pattern (contact, financial, US SSN, or
-codice fiscale), regardless of whether the `patterns` pack ran. Values stay
+rows or the distinct values match a sensitive pattern (contact, financial, US
+SSN, or codice fiscale), regardless of whether the `patterns` pack ran. Values stay
 out of `to_llm_context()`, `to_html()`, `repr()`, and `findings()`, which
 show only the state and count. Cells use the same canonical encoding as
 `unique_keys` (`1`, `1.0`, and `1e0` collapse to `"1"`; `"01"` stays
 separate; booleans normalize to `"true"`/`"false"`; text preserves case and
 surrounding spaces), so the number of listed values can be fewer than
-`unique_count`, which compares cells as written. Use
+`unique_count`, which compares cells as written. Slash dates are listed as ISO
+dates, with `slash_date_order` naming the order they were read in; an allowed
+slash date is read in that same order. Use
 `check(allowed_values={"status": ["active", "closed"]})` or
 `check(baseline=previous, forbid_new_values=["supplier"])` to gate on them;
 allowed values pass through the same encoding (`1`, `1.0`, and `"1"` are

@@ -459,6 +459,17 @@
               "minimum": 0,
               "type": "integer"
             },
+            "slash_date_order": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SlashDateOrder"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The day/month order the column's slash dates were read in; absent\nwhen it holds none."
+            },
             "state": {
               "const": "complete",
               "type": "string"

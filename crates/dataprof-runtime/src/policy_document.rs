@@ -18,8 +18,8 @@ use serde_json::value::RawValue;
 use crate::findings::FindingCode;
 use crate::profile_report::ProfileReport;
 use crate::quality_gate::{
-    FEWER_DIGITS, GateResult, NormalizedDecimal, PolicyError, PolicyScope, QualityPolicy,
-    TimelinessClockRule, bound_reads_as_itself, cmp_decimal_to_f64,
+    AllowedValues, FEWER_DIGITS, GateResult, NormalizedDecimal, PolicyError, PolicyScope,
+    QualityPolicy, TimelinessClockRule, bound_reads_as_itself, cmp_decimal_to_f64,
 };
 use crate::report_delta::ReportSide;
 
@@ -953,7 +953,7 @@ fn allowed_value_set(
     key: Key,
     subject: Option<&str>,
     value: &PolicyValue,
-) -> Result<BTreeSet<String>, ErrorKind> {
+) -> Result<AllowedValues, ErrorKind> {
     let PolicyValue::List(items) = value else {
         return refuse(
             key,
@@ -963,11 +963,12 @@ fn allowed_value_set(
             ),
         );
     };
-    let mut allowed = BTreeSet::new();
+    let mut allowed = AllowedValues::default();
     for item in items {
         let canonical = match item {
             PolicyValue::Text(text) => {
-                dataprof_metrics::stats::canonical_value::canonicalize_present_text(text)
+                allowed.insert_text(text);
+                continue;
             }
             PolicyValue::Bool(flag) => {
                 dataprof_metrics::stats::canonical_value::canonicalize_bool(*flag)
@@ -1019,7 +1020,7 @@ fn allowed_value_set(
                 );
             }
         };
-        allowed.insert(canonical);
+        allowed.insert_canonical(canonical);
     }
     Ok(allowed)
 }

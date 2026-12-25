@@ -1451,7 +1451,7 @@ pub struct QualityPolicy {
     min_value: BTreeMap<String, f64>,
     max_value: BTreeMap<String, f64>,
     column_types: BTreeMap<String, DataType>,
-    allowed_values: BTreeMap<String, BTreeSet<String>>,
+    allowed_values: BTreeMap<String, AllowedValues>,
     require_metrics: Vec<RequiredMetric>,
     max_quality_score_drop: Option<f64>,
     max_dimension_score_drops: BTreeMap<String, (QualityDimension, f64)>,
@@ -1939,26 +1939,25 @@ impl QualityPolicy {
     ///
     /// Allowed values pass through the same canonical encoding `value_counts`
     /// uses (`"1"`, `"1.0"`, `"1e0"` collapse to `"1"`, `"01"` stays distinct,
-    /// and text preserves case and surrounding spaces).
+    /// and text preserves case and surrounding spaces). A slash date is read in
+    /// the day/month order the profiled column's slash dates were read in.
     pub fn allowed_values<I, S>(mut self, column: impl Into<String>, values: I) -> Self
     where
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        let canonical = values
-            .into_iter()
-            .map(|value| {
-                dataprof_metrics::stats::canonical_value::canonicalize_present_text(value.as_ref())
-            })
-            .collect();
-        self.allowed_values.insert(column.into(), canonical);
+        let mut allowed = AllowedValues::default();
+        for value in values {
+            allowed.insert_text(value.as_ref());
+        }
+        self.allowed_values.insert(column.into(), allowed);
         self
     }
 
     pub(crate) fn allowed_values_canonical(
         mut self,
         column: String,
-        values: BTreeSet<String>,
+        values: AllowedValues,
     ) -> Self {
         self.allowed_values.insert(column, values);
         self
@@ -2757,8 +2756,12 @@ impl QualityPolicy {
                         .to_string();
                     return check;
                 };
-                let base_values = match base_counts {
-                    dataprof_core::ColumnValueCounts::Complete { values, .. } => values,
+                let (base_values, base_order) = match base_counts {
+                    dataprof_core::ColumnValueCounts::Complete {
+                        values,
+                        slash_date_order,
+                        ..
+                    } => (values, *slash_date_order),
                     dataprof_core::ColumnValueCounts::Exceeded { limit, .. } => {
                         check.status = CheckStatus::NotEvaluated(NotEvaluated::ApproximateCount);
                         check.message = format!(
@@ -2852,12 +2855,37 @@ impl QualityPolicy {
                                 };
                         }
                     }
-                    dataprof_core::ColumnValueCounts::Complete { limit, values, .. } => {
-                        let unexpected: Vec<&dataprof_core::ValueCountItem> = values
+                    dataprof_core::ColumnValueCounts::Complete {
+                        limit,
+                        values,
+                        slash_date_order,
+                        ..
+                    } => {
+                        let mut unexpected: Vec<&dataprof_core::ValueCountItem> = values
                             .iter()
                             .filter(|item| !allowed.contains(item.value.as_str()))
                             .collect();
-                        if !unexpected.is_empty() {
+                        let any_unexpected = !unexpected.is_empty();
+                        if slash_readings_conflict(base_order, *slash_date_order)
+                            && drop_dates(&mut unexpected)
+                        {
+                            check.status =
+                                CheckStatus::NotEvaluated(NotEvaluated::SlashOrderConflict);
+                            check.message = "the slash dates of this column are read month first \
+                                             in one report and day first by default in the other, \
+                                             so its values cannot be compared. Write them as ISO \
+                                             dates."
+                                .to_string();
+                        } else if let (PolicyScope::FullSource, Some(gap)) =
+                            (self.scope, delta.reports.b.evidence.gap())
+                            && !date_order_settled(*slash_date_order)
+                            && any_unexpected
+                            && drop_dates(&mut unexpected)
+                        {
+                            check.status =
+                                CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete { gap });
+                            check.message = UNSETTLED_SLASH_ORDER.to_string();
+                        } else if !unexpected.is_empty() {
                             let distinct_unexpected = unexpected.len();
                             let unexpected_rows: usize =
                                 unexpected.iter().map(|item| item.count).sum();
@@ -2907,7 +2935,7 @@ impl QualityPolicy {
         column: &str,
         profile: Option<&ColumnProfile>,
         scan: Evidence,
-        allowed: &BTreeSet<String>,
+        allowed: &AllowedValues,
     ) -> Check {
         let allowed_count = allowed.len();
         let mut check = Check {
@@ -2985,12 +3013,27 @@ impl QualityPolicy {
                     };
                 }
             }
-            dataprof_core::ColumnValueCounts::Complete { limit, values, .. } => {
-                let unexpected: Vec<&dataprof_core::ValueCountItem> = values
+            dataprof_core::ColumnValueCounts::Complete {
+                limit,
+                values,
+                slash_date_order,
+                ..
+            } => {
+                let allowed = allowed.read_in(*slash_date_order);
+                let mut unexpected: Vec<&dataprof_core::ValueCountItem> = values
                     .iter()
                     .filter(|item| !allowed.contains(&item.value))
                     .collect();
-                if !unexpected.is_empty() {
+                let any_unexpected = !unexpected.is_empty();
+                if let (PolicyScope::FullSource, Some(gap)) = (self.scope, scan.gap())
+                    && !date_order_settled(*slash_date_order)
+                    && any_unexpected
+                    && drop_dates(&mut unexpected)
+                {
+                    check.status =
+                        CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete { gap });
+                    check.message = UNSETTLED_SLASH_ORDER.to_string();
+                } else if !unexpected.is_empty() {
                     let distinct_unexpected = unexpected.len();
                     let unexpected_rows: usize = unexpected.iter().map(|item| item.count).sum();
                     let samples: Vec<dataprof_core::ValueCountItem> =
@@ -7071,6 +7114,69 @@ fn null_tokens_gap() -> NotEvaluated {
     }
 }
 
+/// The characters of a value a check message quotes. The evidence keeps it whole.
+const MESSAGE_VALUE_CHARS: usize = 80;
+
+/// The canonical values an `allowed_values` rule accepts, under both readings
+/// of an ambiguous slash date: the column decides which one applies (#1067).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct AllowedValues {
+    day_first: BTreeSet<String>,
+    month_first: BTreeSet<String>,
+}
+
+impl AllowedValues {
+    pub(crate) fn insert_text(&mut self, raw: &str) {
+        use dataprof_metrics::stats::canonical_value;
+        self.day_first
+            .insert(canonical_value::canonicalize_present_text(raw));
+        self.month_first
+            .insert(canonical_value::canonicalize_present_text_month_first(raw));
+    }
+
+    pub(crate) fn insert_canonical(&mut self, value: String) {
+        self.day_first.insert(value.clone());
+        self.month_first.insert(value);
+    }
+
+    /// The distinct values under the reading that leaves more of them.
+    fn len(&self) -> usize {
+        self.day_first.len().max(self.month_first.len())
+    }
+
+    fn read_in(&self, order: Option<SlashDateOrder>) -> &BTreeSet<String> {
+        if order == Some(SlashDateOrder::MonthFirst) {
+            &self.month_first
+        } else {
+            &self.day_first
+        }
+    }
+}
+
+/// Whether one side reads ambiguous slash dates month first and the other day
+/// first only by default, so the same cell can carry a different value.
+fn slash_readings_conflict(a: Option<SlashDateOrder>, b: Option<SlashDateOrder>) -> bool {
+    use SlashDateOrder::{AssumedDayFirst, Mixed, MonthFirst};
+    matches!(
+        (a, b),
+        (Some(MonthFirst), Some(AssumedDayFirst | Mixed))
+            | (Some(AssumedDayFirst | Mixed), Some(MonthFirst))
+    )
+}
+
+/// Whether a canonical value is a date or timestamp.
+fn reads_as_date(value: &str) -> bool {
+    value
+        .get(..10)
+        .is_some_and(|day| chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").is_ok())
+}
+
+/// Drop the dates, whose reading is not settled, and say whether nothing is left.
+fn drop_dates(values: &mut Vec<&dataprof_core::ValueCountItem>) -> bool {
+    values.retain(|item| !reads_as_date(&item.value));
+    values.is_empty()
+}
+
 /// Format up to five unexpected or new values with their row counts for a
 /// failed `allowed_values` or `forbid_new_values` check message (#1067).
 fn format_unexpected_values_message(
@@ -7086,7 +7192,12 @@ fn format_unexpected_values_message(
     };
     let listed = samples
         .iter()
-        .map(|item| format!("{:?} ({})", item.value, item.count))
+        .map(
+            |item| match item.value.char_indices().nth(MESSAGE_VALUE_CHARS) {
+                Some((end, _)) => format!("{:?}... ({})", &item.value[..end], item.count),
+                None => format!("{:?} ({})", item.value, item.count),
+            },
+        )
         .collect::<Vec<_>>()
         .join(", ");
     if distinct_unexpected > samples.len() {
