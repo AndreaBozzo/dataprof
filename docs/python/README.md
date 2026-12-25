@@ -1504,7 +1504,10 @@ ordered by count descending then value, `{"state": "exceeded", "limit": 64}`
 once more than `limit` distinct canonical values are seen (dropping all held
 values), or `{"state": "withheld", "limit": 64, "reason": "Email"}` when the
 rows or the distinct values match a sensitive pattern (contact, financial, US
-SSN, or codice fiscale), regardless of whether the `patterns` pack ran. Values stay
+SSN, or codice fiscale), regardless of whether the `patterns` pack ran.
+When the table withholds a column's values, its groups also withhold them.
+If either `value_counts` or `group_by` withholds a column, repeated keys
+that include it keep their counts but omit samples. Values stay
 out of `to_llm_context()`, `to_html()`, `repr()`, and `findings()`, which
 show only the state and count. Cells use the same canonical encoding as
 `unique_keys` (`1`, `1.0`, and `1e0` collapse to `"1"`; `"01"` stays
@@ -1553,10 +1556,11 @@ values in every group takes about 0.7 MB per group, so 64 groups of 8 such
 columns add about 370 MB. On a wide table, pass `columns=` or lower
 `group_limit`.
 
-A group's profile equals a separate profile of its rows, with one exception: in
-a pandas `object` column that mixes lists or dicts with text, the whole column
-becomes text before grouping, so a group holding only lists is `string` where
-its slice is `nested`.
+When comparing a group with a separate profile of its rows, use the same
+distinct limit. A separate profile may list values that the full table
+withheld. In a pandas `object` column that mixes lists or dicts with text,
+the whole column becomes text before grouping, so a group holding only
+lists is `string` where its slice is `nested`.
 
 #### Rules per group
 

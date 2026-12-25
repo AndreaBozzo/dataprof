@@ -20,14 +20,13 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 #[cfg(feature = "arrow")]
-use arrow_array::{Array, cast::AsArray};
+use arrow_array::Array;
 use dataprof_core::{
     ColumnProfile, DataProfilerError, GroupProfile, Locale, ProfileGroups, ValueCountItem,
 };
 
 use super::canonical_value::{
-    NULL_TAG, encode_classified_cell, encode_float, encode_text_month_first,
-    normalize_padded_float_encoding_with_f64, sample_value,
+    NULL_TAG, encode_text_month_first, encode_tracked_cell, sample_value,
 };
 #[cfg(feature = "arrow")]
 use super::canonical_value::{encode_present_arrow, supports_arrow_type};
@@ -226,15 +225,9 @@ impl<G> GroupTracker<G> {
         if !self.is_active() {
             return None;
         }
-        let null_bytes = [NULL_TAG];
-        self.day_first_keys.observe(&null_bytes, self.limit);
-        if let Some(month_first) = &mut self.month_first_keys {
-            month_first.observe(&null_bytes, self.limit);
-        }
-        if self.drop_if_exceeded() {
-            return None;
-        }
-        Some(self.get_or_insert_plain(&null_bytes, new_group))
+        self.buf.clear();
+        self.buf.push(NULL_TAG);
+        self.observe_plain(new_group)
     }
 
     /// Route one pre-classified present text cell, reusing the same canonical
@@ -251,25 +244,7 @@ impl<G> GroupTracker<G> {
         if !self.is_active() {
             return None;
         }
-        self.buf.clear();
-        if float32_values {
-            // decode-audit: fallback — if a declared float4 column carries
-            // non-f32 text, fall through to the generic cell encoder.
-            if let Ok(number) = raw.trim().parse::<f32>() {
-                encode_float(f64::from(number), format_args!("{number}"), &mut self.buf);
-            } else {
-                encode_classified_cell(raw, cell, &mut self.buf);
-            }
-        } else {
-            encode_classified_cell(raw, cell, &mut self.buf);
-            if !declared_decimal {
-                let parsed_float = match cell.numeric {
-                    NumericToken::Float(f) => Some(f),
-                    _ => None,
-                };
-                normalize_padded_float_encoding_with_f64(cell.trimmed, parsed_float, &mut self.buf);
-            }
-        }
+        encode_tracked_cell(raw, cell, declared_decimal, float32_values, &mut self.buf);
         if self.buf.is_empty() || self.buf.as_slice() == [NULL_TAG] {
             return self.observe_null(new_group);
         }
@@ -303,14 +278,7 @@ impl<G> GroupTracker<G> {
             }
         }
 
-        self.day_first_keys.observe(&self.buf, self.limit);
-        if let Some(month_first) = &mut self.month_first_keys {
-            month_first.observe(&self.buf, self.limit);
-        }
-        if self.drop_if_exceeded() {
-            return None;
-        }
-        Some(self.get_or_insert_plain_from_buf(new_group))
+        self.observe_plain(new_group)
     }
 
     /// Classify and route one present text cell.
@@ -366,100 +334,29 @@ impl<G> GroupTracker<G> {
         }
 
         let mut per_bucket: Vec<Vec<u32>> = vec![Vec::new(); self.buckets.len()];
-        let push_row = |per_bucket: &mut Vec<Vec<u32>>, bucket: usize, row: usize| {
-            if bucket >= per_bucket.len() {
-                per_bucket.resize_with(bucket + 1, Vec::new);
-            }
-            per_bucket[bucket].push(row as u32);
-        };
-
-        match array.data_type() {
-            arrow_schema::DataType::Utf8 => {
-                let strings = array.as_string::<i32>();
-                let mut lexical = LexicalTally::new();
-                for row in 0..strings.len() {
-                    let bucket = if strings.is_null(row) {
-                        self.observe_null(&mut new_group)
-                    } else {
-                        let raw = strings.value(row);
-                        let cell =
-                            lexical.record_present_for_packs_classified(raw, false, false, true);
-                        self.observe_classified_cell(raw, cell, false, false, &mut new_group)
-                    };
-                    let Some(bucket) = bucket else {
-                        return Ok(None);
-                    };
-                    push_row(&mut per_bucket, bucket, row);
-                }
-                return Ok(Some(per_bucket));
-            }
-            arrow_schema::DataType::LargeUtf8 => {
-                let strings = array.as_string::<i64>();
-                let mut lexical = LexicalTally::new();
-                for row in 0..strings.len() {
-                    let bucket = if strings.is_null(row) {
-                        self.observe_null(&mut new_group)
-                    } else {
-                        let raw = strings.value(row);
-                        let cell =
-                            lexical.record_present_for_packs_classified(raw, false, false, true);
-                        self.observe_classified_cell(raw, cell, false, false, &mut new_group)
-                    };
-                    let Some(bucket) = bucket else {
-                        return Ok(None);
-                    };
-                    push_row(&mut per_bucket, bucket, row);
-                }
-                return Ok(Some(per_bucket));
-            }
-            arrow_schema::DataType::Utf8View => {
-                let strings = array.as_string_view();
-                let mut lexical = LexicalTally::new();
-                for row in 0..strings.len() {
-                    let bucket = if strings.is_null(row) {
-                        self.observe_null(&mut new_group)
-                    } else {
-                        let raw = strings.value(row);
-                        let cell =
-                            lexical.record_present_for_packs_classified(raw, false, false, true);
-                        self.observe_classified_cell(raw, cell, false, false, &mut new_group)
-                    };
-                    let Some(bucket) = bucket else {
-                        return Ok(None);
-                    };
-                    push_row(&mut per_bucket, bucket, row);
-                }
-                return Ok(Some(per_bucket));
-            }
-            _ => {}
-        }
-
+        let mut lexical = LexicalTally::new();
         for row in 0..array.len() {
             let bucket = if array.is_null(row) {
                 self.observe_null(&mut new_group)
+            } else if let Some(raw) = super::canonical_value::arrow_text(array, row) {
+                let cell = lexical.record_present_for_packs_classified(raw, false, false, true);
+                self.observe_classified_cell(raw, cell, false, false, &mut new_group)
             } else {
                 self.buf.clear();
                 encode_present_arrow(array, row, &mut self.buf)?;
-                if self.buf.is_empty() || self.buf.as_slice() == [NULL_TAG] {
-                    self.observe_null(&mut new_group)
-                } else {
-                    self.day_first_keys.observe(&self.buf, self.limit);
-                    if let Some(month_first) = &mut self.month_first_keys {
-                        month_first.observe(&self.buf, self.limit);
-                    }
-                    if self.drop_if_exceeded() {
-                        None
-                    } else {
-                        Some(self.get_or_insert_plain_from_buf(&mut new_group))
-                    }
+                if self.buf.is_empty() {
+                    self.buf.push(NULL_TAG);
                 }
+                self.observe_plain(&mut new_group)
             };
             let Some(bucket) = bucket else {
                 return Ok(None);
             };
-            push_row(&mut per_bucket, bucket, row);
+            if bucket >= per_bucket.len() {
+                per_bucket.resize_with(bucket + 1, Vec::new);
+            }
+            per_bucket[bucket].push(row as u32);
         }
-
         Ok(Some(per_bucket))
     }
 
@@ -607,26 +504,17 @@ impl<G> GroupTracker<G> {
         ))
     }
 
-    fn get_or_insert_plain(&mut self, encoded: &[u8], new_group: impl FnOnce() -> G) -> usize {
-        if let Some(&idx) = self.plain_index.get(encoded) {
-            return idx;
-        }
-        let owned = encoded.to_vec();
-        let idx = self.buckets.len();
-        self.plain_index.insert(owned.clone(), idx);
-        self.buckets.push(BucketEntry {
-            key: BucketKey {
-                day_first: owned,
-                month_first: None,
-            },
-            group: new_group(),
-        });
-        idx
-    }
-
-    fn get_or_insert_plain_from_buf(&mut self, new_group: impl FnOnce() -> G) -> usize {
+    fn observe_plain(&mut self, new_group: impl FnOnce() -> G) -> Option<usize> {
+        // An existing plain bucket already counts towards both date readings.
         if let Some(&idx) = self.plain_index.get(self.buf.as_slice()) {
-            return idx;
+            return Some(idx);
+        }
+        self.day_first_keys.observe(&self.buf, self.limit);
+        if let Some(month_first) = &mut self.month_first_keys {
+            month_first.observe(&self.buf, self.limit);
+        }
+        if self.drop_if_exceeded() {
+            return None;
         }
         let owned = self.buf.clone();
         let idx = self.buckets.len();
@@ -638,7 +526,7 @@ impl<G> GroupTracker<G> {
             },
             group: new_group(),
         });
-        idx
+        Some(idx)
     }
 
     fn get_or_insert_ambiguous(&mut self, new_group: impl FnOnce() -> G) -> usize {

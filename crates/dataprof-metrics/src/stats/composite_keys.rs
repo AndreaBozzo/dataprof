@@ -77,6 +77,25 @@ pub struct CompositeKeySummary {
     pub repeat_survives_slash_order: Option<bool>,
 }
 
+impl CompositeKeySummary {
+    #[doc(hidden)]
+    pub fn withhold_samples(&mut self, withheld: &HashMap<String, String>) {
+        if self.sample_repeated_keys.is_empty() {
+            return;
+        }
+        for column in &self.columns {
+            if let Some(reason) = withheld.get(column) {
+                self.sample_repeated_keys.clear();
+                self.samples_withheld = Some(KeySamplesWithheld {
+                    column: column.clone(),
+                    reason: reason.clone(),
+                });
+                break;
+            }
+        }
+    }
+}
+
 /// Reuses one buffer per requested column and one for the framed key.
 /// Only the requested columns accumulate evidence.
 #[derive(Default)]

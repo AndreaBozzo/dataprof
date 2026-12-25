@@ -229,3 +229,35 @@ def test_the_command_line_refuses_a_group_limit(
         entrypoint.main([str(source), "--min-rows", "1", *flags])
     assert exit_info.value.code == 3
     assert "group" in capsys.readouterr().err
+
+
+def test_table_withholding_reaches_mixed_groups() -> None:
+    marker = "leak@example.com"
+    text = "region,x\n" + "A,a@example.com\n" * 30 + f"B,{marker}\nB,x\nB,y\nB,z\nB,q\n"
+    for metrics in (None, ["schema"]):
+        report = _grouped(text, value_counts=["x"], metrics=metrics)
+        assert report["x"].value_counts == {"state": "withheld", "limit": 64, "reason": "Email"}
+        result = report.check(groups={"allowed_values": {"x": ["x"]}})
+        assert marker not in report.to_json() + result.to_json()
+        assert result.verdict == "inconclusive"
+        loaded = dp.ProfileReport.from_dict(report.to_dict())
+        assert loaded.groups is not None
+        for group in loaded.groups["items"]:
+            assert group["column_profiles"][1]["value_counts"] == report["x"].value_counts
+
+
+def test_table_withholding_reaches_repeated_keys() -> None:
+    # Emails dominate distinct values but only one of the five repeated keys.
+    marker = "leak@example.com"
+    values = [marker, "a", "b", "c", "d"] * 100 + [f"x{i}@example.com" for i in range(24)]
+    cases: tuple[dict[str, Any], ...] = ({"value_counts": ["x"]}, {"group_by": "x"})
+    for options in cases:
+        report = dp.profile({"x": values}, unique_keys=[["x"]], **options)
+        assert report.composite_keys is not None
+        key = report.composite_keys[0]
+        assert key["repeated_rows"] == 495
+        assert key["sample_repeated_keys"] == []
+        assert key["samples_withheld"] == {"column": "x", "reason": "Email"}
+        result = report.check(unique_columns=[["x"]])
+        assert result.verdict == "fail"
+        assert marker not in report.to_json() + result.to_json()

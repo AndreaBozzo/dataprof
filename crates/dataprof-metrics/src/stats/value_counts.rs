@@ -21,8 +21,7 @@ use dataprof_core::{
 };
 
 use super::canonical_value::{
-    NULL_TAG, encode_classified_cell, encode_float, encode_text_month_first,
-    normalize_padded_float_encoding_with_f64, sample_value,
+    NULL_TAG, encode_text_month_first, encode_tracked_cell, sample_value,
 };
 #[cfg(feature = "arrow")]
 use super::canonical_value::{encode_present_arrow, supports_arrow_type};
@@ -194,25 +193,7 @@ impl ValueCountsAccumulator {
         if self.unsupported || self.is_exceeded() {
             return;
         }
-        self.buf.clear();
-        if float32_values {
-            // decode-audit: fallback — if a declared float4 column carries
-            // non-f32 text, fall through to the generic cell encoder.
-            if let Ok(number) = raw.trim().parse::<f32>() {
-                encode_float(f64::from(number), format_args!("{number}"), &mut self.buf);
-            } else {
-                encode_classified_cell(raw, cell, &mut self.buf);
-            }
-        } else {
-            encode_classified_cell(raw, cell, &mut self.buf);
-            if !declared_decimal {
-                let parsed_float = match cell.numeric {
-                    NumericToken::Float(f) => Some(f),
-                    _ => None,
-                };
-                normalize_padded_float_encoding_with_f64(cell.trimmed, parsed_float, &mut self.buf);
-            }
-        }
+        encode_tracked_cell(raw, cell, declared_decimal, float32_values, &mut self.buf);
         if self.buf.is_empty() || self.buf.as_slice() == [NULL_TAG] {
             return;
         }
@@ -303,6 +284,9 @@ impl ValueCountsAccumulator {
     fn observe_strings<'a>(&mut self, values: impl Iterator<Item = Option<&'a str>>) {
         let mut lexical = LexicalTally::new();
         for value in values.flatten() {
+            if self.is_exceeded() {
+                break;
+            }
             let cell = lexical.record_present_for_packs_classified(value, false, false, true);
             self.observe_classified_cell(value, cell, false, false);
         }
