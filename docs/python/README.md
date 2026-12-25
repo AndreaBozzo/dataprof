@@ -1588,8 +1588,8 @@ for check in result.violations:
   about the table. `require` keys are read as the cells are, so `1.0` names the
   group `1`; `None` names the group of rows with a null key.
 - **Groups that were not seen.** The `groups_listed` check says whether the
-  rules reached every group of the source. A partial scan leaves it, and any
-  missing group, `evidence_incomplete`. Groups that were not requested, exceeded
+  rules reached every group of the source. Under `scope="full_source"`, a
+  partial scan leaves it, and any missing group, `evidence_incomplete`. Groups that were not requested, exceeded
   `group_limit` or were withheld are `groups_unavailable`. Neither reads as a
   group with no rows.
 - **Against a baseline.** Groups pair by key. The change rules of a group that
@@ -2586,7 +2586,7 @@ delta["reports"]["same_build"]          # True, False, or None when it cannot te
   `removed`, and `common`, where each entry has its `key`, its `rows`
   (`{"a", "b"}`) and `columns` in the shape above. A group one side lists and
   the other did not observe (a partial scan, `group_limit` exceeded, withheld
-  keys, or dates that cannot be matched) is in `not_observed` under the side
+  keys, other null rules, or dates that cannot be matched) is in `not_observed` under the side
   that did not see it, never in `added` or `removed`. A side without groups, or
   two different grouping columns, gives no lists.
 - **Configuration.** `configuration` lists the recorded settings that move a

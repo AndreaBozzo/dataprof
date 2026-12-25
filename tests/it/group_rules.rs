@@ -2,8 +2,8 @@
 //! comparison (#1154). One test per row of the evidence table of the issue.
 
 use dataprof::{
-    FileFormat, GateResult, NaiveDate, PolicyDocument, ProfileReport, Profiler, ReportDelta,
-    ReportSide, StopCondition,
+    FileFormat, GateResult, NaiveDate, NullValues, PolicyDocument, ProfileReport, Profiler,
+    ReportDelta, ReportSide, StopCondition,
 };
 use dataprof_runtime::flat_summary::FlatSummary;
 use serde_json::{Value, json};
@@ -508,6 +508,62 @@ fn date_keys_read_in_opposite_orders_are_not_paired() {
         &gate(&partial, json!({"require": ["2026-04-03"]})),
         "inconclusive",
         &[r#"require_group ["2026-04-03"] not_evaluated evidence_incomplete"#],
+    );
+}
+
+#[test]
+fn a_group_whose_date_key_may_still_split_is_undecided() {
+    // Day first until the last row, which makes the first two rows two groups.
+    let csv = "region,v\n01/02/2026,\n2026-02-01,\n12/31/2026,x\n";
+    let policy = json!({"max_null_count": {"v": 1}, "min_rows": 2});
+    assert_gate(
+        &gate(&first_rows(csv, 2), policy.clone()),
+        "inconclusive",
+        &[
+            "groups_listed not_evaluated evidence_incomplete",
+            r#"min_rows ["2026-02-01"] not_evaluated evidence_incomplete"#,
+            r#"max_null_count v ["2026-02-01"] not_evaluated evidence_incomplete"#,
+        ],
+    );
+    // A key no date order changes is decided on the rows read.
+    let text = "region,v\n2026-02-01 copy,\n2026-02-01 copy,\nx,x\n01/02/2026,x\n";
+    assert_eq!(
+        lines(&gate(&first_rows(text, 2), policy))[1..],
+        [
+            r#"min_rows ["2026-02-01 copy"] passed"#,
+            r#"max_null_count v ["2026-02-01 copy"] failed"#,
+        ],
+    );
+}
+
+#[test]
+fn text_that_starts_with_a_date_pairs_under_any_order() {
+    let day_first = grouped("region,v\n2026-01-01suffix,1\n01/02/2026,1\n");
+    let month_first = grouped("region,v\n2026-01-01suffix,1\n01/02/2026,1\n12/31/2026,1\n");
+    let delta = serde_json::to_value(ReportDelta::between(&day_first, &month_first)).unwrap();
+    let common = delta["groups"]["common"].as_array().unwrap();
+    assert_eq!(common.len(), 1);
+    assert_eq!(common[0]["key"], json!(["2026-01-01suffix"]));
+}
+
+#[test]
+fn groups_read_under_other_null_rules_are_not_paired() {
+    let csv = "region,v\nNA,1\nA,2\n";
+    let before = grouped(csv);
+    let after = read(
+        profiler("region").null_values(NullValues::typed_only()),
+        csv,
+    );
+    let delta = serde_json::to_value(ReportDelta::between(&before, &after)).unwrap();
+    assert_eq!(delta["groups"]["added"], json!([]));
+    assert_eq!(delta["groups"]["removed"], json!([]));
+    assert_gate(
+        &gate_against(&after, &side(&before), json!({"forbid_removed": true})),
+        "inconclusive",
+        &[
+            r#"forbid_removed_group ["A"] not_evaluated definition_not_comparable"#,
+            "forbid_removed_group [null] not_evaluated definition_not_comparable",
+        ],
     );
 }
 

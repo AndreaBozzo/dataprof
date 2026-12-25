@@ -7,10 +7,12 @@
 use super::{
     AllowedValues, BaselineReading, Check, CheckCode, CheckStatus, Evidence, Expectation,
     MetricValue, NO_BASELINE, NotEvaluated, PolicyError, PolicyScope, QualityPolicy,
-    date_order_settled, reads_as_date, scan_evidence,
+    date_order_settled, null_tokens_gap, scan_evidence,
 };
 use crate::profile_report::ProfileReport;
-use crate::report_delta::{GroupKey, KeyGap, ReportDelta, ReportSide, key_gap, same_grouping};
+use crate::report_delta::{
+    GroupKey, KeyGap, ReportDelta, ReportSide, is_date_key, key_gap, same_grouping,
+};
 use dataprof_core::{NativeType, ProfileGroups, SlashDateOrder};
 
 /// Rules for the groups of a report profiled with `group_by`, set with
@@ -320,6 +322,21 @@ impl QualityPolicy {
             view.column_profiles = item.column_profiles.clone();
             view.execution.rows_processed = item.rows;
             let mut of_group = rules.absolute_checks(&view);
+            if let Some(gap) = self.full_source_gap(scan)
+                && !date_order_settled(order)
+                && is_date_key(&item.key)
+            {
+                // Another row can move this group's rows to other keys, so no
+                // count or bound read here holds for the group it names.
+                for check in &mut of_group {
+                    if !matches!(check.status, CheckStatus::NotEvaluated(_)) {
+                        check.status =
+                            CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete { gap });
+                        check.message = UNSETTLED_KEY.to_string();
+                        check.unexpected_values = None;
+                    }
+                }
+            }
             if change_rules {
                 match (baseline, side, &current) {
                     (GroupBaseline::Missing, _, _) => rules.record_undecided_changes(
@@ -436,7 +453,7 @@ impl QualityPolicy {
         order: Option<SlashDateOrder>,
         scan: Evidence,
     ) -> Check {
-        let is_date = key.iter().flatten().any(|value| reads_as_date(value));
+        let is_date = is_date_key(&key);
         let mut check = self.group_check(CheckCode::RequireGroup, Some(key), scan);
         (check.status, check.message) = match self.full_source_gap(scan) {
             Some(gap) if is_date && !date_order_settled(order) => (
@@ -560,7 +577,7 @@ impl QualityPolicy {
             .flatten()
     }
 
-    /// Why a date key cannot be looked up in the other report.
+    /// Why a key cannot be looked up in the other report.
     fn unmatched_key(
         &self,
         key: &GroupKey,
@@ -572,6 +589,11 @@ impl QualityPolicy {
                 NotEvaluated::SlashOrderConflict,
                 "the two reports read the grouping column's ambiguous slash dates in opposite \
                  orders, so this date cannot be matched",
+            )),
+            KeyGap::NullRules => Some((
+                null_tokens_gap(),
+                "the two reports read different values of the grouping column as null, so their \
+                 groups cannot be matched",
             )),
             KeyGap::Unsettled(gap) if self.scope == PolicyScope::FullSource => {
                 Some((NotEvaluated::EvidenceIncomplete { gap }, UNSETTLED_KEY))

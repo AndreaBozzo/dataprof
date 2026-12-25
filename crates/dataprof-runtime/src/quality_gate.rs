@@ -7254,7 +7254,7 @@ fn struct_parent_nulls_gap() -> NotEvaluated {
     }
 }
 
-fn null_tokens_gap() -> NotEvaluated {
+pub(crate) fn null_tokens_gap() -> NotEvaluated {
     NotEvaluated::DefinitionNotComparable {
         definition: "null_tokens".to_string(),
     }

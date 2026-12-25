@@ -135,14 +135,46 @@ pub(crate) fn same_grouping(a: &[String], b: &[String]) -> bool {
 pub(crate) enum KeyGap {
     /// The two reports read ambiguous slash dates in opposite orders.
     SlashOrders,
+    /// The two reports read different spellings of the grouping column as
+    /// null, so one row can carry a null key in one and a value in the other.
+    NullRules,
     /// Rows a side did not read may change the order its dates are read in.
     Unsettled(EvidenceGap),
 }
 
-/// Why `key` cannot be paired between the two sides, `None` when it can. Only
-/// a date key has a reading that depends on the rest of its column.
+/// Whether a key is a date or timestamp as a whole: `2026-01-01 copy` is text,
+/// which no day and month order changes.
+pub(crate) fn is_date_key(key: &GroupKey) -> bool {
+    key.iter().flatten().any(|value| {
+        reads_as_date(value)
+            && match value.as_bytes()[10..] {
+                [] => true,
+                [b'T' | b' ', hour, ..] => hour.is_ascii_digit(),
+                _ => false,
+            }
+    })
+}
+
+/// Why `key` cannot be paired between the two sides, `None` when it can. Apart
+/// from the null rules, only a date key has a reading that depends on the rest
+/// of its column.
 pub(crate) fn key_gap(key: &GroupKey, a: &ReportSide, b: &ReportSide) -> Option<KeyGap> {
-    if !key.iter().flatten().any(|value| reads_as_date(value)) {
+    // Unrecorded rules are not known to be the same, as for a column's rules.
+    let null_rule = |side: &ReportSide| {
+        let columns = side.groups()?.columns();
+        let tokens = side.null_tokens()?;
+        Some(
+            columns
+                .iter()
+                .map(|name| tokens.rule_for_column(name).clone())
+                .collect::<Vec<_>>(),
+        )
+    };
+    let same_nulls = null_rule(a).is_some_and(|rules| null_rule(b) == Some(rules));
+    if !same_nulls {
+        return Some(KeyGap::NullRules);
+    }
+    if !is_date_key(key) {
         return None;
     }
     let order = |side: &ReportSide| side.groups().and_then(GroupsSide::slash_date_order);
@@ -183,7 +215,8 @@ pub struct GroupsDelta {
     /// Groups of `a` that `b`'s source does not hold.
     pub removed: Vec<Vec<Option<String>>>,
     /// Groups the side did not observe and the other side lists: the side read
-    /// part of its source, lists no groups, or its dates cannot be matched.
+    /// part of its source, lists no groups, or its keys cannot be matched, as
+    /// under other null rules or another day and month order.
     /// They are neither added nor removed.
     pub not_observed: Sides<Vec<Vec<Option<String>>>>,
     /// Groups on both sides, in key order.

@@ -60,7 +60,7 @@ def test_the_result_document_is_the_one_rust_writes() -> None:
             dp._gate._Policy(
                 groups={"require": ["DE"], "forbid_removed": True, "max_row_count_drop": 5},
                 baseline=baseline._delta_input(),
-            )._native,  # ty: ignore[unresolved-attribute]
+            )._native,  # ty: ignore[missing-attribute]
             baseline._delta_input(),
         )
     )
