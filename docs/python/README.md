@@ -1542,6 +1542,11 @@ scan with `state == "complete"`; under a partial scan (`source_exhausted` is
 `state == "withheld"`, a missing group is not observed rather than shown to
 have zero rows.
 
+Memory grows with groups times columns: a column with 10,000 or more distinct
+values in every group takes about 0.7 MB per group, so 64 groups of 8 such
+columns add about 370 MB. On a wide table, pass `columns=` or lower
+`group_limit`.
+
 `min_rows` reads the report's `execution.rows_processed`. Rows already read do
 not go away when more are read, so a scan that read at least `min_rows` rows
 passes even when it stopped early or sampled. One that read fewer fails when it
