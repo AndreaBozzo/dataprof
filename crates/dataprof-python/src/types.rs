@@ -1608,6 +1608,20 @@ impl PyProfileReport {
             .transpose()
     }
 
+    /// Grouped-profile block when `group_by` was requested, in the flat summary shape.
+    #[getter]
+    fn groups(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        let Some(json) = self
+            .inner
+            .groups_summary_json()
+            .map_err(|err| pyo3::exceptions::PyValueError::new_err(err.to_string()))?
+        else {
+            return Ok(None);
+        };
+        let obj = py.import("json")?.call_method1("loads", (json,))?;
+        Ok(Some(obj.unbind()))
+    }
+
     /// The dataprof build that produced the report, as a dict with
     /// ``version`` and, where the build recorded them, ``commit`` and
     /// ``dirty``.
@@ -2148,6 +2162,12 @@ pub(crate) fn analysis_settings_py<'py>(
     }
     if !settings.value_counts.is_empty() {
         dict.set_item("value_counts", &settings.value_counts)?;
+    }
+    if let Some(group_by) = &settings.group_by {
+        let item = PyDict::new(py);
+        item.set_item("columns", &group_by.columns)?;
+        item.set_item("limit", group_by.limit)?;
+        dict.set_item("group_by", item)?;
     }
     if let Some(keys) = &settings.unique_keys {
         let item = PyDict::new(py);

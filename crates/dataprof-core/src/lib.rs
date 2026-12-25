@@ -42,7 +42,10 @@ pub mod validation;
 /// the same way on every route, whether a column reaches past the sample.
 pub const COLUMN_SAMPLE_CAPACITY: usize = 10_000;
 
-pub use analysis_options::{AnalysisOptions, DEFAULT_VALUE_COUNTS_LIMIT, MAX_VALUE_COUNTS_LIMIT};
+pub use analysis_options::{
+    AnalysisOptions, DEFAULT_GROUP_LIMIT, DEFAULT_VALUE_COUNTS_LIMIT, GROUP_EXACT_DISTINCT_LIMIT,
+    MAX_GROUP_LIMIT, MAX_VALUE_COUNTS_LIMIT,
+};
 pub use classification::{DataType, LexicalClass, PatternCategory, TypeHomogeneity};
 pub use config::{IsoQualityConfig, QualityScoreWeights};
 pub use errors::DataProfilerError;
@@ -61,8 +64,9 @@ pub use pattern::{
 };
 pub use profile::{
     BooleanStats, ColumnProfile, ColumnStats, ColumnValueCounts, DATE_GAP_YEAR_LIMIT, DateGap,
-    DateTimeStats, ExactNumericStats, FrequencyItem, NativeType, NumericDateForm, NumericStats,
-    Quartiles, ShapeMomentEstimator, SlashDateOrder, StatisticRounding, TextStats, ValueCountItem,
+    DateTimeStats, ExactNumericStats, FrequencyItem, GroupBySettings, GroupProfile, NativeType,
+    NumericDateForm, NumericStats, ProfileGroups, Quartiles, ShapeMomentEstimator, SlashDateOrder,
+    StatisticRounding, TextStats, ValueCountItem,
 };
 #[doc(hidden)]
 pub use progress::ProgressTracker;

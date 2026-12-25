@@ -5,12 +5,13 @@ use std::ops::Deref;
 
 use dataprof_core::ingested::{CellKind, IngestedCell};
 use dataprof_core::{
-    AnalysisOptions, ColumnProfile, DataProfilerError, IsoQualityConfig, Locale, SemanticHints,
+    AnalysisOptions, ColumnProfile, DataProfilerError, GROUP_EXACT_DISTINCT_LIMIT,
+    IsoQualityConfig, Locale, ProfileGroups, SemanticHints,
 };
 use dataprof_metrics::{
     CardinalityEstimator, ColumnCounters, ColumnPlan, ColumnRetention, ColumnState,
     DateTimeAccumulator, DualDate, EXACT_CARDINALITY_THRESHOLD, ExactNumericAggregates,
-    LexicalTally, RowCompletenessSummary, RowDuplicateSummary, TemporalPairTracker,
+    GroupTracker, LexicalTally, RowCompletenessSummary, RowDuplicateSummary, TemporalPairTracker,
     TimelinessClockMode, TimelinessTallies, TimelinessWindow,
 };
 
@@ -486,6 +487,42 @@ pub struct FinishedStreamingCollection {
     pub row_duplicates: Option<RowDuplicateSummary>,
     pub row_completeness: Option<RowCompletenessSummary>,
     pub composite_keys: Vec<crate::CompositeKeySummary>,
+    pub groups: Option<ProfileGroups>,
+}
+
+/// Per-group accumulator for row-oriented streaming (`StreamingColumnCollection`).
+#[derive(Default)]
+struct RowGroupState {
+    rows: usize,
+    columns: HashMap<String, ColumnState>,
+}
+
+impl RowGroupState {
+    fn restrict_value_counts(&mut self, value_counts: &BTreeMap<String, usize>) {
+        for (name, state) in &mut self.columns {
+            state.restrict_value_counts(value_counts.get(name).copied());
+        }
+    }
+
+    fn merge_from(&mut self, other: Self) {
+        let self_rows = self.rows;
+        let other_rows = other.rows;
+        for (name, state) in &mut self.columns {
+            if !other.columns.contains_key(name) {
+                state.pad_missing(other_rows);
+            }
+        }
+        for (name, mut other_state) in other.columns {
+            match self.columns.get_mut(&name) {
+                Some(existing) => existing.merge(&other_state),
+                None => {
+                    other_state.pad_missing(self_rows);
+                    self.columns.insert(name, other_state);
+                }
+            }
+        }
+        self.rows += other_rows;
+    }
 }
 
 pub struct StreamingColumnCollection {
@@ -509,6 +546,7 @@ pub struct StreamingColumnCollection {
     unique_count_exact_limits: BTreeMap<String, usize>,
     value_counts: BTreeMap<String, usize>,
     composite_keys: crate::CompositeKeyTracker,
+    groups: Option<GroupTracker<RowGroupState>>,
     timeliness_window: TimelinessWindow,
     timeliness_clock_mode: TimelinessClockMode,
     temporal_pairs: TemporalPairTracker,
@@ -541,6 +579,7 @@ impl StreamingColumnCollection {
             unique_count_exact_limits: BTreeMap::new(),
             value_counts: BTreeMap::new(),
             composite_keys: crate::CompositeKeyTracker::default(),
+            groups: None,
             timeliness_window,
             timeliness_clock_mode,
             temporal_pairs: TemporalPairTracker::default(),
@@ -560,6 +599,7 @@ impl StreamingColumnCollection {
             .with_unique_count_exact_limits(options.unique_count_exact_limits())
             .with_value_counts(options.value_counts())
             .with_unique_keys(options)
+            .with_group_by(options)
             .with_timeliness(options)
     }
 
@@ -616,6 +656,14 @@ impl StreamingColumnCollection {
         self
     }
 
+    /// Configure grouped profiling before any records are processed (#1154).
+    pub fn with_group_by(mut self, options: &dataprof_core::AnalysisOptions) -> Self {
+        self.groups = options
+            .group_by()
+            .map(|column| GroupTracker::new(column, options.group_limit()));
+        self
+    }
+
     /// Configure the timeliness clock window and declared `temporal_pairs`
     /// before any columns or records are processed (#788 step 4).
     pub fn with_timeliness(mut self, options: &dataprof_core::AnalysisOptions) -> Self {
@@ -635,6 +683,27 @@ impl StreamingColumnCollection {
     }
 
     fn column_plan(&self, name: &str) -> ColumnPlan {
+        self.column_plan_with_distinct_limit(
+            name,
+            self.unique_count_exact_limits.get(name).copied(),
+        )
+    }
+
+    fn group_column_plan(&self, name: &str) -> ColumnPlan {
+        self.column_plan_with_distinct_limit(
+            name,
+            self.unique_count_exact_limits
+                .get(name)
+                .copied()
+                .or(Some(GROUP_EXACT_DISTINCT_LIMIT)),
+        )
+    }
+
+    fn column_plan_with_distinct_limit(
+        &self,
+        name: &str,
+        distinct_exact_limit: Option<usize>,
+    ) -> ColumnPlan {
         ColumnPlan::for_text(name)
             .with_matcher(self.null_values.for_column(name).clone())
             .with_packs(
@@ -645,9 +714,7 @@ impl StreamingColumnCollection {
             .with_locale(self.locale)
             .with_identifier(self.semantic_hints.is_identifier_column(name))
             .with_timeliness_window(Some(self.timeliness_window))
-            .with_retention(ColumnRetention::bounded(
-                self.unique_count_exact_limits.get(name).copied(),
-            ))
+            .with_retention(ColumnRetention::bounded(distinct_exact_limit))
             .with_value_counts_limit(self.value_counts.get(name).copied())
     }
 
@@ -731,38 +798,51 @@ impl StreamingColumnCollection {
     ) where
         I: IntoIterator<Item = String>,
     {
-        let mut row_has_null = false;
-        let mut row_has_missing = false;
-        let mut values = values.into_iter();
-        let track_pairs = self.temporal_pairs.is_enabled();
-        let mut introduced_column = false;
-        self.row_dates.clear();
+        if self.groups.is_none() {
+            let mut row_has_null = false;
+            let mut row_has_missing = false;
+            let mut values = values.into_iter();
+            let track_pairs = self.temporal_pairs.is_enabled();
+            let mut introduced_column = false;
+            self.row_dates.clear();
 
-        // Headers define the row schema. A missing trailing field beyond the
-        // iterator is structural absence rather than a present empty string.
-        for (position, header) in headers.iter().enumerate() {
-            let owned = values.next();
-            let cell = match owned.as_deref() {
-                Some(value) => {
-                    if containers.contains(&position) {
-                        IngestedCell::container(value)
-                    } else {
-                        IngestedCell::present_text(value)
+            // Headers define the row schema. A missing trailing field beyond the
+            // iterator is structural absence rather than a present empty string.
+            for (position, header) in headers.iter().enumerate() {
+                let owned = values.next();
+                let cell = match owned.as_deref() {
+                    Some(value) => {
+                        if containers.contains(&position) {
+                            IngestedCell::container(value)
+                        } else {
+                            IngestedCell::present_text(value)
+                        }
                     }
-                }
-                None => IngestedCell::absent(),
-            };
-            self.observe_record_cell(
-                header,
-                cell,
-                track_pairs,
-                &mut row_has_null,
-                &mut row_has_missing,
-                &mut introduced_column,
-            );
+                    None => IngestedCell::absent(),
+                };
+                self.observe_record_cell(
+                    header,
+                    cell,
+                    track_pairs,
+                    &mut row_has_null,
+                    &mut row_has_missing,
+                    &mut introduced_column,
+                );
+            }
+
+            self.finish_record_row(headers, row_has_null, row_has_missing, introduced_column);
+            return;
         }
 
-        self.finish_record_row(headers, row_has_null, row_has_missing, introduced_column);
+        let owned: Vec<String> = values.into_iter().take(headers.len()).collect();
+        let cells: Vec<IngestedCell<'_>> = (0..headers.len())
+            .map(|position| match owned.get(position) {
+                Some(value) if containers.contains(&position) => IngestedCell::container(value),
+                Some(value) => IngestedCell::present_text(value),
+                None => IngestedCell::absent(),
+            })
+            .collect();
+        self.process_ingested_record_slice(headers, &cells);
     }
 
     /// Process one record of borrowed [`IngestedCell`] values aligned to
@@ -773,15 +853,49 @@ impl StreamingColumnCollection {
     where
         I: IntoIterator<Item = IngestedCell<'a>>,
     {
+        if self.groups.is_none() {
+            let mut row_has_null = false;
+            let mut row_has_missing = false;
+            let mut cells = cells.into_iter();
+            let track_pairs = self.temporal_pairs.is_enabled();
+            let mut introduced_column = false;
+            self.row_dates.clear();
+
+            for header in headers {
+                let cell = cells.next().unwrap_or_else(IngestedCell::absent);
+                self.observe_record_cell(
+                    header,
+                    cell,
+                    track_pairs,
+                    &mut row_has_null,
+                    &mut row_has_missing,
+                    &mut introduced_column,
+                );
+            }
+
+            self.finish_record_row(headers, row_has_null, row_has_missing, introduced_column);
+            return;
+        }
+
+        let mut iter = cells.into_iter();
+        let row_cells: Vec<IngestedCell<'a>> = (0..headers.len())
+            .map(|_| iter.next().unwrap_or_else(IngestedCell::absent))
+            .collect();
+        self.process_ingested_record_slice(headers, &row_cells);
+    }
+
+    fn process_ingested_record_slice(
+        &mut self,
+        headers: &[String],
+        row_cells: &[IngestedCell<'_>],
+    ) {
         let mut row_has_null = false;
         let mut row_has_missing = false;
-        let mut cells = cells.into_iter();
         let track_pairs = self.temporal_pairs.is_enabled();
         let mut introduced_column = false;
         self.row_dates.clear();
 
-        for header in headers {
-            let cell = cells.next().unwrap_or_else(IngestedCell::absent);
+        for (header, &cell) in headers.iter().zip(row_cells) {
             self.observe_record_cell(
                 header,
                 cell,
@@ -793,6 +907,44 @@ impl StreamingColumnCollection {
         }
 
         self.finish_record_row(headers, row_has_null, row_has_missing, introduced_column);
+
+        let Some(mut groups) = self.groups.take() else {
+            return;
+        };
+        let key_cell = headers
+            .iter()
+            .position(|name| name == groups.column())
+            .map_or_else(IngestedCell::absent, |idx| row_cells[idx]);
+
+        if key_cell.is_container() {
+            groups.mark_unsupported();
+        } else if groups.is_active() {
+            let matcher = self.null_values.for_column(groups.column());
+            let bucket = match matcher.as_present(key_cell) {
+                None => groups.observe_null(RowGroupState::default),
+                Some(raw) => groups.observe_present_text(raw, RowGroupState::default),
+            };
+            if let Some(bucket_idx) = bucket {
+                let group = groups.group_mut(bucket_idx);
+                let prior_rows = group.rows;
+                for (header, &cell) in headers.iter().zip(row_cells) {
+                    let col = group.columns.entry(header.clone()).or_insert_with(|| {
+                        ColumnState::bind_with_missing(self.group_column_plan(header), prior_rows)
+                    });
+                    col.observe_cell(cell);
+                }
+                if group.columns.len() > headers.len() {
+                    let present: HashSet<&str> = headers.iter().map(String::as_str).collect();
+                    for (name, col) in &mut group.columns {
+                        if !present.contains(name.as_str()) {
+                            col.pad_missing(1);
+                        }
+                    }
+                }
+                group.rows += 1;
+            }
+        }
+        self.groups = Some(groups);
     }
 
     fn observe_record_cell(
@@ -938,6 +1090,41 @@ impl StreamingColumnCollection {
         for stats in self.columns.values() {
             stats.state.validate_value_counts()?;
         }
+        let groups = if let Some(groups) = self.groups.take() {
+            let ordered_names = self.ordered_names.clone();
+            let skip_statistics = !options.include_statistics();
+            let skip_patterns = !options.include_patterns();
+            let locale = options.locale();
+            let hints = options.semantic_hints();
+            let plans: HashMap<String, ColumnPlan> = ordered_names
+                .iter()
+                .map(|name| (name.clone(), self.group_column_plan(name)))
+                .collect();
+            Some(
+                groups.finish(locale, RowGroupState::merge_from, |mut group| {
+                    let profiles = ordered_names
+                        .iter()
+                        .map(|name| {
+                            let state = group.columns.remove(name).unwrap_or_else(|| {
+                                ColumnState::bind_with_missing(plans[name].clone(), group.rows)
+                            });
+                            state
+                                .finish_with(
+                                    name,
+                                    skip_statistics,
+                                    skip_patterns,
+                                    locale,
+                                    hints.is_identifier_column(name),
+                                )
+                                .profile
+                        })
+                        .collect();
+                    (group.rows, profiles)
+                })?,
+            )
+        } else {
+            None
+        };
         let row_duplicates = self.row_tracker.summary();
         let row_completeness = self.completeness_tracker.summary();
         let row_fingerprint = self
@@ -963,11 +1150,21 @@ impl StreamingColumnCollection {
             composite_keys,
         );
         finished.row_fingerprint = row_fingerprint;
+        finished.groups = groups;
         Ok(finished)
     }
 
     pub fn column_names(&self) -> Vec<String> {
         self.ordered_names.clone()
+    }
+
+    /// Number of group buckets currently retained in memory (0 when not
+    /// grouping or once the group cap is exceeded).
+    #[doc(hidden)]
+    pub fn groups_held_count(&self) -> usize {
+        self.groups
+            .as_ref()
+            .map_or(0, GroupTracker::held_bucket_count)
     }
 
     /// Retain only the selected columns, preserving their source order.
@@ -983,6 +1180,13 @@ impl StreamingColumnCollection {
         self.ordered_names
             .retain(|name| selected.contains(name.as_str()));
         self.temporal_pairs.retain_columns(names);
+        if let Some(groups) = &mut self.groups {
+            for group in groups.groups_mut() {
+                group
+                    .columns
+                    .retain(|name, _| selected.contains(name.as_str()));
+            }
+        }
     }
 
     /// Fold another collection into this one, as if a single pass had read
@@ -1036,6 +1240,7 @@ impl StreamingColumnCollection {
             unique_count_exact_limits,
             value_counts,
             composite_keys,
+            groups,
             timeliness_window,
             timeliness_clock_mode,
             temporal_pairs,
@@ -1058,6 +1263,9 @@ impl StreamingColumnCollection {
         // only mean the same thing on both sides when both read the same
         // columns in the same order. Captured before the orders are joined.
         let schemas_match = self.ordered_names == ordered_names;
+
+        // Captured before the incoming columns are inserted below.
+        let self_was_fresh = self_rows == 0 && self.columns.is_empty();
 
         // A column this side saw and the other did not is absent from every
         // record the other side read.
@@ -1114,6 +1322,28 @@ impl StreamingColumnCollection {
             self.composite_keys = composite_keys;
         } else {
             self.composite_keys.merge(composite_keys);
+        }
+        let own_value_counts = self.value_counts.clone();
+        let mut groups = groups;
+        if let Some(incoming) = &mut groups {
+            // Every incoming group takes this side's requests, also one whose
+            // key is new here and is adopted without a merge.
+            for group in incoming.groups_mut() {
+                group.restrict_value_counts(&own_value_counts);
+            }
+        }
+        if self_was_fresh && self.groups.is_none() {
+            self.groups = groups;
+        } else {
+            match (&mut self.groups, groups) {
+                (Some(left), Some(right)) if left.column() == right.column() => {
+                    left.merge(right, RowGroupState::merge_from);
+                }
+                (Some(_), None) if other_rows == 0 => {}
+                // Rows read without grouping (or under another grouping column)
+                // leave no complete grouped list.
+                _ => self.groups = None,
+            }
         }
         self.temporal_pairs.merge(&temporal_pairs);
         // Only a side that signed rows can make them incomparable, so folding

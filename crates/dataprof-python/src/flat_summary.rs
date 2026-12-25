@@ -7,7 +7,7 @@
 use dataprof::QualityAnalysisStatus;
 use dataprof_core::SlashDateOrder;
 use dataprof_runtime::flat_summary::{
-    FlatColumn, FlatColumnStats, FlatQuality, FlatSummary, MAX_DEPTH, RawKey, RawValue,
+    FlatColumn, FlatColumnStats, FlatGroups, FlatQuality, FlatSummary, MAX_DEPTH, RawKey, RawValue,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -115,6 +115,13 @@ impl PyFlatSummary {
             s.composite_keys
                 .as_deref()
                 .map(|keys| composite_keys_py(py, keys))
+                .transpose()?,
+        )?;
+        dict.set_item(
+            "groups",
+            s.groups
+                .as_ref()
+                .map(|groups| groups_to_py(py, groups))
                 .transpose()?,
         )?;
         dict.set_item(
@@ -293,6 +300,67 @@ fn py_to_raw(
         return Ok(RawValue::Object(entries));
     }
     Ok(RawValue::Other(py_repr(value)))
+}
+
+fn groups_to_py<'py>(py: Python<'py>, groups: &FlatGroups) -> PyResult<Bound<'py, PyDict>> {
+    let dict = PyDict::new(py);
+    let slash_name = |order: SlashDateOrder| match order {
+        SlashDateOrder::DayFirst => "day_first",
+        SlashDateOrder::MonthFirst => "month_first",
+        SlashDateOrder::AssumedDayFirst => "assumed_day_first",
+        SlashDateOrder::Mixed => "mixed",
+    };
+    match groups {
+        FlatGroups::Complete {
+            columns,
+            limit,
+            items,
+            slash_date_order,
+        } => {
+            dict.set_item("state", "complete")?;
+            dict.set_item("columns", columns)?;
+            dict.set_item("limit", *limit)?;
+            let py_items = PyList::empty(py);
+            for item in items {
+                let item_dict = PyDict::new(py);
+                item_dict.set_item("key", &item.key)?;
+                item_dict.set_item("rows", item.rows)?;
+                let cols = PyList::empty(py);
+                for col in &item.column_profiles {
+                    cols.append(column_to_py(py, col)?)?;
+                }
+                item_dict.set_item("column_profiles", cols)?;
+                py_items.append(item_dict)?;
+            }
+            dict.set_item("items", py_items)?;
+            if let Some(order) = slash_date_order {
+                dict.set_item("slash_date_order", slash_name(*order))?;
+            }
+        }
+        FlatGroups::Exceeded {
+            columns,
+            limit,
+            slash_date_order,
+        } => {
+            dict.set_item("state", "exceeded")?;
+            dict.set_item("columns", columns)?;
+            dict.set_item("limit", *limit)?;
+            if let Some(order) = slash_date_order {
+                dict.set_item("slash_date_order", slash_name(*order))?;
+            }
+        }
+        FlatGroups::Withheld {
+            columns,
+            limit,
+            reason,
+        } => {
+            dict.set_item("state", "withheld")?;
+            dict.set_item("columns", columns)?;
+            dict.set_item("limit", *limit)?;
+            dict.set_item("reason", reason)?;
+        }
+    }
+    Ok(dict)
 }
 
 fn column_to_py<'py>(py: Python<'py>, col: &FlatColumn) -> PyResult<Bound<'py, PyDict>> {

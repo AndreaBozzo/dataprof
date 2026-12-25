@@ -1222,6 +1222,7 @@ pub struct FlatSummary {
     pub struct_parent_null_columns: BTreeSet<String>,
     pub analysis_settings: Option<AnalysisSettings>,
     pub composite_keys: Option<Vec<CompositeKeySummary>>,
+    pub groups: Option<FlatGroups>,
     pub generator: Option<ReportGenerator>,
     pub source_identity: Option<SourceIdentity>,
     pub row_fingerprint: Option<String>,
@@ -1247,6 +1248,35 @@ pub struct FlatExecution {
     pub sampling_applied: Option<bool>,
     pub sampling_ratio: Option<f64>,
     pub sampled_row_ranges: Option<Vec<[u64; 2]>>,
+}
+
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlatGroupItem {
+    pub key: Vec<Option<String>>,
+    pub rows: usize,
+    pub column_profiles: Vec<FlatColumn>,
+}
+
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq)]
+pub enum FlatGroups {
+    Complete {
+        columns: Vec<String>,
+        limit: usize,
+        items: Vec<FlatGroupItem>,
+        slash_date_order: Option<SlashDateOrder>,
+    },
+    Exceeded {
+        columns: Vec<String>,
+        limit: usize,
+        slash_date_order: Option<SlashDateOrder>,
+    },
+    Withheld {
+        columns: Vec<String>,
+        limit: usize,
+        reason: String,
+    },
 }
 
 #[doc(hidden)]
@@ -1513,6 +1543,17 @@ impl FlatSummary {
             reader.opt_present_nested("analysis_settings", "a mapping")?;
         let composite_keys: Option<Vec<CompositeKeySummary>> =
             reader.opt_present_nested("composite_keys", "a list of mappings")?;
+        let groups = match reader.get("groups") {
+            None => None,
+            Some(RawValue::Null) => {
+                return Err(FlatSummaryError::Field {
+                    path: "groups".to_string(),
+                    expected: "a mapping".to_string(),
+                    got: "None".to_string(),
+                });
+            }
+            Some(raw_groups) => Some(decode_groups(raw_groups)?),
+        };
         let generator: Option<ReportGenerator> =
             reader.opt_present_nested("generator", "a mapping")?;
         let source_identity: Option<SourceIdentity> =
@@ -1535,6 +1576,7 @@ impl FlatSummary {
             struct_parent_null_columns,
             analysis_settings,
             composite_keys,
+            groups,
             generator,
             source_identity,
             row_fingerprint: reader.fingerprint("row_fingerprint")?,
@@ -1621,6 +1663,99 @@ fn decode_execution(raw: &RawValue) -> Result<FlatExecution, FlatSummaryError> {
             "a list of [start, end] ranges or null",
         )?,
     })
+}
+
+fn decode_groups(raw: &RawValue) -> Result<FlatGroups, FlatSummaryError> {
+    let reader = ObjectReader::from_raw(raw, "groups", "a mapping")?;
+    let state: String = reader.req("state", "a string")?;
+    let columns: Vec<String> = reader.req("columns", "a list of strings")?;
+    let limit: usize = reader.req("limit", "a non-negative integer")?;
+    match state.as_str() {
+        "complete" => {
+            let items_raw = reader.get("items").ok_or_else(|| FlatSummaryError::Field {
+                path: "groups.items".to_string(),
+                expected: "a list of mappings".to_string(),
+                got: "missing".to_string(),
+            })?;
+            let RawValue::Array(raw_items) = items_raw else {
+                return Err(FlatSummaryError::Field {
+                    path: "groups.items".to_string(),
+                    expected: "a list of mappings".to_string(),
+                    got: items_raw.to_string(),
+                });
+            };
+            let mut items = Vec::with_capacity(raw_items.len());
+            for (index, item) in raw_items.iter().enumerate() {
+                let path = format!("groups.items[{index}]");
+                let item_reader = ObjectReader::from_raw(item, &path, "a mapping")?;
+                let key: Vec<Option<String>> =
+                    item_reader.req("key", "a list of strings or nulls")?;
+                let rows: usize = item_reader.req("rows", "a non-negative integer")?;
+                let cols_raw =
+                    item_reader
+                        .get("column_profiles")
+                        .ok_or_else(|| FlatSummaryError::Field {
+                            path: format!("{path}.column_profiles"),
+                            expected: "a list of mappings".to_string(),
+                            got: "missing".to_string(),
+                        })?;
+                let RawValue::Array(raw_cols) = cols_raw else {
+                    return Err(FlatSummaryError::Field {
+                        path: format!("{path}.column_profiles"),
+                        expected: "a list of mappings".to_string(),
+                        got: cols_raw.to_string(),
+                    });
+                };
+                let mut column_profiles = Vec::with_capacity(raw_cols.len());
+                for (col_idx, col_raw) in raw_cols.iter().enumerate() {
+                    let col_path = format!("{path}.column_profiles[{col_idx}]");
+                    if col_raw.as_object().is_none() {
+                        return Err(FlatSummaryError::Field {
+                            path: format!("{path}.column_profiles"),
+                            expected: "a list of mappings".to_string(),
+                            got: cols_raw.to_string(),
+                        });
+                    }
+                    column_profiles.push(decode_column(col_raw, &col_path)?);
+                }
+                items.push(FlatGroupItem {
+                    key,
+                    rows,
+                    column_profiles,
+                });
+            }
+            let slash_date_order: Option<SlashDateOrder> =
+                reader.opt_nullable("slash_date_order", "a slash date order or null")?;
+            Ok(FlatGroups::Complete {
+                columns,
+                limit,
+                items,
+                slash_date_order,
+            })
+        }
+        "exceeded" => {
+            let slash_date_order: Option<SlashDateOrder> =
+                reader.opt_nullable("slash_date_order", "a slash date order or null")?;
+            Ok(FlatGroups::Exceeded {
+                columns,
+                limit,
+                slash_date_order,
+            })
+        }
+        "withheld" => {
+            let reason: String = reader.req("reason", "a string")?;
+            Ok(FlatGroups::Withheld {
+                columns,
+                limit,
+                reason,
+            })
+        }
+        _ => Err(FlatSummaryError::Field {
+            path: "groups.state".to_string(),
+            expected: "'complete', 'exceeded', or 'withheld'".to_string(),
+            got: format!("'{state}'"),
+        }),
+    }
 }
 
 fn decode_columns(raw: &RawValue) -> Result<Vec<FlatColumn>, FlatSummaryError> {

@@ -4,11 +4,12 @@ use std::sync::OnceLock;
 use dataprof_core::{
     AccuracyComparison, AccuracyScoring, AnalysisOptions, ColumnProfile, CompletenessScoring,
     CsvSourceMetadata, DataSource, DateForms, DateStatistics, DecimalSeparatorValues,
-    DeclaredTextTyping, DistinctRatioUnits, ExecutionMetadata, FileFormat, JsonNumberReading,
-    KeyColumnSource, KeyUniquenessUnits, Locale, MetricPack, NullTokenSet, OutlierSpread,
-    OutlierUnits, PatternMatchCount, PrecisionScoring, QualityScoreWeights, RangeRuleCount,
-    SampledScoreEstimator, SemanticHintBinding, ShapeMomentEstimator, SlashDateConsistency,
-    StatisticRounding, TemporalPairOrder, TextLengthUnit, TimelinessStaleness, ValueFacts,
+    DeclaredTextTyping, DistinctRatioUnits, ExecutionMetadata, FileFormat, GroupBySettings,
+    JsonNumberReading, KeyColumnSource, KeyUniquenessUnits, Locale, MetricPack, NullTokenSet,
+    OutlierSpread, OutlierUnits, PatternMatchCount, PrecisionScoring, ProfileGroups,
+    QualityScoreWeights, RangeRuleCount, SampledScoreEstimator, SemanticHintBinding,
+    ShapeMomentEstimator, SlashDateConsistency, StatisticRounding, TemporalPairOrder,
+    TextLengthUnit, TimelinessStaleness, ValueFacts,
 };
 use dataprof_metrics::{
     AccuracyMetrics, CompletenessMetrics, ConsistencyMetrics, MetricConfidence, PrecisionMetrics,
@@ -795,6 +796,14 @@ pub struct AnalysisSettings {
     /// Caller-chosen exact value-counts caps, by profiled column name (#1067).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub value_counts: BTreeMap<String, usize>,
+    /// Requested grouping column and effective group cap (#1154).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    #[schemars(with = "GroupBySettings")]
+    pub group_by: Option<GroupBySettings>,
     /// Requested key groups and their effective distinct limit.
     #[serde(
         default,
@@ -897,6 +906,7 @@ impl AnalysisSettings {
             )),
             unique_count_exact_limits: options.unique_count_exact_limits().clone(),
             value_counts: options.value_counts().clone(),
+            group_by: GroupBySettings::from_options(options),
             unique_keys: crate::UniqueKeySettings::from_options(options),
         }
     }
@@ -1209,6 +1219,11 @@ pub struct ProfileReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Vec<crate::CompositeKeySummary>")]
     pub composite_keys: Option<Vec<crate::CompositeKeySummary>>,
+    /// Per-group profiles when `group_by` was requested (#1154). Absent when
+    /// grouping was not requested or on reports written before it existed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "ProfileGroups")]
+    pub groups: Option<ProfileGroups>,
     /// The dataprof build that produced the report; see [`ReportGenerator`].
     ///
     /// Every report this build produces records [`ReportGenerator::current`].
@@ -1325,6 +1340,9 @@ struct PythonProfileReportDocument {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Vec<crate::CompositeKeySummary>")]
     composite_keys: Option<Vec<crate::CompositeKeySummary>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "PythonProfileGroupsDocument")]
+    groups: Option<PythonProfileGroupsDocument>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "ReportGenerator")]
     generator: Option<ReportGenerator>,
@@ -1735,73 +1753,170 @@ struct PythonUniquenessDocument {
     contributions: Option<Vec<dataprof_metrics::QualityContribution>>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+struct PythonGroupProfileDocument {
+    key: Vec<Option<String>>,
+    rows: usize,
+    column_profiles: Vec<PythonColumnDocument>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum PythonProfileGroupsDocument {
+    Complete {
+        columns: Vec<String>,
+        limit: usize,
+        items: Vec<PythonGroupProfileDocument>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slash_date_order: Option<dataprof_core::SlashDateOrder>,
+    },
+    Exceeded {
+        columns: Vec<String>,
+        limit: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slash_date_order: Option<dataprof_core::SlashDateOrder>,
+    },
+    Withheld {
+        columns: Vec<String>,
+        limit: usize,
+        reason: String,
+    },
+}
+
+fn python_column_document(column: &ColumnProfile) -> serde_json::Result<PythonColumnDocument> {
+    use dataprof_core::{ColumnStats, DataType};
+
+    let stats = match &column.stats {
+        ColumnStats::Numeric(stats) => Some(serde_json::to_value(stats)?),
+        ColumnStats::Text(stats) if column.total_count > 0 => Some(serde_json::to_value(stats)?),
+        ColumnStats::DateTime(stats) => Some(serde_json::to_value(stats)?),
+        ColumnStats::Boolean(stats) => Some(serde_json::to_value(stats)?),
+        _ => None,
+    }
+    .map(serde_json::from_value)
+    .transpose()?;
+    Ok(PythonColumnDocument {
+        name: column.name.clone(),
+        data_type: match column.data_type {
+            DataType::String => PythonDataType::String,
+            DataType::Identifier => PythonDataType::Identifier,
+            DataType::Integer => PythonDataType::Integer,
+            DataType::Float => PythonDataType::Float,
+            DataType::Date => PythonDataType::Date,
+            DataType::Boolean => PythonDataType::Boolean,
+            DataType::Nested => PythonDataType::Nested,
+        },
+        total_count: column.total_count,
+        null_count: column.null_count,
+        fingerprint: column.fingerprint.clone(),
+        null_percentage: (column.total_count > 0)
+            .then(|| column.null_count as f64 / column.total_count as f64 * 100.0),
+        unique_count: column.unique_count,
+        unique_count_is_approximate: column.unique_count_is_approximate,
+        uniqueness_ratio: column.uniqueness_ratio(),
+        invalid_count: column.invalid_count,
+        type_homogeneity: column.type_homogeneity,
+        locale_number_count: column.locale_number_count,
+        zero_padded_count: column.zero_padded_count,
+        dot_grouped_count: column.dot_grouped_count,
+        numeric_date_count: column.numeric_date_count,
+        numeric_date_form: column.numeric_date_form,
+        pattern_values_checked: column.pattern_values_checked,
+        native_type: column.native_type.clone(),
+        value_counts: column.value_counts.clone(),
+        stats,
+        patterns: column.patterns.as_ref().map(|patterns| {
+            patterns
+                .iter()
+                .map(|pattern| PythonPatternDocument {
+                    name: pattern.name.clone(),
+                    regex: pattern.regex.clone(),
+                    match_count: pattern.match_count,
+                    match_percentage: pattern.match_percentage,
+                    category: pattern.category.clone(),
+                    confidence: pattern.confidence,
+                })
+                .collect()
+        }),
+    })
+}
+
+fn python_groups_document(
+    groups: &ProfileGroups,
+) -> serde_json::Result<PythonProfileGroupsDocument> {
+    Ok(match groups {
+        ProfileGroups::Complete {
+            columns,
+            limit,
+            items,
+            slash_date_order,
+            ..
+        } => {
+            let items = items
+                .iter()
+                .map(|item| {
+                    Ok(PythonGroupProfileDocument {
+                        key: item.key.clone(),
+                        rows: item.rows,
+                        column_profiles: item
+                            .column_profiles
+                            .iter()
+                            .map(python_column_document)
+                            .collect::<serde_json::Result<Vec<_>>>()?,
+                    })
+                })
+                .collect::<serde_json::Result<Vec<_>>>()?;
+            PythonProfileGroupsDocument::Complete {
+                columns: columns.clone(),
+                limit: *limit,
+                items,
+                slash_date_order: *slash_date_order,
+            }
+        }
+        ProfileGroups::Exceeded {
+            columns,
+            limit,
+            slash_date_order,
+            ..
+        } => PythonProfileGroupsDocument::Exceeded {
+            columns: columns.clone(),
+            limit: *limit,
+            slash_date_order: *slash_date_order,
+        },
+        ProfileGroups::Withheld {
+            columns,
+            limit,
+            reason,
+            ..
+        } => PythonProfileGroupsDocument::Withheld {
+            columns: columns.clone(),
+            limit: *limit,
+            reason: reason.clone(),
+        },
+        _ => PythonProfileGroupsDocument::Exceeded {
+            columns: groups.columns().to_vec(),
+            limit: groups.limit(),
+            slash_date_order: None,
+        },
+    })
+}
+
 impl PythonProfileReportDocument {
     fn from_report(report: &ProfileReport) -> serde_json::Result<Self> {
-        use dataprof_core::{ColumnStats, DataType, TruncationReason};
+        use dataprof_core::TruncationReason;
 
         // Reuse the serialized metric blocks: their Serde implementations own
         // rounding and omission, rather than repeating those rules in Python.
         let columns = report
             .column_profiles
             .iter()
-            .map(|column| {
-                let stats = match &column.stats {
-                    ColumnStats::Numeric(stats) => Some(serde_json::to_value(stats)?),
-                    ColumnStats::Text(stats) if column.total_count > 0 => {
-                        Some(serde_json::to_value(stats)?)
-                    }
-                    ColumnStats::DateTime(stats) => Some(serde_json::to_value(stats)?),
-                    ColumnStats::Boolean(stats) => Some(serde_json::to_value(stats)?),
-                    _ => None,
-                }
-                .map(serde_json::from_value)
-                .transpose()?;
-                Ok(PythonColumnDocument {
-                    name: column.name.clone(),
-                    data_type: match column.data_type {
-                        DataType::String => PythonDataType::String,
-                        DataType::Identifier => PythonDataType::Identifier,
-                        DataType::Integer => PythonDataType::Integer,
-                        DataType::Float => PythonDataType::Float,
-                        DataType::Date => PythonDataType::Date,
-                        DataType::Boolean => PythonDataType::Boolean,
-                        DataType::Nested => PythonDataType::Nested,
-                    },
-                    total_count: column.total_count,
-                    null_count: column.null_count,
-                    fingerprint: column.fingerprint.clone(),
-                    null_percentage: (column.total_count > 0)
-                        .then(|| column.null_count as f64 / column.total_count as f64 * 100.0),
-                    unique_count: column.unique_count,
-                    unique_count_is_approximate: column.unique_count_is_approximate,
-                    uniqueness_ratio: column.uniqueness_ratio(),
-                    invalid_count: column.invalid_count,
-                    type_homogeneity: column.type_homogeneity,
-                    locale_number_count: column.locale_number_count,
-                    zero_padded_count: column.zero_padded_count,
-                    dot_grouped_count: column.dot_grouped_count,
-                    numeric_date_count: column.numeric_date_count,
-                    numeric_date_form: column.numeric_date_form,
-                    pattern_values_checked: column.pattern_values_checked,
-                    native_type: column.native_type.clone(),
-                    value_counts: column.value_counts.clone(),
-                    stats,
-                    patterns: column.patterns.as_ref().map(|patterns| {
-                        patterns
-                            .iter()
-                            .map(|pattern| PythonPatternDocument {
-                                name: pattern.name.clone(),
-                                regex: pattern.regex.clone(),
-                                match_count: pattern.match_count,
-                                match_percentage: pattern.match_percentage,
-                                category: pattern.category.clone(),
-                                confidence: pattern.confidence,
-                            })
-                            .collect()
-                    }),
-                })
-            })
+            .map(python_column_document)
             .collect::<serde_json::Result<Vec<_>>>()?;
+        let groups = report
+            .groups
+            .as_ref()
+            .map(python_groups_document)
+            .transpose()?;
 
         let mut execution = serde_json::to_value(&report.execution)?;
         execution["truncation_reason"] =
@@ -1893,6 +2008,7 @@ impl PythonProfileReportDocument {
             struct_parent_null_columns: report.struct_parent_null_columns.clone(),
             analysis_settings: report.analysis_settings.clone(),
             composite_keys: report.composite_keys.clone(),
+            groups,
             generator: report.generator.clone(),
             row_fingerprint: report.row_fingerprint.clone(),
             source_identity: report.source_identity.clone(),
@@ -2086,6 +2202,18 @@ impl ProfileReport {
         serde_json::to_string(&summary)
     }
 
+    /// Serialize `self.groups` in the flat Python summary form, if present.
+    #[doc(hidden)]
+    pub fn groups_summary_json(&self) -> serde_json::Result<Option<String>> {
+        self.groups
+            .as_ref()
+            .map(|groups| {
+                let doc = python_groups_document(groups)?;
+                serde_json::to_string(&doc)
+            })
+            .transpose()
+    }
+
     /// Create a new ProfileReport with auto-generated id and timestamp
     pub fn new(
         data_source: DataSource,
@@ -2117,6 +2245,7 @@ impl ProfileReport {
             // with; it records them through `with_analysis_settings`.
             analysis_settings: None,
             composite_keys: None,
+            groups: None,
             generator: Some(ReportGenerator::current()),
             row_fingerprint: None,
             source_identity: None,
@@ -2356,6 +2485,8 @@ struct ProfileReportFields {
     #[serde(default)]
     composite_keys: Option<Vec<crate::CompositeKeySummary>>,
     #[serde(default)]
+    groups: Option<ProfileGroups>,
+    #[serde(default)]
     generator: Option<ReportGenerator>,
     #[serde(default)]
     source_identity: Option<SourceIdentity>,
@@ -2394,6 +2525,7 @@ impl From<ProfileReportFields> for ProfileReport {
             struct_parent_null_columns: fields.struct_parent_null_columns,
             analysis_settings: fields.analysis_settings,
             composite_keys: fields.composite_keys,
+            groups: fields.groups,
             generator: fields.generator,
             row_fingerprint: fields.row_fingerprint,
             source_identity: fields.source_identity,
@@ -2452,6 +2584,7 @@ impl<'de> serde::Deserialize<'de> for ProfileReport {
             "metric_semantics",
             "analysis_settings",
             "composite_keys",
+            "groups",
             "generator",
             "source_identity",
             "date_lag_days",

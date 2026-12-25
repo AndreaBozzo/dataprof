@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dataprof::{
-    DEFAULT_VALUE_COUNTS_LIMIT, FileFormat, JsonErrorPolicy, Locale, MAX_VALUE_COUNTS_LIMIT,
-    MetricPack, Profiler, QualityDimension, StopCondition,
+    DEFAULT_VALUE_COUNTS_LIMIT, FileFormat, JsonErrorPolicy, Locale, MAX_GROUP_LIMIT,
+    MAX_VALUE_COUNTS_LIMIT, MetricPack, Profiler, QualityDimension, StopCondition,
 };
 
 use super::null_values::PyNullValues;
@@ -40,6 +40,8 @@ pub struct PyProfilerConfig {
     pub(crate) duplicate_rows_exact_limit: Option<usize>,
     pub(crate) unique_count_exact_limits: BTreeMap<String, usize>,
     pub(crate) value_counts: BTreeMap<String, usize>,
+    pub(crate) group_by: Option<String>,
+    pub(crate) group_limit: Option<usize>,
     pub(crate) unique_keys: Vec<Vec<String>>,
     pub(crate) unique_keys_exact_limit: Option<usize>,
     pub(crate) positive_columns: Vec<String>,
@@ -94,6 +96,8 @@ impl PyProfilerConfig {
         duplicate_rows_exact_limit = None,
         unique_count_exact_limits = None,
         value_counts = None,
+        group_by = None,
+        group_limit = None,
         unique_keys = None,
         unique_keys_exact_limit = None,
         content_digest = None,
@@ -127,6 +131,8 @@ impl PyProfilerConfig {
         duplicate_rows_exact_limit: Option<usize>,
         unique_count_exact_limits: Option<BTreeMap<String, usize>>,
         value_counts: Option<&Bound<'_, PyAny>>,
+        group_by: Option<String>,
+        group_limit: Option<&Bound<'_, PyAny>>,
         unique_keys: Option<Vec<Vec<String>>>,
         unique_keys_exact_limit: Option<usize>,
         content_digest: Option<bool>,
@@ -160,6 +166,7 @@ impl PyProfilerConfig {
             Some(obj) => parse_value_counts(obj)?,
             None => BTreeMap::new(),
         };
+        let group_limit = group_limit.map(parse_group_limit).transpose()?;
         let format_override = format.map(parse_format).transpose()?;
         let csv_encoding = encoding
             .map(str::parse)
@@ -266,6 +273,8 @@ impl PyProfilerConfig {
             duplicate_rows_exact_limit,
             unique_count_exact_limits,
             value_counts,
+            group_by,
+            group_limit,
             unique_keys: unique_keys.unwrap_or_default(),
             unique_keys_exact_limit,
             positive_columns: positive_columns.unwrap_or_default(),
@@ -353,6 +362,16 @@ impl PyProfilerConfig {
     #[getter]
     fn value_counts(&self) -> BTreeMap<String, usize> {
         self.value_counts.clone()
+    }
+
+    #[getter]
+    fn group_by(&self) -> Option<String> {
+        self.group_by.clone()
+    }
+
+    #[getter]
+    fn group_limit(&self) -> Option<usize> {
+        self.group_limit
     }
 
     #[getter]
@@ -502,6 +521,12 @@ impl PyProfilerConfig {
             profiler = profiler.temporal_pairs(self.temporal_pairs.clone());
         }
 
+        if let Some(ref column) = self.group_by {
+            profiler = profiler.group_by(column.clone());
+        }
+        if let Some(limit) = self.group_limit {
+            profiler = profiler.group_limit(limit);
+        }
         if let Some(limit) = self.unique_keys_exact_limit {
             profiler = profiler.unique_keys_exact_limit(limit);
         }
@@ -583,6 +608,26 @@ fn parse_value_counts(value: &Bound<'_, PyAny>) -> PyResult<BTreeMap<String, usi
     Err(PyTypeError::new_err(
         "value_counts must be a list of column names or a dict mapping column names to limits",
     ))
+}
+
+/// Parse `group_limit=` as an integer (not a bool) in `1..=1024`.
+fn parse_group_limit(value: &Bound<'_, PyAny>) -> PyResult<usize> {
+    if value.is_instance_of::<PyBool>() || !value.is_instance_of::<PyInt>() {
+        return Err(PyTypeError::new_err(format!(
+            "group_limit must be an integer between 1 and {MAX_GROUP_LIMIT}"
+        )));
+    }
+    let limit: i64 = value.extract().map_err(|_| {
+        PyValueError::new_err(format!(
+            "group_limit must be between 1 and {MAX_GROUP_LIMIT}"
+        ))
+    })?;
+    if !(1..=MAX_GROUP_LIMIT as i64).contains(&limit) {
+        return Err(PyValueError::new_err(format!(
+            "group_limit must be between 1 and {MAX_GROUP_LIMIT}, got {limit}"
+        )));
+    }
+    Ok(limit as usize)
 }
 
 /// Read `reference_date=` as a `datetime.date` or a `YYYY-MM-DD` string.

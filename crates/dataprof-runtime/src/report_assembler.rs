@@ -9,8 +9,8 @@ use std::collections::HashMap;
 
 use dataprof_core::{
     AnalysisOptions, ColumnProfile, ColumnStats, DataProfilerError, DataSource, DataType,
-    ExecutionMetadata, Locale, QualityDimension, SemanticHintBinding, SemanticHintKind,
-    SemanticHints,
+    ExecutionMetadata, Locale, ProfileGroups, QualityDimension, SemanticHintBinding,
+    SemanticHintKind, SemanticHints,
 };
 use dataprof_metrics::{
     BifurcatedResult, DateTimeAccumulator, LexicalTally, MetricConfidence, MetricsCalculator,
@@ -38,6 +38,7 @@ pub struct ReportAssembler {
     row_fingerprint: Option<String>,
     row_duplicates: Option<RowDuplicateSummary>,
     composite_keys: Option<Vec<crate::CompositeKeySummary>>,
+    groups: Option<ProfileGroups>,
     row_completeness: Option<RowCompletenessSummary>,
     /// Exact per-column lexical/quality tallies over every scanned value
     /// (#788 step 2).
@@ -83,6 +84,7 @@ impl ReportAssembler {
             row_fingerprint: None,
             row_duplicates: None,
             composite_keys: None,
+            groups: None,
             row_completeness: None,
             lexical_tallies: None,
             timeliness_tallies: None,
@@ -240,6 +242,12 @@ impl ReportAssembler {
         self
     }
 
+    /// Record grouped-profile results (#1154).
+    pub fn with_groups(mut self, groups: Option<ProfileGroups>) -> Self {
+        self.groups = groups;
+        self
+    }
+
     /// Provide full-stream complete-record counts from an engine's row
     /// tracker. Without them `complete_records_ratio` can only be bounded
     /// from below, since per-column null totals cannot tell whether two
@@ -294,6 +302,13 @@ impl ReportAssembler {
             for column in &mut self.columns {
                 column.fingerprint = None;
             }
+            if let Some(ProfileGroups::Complete { items, .. }) = &mut self.groups {
+                for item in items {
+                    for column in &mut item.column_profiles {
+                        column.fingerprint = None;
+                    }
+                }
+            }
         }
         self.withhold_container_values();
         self.populate_empty_scan_tallies();
@@ -318,6 +333,15 @@ impl ReportAssembler {
                     column.stats = ColumnStats::None;
                 }
             }
+            if let Some(ProfileGroups::Complete { items, .. }) = &mut self.groups {
+                for item in items {
+                    for column in &mut item.column_profiles {
+                        if matches!(column.stats, ColumnStats::DateTime(_)) {
+                            column.stats = ColumnStats::None;
+                        }
+                    }
+                }
+            }
         }
 
         let quality_missing_scan_tallies = quality.is_some()
@@ -337,6 +361,7 @@ impl ReportAssembler {
             semantics.null_tokens = Some(self.null_tokens);
         }
         report.composite_keys = self.composite_keys;
+        report.groups = self.groups;
         report.source_identity = self.source_identity;
         if report
             .column_profiles

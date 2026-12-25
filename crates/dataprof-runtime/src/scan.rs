@@ -297,6 +297,7 @@ impl FinishedStreamingCollection {
             row_duplicates: duplicates,
             row_completeness: completeness,
             composite_keys: keys,
+            groups: None,
         }
     }
 }
@@ -348,6 +349,7 @@ impl FinishedEvidence {
                 .columns(c.profiles)
                 .with_row_duplicates(c.row_duplicates)
                 .with_composite_keys(c.composite_keys)
+                .with_groups(c.groups)
                 .with_row_completeness(c.row_completeness);
             if self.include_quality {
                 assembler = assembler

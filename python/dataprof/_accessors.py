@@ -374,6 +374,7 @@ class _ReportView(_View):
     struct_parent_null_columns = _Field[list[str]]()
     analysis_settings = _Field[dict[str, Any] | None]()
     composite_keys = _Field[list[dict[str, Any]] | None]()
+    groups = _Field[dict[str, Any] | None]()
     generator = _Field[dict[str, Any] | None]()
     row_fingerprint = _Field[str | None]()
     source_identity = _Field[dict[str, Any] | None]()

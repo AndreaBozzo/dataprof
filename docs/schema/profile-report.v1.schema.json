@@ -108,6 +108,10 @@
           "$ref": "#/$defs/ColumnSelection",
           "description": "The columns the run profiled. A dataset-level score has the column\nset as its subject, and a report without a column's profile needs this\nto tell a column the source lacks from one that was not selected."
         },
+        "group_by": {
+          "$ref": "#/$defs/GroupBySettings",
+          "description": "Requested grouping column and effective group cap (#1154)."
+        },
         "metric_packs": {
           "description": "The metric packs the run computed, `schema` always among them, in a\nfixed order: `schema`, `statistics`, `patterns`, `quality`. Without\n`patterns` no column has detected patterns, so validity is not\nassessed and the overall score averages the other dimensions; an\nempty `quality_dimensions` selection drops `quality`. Absent from a\nreport written before 0.14, which did not record them.",
           "items": {
@@ -1655,6 +1659,61 @@
       ],
       "type": "object"
     },
+    "GroupBySettings": {
+      "description": "Grouping settings recorded under `analysis_settings.group_by` (#1154).",
+      "properties": {
+        "columns": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "limit": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "columns",
+        "limit"
+      ],
+      "type": "object"
+    },
+    "GroupProfile": {
+      "description": "One group inside a grouped profile (#1154).",
+      "properties": {
+        "column_profiles": {
+          "description": "Per-column profiles computed over this group's rows.",
+          "items": {
+            "$ref": "#/$defs/ColumnProfile"
+          },
+          "type": "array"
+        },
+        "key": {
+          "description": "Canonical key values, one per column in [`ProfileGroups::columns`]\n(`None` for a null cell in that column).",
+          "items": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": "array"
+        },
+        "rows": {
+          "description": "Number of profiled rows in this group.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "key",
+        "rows",
+        "column_profiles"
+      ],
+      "type": "object"
+    },
     "HttpSourceIdentity": {
       "description": "HTTP validators observed during a remote read.\n\nRecorded under [`SourceIdentity::http`] whenever a report was read over\nHTTP, including when the server sent no validator headers (in which case\nboth `etag` and `last_modified` are `None`).",
       "properties": {
@@ -2441,6 +2500,122 @@
         }
       ]
     },
+    "ProfileGroups": {
+      "description": "Grouped profile block on a `ProfileReport` (#1154).\n\nGroups rows by the canonical cell encoding of the caller-named column.\nRows with a null in the grouping column form their own group (`key: [null]`)\nand count towards `limit`. Items are ordered by key (non-null keys in\nlexicographic order, null last) so row order does not change the report.",
+      "oneOf": [
+        {
+          "description": "Every distinct group of the rows read is listed, ordered by key.",
+          "properties": {
+            "columns": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "items": {
+              "items": {
+                "$ref": "#/$defs/GroupProfile"
+              },
+              "type": "array"
+            },
+            "limit": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "slash_date_order": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SlashDateOrder"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The day/month order the grouping column's slash dates were read in;\nabsent when it holds none."
+            },
+            "state": {
+              "const": "complete",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "columns",
+            "limit",
+            "items"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "More than `limit` distinct groups were seen; no groups are retained.",
+          "properties": {
+            "columns": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "limit": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "slash_date_order": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SlashDateOrder"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Present only when reading the grouping column's ambiguous slash\ndates in the other day/month order stays within `limit`."
+            },
+            "state": {
+              "const": "exceeded",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "columns",
+            "limit"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A sensitive pattern matched the grouping column; no groups are retained\nand `reason` names the pattern.",
+          "properties": {
+            "columns": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "limit": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "state": {
+              "const": "withheld",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "columns",
+            "limit",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "ProfileReport": {
       "description": "Complete profiling report for a data source.\n\nContains column-level statistics, execution metadata, and an optional\nQuality assessment informed by ISO 8000/25012 concepts. This is the primary output of all\nprofiling operations (`Profiler::analyze_file`, `Profiler::analyze_source`, etc.).",
       "properties": {
@@ -2485,6 +2660,10 @@
         "generator": {
           "$ref": "#/$defs/ReportGenerator",
           "description": "The dataprof build that produced the report; see [`ReportGenerator`].\n\nEvery report this build produces records [`ReportGenerator::current`].\n`None` is a document written before dataprof recorded it. Loading and\nsaving keep the value the document had rather than the reader's.\nAdditive field."
+        },
+        "groups": {
+          "$ref": "#/$defs/ProfileGroups",
+          "description": "Per-group profiles when `group_by` was requested (#1154). Absent when\ngrouping was not requested or on reports written before it existed."
         },
         "id": {
           "description": "Unique identifier for this report (UUID v4)",
@@ -3085,6 +3264,36 @@
       ],
       "type": "object"
     },
+    "PythonGroupProfileDocument": {
+      "properties": {
+        "column_profiles": {
+          "items": {
+            "$ref": "#/$defs/PythonColumnDocument"
+          },
+          "type": "array"
+        },
+        "key": {
+          "items": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": "array"
+        },
+        "rows": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "key",
+        "rows",
+        "column_profiles"
+      ],
+      "type": "object"
+    },
     "PythonPatternDocument": {
       "properties": {
         "category": {
@@ -3120,6 +3329,116 @@
       ],
       "type": "object"
     },
+    "PythonProfileGroupsDocument": {
+      "oneOf": [
+        {
+          "properties": {
+            "columns": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "items": {
+              "items": {
+                "$ref": "#/$defs/PythonGroupProfileDocument"
+              },
+              "type": "array"
+            },
+            "limit": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "slash_date_order": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SlashDateOrder"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "state": {
+              "const": "complete",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "columns",
+            "limit",
+            "items"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "columns": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "limit": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "slash_date_order": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SlashDateOrder"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "state": {
+              "const": "exceeded",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "columns",
+            "limit"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "columns": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "limit": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "state": {
+              "const": "withheld",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "columns",
+            "limit",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "PythonProfileReportDocument": {
       "properties": {
         "analysis_settings": {
@@ -3149,6 +3468,9 @@
         },
         "generator": {
           "$ref": "#/$defs/ReportGenerator"
+        },
+        "groups": {
+          "$ref": "#/$defs/PythonProfileGroupsDocument"
         },
         "metric_semantics": {
           "$ref": "#/$defs/MetricSemantics"

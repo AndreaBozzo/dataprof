@@ -7,14 +7,14 @@ use arrow::record_batch::RecordBatch;
 use arrow::util::display::ArrayFormatter;
 use dataprof_core::ingested::{CellKind, IngestedCell};
 use dataprof_core::{
-    AnalysisOptions, ColumnProfile, DataProfilerError, DataType, IsoQualityConfig, Locale,
-    NativeType, SemanticHintBinding, SemanticHints,
+    AnalysisOptions, ColumnProfile, DataProfilerError, DataType, GROUP_EXACT_DISTINCT_LIMIT,
+    IsoQualityConfig, Locale, NativeType, SemanticHintBinding, SemanticHints,
 };
 use dataprof_metrics::stats::canonical_value::{RowCells, RowFingerprint};
 mod nulls;
 use dataprof_metrics::{
-    CardinalityEstimator, ColumnPlan, ColumnRetention, ColumnState, LexicalTally, ParsedNumber,
-    TemporalPairTracker, TimelinessClockMode, TimelinessTallies, TimelinessWindow,
+    CardinalityEstimator, ColumnPlan, ColumnRetention, ColumnState, GroupTracker, LexicalTally,
+    ParsedNumber, TemporalPairTracker, TimelinessClockMode, TimelinessTallies, TimelinessWindow,
     spill_largest_exact_sets,
 };
 use dataprof_metrics::{RowCompletenessSummary, RowDuplicateSummary};
@@ -816,12 +816,29 @@ pub struct RecordBatchAnalyzer {
     row_fingerprint: RowFingerprint,
     row_tracker: BatchRowTracker,
     key_tracker: dataprof_runtime::CompositeKeyTracker,
+    groups: Option<GroupTracker<BatchGroupState>>,
     temporal_pairs: TemporalPairTracker,
     timeliness_window: TimelinessWindow,
     timeliness_clock_mode: TimelinessClockMode,
     options: AnalysisOptions,
     /// Bytes the exact distinct sets may hold before they spill.
     exact_sets_budget: usize,
+}
+
+/// Per-group accumulator for Arrow batch analysis, storing column states in
+/// `RecordBatchAnalyzer::column_order` order.
+struct BatchGroupState {
+    rows: usize,
+    columns: Vec<ColumnState>,
+}
+
+impl BatchGroupState {
+    fn merge_from(&mut self, other: Self) {
+        self.rows += other.rows;
+        for (own, incoming) in self.columns.iter_mut().zip(&other.columns) {
+            own.merge(incoming);
+        }
+    }
 }
 
 /// What the exact distinct sets of an Arrow-batch profile may hold before they
@@ -873,6 +890,7 @@ impl RecordBatchAnalyzer {
             row_fingerprint: RowFingerprint::default(),
             row_tracker: BatchRowTracker::default(),
             key_tracker: dataprof_runtime::CompositeKeyTracker::default(),
+            groups: None,
             temporal_pairs: TemporalPairTracker::default(),
             timeliness_window,
             timeliness_clock_mode,
@@ -918,6 +936,9 @@ impl RecordBatchAnalyzer {
         self.track_rows = options.include_quality();
         self.row_tracker = BatchRowTracker::with_exact_limit(options.duplicate_rows_exact_limit());
         self.key_tracker = dataprof_runtime::CompositeKeyTracker::new(options);
+        self.groups = options
+            .group_by()
+            .map(|column| GroupTracker::new(column, options.group_limit()));
         self.timeliness_window = window;
         self.timeliness_clock_mode = mode;
         self.temporal_pairs = TemporalPairTracker::new(&options.semantic_hints().temporal_pairs);
@@ -969,6 +990,15 @@ impl RecordBatchAnalyzer {
         self.column_analyzers[name].state()
     }
 
+    /// Number of group buckets currently retained in memory (0 when not
+    /// grouping or once the group cap is exceeded).
+    #[doc(hidden)]
+    pub fn groups_held_count(&self) -> usize {
+        self.groups
+            .as_ref()
+            .map_or(0, GroupTracker::held_bucket_count)
+    }
+
     /// Move retained evidence in declared order. Public borrowed reads
     /// remain available until the caller chooses this consuming finish.
     #[doc(hidden)]
@@ -982,6 +1012,33 @@ impl RecordBatchAnalyzer {
         for analyzer in self.column_analyzers.values() {
             analyzer.state.validate_value_counts()?;
         }
+        let groups = if let Some(groups) = self.groups.take() {
+            let column_order = self.column_order.clone();
+            let skip_statistics = !self.options.include_statistics();
+            let skip_patterns = !self.options.include_patterns();
+            let locale = self.options.locale();
+            let hints = self.options.semantic_hints();
+            Some(groups.finish(locale, BatchGroupState::merge_from, |group| {
+                let profiles = column_order
+                    .iter()
+                    .zip(group.columns)
+                    .map(|(name, state)| {
+                        state
+                            .finish_with(
+                                name,
+                                skip_statistics,
+                                skip_patterns,
+                                locale,
+                                hints.is_identifier_column(name),
+                            )
+                            .profile
+                    })
+                    .collect();
+                (group.rows, profiles)
+            })?)
+        } else {
+            None
+        };
         let row_fingerprint = self
             .row_fingerprint
             .finish(self.column_analyzers.values().map(|c| &c.state));
@@ -1011,6 +1068,7 @@ impl RecordBatchAnalyzer {
             keys,
         );
         columns.row_fingerprint = row_fingerprint;
+        columns.groups = groups;
         let mut evidence = FinishedEvidence::new(columns, retain_quality);
         evidence.struct_parent_null_columns = self.struct_parent_null_columns;
         Ok((self.scan, evidence))
@@ -1054,6 +1112,7 @@ impl RecordBatchAnalyzer {
         self.options.validate_unique_count_exact_limits(&names)?;
         self.options.validate_unique_keys(&names)?;
         self.options.validate_value_counts(&names)?;
+        self.options.validate_group_by(&names)?;
         for field in schema.fields() {
             let logical = logical_arrow_type(field.data_type());
             if self.key_tracker.contains(field.name())
@@ -1062,6 +1121,7 @@ impl RecordBatchAnalyzer {
                 self.key_tracker.unsupported_field(field.name());
             }
             validate_value_counts_type(&self.options, field.name(), &logical)?;
+            validate_group_by_type(&self.options, field.name(), &logical)?;
             let column_name = field.name().to_string();
             let exact_limit = self.options.unique_count_exact_limit(&column_name);
             let value_counts_limit = self.options.value_counts_limit(&column_name);
@@ -1260,6 +1320,15 @@ impl RecordBatchAnalyzer {
         for row in &mut rows {
             self.row_fingerprint.observe(row);
         }
+        if self.groups.is_some() {
+            self.observe_groups_batch(
+                batch,
+                &classified,
+                &missing,
+                container_markers,
+                number_markers,
+            )?;
+        }
 
         let held: usize = self
             .column_analyzers
@@ -1277,6 +1346,214 @@ impl RecordBatchAnalyzer {
 
     pub fn total_rows(&self) -> usize {
         self.scan.rows()
+    }
+
+    fn new_batch_group(&self) -> BatchGroupState {
+        let include_statistics = self.options.include_statistics();
+        let include_patterns = self.options.include_patterns();
+        let columns = self
+            .column_order
+            .iter()
+            .map(|name| {
+                let analyzer = &self.column_analyzers[name];
+                analyzer.group_state_template(
+                    self.options.unique_count_exact_limit(name),
+                    include_statistics,
+                    include_patterns,
+                )
+            })
+            .collect();
+        BatchGroupState { rows: 0, columns }
+    }
+
+    fn observe_groups_batch(
+        &mut self,
+        batch: &RecordBatch,
+        classified: &[ArrayRef],
+        missing: &[usize],
+        container_markers: &[Option<&[bool]>],
+        number_markers: &[Option<&[bool]>],
+    ) -> Result<(), DataProfilerError> {
+        let Some(mut groups) = self.groups.take() else {
+            return Ok(());
+        };
+        let result = (|| -> Result<(), DataProfilerError> {
+            let schema = batch.schema();
+            let Some(key_col_idx) = schema
+                .fields()
+                .iter()
+                .position(|field| field.name() == groups.column())
+            else {
+                return Ok(());
+            };
+            let key_analyzer = &self.column_analyzers[groups.column()];
+            let key_array_storage: Option<ArrayRef> = if !self.csv_text
+                && classified[key_col_idx].data_type() != &key_analyzer.data_type
+            {
+                Some(arrow::compute::cast(
+                    classified[key_col_idx].as_ref(),
+                    &key_analyzer.data_type,
+                )?)
+            } else {
+                None
+            };
+            let key_array: &dyn Array = key_array_storage
+                .as_deref()
+                .unwrap_or_else(|| classified[key_col_idx].as_ref());
+            let key_containers = container_markers.get(key_col_idx).copied().flatten();
+
+            let Some(per_bucket) =
+                groups
+                    .classify_arrow_column(key_array, key_containers, || self.new_batch_group())?
+            else {
+                return Ok(());
+            };
+
+            let num_rows = batch.num_rows();
+            let col_indices: Vec<usize> = schema
+                .fields()
+                .iter()
+                .map(|field| {
+                    self.column_order
+                        .iter()
+                        .position(|name| name == field.name())
+                        .expect("schema initialization creates every column")
+                })
+                .collect();
+
+            for (bucket_idx, row_indices) in per_bucket.into_iter().enumerate() {
+                if row_indices.is_empty() {
+                    continue;
+                }
+                let group = groups.group_mut(bucket_idx);
+                group.rows += row_indices.len();
+
+                let whole_batch = row_indices.len() == num_rows;
+                let take_indices = (!whole_batch).then(|| UInt32Array::from(row_indices.clone()));
+
+                for (batch_col_idx, column) in classified.iter().enumerate() {
+                    let order_idx = col_indices[batch_col_idx];
+                    let state = &mut group.columns[order_idx];
+                    let field_name = schema.field(batch_col_idx).name();
+                    let analyzer = &self.column_analyzers[field_name];
+                    let col_containers = container_markers.get(batch_col_idx).copied().flatten();
+                    let col_numbers = number_markers.get(batch_col_idx).copied().flatten();
+
+                    if !self.csv_text
+                        && col_containers.is_some_and(|markers| {
+                            if whole_batch {
+                                markers
+                                    .iter()
+                                    .enumerate()
+                                    .any(|(r, &marked)| marked && column.is_valid(r))
+                            } else {
+                                row_indices.iter().any(|&r| {
+                                    let r = r as usize;
+                                    markers[r] && column.is_valid(r)
+                                })
+                            }
+                        })
+                    {
+                        state.withhold_fingerprint();
+                        state.mark_value_counts_unsupported();
+                    }
+
+                    if whole_batch {
+                        if self.csv_text {
+                            observe_utf8_array(state, column.as_ref(), missing[batch_col_idx])?;
+                        } else if column.data_type() != &analyzer.data_type {
+                            let decoded =
+                                arrow::compute::cast(column.as_ref(), &analyzer.data_type)?;
+                            observe_decoded_array(
+                                state,
+                                decoded.as_ref(),
+                                missing[batch_col_idx],
+                                col_numbers,
+                            )?;
+                        } else {
+                            observe_decoded_array(
+                                state,
+                                column.as_ref(),
+                                missing[batch_col_idx],
+                                col_numbers,
+                            )?;
+                        }
+                        continue;
+                    }
+
+                    // Fast zero-copy path for Utf8 / LargeUtf8 (all CSV and string columns).
+                    let raw_col = batch.column(batch_col_idx);
+                    let all_nulls_are_missing =
+                        missing[batch_col_idx] == column.logical_null_count();
+                    if self.csv_text {
+                        let strings = downcast_array::<StringArray>(column.as_ref())?;
+                        observe_string_rows(
+                            state,
+                            strings,
+                            raw_col.as_ref(),
+                            &row_indices,
+                            all_nulls_are_missing,
+                            None,
+                        );
+                        continue;
+                    }
+                    if column.data_type() == &analyzer.data_type {
+                        match column.data_type() {
+                            arrow::datatypes::DataType::Utf8 => {
+                                let strings = downcast_array::<StringArray>(column.as_ref())?;
+                                observe_string_rows(
+                                    state,
+                                    strings,
+                                    raw_col.as_ref(),
+                                    &row_indices,
+                                    all_nulls_are_missing,
+                                    col_numbers,
+                                );
+                                continue;
+                            }
+                            arrow::datatypes::DataType::LargeUtf8 => {
+                                let strings = downcast_array::<LargeStringArray>(column.as_ref())?;
+                                observe_string_rows(
+                                    state,
+                                    strings,
+                                    raw_col.as_ref(),
+                                    &row_indices,
+                                    all_nulls_are_missing,
+                                    col_numbers,
+                                );
+                                continue;
+                            }
+                            _ => {}
+                        }
+                    }
+
+                    let indices = take_indices.as_ref().expect("partial batch has indices");
+                    let taken = arrow::compute::take(column.as_ref(), indices, None)?;
+                    let taken = if taken.data_type() != &analyzer.data_type {
+                        arrow::compute::cast(taken.as_ref(), &analyzer.data_type)?
+                    } else {
+                        taken
+                    };
+                    let effective_nulls = taken.logical_null_count();
+                    let group_missing = if all_nulls_are_missing {
+                        effective_nulls
+                    } else {
+                        count_source_missing(raw_col.as_ref(), &row_indices, effective_nulls)
+                    };
+                    let group_non_text: Option<Vec<bool>> = col_numbers
+                        .map(|flags| row_indices.iter().map(|&r| flags[r as usize]).collect());
+                    observe_decoded_array(
+                        state,
+                        taken.as_ref(),
+                        group_missing,
+                        group_non_text.as_deref(),
+                    )?;
+                }
+            }
+            Ok(())
+        })();
+        self.groups = Some(groups);
+        result
     }
 
     fn observe_key_batch(
@@ -1513,7 +1790,14 @@ impl RecordBatchAnalyzer {
     /// column the analyzer has not seen is ignored.
     pub fn set_native_type(&mut self, column: &str, native_type: Option<NativeType>) {
         if let Some(analyzer) = self.column_analyzers.get_mut(column) {
-            analyzer.state.set_native_type(native_type);
+            analyzer.state.set_native_type(native_type.clone());
+        }
+        if let Some(groups) = &mut self.groups
+            && let Some(pos) = self.column_order.iter().position(|name| name == column)
+        {
+            for group in groups.groups_mut() {
+                group.columns[pos].set_native_type(native_type.clone());
+            }
         }
     }
 
@@ -1611,6 +1895,89 @@ fn validate_value_counts_type(
     Ok(())
 }
 
+fn validate_group_by_type(
+    options: &AnalysisOptions,
+    name: &str,
+    logical: &arrow::datatypes::DataType,
+) -> Result<(), DataProfilerError> {
+    if options.group_by() == Some(name)
+        && !dataprof_metrics::stats::canonical_value::supports_arrow_type(logical)
+    {
+        return Err(DataProfilerError::invalid_config(
+            &format!("group_by names column {name:?} with an unsupported value type"),
+            "Choose a scalar column for group_by.",
+        ));
+    }
+    Ok(())
+}
+
+fn count_source_missing(raw_col: &dyn Array, row_indices: &[u32], effective_nulls: usize) -> usize {
+    if effective_nulls == 0 {
+        return 0;
+    }
+    use arrow::datatypes::DataType as ArrowDataType;
+    let count = match raw_col.data_type() {
+        ArrowDataType::Null => row_indices.len(),
+        ArrowDataType::Float32 => {
+            let floats = raw_col.as_primitive::<arrow::datatypes::Float32Type>();
+            row_indices
+                .iter()
+                .filter(|&&r| {
+                    let r = r as usize;
+                    floats.is_null(r) || floats.value(r).is_nan()
+                })
+                .count()
+        }
+        ArrowDataType::Float64 => {
+            let floats = raw_col.as_primitive::<arrow::datatypes::Float64Type>();
+            row_indices
+                .iter()
+                .filter(|&&r| {
+                    let r = r as usize;
+                    floats.is_null(r) || floats.value(r).is_nan()
+                })
+                .count()
+        }
+        _ => match raw_col.logical_nulls() {
+            Some(nulls) => row_indices
+                .iter()
+                .filter(|&&r| nulls.is_null(r as usize))
+                .count(),
+            None => 0,
+        },
+    };
+    count.min(effective_nulls)
+}
+
+fn observe_string_rows<O: OffsetSizeTrait>(
+    state: &mut ColumnState,
+    array: &GenericStringArray<O>,
+    raw_col: &dyn Array,
+    row_indices: &[u32],
+    all_nulls_are_missing: bool,
+    non_text: Option<&[bool]>,
+) {
+    let mut effective_nulls = 0usize;
+    for &r in row_indices {
+        let index = r as usize;
+        if array.is_null(index) {
+            effective_nulls += 1;
+        } else if non_text.is_some_and(|flags| flags[index]) {
+            state.observe_preclassified_present_non_text(array.value(index));
+        } else {
+            state.observe_preclassified_present(array.value(index));
+        }
+    }
+    if effective_nulls > 0 {
+        let source_missing = if all_nulls_are_missing {
+            effective_nulls
+        } else {
+            count_source_missing(raw_col, row_indices, effective_nulls)
+        };
+        state.record_preclassified_nulls(effective_nulls, source_missing);
+    }
+}
+
 impl ColumnAnalyzer {
     pub fn new(data_type: &arrow::datatypes::DataType) -> Self {
         Self::from_parts(
@@ -1688,6 +2055,24 @@ impl ColumnAnalyzer {
     #[doc(hidden)]
     pub fn into_state(self) -> ColumnState {
         self.state
+    }
+
+    fn group_state_template(
+        &self,
+        exact_limit: Option<usize>,
+        include_statistics: bool,
+        include_patterns: bool,
+    ) -> ColumnState {
+        let mut plan = self.state.plan().clone();
+        plan.include_statistics = include_statistics;
+        plan.include_patterns = include_patterns;
+        plan.include_value_quality = false;
+        plan.retention = ColumnRetention::bounded(exact_limit.or(Some(GROUP_EXACT_DISTINCT_LIMIT)));
+        let mut state = ColumnState::bind(plan);
+        if !dataprof_metrics::stats::canonical_value::supports_arrow_type(&self.data_type) {
+            state.withhold_fingerprint();
+        }
+        state
     }
 
     pub fn process_array(&mut self, array: &dyn Array) -> Result<(), DataProfilerError> {

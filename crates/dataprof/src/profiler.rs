@@ -76,6 +76,10 @@ pub struct ProfilerConfig {
     pub unique_count_exact_limits: std::collections::BTreeMap<String, usize>,
     /// Exact value-counts caps by column name (#1067).
     pub value_counts: std::collections::BTreeMap<String, usize>,
+    /// Column name to group the profile by (#1154).
+    pub group_by: Option<String>,
+    /// Maximum distinct groups retained when `group_by` is set (default 64, 1..=1024).
+    pub group_limit: Option<usize>,
     /// Requested groups of key columns.
     pub unique_keys: Vec<Vec<String>>,
     /// Maximum distinct keys retained per group.
@@ -116,6 +120,8 @@ impl Default for ProfilerConfig {
             duplicate_rows_exact_limit: None,
             unique_count_exact_limits: std::collections::BTreeMap::new(),
             value_counts: std::collections::BTreeMap::new(),
+            group_by: None,
+            group_limit: None,
             unique_keys: Vec::new(),
             unique_keys_exact_limit: None,
             positive_columns: Vec::new(),
@@ -399,6 +405,22 @@ impl Profiler {
                 .and_modify(|existing| *existing = (*existing).max(needed))
                 .or_insert(needed);
         }
+        self
+    }
+
+    /// Profile one group per canonical value of `column` (#1154).
+    ///
+    /// Null values form their own group (`key: [null]`) and count towards
+    /// [`Profiler::group_limit`] (default 64, 1 to 1,024).
+    pub fn group_by(mut self, column: impl Into<String>) -> Self {
+        self.config.group_by = Some(column.into());
+        self
+    }
+
+    /// Maximum distinct groups retained when [`Profiler::group_by`] is set
+    /// (`1..=MAX_GROUP_LIMIT`, default 64) (#1154).
+    pub fn group_limit(mut self, limit: usize) -> Self {
+        self.config.group_limit = Some(limit);
         self
     }
 
@@ -901,6 +923,7 @@ impl Profiler {
     fn validate_source_version(&self) -> Result<(), DataProfilerError> {
         self.config.null_values.validate()?;
         self.analysis_options().validate_value_counts_limits()?;
+        self.analysis_options().validate_group_limit()?;
         if let Some(ref version) = self.config.source_version
             && version.trim().is_empty()
         {
@@ -972,6 +995,8 @@ impl Profiler {
             .with_duplicate_rows_exact_limit(self.config.duplicate_rows_exact_limit)
             .with_unique_count_exact_limits(self.config.unique_count_exact_limits.clone())
             .with_value_counts(self.config.value_counts.clone())
+            .with_group_by(self.config.group_by.clone())
+            .with_group_limit(self.config.group_limit)
             .with_unique_keys(self.config.unique_keys.clone())
             .with_unique_keys_exact_limit(self.config.unique_keys_exact_limit)
             .with_semantic_hints(hints)

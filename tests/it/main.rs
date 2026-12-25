@@ -81,6 +81,7 @@ mod flat_date_stats;
 mod flat_summary;
 mod forbid_findings;
 mod gate_result_schema;
+mod grouped_profile;
 mod invalid_percentage_gate;
 mod json_array_fault_drain;
 mod json_fieldless_rows;
