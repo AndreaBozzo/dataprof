@@ -1519,6 +1519,11 @@ requested, including on older reports: absent means not requested.
   regardless of whether the `patterns` metric pack ran; `values` is absent and
   `reason` names the pattern.
 
+A column with `value_counts.state = "withheld"` at table level cannot list
+values inside a group. When either counts or group labels are withheld, any
+repeated key containing that column omits its samples and records
+`samples_withheld`.
+
 Values use the canonical cell encoding shared with `unique_keys` (`1`, `1.0`,
 and `1e0` collapse to `"1"`; `"01"` stays separate; booleans normalize to
 `"true"`/`"false"`; text preserves case and surrounding spaces), so CSV text

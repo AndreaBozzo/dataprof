@@ -638,16 +638,13 @@ def _parser(argv: list[str] | None = None) -> _CheckArgumentParser:
     parser.add_argument(
         "--group-by",
         metavar="COLUMN",
-        help=(
-            "profile each value of COLUMN apart, for the groups rules of --policy "
-            "(which has no flag of its own)"
-        ),
+        help="profile each value of COLUMN separately and apply group rules from --policy",
     )
     parser.add_argument(
         "--group-limit",
         type=_group_limit,
         metavar="N",
-        help="how many groups --group-by may list (1-1024, default: 64); past it none is",
+        help="list up to N groups (1-1024, default 64). If there are more, list none.",
     )
     # A policy file states these rules; no flag does.
     parser.set_defaults(groups=None)

@@ -73,6 +73,35 @@ pub(crate) fn encode_classified_text(raw: &str, class: LexicalClass, output: &mu
     encode_classified_text_in_order(raw, class, false, output);
 }
 
+// Counts and groups must apply the same declared-type overrides to text cells.
+pub(crate) fn encode_tracked_cell(
+    raw: &str,
+    cell: ClassifiedCell<'_>,
+    declared_decimal: bool,
+    float32_values: bool,
+    buf: &mut Vec<u8>,
+) {
+    buf.clear();
+    if float32_values {
+        // decode-audit: fallback — if a declared float4 column carries
+        // non-f32 text, fall through to the generic cell encoder.
+        if let Ok(number) = raw.trim().parse::<f32>() {
+            encode_float(f64::from(number), format_args!("{number}"), buf);
+        } else {
+            encode_classified_cell(raw, cell, buf);
+        }
+    } else {
+        encode_classified_cell(raw, cell, buf);
+        if !declared_decimal {
+            let parsed_float = match cell.numeric {
+                NumericToken::Float(f) => Some(f),
+                _ => None,
+            };
+            normalize_padded_float_encoding_with_f64(cell.trimmed, parsed_float, buf);
+        }
+    }
+}
+
 /// [`encode_classified_text`] reusing the [`ClassifiedCell`] produced by
 /// `LexicalTally` so numeric cells avoid re-parsing (#1564).
 pub(crate) fn encode_classified_cell(raw: &str, cell: ClassifiedCell<'_>, output: &mut Vec<u8>) {

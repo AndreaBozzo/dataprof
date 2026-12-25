@@ -8,8 +8,8 @@
 use std::collections::HashMap;
 
 use dataprof_core::{
-    AnalysisOptions, ColumnProfile, ColumnStats, DataProfilerError, DataSource, DataType,
-    ExecutionMetadata, Locale, ProfileGroups, QualityDimension, SemanticHintBinding,
+    AnalysisOptions, ColumnProfile, ColumnStats, ColumnValueCounts, DataProfilerError, DataSource,
+    DataType, ExecutionMetadata, Locale, ProfileGroups, QualityDimension, SemanticHintBinding,
     SemanticHintKind, SemanticHints,
 };
 use dataprof_metrics::{
@@ -285,6 +285,45 @@ impl ReportAssembler {
         self
     }
 
+    // A group or a sample can contain too few matches to detect a pattern
+    // already found across the column. Never publish those values again.
+    fn withhold_sensitive_values(&mut self) {
+        if self.groups.is_none() && self.composite_keys.is_none() {
+            return;
+        }
+        let mut withheld = HashMap::new();
+        for column in &self.columns {
+            if let Some(ColumnValueCounts::Withheld { reason, .. }) = &column.value_counts {
+                withheld.insert(column.name.clone(), reason.clone());
+            }
+        }
+        if let Some(ProfileGroups::Withheld {
+            columns, reason, ..
+        }) = &self.groups
+        {
+            for name in columns {
+                withheld.insert(name.clone(), reason.clone());
+            }
+        }
+        if withheld.is_empty() {
+            return;
+        }
+        for key in self.composite_keys.iter_mut().flatten() {
+            key.withhold_samples(&withheld);
+        }
+        if let Some(ProfileGroups::Complete { items, .. }) = &mut self.groups {
+            for group in items {
+                for column in &mut group.column_profiles {
+                    if let Some(ColumnValueCounts::Complete { limit, .. }) = &column.value_counts
+                        && let Some(reason) = withheld.get(column.name.as_str())
+                    {
+                        column.value_counts = Some(ColumnValueCounts::withheld(*limit, reason));
+                    }
+                }
+            }
+        }
+    }
+
     /// Build the final [`ProfileReport`].
     ///
     /// This does not fail. A quality computation that returns an error leaves
@@ -311,6 +350,7 @@ impl ReportAssembler {
             }
         }
         self.withhold_container_values();
+        self.withhold_sensitive_values();
         self.populate_empty_scan_tallies();
         // The day the timeliness score measures against, also when the report
         // has no date to score and so records no clock.
