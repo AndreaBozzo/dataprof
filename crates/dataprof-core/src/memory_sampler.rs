@@ -1,14 +1,10 @@
 use std::time::{Duration, Instant};
 
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
-
 /// Minimum spacing between two throttled samples.
 ///
-/// One refresh costs about 14 ms on Windows, where sysinfo walks the process
-/// table even when asked for a single process, and the streaming engines
-/// sample once per chunk. Small chunks paid that cost thousands of times: a
-/// 300,000-row CSV took 345 s with 1 KB chunks against 1.6 s with 1 MB ones.
-/// Resident memory moves slowly next to that, so sampling at most four times
+/// The streaming engines sample once per chunk, so with small chunks a slow
+/// reading is paid thousands of times: at 14 ms each, a 300,000-row CSV took
+/// 345 s with 1 KB chunks against 1.6 s with 1 MB ones. Resident memory moves slowly next to that, so sampling at most four times
 /// a second loses nothing a peak reading needs, and callers take one
 /// unthrottled sample at the end.
 const MIN_SAMPLE_INTERVAL: Duration = Duration::from_millis(250);
@@ -23,9 +19,7 @@ const MIN_SAMPLE_INTERVAL: Duration = Duration::from_millis(250);
 /// includes host-process memory — it is an upper bound on what profiling used,
 /// suitable for verifying the bounded-memory claim, not an exact attribution.
 pub struct PeakMemorySampler {
-    /// `None` on platforms sysinfo does not support.
-    system: Option<System>,
-    pid: Option<Pid>,
+    reader: ResidentMemory,
     peak_bytes: u64,
     last_sample: Option<Instant>,
     refreshes: u64,
@@ -35,8 +29,7 @@ impl PeakMemorySampler {
     /// Create a sampler and take an initial reading.
     pub fn new() -> Self {
         let mut sampler = Self {
-            system: System::new().ok(),
-            pid: sysinfo::get_current_pid().ok(),
+            reader: ResidentMemory::new(),
             peak_bytes: 0,
             last_sample: None,
             refreshes: 0,
@@ -62,17 +55,9 @@ impl PeakMemorySampler {
     /// covers the work done after the last throttled sample.
     pub fn sample_now(&mut self) {
         self.last_sample = Some(Instant::now());
-        let (Some(system), Some(pid)) = (self.system.as_mut(), self.pid) else {
-            return;
-        };
         self.refreshes += 1;
-        system.refresh_processes_specifics(
-            ProcessesToUpdate::Some(&[pid]),
-            false,
-            ProcessRefreshKind::nothing().with_memory(),
-        );
-        if let Some(process) = system.process(pid) {
-            self.peak_bytes = self.peak_bytes.max(process.memory());
+        if let Some(bytes) = self.reader.read() {
+            self.peak_bytes = self.peak_bytes.max(bytes);
         }
     }
 
@@ -91,9 +76,85 @@ impl Default for PeakMemorySampler {
     }
 }
 
+/// Reads the resident memory of the current process.
+#[cfg(not(windows))]
+struct ResidentMemory {
+    /// `None` on platforms sysinfo does not support.
+    process: Option<(sysinfo::System, sysinfo::Pid)>,
+}
+
+#[cfg(not(windows))]
+impl ResidentMemory {
+    fn new() -> Self {
+        Self {
+            process: sysinfo::System::new()
+                .ok()
+                .zip(sysinfo::get_current_pid().ok()),
+        }
+    }
+
+    /// The bytes resident now, `None` when the platform gives no reading.
+    fn read(&mut self) -> Option<u64> {
+        let (system, pid) = self.process.as_mut()?;
+        system.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::Some(&[*pid]),
+            false,
+            sysinfo::ProcessRefreshKind::nothing().with_memory(),
+        );
+        system.process(*pid).map(sysinfo::Process::memory)
+    }
+}
+
+/// Reads the working set of the current process, the number sysinfo reports.
+/// sysinfo finds the process by walking the whole process table, which took
+/// about 14 ms a reading (#1672).
+#[cfg(windows)]
+struct ResidentMemory;
+
+#[cfg(windows)]
+impl ResidentMemory {
+    fn new() -> Self {
+        Self
+    }
+
+    /// The bytes resident now, `None` when the call fails.
+    #[allow(unsafe_code)]
+    fn read(&mut self) -> Option<u64> {
+        use windows_sys::Win32::System::{
+            ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
+            Threading::GetCurrentProcess,
+        };
+
+        let size = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        let mut counters = PROCESS_MEMORY_COUNTERS {
+            cb: size,
+            ..Default::default()
+        };
+        // SAFETY: `GetCurrentProcess` returns a pseudo handle that is always
+        // valid and is never closed. `counters` is a live, writable struct and
+        // `size` is its size, so the call writes only inside it.
+        let read = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, size) };
+        (read != 0).then_some(counters.WorkingSetSize as u64)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reading_follows_memory_the_process_touches() {
+        const BALLAST: u64 = 64 * 1024 * 1024;
+        let mut reader = ResidentMemory::new();
+        let before = reader.read().expect("reading before the allocation");
+        let ballast = std::hint::black_box(vec![1u8; BALLAST as usize]);
+        let after = reader.read().expect("reading after the allocation");
+        drop(ballast);
+        assert!(
+            after >= before + BALLAST / 2,
+            "64 MB more in use, but the reading went from {before} to {after}"
+        );
+    }
 
     #[test]
     fn repeated_samples_within_the_interval_do_not_refresh() {

@@ -22,8 +22,19 @@ thiserror = { workspace = true }
 log = { workspace = true }
 schemars = { workspace = true }
 sha2 = { workspace = true }
-sysinfo = { workspace = true }
 arrow = { workspace = true, optional = true }
+
+# Peak memory. On Windows sysinfo walks the whole process table to read one
+# process (#1672), so the call it ends in is made directly.
+[target.'cfg(not(windows))'.dependencies]
+sysinfo = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

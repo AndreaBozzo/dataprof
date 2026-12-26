@@ -57,6 +57,7 @@ sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 thiserror = "2.0"
 uuid = { version = "1.0", features = ["v4"] }
 wide = "1.2.0"
+windows-sys = { version = "0.61", default-features = false }
 # Dev dependencies
 criterion = { version = "0.8", features = ["html_reports"] }
 env_logger = "0.11"
