@@ -1,7 +1,10 @@
 use arrow::{array::Int32Array, record_batch::RecordBatch};
-use dataprof::Profiler;
+use dataprof::{Profiler, ProgressEvent};
 use parquet::arrow::ArrowWriter;
-use std::{fs::File, sync::Arc};
+use std::{
+    fs::File,
+    sync::{Arc, Mutex},
+};
 
 #[test]
 fn one_scan_for_directory_and_explicit_parts() {
@@ -20,6 +23,17 @@ fn one_scan_for_directory_and_explicit_parts() {
     }
     let report = Profiler::new().analyze_file(dir.path()).unwrap();
     let explicit = Profiler::new().analyze_parquet_parts(&paths).unwrap();
+    let size: u64 = paths.iter().map(|p| p.metadata().unwrap().len()).sum();
+    let finished = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&finished);
+    let profiler = Profiler::new().on_progress(move |event| {
+        if let ProgressEvent::Finished { total_bytes, .. } = event {
+            sink.lock().unwrap().push(total_bytes);
+        }
+    });
+    profiler.analyze_file(dir.path()).unwrap();
+    profiler.analyze_parquet_parts(&paths).unwrap();
+    assert_eq!(*finished.lock().unwrap(), [size, size]);
     assert_eq!(report.execution.rows_processed, 6);
     assert_eq!(report.source_identity, explicit.source_identity);
     assert_eq!(report.source_identity.unwrap().part_count, Some(2));

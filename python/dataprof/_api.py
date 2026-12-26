@@ -9,7 +9,7 @@ import sys as _sys
 import warnings as _warnings
 from collections.abc import Callable as _Callable, Iterable as _Iterable
 from datetime import date as _date
-from typing import Any as _Any
+from typing import Any as _Any, TypeVar as _TypeVar
 
 from ._arguments import (
     _REMOVED,
@@ -39,6 +39,9 @@ from ._inputs import (
 )
 from ._paths import _normalize_existing_file
 from ._report import ProfileReport, _check_source_version
+
+# ``list`` is invariant, so a ``list[Path]`` needs the element type to vary.
+_PartPath = _TypeVar("_PartPath", bound=str | _os.PathLike[str])
 
 
 def _has_arrow_protocol(obj: object) -> bool:
@@ -118,7 +121,7 @@ class _UniqueCountLimits(dict[str, int]):
 
 
 def profile_file(
-    path: str | _os.PathLike[str] | list[str | _os.PathLike[str]],
+    path: str | _os.PathLike[str] | list[_PartPath],
     *,
     engine: object = _REMOVED,
     chunk_size: object = _REMOVED,

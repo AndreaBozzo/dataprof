@@ -943,6 +943,11 @@ impl Profiler {
             let execution = &report.execution;
             // These routes do not all record bytes read; a completed scan read
             // the whole file, and a truncated one without a count reports 0.
+            // A dataset learns its size from the parts, so the report holds it.
+            let source_bytes = source_bytes.or(match &report.data_source {
+                DataSource::File { size_bytes, .. } => Some(*size_bytes),
+                _ => None,
+            });
             let total_bytes = execution
                 .bytes_consumed
                 .unwrap_or(if execution.source_exhausted {

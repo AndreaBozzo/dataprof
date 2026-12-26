@@ -4,6 +4,7 @@ import hashlib
 import json
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import dataprof as dp
@@ -66,8 +67,10 @@ def test_directory_parity(tmp_path, groups):
 
 def test_part_list(tmp_path):
     directory, single = dataset(tmp_path, ([1, 2, 3], [4, 5, 6]))
-    paths = sorted(directory.iterdir(), reverse=True)
-    for report in (dp.profile_file(paths), dp.profile([str(p) for p in paths])):
+    # The annotations let ty check that a list of one path type is accepted.
+    paths: list[Path] = sorted(directory.iterdir(), reverse=True)
+    names: list[str] = [str(p) for p in paths]
+    for report in (dp.profile_file(paths), dp.profile_file(names), dp.profile(names)):
         assert metrics(report) == metrics(dp.profile(single))
         assert report.source_identity == dp.profile(directory).source_identity
     with pytest.raises(ValueError, match="no .parquet parts"):

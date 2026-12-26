@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import date
 from os import PathLike
-from typing import Any
+from typing import Any, TypeVar
 
 from ._arguments import _NullValuesInput, _ValueBoundsInput, _ValueCountsInput
 from ._dataprof import (
@@ -13,6 +13,8 @@ from ._dataprof import (
     StopCondition,
 )
 from ._report import ProfileReport
+
+_PartPath = TypeVar("_PartPath", bound=str | PathLike[str])
 
 def profile(
     source: Any,
@@ -61,7 +63,7 @@ class _UniqueCountLimits(dict[str, int]):
     def __init__(self, explicit: dict[str, int], optional: dict[str, int]) -> None: ...
 
 def profile_file(
-    path: str | PathLike[str] | list[str | PathLike[str]],
+    path: str | PathLike[str] | list[_PartPath],
     *,
     engine: object = ...,
     chunk_size: object = ...,
