@@ -137,6 +137,7 @@ dp.profile(
     group_limit=None,                # int -- maximum distinct groups retained when group_by is set (default 64, 1 to 1,024)
     unique_keys=None,                # list[list[str]] -- column groups whose repeated keys are counted (0.15+)
     unique_keys_exact_limit=None,    # int -- distinct keys kept per group (default 1,000,000, 0.15+)
+    threads=None,                    # int -- most threads one scan uses (default: available processors, up to 8)
     source_version=None,             # str -- the caller's version of the source, recorded verbatim
     content_digest=None,             # bool | None -- SHA-256 of raw file or buffer bytes (default: on for CSV/JSON/JSONL, opt-in for Parquet)
 ) -> ProfileReport
@@ -170,6 +171,14 @@ CSV reports carry `columnar` in `report.engine` and
 `report.to_dict()["execution"]["engine"]`. The `engine=`, `chunk_size=` and
 `sampling=` arguments were removed in 0.16 with the incremental engine; passing
 any of them raises `ValueError`. Use `max_rows` to profile a prefix.
+
+CSV, Parquet, Arrow and DataFrame sources are profiled on several threads, one
+column per thread at a time. A scan uses the processors available to the
+process, up to eight, and ends its threads when it returns. Pass `threads=2` to
+leave cores to other work on a shared machine, or `threads=1` to stay on the
+calling thread. `dp.Profiler().threads(...)` and `python -m dataprof.check
+--threads` take it too. The report is the same whatever the count. JSON, dict
+and row sources, and the per-group work of `group_by`, use one thread.
 
 **Source types:**
 
@@ -2281,7 +2290,7 @@ other policy keywords. Empty policies, unknown keywords, and duplicate JSON keys
 inside dimension or column mappings) are policy errors (exit 3).
 
 `--format`, `--encoding`, `--max-rows`, `--duplicate-rows-exact-limit ROWS`
-(0.14+), `--unique-count-exact-limit COLUMN=LIMIT`, `--unique-keys-exact-limit LIMIT`,
+(0.14+), `--unique-count-exact-limit COLUMN=LIMIT`, `--unique-keys-exact-limit LIMIT`, `--threads COUNT`,
 and repeatable `--metric PACK` pass through to `profile_file()`. Single columns
 named in `unique_columns` automatically use an exact distinct limit of
 10,000,000 for the whole table unless overridden by `--unique-count-exact-limit`. As with the library, capped or sampled evidence may leave a

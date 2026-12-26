@@ -72,6 +72,8 @@ pub struct ProfilerConfig {
     /// becomes an estimate. `None` (the default) keeps one million. See
     /// [`Profiler::duplicate_rows_exact_limit`].
     pub duplicate_rows_exact_limit: Option<usize>,
+    /// Threads one scan may use. See [`Profiler::threads`].
+    pub threads: Option<usize>,
     /// Explicit distinct-count limits by column name.
     pub unique_count_exact_limits: std::collections::BTreeMap<String, usize>,
     /// Exact value-counts caps by column name (#1067).
@@ -120,6 +122,7 @@ impl Default for ProfilerConfig {
             locale: None,
             reference_date: None,
             duplicate_rows_exact_limit: None,
+            threads: None,
             unique_count_exact_limits: std::collections::BTreeMap::new(),
             value_counts: std::collections::BTreeMap::new(),
             value_bounds: std::collections::BTreeMap::new(),
@@ -366,6 +369,23 @@ impl Profiler {
     /// ```
     pub fn duplicate_rows_exact_limit(mut self, limit: usize) -> Self {
         self.config.duplicate_rows_exact_limit = Some(limit);
+        self
+    }
+
+    /// Limit the threads one scan of CSV, Parquet or Arrow data uses.
+    ///
+    /// By default a scan uses the processors available to the process, up to
+    /// eight, and ends its threads when it returns. 1 keeps it on the calling
+    /// thread. The report is the same whatever the count.
+    ///
+    /// ```
+    /// use dataprof::Profiler;
+    ///
+    /// let profiler = Profiler::new().threads(2);
+    /// # let _ = profiler;
+    /// ```
+    pub fn threads(mut self, threads: usize) -> Self {
+        self.config.threads = Some(threads);
         self
     }
 
@@ -1034,6 +1054,7 @@ impl Profiler {
             .with_locale(self.config.locale)
             .with_reference_date(self.config.reference_date)
             .with_duplicate_rows_exact_limit(self.config.duplicate_rows_exact_limit)
+            .with_threads(self.config.threads)
             .with_unique_count_exact_limits(self.config.unique_count_exact_limits.clone())
             .with_optional_unique_count_exact_limits(
                 self.optional_unique_count_exact_limits.clone(),

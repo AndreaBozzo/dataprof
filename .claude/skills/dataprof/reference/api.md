@@ -30,7 +30,7 @@ or an iterable of Arrow tables and batches, subject to `capabilities()`.
 
 Keyword arguments: `memory_limit_mb`, `format`,
 `max_rows`, `name`, `csv_delimiter`, `csv_flexible`, `encoding`, `jsonl_on_error`,
-`stop_condition`, `on_progress`, `progress_interval_ms`,
+`stop_condition`, `on_progress`, `progress_interval_ms`, `threads`,
 `quality_dimensions`, `metrics`, `locale`, `positive_columns`,
 `identifier_columns`, `temporal_columns`, `temporal_pairs`, `source_version`
 (the caller's version of the source, such as a table snapshot ID, recorded
@@ -52,7 +52,7 @@ report = (
 Every builder method returns the profiler, so calls chain. Other methods:
 `memory_limit_mb`, `format`, `name`, `csv_delimiter`,
 `csv_flexible`, `encoding`, `stop_condition`, `stop_when`, `on_progress`,
-`progress_interval_ms`, `locale`, `positive_columns`, `temporal_columns`,
+`progress_interval_ms`, `threads`, `locale`, `positive_columns`, `temporal_columns`,
 `temporal_pairs`, `source_version`.
 
 ## ProfileReport: execution metadata

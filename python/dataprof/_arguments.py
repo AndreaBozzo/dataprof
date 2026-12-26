@@ -43,6 +43,7 @@ _UNSIGNED_LIMITS = {
     "progress_interval_ms": _U64_MAX,
     "duplicate_rows_exact_limit": _USIZE_MAX,
     "unique_keys_exact_limit": _USIZE_MAX,
+    "threads": _USIZE_MAX,
 }
 
 #: Default of an option removed in 0.16, to tell "not passed" from any value.

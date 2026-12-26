@@ -38,6 +38,7 @@ pub struct PyProfilerConfig {
     pub(crate) locale: Option<Locale>,
     pub(crate) reference_date: Option<chrono::NaiveDate>,
     pub(crate) duplicate_rows_exact_limit: Option<usize>,
+    pub(crate) threads: Option<usize>,
     pub(crate) unique_count_exact_limits: BTreeMap<String, usize>,
     pub(crate) optional_unique_count_exact_limits: BTreeMap<String, usize>,
     pub(crate) value_counts: BTreeMap<String, usize>,
@@ -109,6 +110,7 @@ impl PyProfilerConfig {
         encoding = None,
         *,
         null_values = None,
+        threads = None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -145,6 +147,7 @@ impl PyProfilerConfig {
         content_digest: Option<bool>,
         encoding: Option<&str>,
         null_values: Option<&Bound<'_, PyAny>>,
+        threads: Option<usize>,
     ) -> PyResult<Self> {
         for (name, value) in [
             ("engine", engine),
@@ -225,6 +228,9 @@ impl PyProfilerConfig {
 
         // A limit of zero would estimate every count from the first row, which
         // no caller asking for an exact count means.
+        if threads == Some(0) {
+            return Err(PyValueError::new_err("threads must be at least 1"));
+        }
         if duplicate_rows_exact_limit == Some(0) {
             return Err(PyValueError::new_err(
                 "duplicate_rows_exact_limit must be at least 1 distinct row",
@@ -278,6 +284,7 @@ impl PyProfilerConfig {
             locale,
             reference_date,
             duplicate_rows_exact_limit,
+            threads,
             unique_count_exact_limits,
             optional_unique_count_exact_limits: BTreeMap::new(),
             value_counts,
@@ -361,6 +368,13 @@ impl PyProfilerConfig {
                     .call_method1("fromisoformat", (date.format("%Y-%m-%d").to_string(),))
             })
             .transpose()
+    }
+
+    /// Threads one scan may use, or `None` for the available processors up to
+    /// eight.
+    #[getter]
+    fn threads(&self) -> Option<usize> {
+        self.threads
     }
 
     /// Distinct rows counted exactly for duplicate rows, or `None` for the
@@ -543,6 +557,9 @@ impl PyProfilerConfig {
         }
         if let Some(limit) = self.duplicate_rows_exact_limit {
             profiler = profiler.duplicate_rows_exact_limit(limit);
+        }
+        if let Some(threads) = self.threads {
+            profiler = profiler.threads(threads);
         }
         if !self.positive_columns.is_empty() {
             profiler = profiler.positive_columns(self.positive_columns.clone());

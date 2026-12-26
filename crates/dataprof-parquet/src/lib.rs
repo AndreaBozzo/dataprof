@@ -32,6 +32,9 @@ pub mod record_batch_analyzer;
 #[cfg(feature = "arrow")]
 mod struct_batch;
 
+#[cfg(feature = "arrow")]
+mod workers;
+
 #[cfg(feature = "parquet")]
 mod parser;
 
