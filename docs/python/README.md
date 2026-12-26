@@ -2373,6 +2373,16 @@ that was always filled gained nulls, two row drops and one retyped column. On
 six more public files (929 pairs, not labelled one by one) it failed 16 pairs,
 three of them from an always-filled column losing values.
 
+A second measurement, on 0.16.0, used 876 refresh pairs from twelve other public
+files, several of them pandemic series. The starter policy failed 21 pairs: 10
+were incidents, 9 were deliberate changes by the publisher and 2 stayed unclear.
+Leaving out the known incidents, it failed 9 of 864 pairs on a good change
+(1.0%), or 11 (1.3%) if the unclear ones count too. Of the 855 pairs that passed,
+40 were checked: 2 held damage the policy missed (an impossible date, and 22 rows
+absent for one version) and 2 were unclear. The rest were not checked, so this
+sample gives no catch rate. The two samples hold different data, so the lower
+figure does not show that the policy improved.
+
 What the starter policy does not cover:
 
 - **Frozen feeds** that republish unchanged data (add `max_date_age` sized to the source's cadence plus lag, or `max_unchanged_days` for a source with no date column).
