@@ -39,6 +39,7 @@ pub struct PyProfilerConfig {
     pub(crate) reference_date: Option<chrono::NaiveDate>,
     pub(crate) duplicate_rows_exact_limit: Option<usize>,
     pub(crate) unique_count_exact_limits: BTreeMap<String, usize>,
+    pub(crate) optional_unique_count_exact_limits: BTreeMap<String, usize>,
     pub(crate) value_counts: BTreeMap<String, usize>,
     pub(crate) group_by: Option<String>,
     pub(crate) group_limit: Option<usize>,
@@ -272,6 +273,7 @@ impl PyProfilerConfig {
             reference_date,
             duplicate_rows_exact_limit,
             unique_count_exact_limits,
+            optional_unique_count_exact_limits: BTreeMap::new(),
             value_counts,
             group_by,
             group_limit,
@@ -357,6 +359,21 @@ impl PyProfilerConfig {
     #[getter]
     fn unique_count_exact_limits(&self) -> BTreeMap<String, usize> {
         self.unique_count_exact_limits.clone()
+    }
+
+    /// Clone with best-effort exact distinct limits used by `python -m dataprof.check`.
+    fn _with_optional_unique_count_exact_limits(
+        &self,
+        limits: BTreeMap<String, usize>,
+    ) -> PyResult<Self> {
+        if let Some((name, _)) = limits.iter().find(|(_, limit)| **limit == 0) {
+            return Err(PyValueError::new_err(format!(
+                "unique_count_exact_limits[{name:?}] must be at least 1"
+            )));
+        }
+        let mut copy = self.clone();
+        copy.optional_unique_count_exact_limits = limits;
+        Ok(copy)
     }
 
     #[getter]
@@ -535,6 +552,7 @@ impl PyProfilerConfig {
         }
         profiler
             .unique_count_exact_limits(self.unique_count_exact_limits.clone())
+            .optional_unique_count_exact_limits(self.optional_unique_count_exact_limits.clone())
             .value_counts(self.value_counts.clone())
             .unique_keys(self.unique_keys.clone())
     }

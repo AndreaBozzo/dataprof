@@ -102,6 +102,18 @@ def _prepare_arrow_iterable(source: _Iterable[_Any]) -> _Iterable[_Any]:
         del unwrapped
 
 
+class _UniqueCountLimits(dict[str, int]):
+    """Explicit `unique_count_exact_limits`, plus optional ones for `dataprof.check`.
+
+    An optional limit applies to the whole table when the column is profiled and is
+    ignored when it is absent, where an explicit one is an error.
+    """
+
+    def __init__(self, explicit: dict[str, int], optional: dict[str, int]) -> None:
+        super().__init__(explicit)
+        self.optional = optional
+
+
 def profile_file(
     path: str | _os.PathLike[str],
     *,
@@ -311,6 +323,8 @@ def profile_file(
         unique_keys_exact_limit=unique_keys_exact_limit,
         content_digest=content_digest,
     )
+    if isinstance(unique_count_exact_limits, _UniqueCountLimits):
+        config = config._with_optional_unique_count_exact_limits(unique_count_exact_limits.optional)
     normalized_path = _normalize_existing_file(path, arg_name="path")
     rust_report = _analyze_file(normalized_path, config)
     return ProfileReport(rust_report)._record_source_version(source_version)

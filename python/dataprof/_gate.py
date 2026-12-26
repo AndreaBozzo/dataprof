@@ -436,6 +436,8 @@ class _Policy:
         self.baseline = baseline
         #: The column groups of `unique_columns`, for the profile to count.
         self.unique_keys = self._native.unique_keys
+        #: Single columns named in `unique_columns` for the whole table.
+        self.unique_columns = self._native.unique_columns
         #: The columns and caps needed for `allowed_values` and `forbid_new_values`.
         self.value_counts = self._native.value_counts
 

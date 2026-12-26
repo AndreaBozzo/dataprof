@@ -111,6 +111,7 @@ class _PolicyFieldError(ValueError):
 
 class _Policy:
     unique_keys: list[list[str]]
+    unique_columns: list[str]
     value_counts: dict[str, int]
 
     def __init__(self, *, baseline: Any = ..., **keywords: Any) -> None: ...

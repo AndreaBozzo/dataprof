@@ -51,6 +51,7 @@ pub struct AnalysisOptions {
     reference_date: Option<NaiveDate>,
     duplicate_rows_exact_limit: Option<usize>,
     unique_count_exact_limits: BTreeMap<String, usize>,
+    optional_unique_count_exact_limits: BTreeMap<String, usize>,
     unique_keys: Vec<Vec<String>>,
     unique_keys_exact_limit: Option<usize>,
     value_counts: BTreeMap<String, usize>,
@@ -128,14 +129,44 @@ impl AnalysisOptions {
         self
     }
 
+    /// Exact distinct limits applied to the whole table only when a column is
+    /// profiled, without overriding explicit limits or failing when absent.
+    #[doc(hidden)]
+    pub fn with_optional_unique_count_exact_limits(
+        mut self,
+        limits: BTreeMap<String, usize>,
+    ) -> Self {
+        self.optional_unique_count_exact_limits = limits;
+        self
+    }
+
     /// The explicitly requested exact distinct limits by column name.
     pub fn unique_count_exact_limits(&self) -> &BTreeMap<String, usize> {
         &self.unique_count_exact_limits
     }
 
-    /// The explicitly requested exact distinct limit for this column.
+    /// The optional exact distinct limits by column name.
+    #[doc(hidden)]
+    pub fn optional_unique_count_exact_limits(&self) -> &BTreeMap<String, usize> {
+        &self.optional_unique_count_exact_limits
+    }
+
+    /// The exact distinct limit for this column over the whole table. An
+    /// explicit limit wins over an optional one.
     pub fn unique_count_exact_limit(&self, column: &str) -> Option<usize> {
-        self.unique_count_exact_limits.get(column).copied()
+        self.unique_count_exact_limits
+            .get(column)
+            .or_else(|| self.optional_unique_count_exact_limits.get(column))
+            .copied()
+    }
+
+    /// The exact distinct limit for this column inside each group. Optional
+    /// limits do not apply there: many groups would each hold a full set.
+    pub fn group_unique_count_exact_limit(&self, column: &str) -> usize {
+        self.unique_count_exact_limits
+            .get(column)
+            .copied()
+            .unwrap_or(GROUP_EXACT_DISTINCT_LIMIT)
     }
 
     /// Collect exact value counts for the named columns, each up to its cap
@@ -461,6 +492,14 @@ impl AnalysisOptions {
                         "unique_count_exact_limits names column {name:?} excluded from profiling"
                     ),
                     "Include that column in the column projection.",
+                ));
+            }
+        }
+        for (name, &limit) in &self.optional_unique_count_exact_limits {
+            if limit == 0 {
+                return Err(DataProfilerError::invalid_config(
+                    &format!("unique_count_exact_limits[{name:?}] must be at least 1"),
+                    "Give each named column a positive distinct count.",
                 ));
             }
         }

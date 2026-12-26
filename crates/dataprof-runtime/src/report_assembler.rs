@@ -5,7 +5,7 @@
 //! and database connectors, centralizing quality metric calculation and confidence
 //! tracking in one place.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use dataprof_core::{
     AnalysisOptions, ColumnProfile, ColumnStats, ColumnValueCounts, DataProfilerError, DataSource,
@@ -49,6 +49,8 @@ pub struct ReportAssembler {
     timeliness_tallies: Option<TimelinessTallies>,
     /// What the caller profiled with, once `with_analysis_options` saw it.
     analysis_settings: Option<AnalysisSettings>,
+    /// Optional distinct-count limits to record only for profiled non-nested columns.
+    optional_unique_count_exact_limits: BTreeMap<String, usize>,
     /// The fixed date timeliness measures against; `None` reads today's.
     reference_date: Option<chrono::NaiveDate>,
     pattern_locale: Option<Locale>,
@@ -89,6 +91,7 @@ impl ReportAssembler {
             lexical_tallies: None,
             timeliness_tallies: None,
             analysis_settings: None,
+            optional_unique_count_exact_limits: BTreeMap::new(),
             reference_date: None,
             pattern_locale: None,
             include_statistics: true,
@@ -215,6 +218,8 @@ impl ReportAssembler {
     pub fn record_analysis_settings(mut self, options: &AnalysisOptions) -> Self {
         self.null_tokens = options.null_values().to_null_token_set();
         self.analysis_settings = Some(AnalysisSettings::from_options(options));
+        self.optional_unique_count_exact_limits =
+            options.optional_unique_count_exact_limits().clone();
         self.pattern_locale = options.locale();
         self.include_statistics = options.include_statistics();
         self
@@ -390,6 +395,22 @@ impl ReportAssembler {
             .with_quality_status(status)
             .with_semantic_hint_bindings(bindings)
             .with_analysis_settings(self.analysis_settings);
+        if let Some(settings) = report.analysis_settings.as_mut() {
+            for (name, &limit) in &self.optional_unique_count_exact_limits {
+                if settings.unique_count_exact_limits.contains_key(name) {
+                    continue;
+                }
+                if report.column_profiles.iter().any(|column| {
+                    column.name == *name
+                        && column.data_type != DataType::Nested
+                        && column.unique_count.is_some()
+                }) {
+                    settings
+                        .unique_count_exact_limits
+                        .insert(name.clone(), limit);
+                }
+            }
+        }
         // Without both sets of tallies this assembler can compute checks
         // over retained values, so the scan definition is unrecorded.
         if let Some(semantics) = report.metric_semantics.as_mut()

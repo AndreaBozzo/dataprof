@@ -1684,6 +1684,12 @@ impl QualityPolicy {
         self.unique_keys.iter().map(Vec::as_slice)
     }
 
+    /// The single columns named in `unique_columns` for the whole table.
+    /// Rules inside `groups` keep the smaller limit each group has.
+    pub fn unique_column_names(&self) -> impl Iterator<Item = &str> {
+        self.unique_columns.iter().map(String::as_str)
+    }
+
     /// Require the named column's newest date to lie at most `days` days
     /// before the timeliness reference date (#1290), so a feed that stopped
     /// moving fails while every other rule still passes it.
@@ -4813,7 +4819,9 @@ impl QualityPolicy {
                     .analysis_settings
                     .as_ref()
                     .and_then(|settings| settings.unique_count_exact_limits.get(column));
-                if let Some(limit) = requested {
+                // A group has its own limit, so name the recorded one only
+                // where it can be the reason.
+                if let Some(limit) = requested.filter(|limit| values > **limit) {
                     check
                         .message
                         .push_str(&format!(". The configured limit was {limit}"));
