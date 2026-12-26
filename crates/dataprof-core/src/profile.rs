@@ -42,11 +42,24 @@ pub type ValueBounds = (Option<f64>, Option<f64>);
 
 /// Counts among the numeric values examined for this column's extremes.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[non_exhaustive]
 pub struct ColumnValueBounds {
     pub min: Option<f64>,
     pub max: Option<f64>,
     pub below_min: usize,
     pub above_max: usize,
+}
+
+impl ColumnValueBounds {
+    /// The counts of values outside `bounds`.
+    pub fn new((min, max): ValueBounds, below_min: usize, above_max: usize) -> Self {
+        Self {
+            min,
+            max,
+            below_min,
+            above_max,
+        }
+    }
 }
 
 /// Profiling statistics for a single column.

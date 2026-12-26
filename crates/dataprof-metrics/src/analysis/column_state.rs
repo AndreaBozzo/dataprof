@@ -445,7 +445,7 @@ impl ColumnState {
     }
 
     fn attach_bounds(&self, mut profile: ColumnProfile) -> ColumnProfile {
-        if let (Some((min, max)), Some(counts), dataprof_core::ColumnStats::Numeric(stats)) =
+        if let (Some(bounds), Some(counts), dataprof_core::ColumnStats::Numeric(stats)) =
             (self.plan.value_bounds, &self.bound_counts, &profile.stats)
             && !matches!(
                 profile.value_counts,
@@ -457,12 +457,9 @@ impl ColumnState {
             } else {
                 counts.rounded
             };
-            profile.value_bounds = Some(dataprof_core::ColumnValueBounds {
-                min,
-                max,
-                below_min,
-                above_max,
-            });
+            profile.value_bounds = Some(dataprof_core::ColumnValueBounds::new(
+                bounds, below_min, above_max,
+            ));
         }
         profile
     }
