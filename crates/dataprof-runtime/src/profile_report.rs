@@ -1038,6 +1038,30 @@ impl HttpSourceIdentity {
 )]
 #[non_exhaustive]
 pub struct SourceIdentity {
+    /// Number of files in a Parquet dataset.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    #[schemars(with = "usize")]
+    pub part_count: Option<usize>,
+    /// Total bytes of all Parquet parts, including in flat summaries.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    #[schemars(with = "u64")]
+    pub parts_size_bytes: Option<u64>,
+    /// SHA-256 of ordered Parquet part names and sizes.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "dataprof_core::serde_helpers::deserialize_sha256_hex"
+    )]
+    #[schemars(with = "String", regex(pattern = "^[0-9a-f]{64}$"))]
+    pub parts_sha256: Option<String>,
     /// A version of the source supplied by the caller and recorded verbatim:
     /// a table snapshot ID, a commit version, a load or batch ID. dataprof
     /// neither interprets nor verifies it.
@@ -1075,17 +1099,15 @@ impl SourceIdentity {
     pub fn with_version(version: impl Into<String>) -> Self {
         Self {
             version: Some(version.into()),
-            http: None,
-            content_sha256: None,
+            ..Self::default()
         }
     }
 
     /// An identity holding HTTP validators from a remote read.
     pub fn with_http(http: HttpSourceIdentity) -> Self {
         Self {
-            version: None,
             http: Some(http),
-            content_sha256: None,
+            ..Self::default()
         }
     }
 
@@ -1093,9 +1115,8 @@ impl SourceIdentity {
     /// on-disk bytes.
     pub fn with_content_sha256(digest: impl Into<String>) -> Self {
         Self {
-            version: None,
-            http: None,
             content_sha256: Some(digest.into()),
+            ..Self::default()
         }
     }
 }

@@ -2324,6 +2324,15 @@ pub(crate) fn source_identity_py<'py>(
         http_dict.set_item("pinned", http.pinned)?;
         dict.set_item("http", http_dict)?;
     }
+    if let Some(size) = identity.parts_size_bytes {
+        dict.set_item("parts_size_bytes", size)?;
+    }
+    if let Some(count) = identity.part_count {
+        dict.set_item("part_count", count)?;
+    }
+    if let Some(digest) = &identity.parts_sha256 {
+        dict.set_item("parts_sha256", digest)?;
+    }
     if let Some(content_sha256) = &identity.content_sha256 {
         dict.set_item("content_sha256", content_sha256)?;
     }

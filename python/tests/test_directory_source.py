@@ -8,14 +8,6 @@ import pytest
 from dataprof.check import __main__ as entrypoint
 
 
-def directory_message(path: Path) -> str:
-    return (
-        f"I/O error: {path} is a directory\n"
-        "A directory cannot be profiled as one source yet. Profile one part file or run "
-        "`python -m dataprof.check DIR` to check each supported file separately."
-    )
-
-
 def test_sync_file_routes_report_directory(tmp_path: Path):
     wrong = []
     for name in ("parts", "parts.csv", "parts.parquet", "permission denied.csv"):
@@ -29,7 +21,9 @@ def test_sync_file_routes_report_directory(tmp_path: Path):
             try:
                 profile(path)
             except Exception as error:
-                if type(error) is not OSError or str(error) != directory_message(path):
+                if not isinstance(error, ValueError) or f"{path}: no .parquet parts" not in str(
+                    error
+                ):
                     wrong.append(f"{route} ({name}): {type(error).__name__}: {error}")
             else:
                 wrong.append(f"{route} ({name}): succeeded unexpectedly")
@@ -43,7 +37,7 @@ def test_check_single_source_reports_directory(
     monkeypatch.setattr(entrypoint, "_is_directory", lambda path: False)
     code = entrypoint.main([str(tmp_path), "--json", "--min-rows", "1"])
     output = capsys.readouterr()
-    assert (code, json.loads(output.out)) == (
-        3,
-        {"error": {"kind": "input", "message": directory_message(tmp_path), "path": str(tmp_path)}},
-    )
+    assert code == 3
+    error = json.loads(output.out)["error"]
+    assert error["path"] == str(tmp_path)
+    assert f"{tmp_path}: no .parquet parts" in error["message"]

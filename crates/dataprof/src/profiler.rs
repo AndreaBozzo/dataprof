@@ -602,7 +602,37 @@ impl Profiler {
         self
     }
 
-    /// Analyze a file and return a quality report
+    /// Analyze a set of Parquet parts as one source in lexical filename order.
+    #[cfg(feature = "parquet")]
+    pub fn analyze_parquet_parts(
+        &self,
+        paths: &[std::path::PathBuf],
+    ) -> Result<ProfileReport, DataProfilerError> {
+        self.validate_source_version()?;
+        self.validate_dataset_options()?;
+        self.profile_input(false, None, |options| {
+            dataprof_parquet::analyze_parquet_parts(paths, &self.parquet_config_for_stop(), options)
+        })
+    }
+
+    #[cfg(feature = "parquet")]
+    fn validate_dataset_options(&self) -> Result<(), DataProfilerError> {
+        if self
+            .config
+            .format_override
+            .as_ref()
+            .is_some_and(|format| *format != FileFormat::Parquet)
+        {
+            return Err(DataProfilerError::invalid_config(
+                "A dataset requires Parquet format.",
+                "Omit the format override or use parquet.",
+            ));
+        }
+        self.validate_encoding_format(&FileFormat::Parquet)?;
+        self.ensure_row_limit_only("the Parquet parser")
+    }
+
+    /// Analyze a file or a directory of Parquet parts and return a quality report
     pub fn analyze_file<P: AsRef<Path>>(
         &self,
         file_path: P,
@@ -611,6 +641,18 @@ impl Profiler {
         let path = file_path.as_ref();
 
         let metadata = std::fs::metadata(path);
+        #[cfg(feature = "parquet")]
+        if metadata.as_ref().is_ok_and(|m| m.is_dir()) {
+            self.validate_dataset_options()?;
+            return self.profile_input(false, None, |options| {
+                dataprof_parquet::analyze_parquet_directory(
+                    path,
+                    &self.parquet_config_for_stop(),
+                    options,
+                )
+            });
+        }
+        #[cfg(not(feature = "parquet"))]
         DataProfilerError::reject_directory(path, metadata.as_ref().ok())?;
 
         // Give missing files their path. Leave other errors and dangling links
@@ -925,6 +967,11 @@ impl Profiler {
             let execution = &report.execution;
             // These routes do not all record bytes read; a completed scan read
             // the whole file, and a truncated one without a count reports 0.
+            // A dataset learns its size from the parts, so the report holds it.
+            let source_bytes = source_bytes.or(match &report.data_source {
+                DataSource::File { size_bytes, .. } => Some(*size_bytes),
+                _ => None,
+            });
             let total_bytes = execution
                 .bytes_consumed
                 .unwrap_or(if execution.source_exhausted {

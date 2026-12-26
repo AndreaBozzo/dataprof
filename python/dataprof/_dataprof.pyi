@@ -453,6 +453,7 @@ class ProfileReport:
 
 # --- Module-level functions ---
 
+def analyze_parquet_parts(paths: list[str], config: ProfilerConfig) -> ProfileReport: ...
 def analyze_file(
     path: str, config: ProfilerConfig | None = None, *, null_values: _NullValuesInput | None = None
 ) -> ProfileReport: ...

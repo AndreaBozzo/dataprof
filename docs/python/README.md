@@ -181,11 +181,38 @@ calling thread. `dp.Profiler().threads(...)` and `python -m dataprof.check
 --threads` take it too. The report is the same whatever the count. JSON, dict
 and row sources, and the per-group work of `group_by`, use one thread.
 
+### Parquet directories
+
+```python
+report = dp.profile("release/")
+subset = dp.profile_file(["release/part-2.parquet", "release/part-10.parquet"])
+```
+
+Both functions accept directories and nonempty lists of Parquet paths.
+An empty list in `profile([])` still means zero records. A directory must
+contain at least one regular `.parquet` file. Files starting with `.` or
+`_` are ignored. Other files and subdirectories (including Hive
+partitions) are refused. Links are followed. All parts must
+match in field names, order, types and nullability. Metadata can differ.
+
+Parts share one scan so duplicate rows and repeated keys span files.
+Names sort lexically (`part-10` before `part-2`), with paths breaking ties.
+Row positions, order-sensitive statistics and which rows fall in a
+`max_rows` sample depend on this order. The cap applies across the dataset.
+The report records `source_identity.part_count`, `parts_size_bytes` and `parts_sha256`.
+Datasets refuse `content_digest=True` and `--content-digest`.
+
+`python -m dataprof.check release/ --min-rows 100` checks each file separately.
+Add `--one-dataset` to check the total with one result. This takes one
+directory without `--recursive`. Keep `--baseline`, `--promote` and `--report`
+files outside that directory.
+
 **Source types:**
 
 | Type | Description |
 |---|---|
-| `str` or `Path` | File path (CSV, JSON, JSONL, Parquet) |
+| `str` or `Path` | File path (CSV, JSON, JSONL, Parquet) or flat directory of Parquet parts |
+| Nonempty list of paths | One Parquet dataset, sorted by filename |
 | pandas `DataFrame` | In-memory DataFrame (`df.columns` only; index excluded) |
 | polars `DataFrame` | In-memory Polars DataFrame |
 | Narwhals `DataFrame` | Through its Arrow stream export; a Narwhals `LazyFrame` needs `.collect()` first |
@@ -2153,6 +2180,7 @@ positional sources, or a directory:
 python -m dataprof.check daily_drop.csv --min-quality 90 --max-null-count 'customer_id=0' --json
 python -m dataprof.check daily_drop.csv --policy quality-policy.json --json > verdict.json
 python -m dataprof.check partitions/*.parquet --min-rows 1 --max-null '*=5' --json
+python -m dataprof.check partitions/ --one-dataset --min-rows 100 --report release.json
 python -m dataprof.check drop_dir/ --recursive --policy quality-policy.json --json > verdict.json
 ```
 
@@ -2400,8 +2428,11 @@ What the starter policy does not cover:
 
 #### Several sources and directories
 
+Use `--one-dataset` with a single [Parquet directory](#parquet-directories)
+to run one check across all parts. It accepts the single-source options.
+
 Passing two or more positional paths (including shell globs) or a directory
-argument evaluates the same policy against every source in order and combines
+without `--one-dataset` evaluates the same policy against every source in order and combines
 their verdicts with `dp.combine_verdicts()`.
 
 - **Directories.** A directory argument checks its supported files in sorted

@@ -778,7 +778,8 @@ class ProfileReport:
         and, when the server sent them, verbatim ``etag`` and
         ``last_modified`` header values. ``content_sha256`` is the lowercase
         hex SHA-256 digest of the raw file or buffer bytes when every byte
-        was hashed consistently.
+        was hashed consistently. Parquet datasets record ``part_count``,
+        ``parts_size_bytes`` and ``parts_sha256`` over filenames and sizes.
 
         ``None`` when nothing was recorded. A stored report keeps the value it
         was written with.

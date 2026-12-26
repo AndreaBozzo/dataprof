@@ -583,6 +583,55 @@ pub fn analyze_parquet_with_options(
     Ok(report)
 }
 
+fn read_part<R: ChunkReader + 'static>(
+    builder: ParquetRecordBatchReaderBuilder<R>,
+    config: &ParquetConfig,
+    options: &AnalysisOptions,
+    selection: Option<RowSelection>,
+    analyzer: &mut RecordBatchAnalyzer,
+    initialize: bool,
+) -> Result<(), DataProfilerError> {
+    let available_columns = builder
+        .schema()
+        .fields()
+        .iter()
+        .map(|field| field.name().clone())
+        .collect::<Vec<_>>();
+    let projection = options.column_indices(&available_columns)?;
+
+    let mut reader_builder = builder.with_batch_size(config.batch_size);
+    if let Some(indices) = projection {
+        let mask = projection_mask_for_roots(reader_builder.parquet_schema(), &indices);
+        reader_builder = reader_builder.with_projection(mask);
+    }
+    if let Some(selection) = selection {
+        reader_builder = reader_builder.with_row_selection(selection);
+    }
+    let reader = reader_builder.build().map_err(|error| {
+        DataProfilerError::parquet_with_source(
+            format!("Failed to build Parquet reader: {}", error),
+            error,
+        )
+    })?;
+    if initialize {
+        analyzer.initialize_projected_schema(reader.schema().as_ref())?;
+    }
+    for batch_result in reader {
+        let batch = batch_result.map_err(|error| {
+            DataProfilerError::parquet_with_source(
+                format!("Failed to read Parquet batch: {}", error),
+                error,
+            )
+        })?;
+        analyzer.process_batch(&batch)?;
+    }
+
+    Ok(())
+}
+
+mod dataset;
+pub use dataset::{analyze_parquet_directory, analyze_parquet_parts};
+
 fn analyze_parquet_chunks<R: ChunkReader + 'static>(
     chunks: R,
     origin: ParquetOrigin,
@@ -621,42 +670,17 @@ fn analyze_parquet_chunks<R: ChunkReader + 'static>(
     let source_arrow_schema = builder.schema().clone();
     let schema_summary = format!("{source_arrow_schema}");
 
-    let available_columns = source_arrow_schema
-        .fields()
-        .iter()
-        .map(|field| field.name().clone())
-        .collect::<Vec<_>>();
-    let projection = options.column_indices(&available_columns)?;
-
-    let mut reader_builder = builder.with_batch_size(config.batch_size);
-    if let Some(indices) = projection {
-        let mask = projection_mask_for_roots(reader_builder.parquet_schema(), &indices);
-        reader_builder = reader_builder.with_projection(mask);
-    }
-    if let Some(sample) = &row_sample {
-        reader_builder = reader_builder.with_row_selection(sample.selection());
-    }
-    let reader = reader_builder.build().map_err(|error| {
-        DataProfilerError::parquet_with_source(
-            format!("Failed to build Parquet reader: {}", error),
-            error,
-        )
-    })?;
-    let arrow_schema = reader.schema();
-
     let mut analyzer = RecordBatchAnalyzer::new()
         .with_analysis_options(options)
         .with_scan(scan);
-    analyzer.initialize_projected_schema(arrow_schema.as_ref())?;
-    for batch_result in reader {
-        let batch = batch_result.map_err(|error| {
-            DataProfilerError::parquet_with_source(
-                format!("Failed to read Parquet batch: {}", error),
-                error,
-            )
-        })?;
-        analyzer.process_batch(&batch)?;
-    }
+    read_part(
+        builder,
+        config,
+        options,
+        row_sample.as_ref().map(ParquetRowSample::selection),
+        &mut analyzer,
+        true,
+    )?;
 
     let (scan, finished) = analyzer.finish(true)?;
     let scan_time_ms = start.elapsed().as_millis();
