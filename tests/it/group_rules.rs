@@ -156,6 +156,33 @@ fn a_required_key_the_report_reads_as_null_says_so() {
         assert!(got.starts_with(null), "{key}: {got}");
     }
 
+    // A token matches the cell as written, whatever key the cell would have.
+    let upper = |csv| {
+        let rule = column(NullValues::replace(["TRUE"]));
+        read(profiler("region").null_values(rule), csv)
+    };
+    let shouted = upper("region,amount\nTRUE,1\nfalse,2\n");
+    assert!(required(&shouted, json!("TRUE")).1.starts_with(null));
+    assert_eq!(required(&shouted, json!("true")).1, absent);
+    // One key in two spellings is one check, and either spelling can be null.
+    let twice = gate(&shouted, json!({"require": ["true", "TRUE"]}));
+    assert_eq!(twice.checks.len(), 1);
+    assert!(twice.checks[0].message.starts_with(null));
+    // No row was read as null, so the key is only absent.
+    let none = upper("region,amount\nfalse,2\n");
+    assert_eq!(required(&none, json!("TRUE")).1, absent);
+
+    // Text tokens never match a boolean.
+    let booleans = profiler("region")
+        .null_values(column(NullValues::replace(["true"])))
+        .analyze_bytes(
+            b"{\"region\": false}\n{\"region\": null}\n".to_vec(),
+            FileFormat::Jsonl,
+            "batch.jsonl",
+        )
+        .unwrap();
+    assert_eq!(required(&booleans, json!(true)).1, absent);
+
     // A report that recorded no vocabulary cannot say why.
     let mut unrecorded = default;
     unrecorded.metric_semantics = None;

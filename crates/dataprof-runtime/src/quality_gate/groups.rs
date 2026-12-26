@@ -32,9 +32,19 @@ use dataprof_core::{NativeType, ProfileGroups, SlashDateOrder};
 #[non_exhaustive]
 pub struct GroupPolicy {
     pub(super) rules: QualityPolicy,
-    /// `None` is the group of rows with a null key.
-    require: Vec<Option<AllowedValues>>,
+    require: Vec<RequiredKey>,
     forbid_removed: bool,
+}
+
+/// A group the policy names.
+#[derive(Debug, Clone)]
+struct RequiredKey {
+    /// `None` is the group of rows with a null key.
+    key: Option<AllowedValues>,
+    /// The key as the policy writes it, once per spelling. A null token matches
+    /// a cell as written, and `key` holds canonical values (`TRUE` is `true`).
+    /// A boolean has none, because text tokens never match one.
+    written: Vec<String>,
 }
 
 impl GroupPolicy {
@@ -62,19 +72,27 @@ impl GroupPolicy {
         for key in keys {
             let mut value = AllowedValues::default();
             value.insert_text(key.as_ref());
-            self = self.require_key(Some(value));
+            self = self.require_key(Some(value), Some(key.as_ref().to_string()));
         }
         self
     }
 
     /// [`require`](Self::require) the group of rows with a null key.
     pub fn require_null(self) -> Self {
-        self.require_key(None)
+        self.require_key(None, None)
     }
 
-    pub(crate) fn require_key(mut self, key: Option<AllowedValues>) -> Self {
-        if !self.require.contains(&key) {
-            self.require.push(key);
+    pub(crate) fn require_key(
+        mut self,
+        key: Option<AllowedValues>,
+        written: Option<String>,
+    ) -> Self {
+        match self.require.iter_mut().find(|named| named.key == key) {
+            Some(named) => named.written.extend(written),
+            None => self.require.push(RequiredKey {
+                key,
+                written: written.into_iter().collect(),
+            }),
         }
         self
     }
@@ -253,16 +271,19 @@ impl QualityPolicy {
                 .and_then(|profile| profile.native_type.as_ref())
                 .is_some_and(NativeType::declares_decimal)
         });
-        for key in &policy.require {
+        let null_group = items.iter().any(|item| item.key.first() == Some(&None));
+        for RequiredKey { key, written } in &policy.require {
             let found = items.iter().find(|item| match (key, item.key.first()) {
                 (Some(key), Some(Some(value))) => key.contains(value, order, decimal),
                 (None, Some(None)) => true,
                 _ => false,
             });
             let wanted = required_key(key.as_ref(), order, decimal);
-            let reads_as_null = reads_as_null(report, columns, &wanted);
             let mut check = self.require_group_check(wanted, found.is_some(), order, scan);
-            if check.status == CheckStatus::Failed && reads_as_null {
+            if check.status == CheckStatus::Failed
+                && null_group
+                && reads_as_null(report, columns, written)
+            {
                 check.message = NULL_KEY.to_string();
             }
             checks.push(check);
@@ -507,7 +528,7 @@ impl QualityPolicy {
         checks.extend(policy.require.iter().map(|key| {
             undecided(
                 CheckCode::RequireGroup,
-                Some(required_key(key.as_ref(), None, false)),
+                Some(required_key(key.key.as_ref(), None, false)),
                 Expectation::Present,
             )
         }));
@@ -613,15 +634,16 @@ const NULL_KEY: &str = "the report reads this key as null, so any rows that hold
 
 /// Whether the null vocabulary the report records turns this key into a null
 /// (`NA`, unless `null_values` says otherwise), so no group can carry it.
-fn reads_as_null(report: &ProfileReport, columns: &[String], key: &GroupKey) -> bool {
-    let (Some(column), Some(Some(text))) = (columns.first(), key.first()) else {
+fn reads_as_null(report: &ProfileReport, columns: &[String], written: &[String]) -> bool {
+    let Some(column) = columns.first() else {
         return false;
     };
     report
         .metric_semantics
         .as_ref()
         .and_then(|semantics| semantics.null_tokens.as_ref())
-        .is_some_and(|tokens| tokens.rule_for_column(column).is_text_null(text))
+        .map(|tokens| tokens.rule_for_column(column))
+        .is_some_and(|rule| written.iter().any(|text| rule.is_text_null(text)))
 }
 
 /// The key a required group has in this report.
