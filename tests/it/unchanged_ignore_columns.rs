@@ -643,6 +643,45 @@ fn different_ignored_sets_are_not_evaluated_unless_digest_matches() {
     assert!(wrong.is_empty(), "failures:\n{}", wrong.join("\n"));
 }
 
+/// Ignoring a column says nothing about its past. When it is compared again,
+/// equal bytes prove the content only since the baseline's own scan.
+#[test]
+fn a_column_compared_again_does_not_inherit_the_older_history() {
+    let profile = |body: &str, on: &str, ignore: &[&str]| {
+        Profiler::new()
+            .reference_date(day(on))
+            .unchanged_ignore_columns(ignore.iter().map(|s| s.to_string()).collect())
+            .analyze_bytes(body.as_bytes().to_vec(), FileFormat::Csv, "t.csv")
+            .unwrap()
+    };
+    let (old, new) = ("id,val,note\n1,a,x\n2,b,y\n", "id,val,note\n1,a,z\n2,b,y\n");
+    // `note` changed on 1 March, unseen by a baseline that ignores it.
+    let january = profile(old, "2026-01-01", &["note"]);
+    let march =
+        profile(new, "2026-03-01", &["note"]).for_promotion(&ReportSide::from_report(&january));
+    assert_eq!(march.content_seen.unwrap().first, day("2026-01-01"));
+
+    for (ignore, since, verdict) in [
+        (&["note"][..], "2026-01-01", Verdict::Fail),
+        (&["note", "val"][..], "2026-01-01", Verdict::Fail),
+        (&[][..], "2026-03-01", Verdict::Pass),
+        (&["val"][..], "2026-03-01", Verdict::Pass),
+    ] {
+        let current = profile(new, "2026-03-11", ignore);
+        assert_eq!(
+            evaluate(&current, &march, 30).verdict,
+            verdict,
+            "{ignore:?}"
+        );
+        let promoted = current.for_promotion(&ReportSide::from_report(&march));
+        assert_eq!(
+            promoted.content_seen.unwrap().first,
+            day(since),
+            "{ignore:?}"
+        );
+    }
+}
+
 #[test]
 fn unknown_or_all_ignored_columns_are_refused() {
     let rows = dlt_rows(5, "0001");

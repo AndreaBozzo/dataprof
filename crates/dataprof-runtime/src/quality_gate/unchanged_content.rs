@@ -135,6 +135,21 @@ pub(crate) fn content_change(delta: &ReportDelta, sides: &Sides<&ReportSide>) ->
     }
 }
 
+/// The day the baseline's history vouches for, when the content is unchanged.
+///
+/// A baseline that ignored a column says nothing about that column before its
+/// own scan. If the current report compares the column again, the history
+/// starts at the baseline's last day, where equal bytes prove the content.
+pub(crate) fn unchanged_since(sides: &Sides<&ReportSide>) -> Option<chrono::NaiveDate> {
+    let seen = sides.a.content_seen?;
+    let covered = sides
+        .a
+        .unchanged_ignore_columns
+        .iter()
+        .all(|name| sides.b.unchanged_ignore_columns.contains(name));
+    Some(if covered { seen.first } else { seen.last })
+}
+
 impl QualityPolicy {
     /// The check behind [`Self::max_unchanged_days`].
     pub(super) fn unchanged_days_check(
@@ -144,7 +159,7 @@ impl QualityPolicy {
         max_days: u32,
     ) -> Check {
         let change = content_change(delta, sides);
-        let first_seen = sides.a.content_seen.map(|seen| seen.first);
+        let first_seen = unchanged_since(sides);
         let days = sides.b.content_seen.and_then(|seen| match change {
             ContentChange::Changed => Some(seen.days_unchanged()),
             ContentChange::Unchanged => {

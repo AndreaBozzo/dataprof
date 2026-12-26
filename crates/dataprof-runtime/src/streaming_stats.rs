@@ -1334,6 +1334,11 @@ impl StreamingColumnCollection {
             ..
         } = other;
 
+        // The merged row hashes were made under the lists of the side with rows.
+        if self_rows == 0 && (other_rows > 0 || self.unchanged_ignore_columns.is_empty()) {
+            self.unchanged_ignore_columns = unchanged_ignore_columns;
+        }
+
         if self_rows == 0 && self.columns.is_empty() && self.unique_count_exact_limits.is_empty() {
             self.include_statistics = include_statistics;
             self.unique_count_exact_limits = unique_count_exact_limits;
@@ -1346,9 +1351,6 @@ impl StreamingColumnCollection {
             }
             if self.value_counts.is_empty() {
                 self.value_counts = value_counts;
-            }
-            if self.unchanged_ignore_columns.is_empty() {
-                self.unchanged_ignore_columns = unchanged_ignore_columns;
             }
             self.timeliness_window = timeliness_window;
             self.timeliness_clock_mode = timeliness_clock_mode;
@@ -2089,6 +2091,26 @@ mod tests {
         }
         let usage = stats.memory_usage_bytes();
         assert!(usage < 1_000_000);
+    }
+
+    #[test]
+    fn an_empty_side_takes_the_ignored_columns_of_the_side_with_rows() {
+        let headers = vec!["id".to_string(), "meta".to_string()];
+        let part = |id: &str, meta: &str| {
+            let ignored = ["meta".to_string()];
+            let mut part = StreamingColumnCollection::new().with_unchanged_ignore_columns(&ignored);
+            part.process_record(&headers, [id.to_string(), meta.to_string()]);
+            part
+        };
+        let mut merged = StreamingColumnCollection::new();
+        merged.init_columns(&headers);
+        merged.merge(part("1", "x"));
+        merged.merge(part("2", "y"));
+
+        let mut whole = part("1", "other");
+        whole.process_record(&headers, ["2".to_string(), "values".to_string()]);
+        assert!(whole.row_fingerprint().is_some());
+        assert_eq!(merged.row_fingerprint(), whole.row_fingerprint());
     }
 
     #[test]

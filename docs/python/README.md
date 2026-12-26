@@ -1945,7 +1945,10 @@ is an error, and so is ignoring every column. Use the same list for the baseline
 and for each new report: with different lists the check is inconclusive, unless
 the `content_sha256` values are equal. `columns=` does not replace this option:
 when nothing differs between two reports on a selection of columns, the check is
-inconclusive under the same exception.
+inconclusive under the same exception. When a report compares a column that its
+baseline ignored, the days count from the baseline's last run. Read such reports
+with 0.17 or later: 0.16 does not know the option and takes a different list for
+changed content.
 Row order does not count as a change, and neither does rewriting the same rows
 as different bytes. Every saved report records `content_seen`, with the `first`
 and `last` day its content was seen. `for_promotion()`, and `--promote` on the

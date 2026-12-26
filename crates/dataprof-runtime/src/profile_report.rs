@@ -16,7 +16,7 @@ use dataprof_metrics::{
     QualityAssessment, QualityMetrics, TimelinessMetrics, ValidityMetrics,
 };
 
-use crate::quality_gate::unchanged_content::{ContentChange, content_change};
+use crate::quality_gate::unchanged_content::{ContentChange, content_change, unchanged_since};
 
 /// Version of the serialized `ProfileReport` schema written by this build.
 ///
@@ -2366,9 +2366,7 @@ impl ProfileReport {
     }
 
     fn carry_content_seen(&self, baseline: &crate::ReportSide, promoted: &mut Self) {
-        let (Some(seen), Some(baseline_seen)) =
-            (promoted.content_seen.as_mut(), baseline.content_seen)
-        else {
+        let Some(seen) = promoted.content_seen.as_mut() else {
             return;
         };
         let current = crate::ReportSide::from_report(self);
@@ -2377,8 +2375,10 @@ impl ProfileReport {
             a: baseline,
             b: &current,
         };
-        if content_change(&delta, &sides) == ContentChange::Unchanged {
-            *seen = seen.carried_from(baseline_seen.first);
+        if content_change(&delta, &sides) == ContentChange::Unchanged
+            && let Some(first) = unchanged_since(&sides)
+        {
+            *seen = seen.carried_from(first);
         }
     }
 
