@@ -66,3 +66,28 @@ def test_a_number_column_is_read_by_its_sampled_values() -> None:
     assert report.composite_keys is not None
     assert report.composite_keys[0]["sample_repeated_keys"] == []
     assert report.composite_keys[0]["samples_withheld"]["column"] == "card"
+
+
+def test_uppercase_country_names_are_not_withheld_as_swift_bic(tmp_path: Path) -> None:
+    names = [
+        "COLOMBIA",
+        "THAILAND",
+        "CAMBODIA",
+        "MALAYSIA",
+        "PARAGUAY",
+        "HONDURAS",
+        "PAKISTAN",
+        "SRI LANKA",
+        "BRAZIL",
+        "INDIA",
+    ]
+    rows = [f"{name},{week}" for week in range(20) for name in names] + ["COLOMBIA,1"]
+    csv = tmp_path / "weekly.csv"
+    csv.write_text("country,week\n" + "\n".join(rows) + "\n", encoding="utf-8")
+
+    report = dp.profile(str(csv), unique_keys=[["country", "week"]])
+    assert [f.code for f in report.findings()].count("sensitive_pattern") == 0
+    assert report.composite_keys is not None
+    entry = report.composite_keys[0]
+    assert entry.get("samples_withheld") is None
+    assert entry["sample_repeated_keys"] == [["COLOMBIA", "1"]]
