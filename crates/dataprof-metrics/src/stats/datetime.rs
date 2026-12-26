@@ -55,7 +55,10 @@ use crate::analysis::inference::is_null_like_token;
 use crate::core::config::IsoQualityConfig;
 use crate::quality::TimelinessClockMode;
 use crate::types::{ColumnStats, DATE_GAP_YEAR_LIMIT, DateGap, DateTimeStats, SlashDateOrder};
-use chrono::{Datelike, Days, NaiveDate, NaiveDateTime, Timelike, Utc, Weekday};
+use chrono::{
+    DateTime, Datelike, Days, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta,
+    Timelike, Utc, Weekday,
+};
 use std::collections::{BTreeMap, HashMap};
 
 mod month_names;
@@ -180,6 +183,7 @@ pub(crate) struct ColumnDateSummary {
 }
 
 /// Parse result containing both date and optional time component
+#[derive(Debug, PartialEq)]
 struct ParsedDateTime {
     date: NaiveDate,
     datetime: Option<NaiveDateTime>,
@@ -245,15 +249,113 @@ fn parses_slash(value: &str, format_date: &str, formats_datetime: [&str; 2]) -> 
             .any(|format| NaiveDateTime::parse_from_str(value, format).is_ok())
 }
 
+/// A value written in the common ISO form, read field by field.
+struct IsoValue {
+    date: NaiveDate,
+    /// The time as written, before any offset is applied.
+    time: Option<NaiveTime>,
+    /// Zero for a `Z`, `None` for a value without an offset.
+    offset: Option<FixedOffset>,
+}
+
+/// Read `YYYY-MM-DD`, alone or followed by `T` or a space, `HH:MM`, optional
+/// seconds, an optional fraction of one to nine digits and an optional `Z` or
+/// `±HH:MM`.
+///
+/// Trying chrono's format strings one after the other took a third of a CSV
+/// scan with one timestamp column (#1672). `None` means only that this reader
+/// does not know the value: the caller goes on to the format strings, which
+/// decide every other spelling, a leap second and a date that does not exist.
+/// A value read here must read the same through them.
+fn parse_common_iso(value: &str) -> Option<IsoValue> {
+    fn number(digits: &[u8]) -> Option<u32> {
+        digits.iter().try_fold(0, |number, byte| {
+            byte.is_ascii_digit()
+                .then(|| number * 10 + u32::from(byte - b'0'))
+        })
+    }
+
+    let (date, rest) = value.as_bytes().split_first_chunk::<10>()?;
+    if date[4] != b'-' || date[7] != b'-' {
+        return None;
+    }
+    let year = i32::try_from(number(&date[..4])?).expect("four digits");
+    let date = NaiveDate::from_ymd_opt(year, number(&date[5..7])?, number(&date[8..])?)?;
+    if rest.is_empty() {
+        return Some(IsoValue {
+            date,
+            time: None,
+            offset: None,
+        });
+    }
+
+    let (clock, mut rest) = rest.split_first_chunk::<6>()?;
+    if !matches!(clock[0], b'T' | b' ') || clock[3] != b':' {
+        return None;
+    }
+    let (hour, minute) = (number(&clock[1..3])?, number(&clock[4..])?);
+    let (mut second, mut nanosecond) = (0, 0);
+    if let Some((seconds, after)) = rest.split_first_chunk::<3>()
+        && seconds[0] == b':'
+    {
+        second = number(&seconds[1..])?;
+        rest = after;
+        if let Some(fraction) = rest.strip_prefix(b".") {
+            let digits = fraction.iter().take_while(|b| b.is_ascii_digit()).count();
+            if !(1..=9).contains(&digits) {
+                return None;
+            }
+            nanosecond = number(&fraction[..digits])? * 10_u32.pow(9 - digits as u32);
+            rest = &fraction[digits..];
+        }
+    }
+    let time = NaiveTime::from_hms_nano_opt(hour, minute, second, nanosecond)?;
+    let offset = match rest {
+        [] => None,
+        [b'Z'] => Some(0),
+        [sign @ (b'+' | b'-'), hours @ .., b':', tens, ones] if hours.len() == 2 => {
+            let (hours, minutes) = (number(hours)?, number(&[*tens, *ones])?);
+            if hours > 23 || minutes > 59 {
+                return None;
+            }
+            let seconds = i32::try_from(hours * 3600 + minutes * 60).expect("under a day");
+            Some(if *sign == b'-' { -seconds } else { seconds })
+        }
+        _ => return None,
+    };
+    Some(IsoValue {
+        date,
+        time: Some(time),
+        offset: match offset {
+            Some(seconds) => Some(FixedOffset::east_opt(seconds)?),
+            None => None,
+        },
+    })
+}
+
 /// The instant a value with an offset names, `None` for a value without one.
+///
+/// The common ISO spellings are read directly, the others by
+/// [`parse_zoned_by_format`].
+pub(crate) fn parse_zoned(trimmed: &str) -> Option<DateTime<FixedOffset>> {
+    let Some(iso) = parse_common_iso(trimmed) else {
+        return parse_zoned_by_format(trimmed);
+    };
+    iso.date
+        .and_time(iso.time?)
+        .and_local_timezone(iso.offset?)
+        .single()
+}
+
+/// [`parse_zoned`] through chrono's formats, for every spelling.
 ///
 /// RFC 3339 first (`2023-01-15T10:30:00+02:00`, and with a space for the
 /// `T`), then the ISO forms it leaves out: minutes without seconds, an
 /// hour-only offset and the basic form (#815). Every reader that turns an
 /// offset-bearing value into an instant goes through here, so the date
 /// statistics and the column fingerprint read the same instants.
-pub(crate) fn parse_zoned(trimmed: &str) -> Option<chrono::DateTime<chrono::FixedOffset>> {
-    if let Ok(zoned) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+fn parse_zoned_by_format(trimmed: &str) -> Option<DateTime<FixedOffset>> {
+    if let Ok(zoned) = DateTime::parse_from_rfc3339(trimmed) {
         return Some(zoned);
     }
     // Every zoned form ends with `Z`, `z` or two digits of an offset.
@@ -264,7 +366,7 @@ pub(crate) fn parse_zoned(trimmed: &str) -> Option<chrono::DateTime<chrono::Fixe
     // the caller then tries the naive forms and counts it invalid if none reads.
     ZONED_DATETIMES
         .iter()
-        .find_map(|format| chrono::DateTime::parse_from_str(trimmed, format).ok())
+        .find_map(|format| DateTime::parse_from_str(trimmed, format).ok())
 }
 
 /// Decide how a column's slash dates are read, from the column's own values.
@@ -1030,9 +1132,28 @@ fn may_parse_as_numeric_date(trimmed: &str) -> bool {
 /// Parse one value, reading an ambiguous slash date month-first when
 /// `month_first` is set and day-first otherwise. A slash value that parses in
 /// only one order is read in that order either way.
+///
+/// The common ISO spellings are read directly, the others by
+/// [`parse_flexible_by_format`].
 fn parse_flexible_full(s: &str, month_first: bool) -> Option<ParsedDateTime> {
     let trimmed = s.trim();
+    let Some(iso) = parse_common_iso(trimmed) else {
+        return parse_flexible_by_format(trimmed, month_first);
+    };
+    let datetime = iso.time.map(|time| {
+        // An offset-bearing value is an instant, normalized to UTC.
+        let offset = iso.offset.map_or(0, |offset| offset.local_minus_utc());
+        iso.date.and_time(time) - TimeDelta::seconds(i64::from(offset))
+    });
+    Some(ParsedDateTime {
+        date: datetime.map_or(iso.date, |datetime| datetime.date()),
+        datetime,
+        utc: iso.offset.is_some(),
+    })
+}
 
+/// [`parse_flexible_full`] through chrono's formats, for every spelling.
+fn parse_flexible_by_format(trimmed: &str, month_first: bool) -> Option<ParsedDateTime> {
     if let Some(date) =
         year_month(trimmed).or_else(|| month_names::recognize(trimmed)?.calendar_date())
     {
@@ -1070,7 +1191,7 @@ fn parse_flexible_full(s: &str, month_first: bool) -> Option<ParsedDateTime> {
         // anything else sees it — see the "UTC Offsets" section in the module
         // docs. `Z` values are unaffected (their offset is already zero); the
         // rule only moves values written at a non-zero offset.
-        if let Some(dt) = parse_zoned(trimmed) {
+        if let Some(dt) = parse_zoned_by_format(trimmed) {
             let utc = dt.naive_utc();
             return Some(ParsedDateTime {
                 date: utc.date(),
@@ -1206,6 +1327,117 @@ fn weekday_name(weekday: Weekday) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn assert_reads_as_the_formats(value: &str) {
+        let trimmed = value.trim();
+        for month_first in [false, true] {
+            assert_eq!(
+                parse_flexible_full(trimmed, month_first),
+                parse_flexible_by_format(trimmed, month_first),
+                "{value:?}"
+            );
+        }
+        let zoned = |parsed: Option<DateTime<FixedOffset>>| {
+            parsed.map(|instant| (instant.naive_utc(), *instant.offset()))
+        };
+        assert_eq!(
+            zoned(parse_zoned(trimmed)),
+            zoned(parse_zoned_by_format(trimmed)),
+            "{value:?}"
+        );
+    }
+
+    /// The direct ISO reader is a shortcut, so chrono's formats are the
+    /// reference for every value it accepts (#1672).
+    #[test]
+    fn the_iso_shortcut_reads_what_the_formats_read() {
+        let dates = [
+            "2024-02-29",
+            "2023-02-29",
+            "1900-02-29",
+            "2000-02-29",
+            "0000-01-01",
+            "0001-01-01",
+            "9999-12-31",
+            "2024-00-10",
+            "2024-13-10",
+            "2024-04-31",
+            "2024-01-00",
+        ];
+        let times = [
+            "",
+            "T00:00",
+            " 23:59",
+            "T24:00",
+            "T23:60",
+            "T10:30:00",
+            " 10:30:59",
+            "T23:59:60",
+            "T23:59:60.5",
+            "T10:30:61",
+            "T10:30:00.",
+            "T10:30:00.5",
+            " 10:30:00.123456",
+            "T10:30:00.000000001",
+            "T10:30:00.999999999",
+            "T10:30:00.1234567891",
+            "t10:30:00",
+        ];
+        let offsets = [
+            "",
+            "Z",
+            "z",
+            " Z",
+            "+00:00",
+            "-00:00",
+            "+02:00",
+            "-05:30",
+            "+23:59",
+            "-23:59",
+            "+24:00",
+            "+00:60",
+            "+99:99",
+            "+02",
+            "+0200",
+            "+2:00",
+            "\u{2212}05:00",
+        ];
+        for date in dates {
+            for time in times {
+                for offset in offsets {
+                    assert_reads_as_the_formats(&format!("{date}{time}{offset}"));
+                }
+            }
+        }
+
+        // Every one-character change to each accepted form.
+        let mut read = 0;
+        for form in [
+            "2024-01-15",
+            "2024-01-15T10:30",
+            "2024-01-15 10:30:45",
+            "2024-01-15T10:30:45.125",
+            "2024-01-15T10:30:45Z",
+            "2024-01-15 10:30:45.5+02:00",
+            "2024-01-15T10:30-05:30",
+        ] {
+            assert!(parse_common_iso(form).is_some(), "{form}");
+            for at in 0..=form.len() {
+                let (before, after) = form.split_at(at);
+                let rest = after.get(1..).unwrap_or("");
+                let mut changed = vec![format!("{before}{rest}")];
+                for c in "0123456789-+:. /TtZz,\t\u{e9}\u{663}".chars() {
+                    changed.push(format!("{before}{c}{after}"));
+                    changed.push(format!("{before}{c}{rest}"));
+                }
+                for value in changed {
+                    read += usize::from(parse_common_iso(value.trim()).is_some());
+                    assert_reads_as_the_formats(&value);
+                }
+            }
+        }
+        assert!(read > 500, "only {read} changed values took the shortcut");
+    }
 
     #[test]
     fn pivot_and_clock() {
