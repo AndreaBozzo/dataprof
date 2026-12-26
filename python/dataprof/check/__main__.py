@@ -66,6 +66,7 @@ _POLICY_DEFAULTS: dict[str, Any] = {
     "allowed_values": None,
     "require_metrics": None,
     "require_columns": None,
+    "exact_columns": None,
     "scope": "full_source",
     "max_quality_score_drop": None,
     "max_dimension_score_drops": None,
@@ -552,6 +553,14 @@ def _parser(argv: list[str] | None = None) -> _CheckArgumentParser:
         action="append",
         metavar="NAME",
         help="require a column to be profiled; fails when the source lacks it; repeatable",
+    )
+    parser.add_argument(
+        "--exact-column",
+        dest="exact_columns",
+        action="append",
+        metavar="NAME",
+        help="declare the exact set of columns the source must have (order ignored); "
+        "fails on missing or extra columns; repeatable",
     )
     parser.add_argument(
         "--unique-column",

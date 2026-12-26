@@ -208,6 +208,7 @@ class ProfileReport:
         max_row_count_drop: float | None = ...,
         max_row_count_growth: float | None = ...,
         require_columns: Sequence[str] | None = ...,
+        exact_columns: Sequence[str] | None = ...,
         forbid_removed_columns: bool = ...,
         forbid_added_columns: bool = ...,
         forbid_findings: Sequence[str] | None = ...,

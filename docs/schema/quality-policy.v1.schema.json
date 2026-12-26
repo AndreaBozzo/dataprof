@@ -349,6 +349,21 @@
       ],
       "description": "Required inferred `data_type` per named column (`\"*\"` is refused)."
     },
+    "exact_columns": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Exact set of column names the source must have (order ignored; needs no baseline)."
+    },
     "forbid_added_columns": {
       "default": false,
       "description": "Fail when the report profiles a column that the baseline did not profile (requires a baseline).",

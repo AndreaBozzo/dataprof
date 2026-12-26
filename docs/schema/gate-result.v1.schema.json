@@ -399,6 +399,11 @@
           "type": "string"
         },
         {
+          "const": "exact_columns",
+          "description": "The source's column set must match the declared columns exactly (#1675).",
+          "type": "string"
+        },
+        {
           "const": "forbid_removed_column",
           "description": "A column the baseline profiled must still be profiled.",
           "type": "string"
@@ -798,6 +803,19 @@
           "properties": {
             "comparison": {
               "const": "present",
+              "type": "string"
+            }
+          },
+          "required": [
+            "comparison"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The column must not be in the source (outside `exact_columns`, #1675).",
+          "properties": {
+            "comparison": {
+              "const": "absent",
               "type": "string"
             }
           },

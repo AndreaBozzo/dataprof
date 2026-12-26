@@ -67,6 +67,7 @@ mod entry_points;
 mod error_contract;
 mod error_hint_commands;
 mod exact_accuracy_rules;
+mod exact_columns;
 mod exact_consistency_precision;
 mod exact_median_interpolation;
 mod exact_order_statistics;

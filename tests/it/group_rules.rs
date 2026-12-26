@@ -650,6 +650,7 @@ fn a_rule_about_the_table_is_refused_inside_groups() {
         ("max_date_lag_increase", json!({"d": 1})),
         ("max_unchanged_days", json!(1)),
         ("require_columns", json!(["a"])),
+        ("exact_columns", json!(["a"])),
         ("forbid_removed_columns", json!(true)),
         ("forbid_added_columns", json!(true)),
         ("forbid_findings", json!(["all_null"])),

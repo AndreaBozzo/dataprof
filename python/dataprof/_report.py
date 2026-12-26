@@ -283,6 +283,7 @@ _CHECK_POLICY_DEFAULTS: dict[str, _Any] = {
     "max_row_count_drop": None,
     "max_row_count_growth": None,
     "require_columns": None,
+    "exact_columns": None,
     "forbid_removed_columns": False,
     "forbid_added_columns": False,
     "forbid_findings": None,
@@ -1294,6 +1295,7 @@ class ProfileReport:
         max_row_count_drop: float | None = None,
         max_row_count_growth: float | None = None,
         require_columns: _Sequence[str] | None = None,
+        exact_columns: _Sequence[str] | None = None,
         forbid_removed_columns: bool = _FORBID_REMOVED_COLUMNS_UNSET,
         forbid_added_columns: bool = _FORBID_ADDED_COLUMNS_UNSET,
         forbid_findings: _Sequence[str] | None = None,
@@ -1578,6 +1580,18 @@ class ProfileReport:
                 cannot establish unchanged rows in an older baseline.
             require_columns: Columns this report must have; needs no baseline.
                 One check per name, in name order.
+            exact_columns: Exact set of columns the source must have (order
+                ignored; needs no baseline). Fails on each missing declared
+                column (``expected`` ``{"comparison": "present"}``) and on
+                each extra column in the report (``expected``
+                ``{"comparison": "absent"}``), in sorted name order. An empty
+                list is refused. Under ``"full_source"``, a report whose
+                profiled columns may not be all of its source's (a
+                ``columns=`` projection, an unrecorded selection, or an
+                incomplete scan of a source that does not declare its columns
+                up front) adds an unevaluated check with ``column=None``, so
+                it never passes unseen; an already-observed extra column still
+                fails.
             forbid_removed_columns: Require every column the baseline profiled
                 to be profiled still. One check per baseline column.
             forbid_added_columns: Allow no column the baseline did not profile:
@@ -1714,6 +1728,7 @@ class ProfileReport:
             "max_row_count_drop": max_row_count_drop,
             "max_row_count_growth": max_row_count_growth,
             "require_columns": require_columns,
+            "exact_columns": exact_columns,
             "forbid_removed_columns": forbid_removed_columns,
             "forbid_added_columns": forbid_added_columns,
             "forbid_findings": forbid_findings,

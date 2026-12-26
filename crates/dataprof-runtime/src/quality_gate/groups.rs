@@ -151,6 +151,7 @@ impl GroupPolicy {
             ),
             (rules.max_unchanged_days.is_some(), "max_unchanged_days"),
             (!rules.require_columns.is_empty(), "require_columns"),
+            (rules.exact_columns.is_some(), "exact_columns"),
             (rules.forbid_removed_columns, "forbid_removed_columns"),
             (rules.forbid_added_columns, "forbid_added_columns"),
             (!rules.forbid_findings.is_empty(), "forbid_findings"),

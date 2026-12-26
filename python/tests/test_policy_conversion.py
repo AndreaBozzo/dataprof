@@ -34,6 +34,8 @@ def report() -> dp.ProfileReport:
         ({"max_null_count": UserDict({"x": 1})}, {"max_null_count": {"x": 1}}),
         ({"require_columns": UserList(["id"])}, {"require_columns": ["id"]}),
         ({"require_columns": ("id", "id")}, {"require_columns": ["id"]}),
+        ({"exact_columns": UserList(["id", "x"])}, {"exact_columns": ["id", "x"]}),
+        ({"exact_columns": ("id", "id", "x")}, {"exact_columns": ["id", "x"]}),
         ({"unique_columns": ("id", ("id", "x"))}, {"unique_columns": ["id", ["id", "x"]]}),
         ({"require_metrics": {"quality"}}, {"require_metrics": ["quality"]}),
         ({"max_value": {"x": Fraction(1, 10)}}, {"max_value": {"x": 0.1}}),
@@ -73,6 +75,7 @@ def test_an_object_reads_as_the_plain_value(
         ({"min_quality_score": Fraction(301, 3)}, "Fraction(301, 3)"),
         ({"scope": "it's\n"}, '"it\'s\\n"'),
         ({"require_columns": {"id"}}, "{'id'}"),
+        ({"exact_columns": {"id"}}, "{'id'}"),
         ({"max_null_count": {"x": [1, None, {"a": True}]}}, "[1, None, {'a': True}]"),
     ],
 )

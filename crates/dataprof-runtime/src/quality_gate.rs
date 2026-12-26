@@ -101,11 +101,14 @@
 //!
 //! Rules about the column set decide on whether a column is there.
 //! [`QualityPolicy::require_columns`] names columns the report must have;
-//! [`QualityPolicy::forbid_removed_columns`] requires every baseline column,
-//! and [`QualityPolicy::forbid_added_columns`] allows no column the baseline
-//! lacked. A missing column fails such a rule only when the side without it
-//! shows its source lacks it: that side recorded its column selection, the
-//! selection included the column, and its column set covers the whole source.
+//! [`QualityPolicy::exact_columns`] states the exact set of columns the source
+//! must have without a baseline (failing on missing and extra columns, order
+//! ignored); [`QualityPolicy::forbid_removed_columns`] requires every baseline
+//! column, and [`QualityPolicy::forbid_added_columns`] allows no column the
+//! baseline lacked. A missing column fails such a rule only when the side
+//! without it shows its source lacks it: that side recorded its column
+//! selection, the selection included the column, and its column set covers the
+//! whole source.
 //! A source that declares its columns up front (a CSV header, a Parquet
 //! schema, a DataFrame, a query result) covers it however few rows were read;
 //! for JSON, JSONL and a list of records the columns are the keys of the records read,
@@ -358,6 +361,8 @@ pub enum PolicyError {
     },
     /// A key group is empty or names a column more than once.
     InvalidUniqueKey(Vec<String>),
+    /// `exact_columns` listed no columns.
+    EmptyExactColumns,
     /// A rule about the whole table stands inside [`QualityPolicy::groups`],
     /// where a group has nothing for it to read.
     #[non_exhaustive]
@@ -420,6 +425,9 @@ impl fmt::Display for PolicyError {
                     f,
                     "unique key {columns:?} must be nonempty with distinct columns"
                 )
+            }
+            Self::EmptyExactColumns => {
+                write!(f, "exact_columns must list at least one column name")
             }
             Self::NotAGroupRule { rule } => write!(
                 f,
@@ -689,6 +697,8 @@ pub enum CheckCode {
     MaxDistinctDrop,
     /// A named column must be profiled.
     RequireColumn,
+    /// The source's column set must match the declared columns exactly (#1675).
+    ExactColumns,
     /// A column the baseline profiled must still be profiled.
     ForbidRemovedColumn,
     /// A column the report profiled must be one the baseline profiled.
@@ -737,6 +747,7 @@ impl fmt::Display for CheckCode {
             Self::MaxUnchangedDays => write!(f, "max_unchanged_days"),
             Self::MaxDistinctDrop => write!(f, "max_distinct_drop"),
             Self::RequireColumn => write!(f, "require_column"),
+            Self::ExactColumns => write!(f, "exact_columns"),
             Self::ForbidRemovedColumn => write!(f, "forbid_removed_column"),
             Self::ForbidAddedColumn => write!(f, "forbid_added_column"),
             Self::ForbidFinding => write!(f, "forbid_finding"),
@@ -851,6 +862,8 @@ pub enum Expectation {
     },
     /// The column must be profiled. No number is compared.
     Present,
+    /// The column must not be in the source (outside `exact_columns`, #1675).
+    Absent,
     /// The column must be one the baseline profiled. No number is compared.
     InBaseline,
     /// The column's fingerprint must equal the baseline's.
@@ -880,6 +893,7 @@ impl fmt::Display for Expectation {
                 write!(f, "a relative change of at most {value}%")
             }
             Self::Present => write!(f, "present"),
+            Self::Absent => write!(f, "absent"),
             Self::InBaseline => write!(f, "in the baseline"),
             Self::Unchanged => write!(f, "unchanged from the baseline"),
             Self::InAllowedSet { value } => write!(f, "in the allowed set of {value} values"),
@@ -1518,6 +1532,7 @@ pub struct QualityPolicy {
     max_row_count_drop: Option<f64>,
     max_row_count_growth: Option<f64>,
     require_columns: BTreeSet<String>,
+    exact_columns: Option<BTreeSet<String>>,
     forbid_removed_columns: bool,
     forbid_added_columns: bool,
     forbid_findings: BTreeSet<FindingCode>,
@@ -1969,6 +1984,27 @@ impl QualityPolicy {
         self
     }
 
+    /// Require the source's column set to match `columns` exactly (order
+    /// ignored; needs no baseline, #1675).
+    ///
+    /// Produces one check per declared column (`expected`: `present`, in name
+    /// order) and one failing check per extra column present in the report
+    /// (`expected`: `absent`, in name order). An extra column already observed
+    /// fails even on a partial scan or a column selection. Under
+    /// [`PolicyScope::FullSource`], a report whose profiled columns may not be
+    /// all of its source's (a `columns=` selection, an unrecorded selection,
+    /// or an incomplete scan of a source that does not declare its columns up
+    /// front) also gets one unnamed check left unevaluated, so it never passes
+    /// unseen. Passing an empty list is refused by [`validate`](Self::validate).
+    pub fn exact_columns<I, S>(mut self, columns: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.exact_columns = Some(columns.into_iter().map(Into::into).collect());
+        self
+    }
+
     /// Require every column the baseline profiled to be profiled still. The
     /// rule is about the columns the baseline recorded: a column its source
     /// held but it did not profile (a projection, or a key past a partial
@@ -2192,6 +2228,11 @@ impl QualityPolicy {
                 return Err(PolicyError::InvalidUniqueKey(columns.clone()));
             }
         }
+        if let Some(columns) = &self.exact_columns
+            && columns.is_empty()
+        {
+            return Err(PolicyError::EmptyExactColumns);
+        }
         if let Some(min) = self.min_quality_score {
             check_percentage(CheckCode::MinQualityScore, None, min)?;
         }
@@ -2322,6 +2363,7 @@ impl QualityPolicy {
             && self.allowed_values.is_empty()
             && self.require_metrics.is_empty()
             && self.require_columns.is_empty()
+            && self.exact_columns.is_none()
             && self.forbid_findings.is_empty()
             && self.groups.as_ref().is_none_or(|groups| groups.is_empty())
             && !self.has_change_rules()
@@ -3830,6 +3872,37 @@ impl QualityPolicy {
             let names = column_names(&side);
             for column in &self.require_columns {
                 checks.push(self.require_column_check(&side, &names, column));
+            }
+        }
+        if let Some(exact) = &self.exact_columns {
+            let side = ReportSide::from_report(report);
+            let names = column_names(&side);
+            for column in exact {
+                checks.push(self.exact_column_present_check(&side, &names, column));
+            }
+            // Extra columns in sorted name order so every format and route
+            // reports the same violations in a stable order.
+            let extras: BTreeSet<&str> = side
+                .columns()
+                .iter()
+                .map(|column| column.name.as_str())
+                .filter(|name| !exact.contains(*name))
+                .collect();
+            for column in extras {
+                checks.push(self.column_check(
+                    CheckCode::ExactColumns,
+                    column,
+                    Expectation::Absent,
+                    &side,
+                    None,
+                    CheckStatus::Failed,
+                    "the source has a column that exact_columns does not list",
+                ));
+            }
+            if self.scope == PolicyScope::FullSource
+                && let Some(reason) = unenumerated_columns(&side)
+            {
+                checks.push(self.unprofiled_exact_columns_check(&side, reason));
             }
         }
         if let Some(min) = self.min_rows {
@@ -6538,6 +6611,76 @@ impl QualityPolicy {
             status,
             message,
         )
+    }
+
+    fn exact_column_present_check(
+        &self,
+        current: &ReportSide,
+        current_names: &HashSet<&str>,
+        column: &str,
+    ) -> Check {
+        let status = if current_names.contains(column) {
+            CheckStatus::Passed
+        } else {
+            self.absence_status(current, column, NotEvaluated::ColumnNotProfiled)
+        };
+        let message = match &status {
+            CheckStatus::NotApplicable => NO_BASELINE,
+            CheckStatus::Passed => "the declared column was profiled",
+            CheckStatus::Failed => "the declared column is not in the source the report read",
+            CheckStatus::NotEvaluated(NotEvaluated::ColumnNotProfiled) => {
+                "the run's column selection left the declared column out"
+            }
+            CheckStatus::NotEvaluated(NotEvaluated::SettingUnrecorded { .. }) => {
+                "the report does not record which columns it selected, so a missing column \
+                 cannot be shown to be absent from the source"
+            }
+            CheckStatus::NotEvaluated(_) => {
+                "the declared column is not in the records read, and the records that were not \
+                 read may hold it"
+            }
+        };
+        self.column_check(
+            CheckCode::ExactColumns,
+            column,
+            Expectation::Present,
+            current,
+            None,
+            status,
+            message,
+        )
+    }
+
+    /// The `exact_columns` statement about source columns the report did not
+    /// profile: never decided under `FullSource`, since nothing profiled shows
+    /// whether an extra column exists outside what was read.
+    fn unprofiled_exact_columns_check(&self, current: &ReportSide, reason: NotEvaluated) -> Check {
+        let message = match &reason {
+            NotEvaluated::ColumnNotProfiled => {
+                "the run profiled a column selection, which may have left out a source column \
+                 not in exact_columns"
+            }
+            NotEvaluated::SettingUnrecorded { .. } => {
+                "the report does not record which columns it selected, so its columns may not \
+                 be all of its source's"
+            }
+            _ => {
+                "the report read part of its source, and the records it did not read may hold \
+                 a column not in exact_columns"
+            }
+        };
+        Check {
+            column: None,
+            ..self.column_check(
+                CheckCode::ExactColumns,
+                "",
+                Expectation::Absent,
+                current,
+                None,
+                CheckStatus::NotEvaluated(reason),
+                message,
+            )
+        }
     }
 
     fn forbid_removed_check(
