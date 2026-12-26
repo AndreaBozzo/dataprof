@@ -88,6 +88,9 @@ pub struct ProfilerConfig {
     pub unique_keys: Vec<Vec<String>>,
     /// Maximum distinct keys retained per group.
     pub unique_keys_exact_limit: Option<usize>,
+    /// Columns excluded from the whole-row fingerprint used by
+    /// `max_unchanged_days` (#1661).
+    pub unchanged_ignore_columns: Vec<String>,
     /// Columns whose numeric values are expected to be non-negative.
     pub positive_columns: Vec<String>,
     /// Columns that should be treated as semantic identifiers, not measures.
@@ -131,6 +134,7 @@ impl Default for ProfilerConfig {
             group_limit: None,
             unique_keys: Vec::new(),
             unique_keys_exact_limit: None,
+            unchanged_ignore_columns: Vec::new(),
             positive_columns: Vec::new(),
             identifier_columns: Vec::new(),
             temporal_columns: Vec::new(),
@@ -503,6 +507,15 @@ impl Profiler {
     /// Retain this many distinct keys per group. The default is one million.
     pub fn unique_keys_exact_limit(mut self, limit: usize) -> Self {
         self.config.unique_keys_exact_limit = Some(limit);
+        self
+    }
+
+    /// Leave the named columns out of the whole-row fingerprint used by
+    /// `max_unchanged_days` (#1661).
+    ///
+    /// Ignored columns stay in the report and in every other rule and metric.
+    pub fn unchanged_ignore_columns(mut self, columns: Vec<String>) -> Self {
+        self.config.unchanged_ignore_columns = columns;
         self
     }
 
@@ -1066,6 +1079,7 @@ impl Profiler {
             .with_group_limit(self.config.group_limit)
             .with_unique_keys(self.config.unique_keys.clone())
             .with_unique_keys_exact_limit(self.config.unique_keys_exact_limit)
+            .with_unchanged_ignore_columns(self.config.unchanged_ignore_columns.clone())
             .with_semantic_hints(hints)
     }
 

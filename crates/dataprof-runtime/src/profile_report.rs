@@ -812,6 +812,11 @@ pub struct AnalysisSettings {
     )]
     #[schemars(with = "crate::UniqueKeySettings")]
     pub unique_keys: Option<crate::UniqueKeySettings>,
+    /// Columns excluded from the whole-row fingerprint used by
+    /// `max_unchanged_days`, sorted and deduplicated (#1661). Absent when
+    /// none were ignored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unchanged_ignore_columns: Vec<String>,
 }
 
 /// A start/end column pair declared through `temporal_pairs`.
@@ -908,6 +913,7 @@ impl AnalysisSettings {
             value_counts: options.value_counts().clone(),
             group_by: GroupBySettings::from_options(options),
             unique_keys: crate::UniqueKeySettings::from_options(options),
+            unchanged_ignore_columns: options.unchanged_ignore_columns().to_vec(),
         }
     }
 }
