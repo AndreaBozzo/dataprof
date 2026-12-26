@@ -537,7 +537,7 @@ fn exponent_in_range(number: &str) -> bool {
 
 /// Every key a policy document can hold, in the order they are checked.
 #[doc(hidden)]
-pub const POLICY_KEYS: [&str; 37] = [
+pub const POLICY_KEYS: [&str; 38] = [
     "scope",
     "timeliness_clock",
     "min_rows",
@@ -563,6 +563,7 @@ pub const POLICY_KEYS: [&str; 37] = [
     "max_row_count_drop",
     "max_row_count_growth",
     "require_columns",
+    "exact_columns",
     "forbid_value_changes",
     "forbid_new_values",
     "forbid_date_regression",
@@ -851,6 +852,16 @@ impl PolicyDocument {
                     p = p.max_row_count_growth(growth(key, value)?);
                 }
                 "require_columns" => p = p.require_columns(names(key, value, "column names")?),
+                "exact_columns" if given => {
+                    let columns = names(key, value, "column names")?;
+                    if columns.is_empty() {
+                        return refuse(
+                            key,
+                            format!("{key} must list at least one column name, got []"),
+                        );
+                    }
+                    p = p.exact_columns(columns);
+                }
                 "forbid_value_changes" => {
                     p = p.forbid_value_changes(names(key, value, "column names")?);
                 }

@@ -221,6 +221,14 @@ def test_parity_with_cli_across_all_policy_files_and_keys(
             None,
         ),
         (
+            "entrypoint_exact_columns",
+            sample_csv,
+            json.dumps({"exact_columns": ["id", "amount"]}).encode("utf-8"),
+            [],
+            {},
+            None,
+        ),
+        (
             "entrypoint_min_rows_one",
             sample_csv,
             b'{"min_rows": 1}',

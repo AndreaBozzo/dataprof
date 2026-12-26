@@ -1141,6 +1141,7 @@ if not result.passed:
 | `max_row_count_drop` | `float` | How far the row count may fall, in percent (0--100) of the baseline's `rows_processed` (0.14+) |
 | `max_row_count_growth` | `float` | How far the row count may grow, in percent of the baseline's, 0 or more (0.14+) |
 | `require_columns` | `list[str]` | Columns this report must have; needs no baseline |
+| `exact_columns` | `list[str]` | Exact set of columns this report's source must have (order ignored); fails on missing or extra columns; needs no baseline |
 | `forbid_removed_columns` | `bool` | Every column the baseline profiled must still be profiled |
 | `forbid_added_columns` | `bool` | No column the baseline did not profile: a closed schema |
 | `forbid_findings` | `list[str]` | `findings()` codes the report must not hold, such as `"locale_numbers"`; needs no baseline (0.14+) |
@@ -1944,7 +1945,8 @@ content is known to be unchanged but the baseline lacks `content_seen`
 A change starts a new count.
 
 **Rules about the column set (0.13+).** `require_columns` names columns the
-report must have, and needs no baseline. With a baseline,
+report must have, and `exact_columns` states the exact set of columns the source
+must have (order ignored), neither needing a baseline. With a baseline,
 `forbid_removed_columns=True` requires every baseline column and
 `forbid_added_columns=True` allows no new one:
 
@@ -1952,15 +1954,19 @@ report must have, and needs no baseline. With a baseline,
 result = dp.profile("orders.csv").check(
     baseline=baseline,
     require_columns=["order_id", "customer_id"],
+    exact_columns=["order_id", "customer_id", "amount"],
     forbid_removed_columns=True,
     forbid_added_columns=True,
 )
 ```
 
-Each makes one check per column: per name for `require_columns`, per baseline
-column for `forbid_removed_columns`, per column of this report for
-`forbid_added_columns`, with `expected` `{"comparison": "present"}` or
-`{"comparison": "in_baseline"}`. A missing column fails only when the side
+Each makes one check per column: per name for `require_columns`, per declared
+column plus each extra profiled column in sorted name order for `exact_columns`,
+per baseline column for `forbid_removed_columns`, per column of this report for
+`forbid_added_columns`, with `expected` `{"comparison": "present"}`,
+`{"comparison": "absent"}` (for extra columns outside `exact_columns`), or
+`{"comparison": "in_baseline"}`. An empty `exact_columns` list is refused.
+A missing column fails only when the side
 without it shows its source lacks it: it recorded its column selection
 (`analysis_settings["columns"]`, from 0.13), the selection included the column,
 and its column set covers the whole source. A CSV header, a Parquet schema, a
@@ -1976,13 +1982,14 @@ check is unevaluated, with `setting_changed` or `setting_unrecorded` on the
 setting `columns`, `column_not_profiled` for a required column the run did not select, or
 `evidence_incomplete`.
 
-`forbid_added_columns` checks the columns this report profiled, so under
-`scope="full_source"` a report whose profiled columns may not be all of its
-source's gets one more check, with no `column`, left unevaluated: a `columns=`
-projection (`column_not_profiled`), a report saved before the selection was
-recorded (`setting_unrecorded`), or a column set covering part of the source,
-such as a JSON or JSONL run stopped by `max_rows` (`evidence_incomplete`). The
-verdict is then inconclusive rather than a pass.
+`exact_columns` and `forbid_added_columns` check the columns this report
+profiled, so under `scope="full_source"` a report whose profiled columns may
+not be all of its source's gets one more check, with no `column`, left
+unevaluated: a `columns=` projection (`column_not_profiled`), a report saved
+before the selection was recorded (`setting_unrecorded`), or a column set
+covering part of the source, such as a JSON, JSONL, or list-of-records run
+stopped by `max_rows` (`evidence_incomplete`). The verdict is then inconclusive
+rather than a pass, while an extra column already observed still fails.
 
 `forbid_removed_columns` is about the columns the baseline recorded. A column
 its source held but it did not profile, because of a projection or a key past
@@ -2253,7 +2260,7 @@ Flags replace the corresponding policy-file key in full. For example,
 `--max-null '*=10'` replaces the entire `max_null_percentage` mapping, including
 any column-specific entries. Repeat `--max-null COLUMN=PERCENT`,
 `--max-null-count COLUMN=COUNT` (0.13.1+), `--max-invalid-percentage COLUMN=PERCENT`, `--min-dimension NAME=PERCENT`,
-`--require-metric NAME`, `--require-column NAME`, `--unique-column NAME` (0.14+),
+`--require-metric NAME`, `--require-column NAME`, `--exact-column NAME`, `--unique-column NAME` (0.14+),
 or `--forbid-finding CODE` (0.14+) to supply multiple entries; the last occurrence of a repeated mapping key wins.
 `--unique-key country,year` is repeatable and requests a group from each
 source before evaluating it. Combine it with `--unique-column id` for both
