@@ -810,3 +810,42 @@ fn merged_counts_follow_the_final_extreme_precision() {
     left.merge(&part(&["-2"], -1.0));
     assert!(left.finish_profile().value_bounds.is_none());
 }
+
+/// Typed cells are counted on their own path, apart from text ones.
+#[cfg(feature = "parquet")]
+#[test]
+fn typed_parquet_columns_count_against_their_bounds() {
+    use arrow::array::{ArrayRef, Float64Array, Int64Array};
+    use arrow::record_batch::RecordBatch;
+    use parquet::arrow::ArrowWriter;
+    use std::sync::Arc;
+
+    let whole = Int64Array::from(vec![Some(5), Some(-3), None, Some(-9), Some(7)]);
+    let float = Float64Array::from(vec![Some(-0.5), Some(0.0), Some(9.5), None, Some(5.0)]);
+    let batch = RecordBatch::try_from_iter([
+        ("whole", Arc::new(whole) as ArrayRef),
+        ("float", Arc::new(float) as ArrayRef),
+    ])
+    .unwrap();
+    let file = tempfile::NamedTempFile::with_suffix(".parquet").unwrap();
+    let mut writer = ArrowWriter::try_new(file.reopen().unwrap(), batch.schema(), None).unwrap();
+    writer.write(&batch).unwrap();
+    writer.close().unwrap();
+
+    let policy = QualityPolicy::new()
+        .min_value("whole", 0.0)
+        .max_value("whole", 5.0)
+        .min_value("float", 0.0)
+        .max_value("float", 5.0);
+    let report = Profiler::new()
+        .value_bounds_from_policy(&policy)
+        .analyze_file(file.path())
+        .unwrap();
+    let counts = |name: &str| {
+        let column = report.column_profiles.iter().find(|c| c.name == name);
+        let bounds = column.unwrap().value_bounds.unwrap();
+        (bounds.below_min, bounds.above_max)
+    };
+    assert_eq!(counts("whole"), (2, 1));
+    assert_eq!(counts("float"), (1, 1));
+}
