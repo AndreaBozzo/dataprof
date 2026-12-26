@@ -70,6 +70,7 @@ _NAME_LISTS = {
     "positive_columns": "column names",
     "identifier_columns": "column names",
     "temporal_columns": "column names",
+    "unchanged_ignore_columns": "column names",
 }
 
 

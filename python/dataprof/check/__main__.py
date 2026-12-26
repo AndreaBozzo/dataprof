@@ -713,6 +713,13 @@ def _parser(argv: list[str] | None = None) -> _CheckArgumentParser:
         help="treat a column as an identifier (repeatable)",
     )
     parser.add_argument(
+        "--unchanged-ignore-column",
+        dest="unchanged_ignore_columns",
+        action="append",
+        metavar="COLUMN",
+        help="leave a column out of the whole-row comparison for --max-unchanged-days (repeatable)",
+    )
+    parser.add_argument(
         "--temporal-column",
         dest="temporal_columns",
         action="append",
@@ -1148,6 +1155,7 @@ def _profile_for_policy(
         group_limit=args.group_limit,
         unique_keys=policy.unique_keys or None,
         unique_keys_exact_limit=args.unique_keys_exact_limit,
+        unchanged_ignore_columns=args.unchanged_ignore_columns,
         threads=args.threads,
         source_version=args.source_version,
         content_digest=args.content_digest,

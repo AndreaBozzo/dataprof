@@ -130,6 +130,13 @@
           },
           "type": "array"
         },
+        "unchanged_ignore_columns": {
+          "description": "Columns excluded from the whole-row fingerprint used by\n`max_unchanged_days`, sorted and deduplicated (#1661). Absent when\nnone were ignored.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "unique_count_exact_limits": {
           "additionalProperties": {
             "format": "uint",

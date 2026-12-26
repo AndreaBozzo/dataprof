@@ -432,16 +432,26 @@ impl ReportAssembler {
         report.composite_keys = self.composite_keys;
         report.groups = self.groups;
         report.source_identity = self.source_identity;
-        if report
-            .column_profiles
-            .iter()
-            .all(|c| c.fingerprint.is_some())
-            && report
-                .analysis_settings
-                .as_ref()
-                .is_some_and(|s| matches!(s.columns, crate::ColumnSelection::All))
+        if let Some(settings) = report.analysis_settings.as_ref()
+            && matches!(settings.columns, crate::ColumnSelection::All)
         {
-            report.row_fingerprint = self.row_fingerprint;
+            let is_ignored = |name: &str| {
+                settings
+                    .unchanged_ignore_columns
+                    .binary_search_by(|col| col.as_str().cmp(name))
+                    .is_ok()
+            };
+            let has_compared_column = report.column_profiles.is_empty()
+                || report.column_profiles.iter().any(|c| !is_ignored(&c.name));
+            if has_compared_column
+                && report
+                    .column_profiles
+                    .iter()
+                    .filter(|c| !is_ignored(&c.name))
+                    .all(|c| c.fingerprint.is_some())
+            {
+                report.row_fingerprint = self.row_fingerprint;
+            }
         }
         if let Some(date) = reference_date {
             report.content_seen = Some(ContentSeen::on(date));

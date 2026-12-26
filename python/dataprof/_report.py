@@ -724,6 +724,10 @@ class ProfileReport:
         both reports declare the same pairs. Absent from a report written
         before 0.14, which recorded only the columns the pairs named.
 
+        ``unchanged_ignore_columns`` lists the columns excluded from the
+        whole-row fingerprint used by ``max_unchanged_days``, sorted and
+        deduplicated. Absent when none were ignored.
+
         ``None`` for a report loaded from a document written before dataprof
         recorded them: the settings are unknown, not the defaults.
         """

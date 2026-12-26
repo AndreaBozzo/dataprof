@@ -1066,9 +1066,12 @@ impl RecordBatchAnalyzer {
         } else {
             None
         };
-        let row_fingerprint = self
-            .row_fingerprint
-            .finish(self.column_analyzers.values().map(|c| &c.state));
+        let row_fingerprint = self.row_fingerprint.finish(
+            self.column_analyzers
+                .iter()
+                .filter(|(name, _)| !self.options.is_unchanged_ignored(name))
+                .map(|(_, c)| &c.state),
+        );
         let states = self.column_order.into_iter().map(|name| {
             let column = self
                 .column_analyzers
@@ -1110,13 +1113,9 @@ impl RecordBatchAnalyzer {
         &mut self,
         schema: &arrow::datatypes::Schema,
     ) -> Result<(), DataProfilerError> {
-        self.options.validate_null_values(
-            &schema
-                .fields()
-                .iter()
-                .map(|f| f.name().clone())
-                .collect::<Vec<_>>(),
-        )?;
+        let names: Vec<String> = schema.fields().iter().map(|f| f.name().clone()).collect();
+        self.options.validate_null_values(&names)?;
+        self.options.validate_unchanged_ignore_columns(&names)?;
         self.initialize_projected_schema(schema)
     }
 
@@ -1361,16 +1360,26 @@ impl RecordBatchAnalyzer {
             jobs.push(BatchJob::Column(index, analyzer));
         }
 
+        let ignored_for_row_fp: Vec<bool> = schema
+            .fields()
+            .iter()
+            .map(|field| self.options.is_unchanged_ignored(field.name()))
+            .collect();
         let csv_text = self.csv_text;
         let observe_column = |column_index: usize,
                               analyzer: &mut ColumnAnalyzer,
                               rows: &mut [RowCells]|
          -> Result<(), DataProfilerError> {
             let column = &classified[column_index];
-            analyzer.state.begin_row_hashes();
+            let track_row_fp = !ignored_for_row_fp[column_index];
+            if track_row_fp {
+                analyzer.state.begin_row_hashes();
+            }
             if csv_text {
                 observe_utf8_array(&mut analyzer.state, column.as_ref(), missing[column_index])?;
-                analyzer.state.finish_row_hashes(column.as_ref(), rows);
+                if track_row_fp {
+                    analyzer.state.finish_row_hashes(column.as_ref(), rows);
+                }
                 return Ok(());
             }
             if container_markers.get(column_index).is_some_and(|markers| {
@@ -1398,7 +1407,9 @@ impl RecordBatchAnalyzer {
                     non_text,
                 )?;
             }
-            analyzer.state.finish_row_hashes(column.as_ref(), rows);
+            if track_row_fp {
+                analyzer.state.finish_row_hashes(column.as_ref(), rows);
+            }
             Ok(())
         };
         let cells = batch.num_rows().saturating_mul(classified.len());

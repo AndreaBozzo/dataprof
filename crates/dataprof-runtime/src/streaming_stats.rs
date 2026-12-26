@@ -560,6 +560,7 @@ pub struct StreamingColumnCollection {
     group_value_bounds: BTreeMap<String, dataprof_core::ValueBounds>,
     composite_keys: crate::CompositeKeyTracker,
     groups: Option<GroupTracker<RowGroupState>>,
+    unchanged_ignore_columns: Vec<String>,
     timeliness_window: TimelinessWindow,
     timeliness_clock_mode: TimelinessClockMode,
     temporal_pairs: TemporalPairTracker,
@@ -596,6 +597,7 @@ impl StreamingColumnCollection {
             group_value_bounds: BTreeMap::new(),
             composite_keys: crate::CompositeKeyTracker::default(),
             groups: None,
+            unchanged_ignore_columns: Vec::new(),
             timeliness_window,
             timeliness_clock_mode,
             temporal_pairs: TemporalPairTracker::default(),
@@ -618,6 +620,7 @@ impl StreamingColumnCollection {
             .with_value_bounds(options.value_bounds())
             .with_unique_keys(options)
             .with_group_by(options)
+            .with_unchanged_ignore_columns(options.unchanged_ignore_columns())
             .with_timeliness(options)
     }
 
@@ -695,6 +698,22 @@ impl StreamingColumnCollection {
             .group_by()
             .map(|column| GroupTracker::new(column, options.group_limit()));
         self
+    }
+
+    /// Exclude named columns from the whole-row fingerprint before any records
+    /// are processed (#1661).
+    pub fn with_unchanged_ignore_columns(mut self, columns: &[String]) -> Self {
+        let mut ignored = columns.to_vec();
+        ignored.sort();
+        ignored.dedup();
+        self.unchanged_ignore_columns = ignored;
+        self
+    }
+
+    fn is_unchanged_ignored(&self, column: &str) -> bool {
+        self.unchanged_ignore_columns
+            .binary_search_by(|name| name.as_str().cmp(column))
+            .is_ok()
     }
 
     /// Configure the timeliness clock window and declared `temporal_pairs`
@@ -1002,6 +1021,7 @@ impl StreamingColumnCollection {
         row_has_missing: &mut bool,
         introduced_column: &mut bool,
     ) {
+        let ignored_for_row_fp = self.is_unchanged_ignored(header);
         let stats = if let Some(stats) = self.columns.get_mut(header) {
             stats
         } else {
@@ -1013,7 +1033,7 @@ impl StreamingColumnCollection {
         };
         let observation = stats.state.observe_cell(cell);
         let present = observation.present;
-        if present.is_some() {
+        if present.is_some() && !ignored_for_row_fp {
             self.row_cells.observe(&stats.state);
         }
         if let Some(signature) = &mut self.row_signature {
@@ -1075,9 +1095,12 @@ impl StreamingColumnCollection {
     /// The whole-row fingerprint of the rows observed so far, as
     /// [`Self::finish_with_options`] would record it.
     pub fn row_fingerprint(&self) -> Option<String> {
-        self.row_fingerprint
-            .clone()
-            .finish(self.columns.values().map(|stats| &stats.state))
+        self.row_fingerprint.clone().finish(
+            self.columns
+                .iter()
+                .filter(|(name, _)| !self.is_unchanged_ignored(name))
+                .map(|(_, stats)| &stats.state),
+        )
     }
 
     /// Full-stream row-duplicate counts, or `None` when no rows were seen.
@@ -1173,9 +1196,17 @@ impl StreamingColumnCollection {
         };
         let row_duplicates = self.row_tracker.summary();
         let row_completeness = self.completeness_tracker.summary();
-        let row_fingerprint = self
-            .row_fingerprint
-            .finish(self.columns.values().map(|stats| &stats.state));
+        let ignored = &self.unchanged_ignore_columns;
+        let row_fingerprint = self.row_fingerprint.finish(
+            self.columns
+                .iter()
+                .filter(|(name, _)| {
+                    ignored
+                        .binary_search_by(|col| col.as_str().cmp(name.as_str()))
+                        .is_err()
+                })
+                .map(|(_, stats)| &stats.state),
+        );
         let states = self.ordered_names.into_iter().filter_map(|name| {
             self.columns
                 .remove(&name)
@@ -1271,6 +1302,12 @@ impl StreamingColumnCollection {
             self.null_values, other.null_values,
             "cannot merge different null vocabularies"
         );
+        if self_rows > 0 && other_rows > 0 {
+            assert_eq!(
+                self.unchanged_ignore_columns, other.unchanged_ignore_columns,
+                "cannot merge different unchanged_ignore_columns"
+            );
+        }
         let StreamingColumnCollection {
             null_values: _,
             columns,
@@ -1290,11 +1327,17 @@ impl StreamingColumnCollection {
             group_value_bounds,
             composite_keys,
             groups,
+            unchanged_ignore_columns,
             timeliness_window,
             timeliness_clock_mode,
             temporal_pairs,
             ..
         } = other;
+
+        // The merged row hashes were made under the lists of the side with rows.
+        if self_rows == 0 && (other_rows > 0 || self.unchanged_ignore_columns.is_empty()) {
+            self.unchanged_ignore_columns = unchanged_ignore_columns;
+        }
 
         if self_rows == 0 && self.columns.is_empty() && self.unique_count_exact_limits.is_empty() {
             self.include_statistics = include_statistics;
@@ -2048,6 +2091,26 @@ mod tests {
         }
         let usage = stats.memory_usage_bytes();
         assert!(usage < 1_000_000);
+    }
+
+    #[test]
+    fn an_empty_side_takes_the_ignored_columns_of_the_side_with_rows() {
+        let headers = vec!["id".to_string(), "meta".to_string()];
+        let part = |id: &str, meta: &str| {
+            let ignored = ["meta".to_string()];
+            let mut part = StreamingColumnCollection::new().with_unchanged_ignore_columns(&ignored);
+            part.process_record(&headers, [id.to_string(), meta.to_string()]);
+            part
+        };
+        let mut merged = StreamingColumnCollection::new();
+        merged.init_columns(&headers);
+        merged.merge(part("1", "x"));
+        merged.merge(part("2", "y"));
+
+        let mut whole = part("1", "other");
+        whole.process_record(&headers, ["2".to_string(), "values".to_string()]);
+        assert!(whole.row_fingerprint().is_some());
+        assert_eq!(merged.row_fingerprint(), whole.row_fingerprint());
     }
 
     #[test]

@@ -35,6 +35,15 @@ pub(crate) fn content_change(delta: &ReportDelta, sides: &Sides<&ReportSide>) ->
     {
         return ContentChange::Unchanged;
     }
+    let undecided = |reason, column| ContentChange::Undecided { reason, column };
+    if sides.a.unchanged_ignore_columns != sides.b.unchanged_ignore_columns {
+        return undecided(
+            NotEvaluated::SettingChanged {
+                setting: "unchanged_ignore_columns".to_string(),
+            },
+            None,
+        );
+    }
     let (a, b) = (&delta.reports.a, &delta.reports.b);
     let gap = b.evidence.gap().or(a.evidence.gap());
     let rows_differ = gap.is_none()
@@ -49,6 +58,12 @@ pub(crate) fn content_change(delta: &ReportDelta, sides: &Sides<&ReportSide>) ->
     if rows_differ || columns_differ {
         return ContentChange::Changed;
     }
+    let ignored = &sides.b.unchanged_ignore_columns;
+    let is_ignored = |name: &str| {
+        ignored
+            .binary_search_by(|column| column.as_str().cmp(name))
+            .is_ok()
+    };
     let columns = Sides {
         a: columns_by_name(sides.a),
         b: columns_by_name(sides.b),
@@ -56,6 +71,9 @@ pub(crate) fn content_change(delta: &ReportDelta, sides: &Sides<&ReportSide>) ->
     let mut missing = None;
     for column in &delta.columns {
         let name = column.name.as_str();
+        if is_ignored(name) {
+            continue;
+        }
         if let (Some(a), Some(b)) = (columns.a.get(name), columns.b.get(name)) {
             match pair_fingerprint_changed(delta, sides, name, name, a, b) {
                 Some(true) => return ContentChange::Changed,
@@ -66,7 +84,6 @@ pub(crate) fn content_change(delta: &ReportDelta, sides: &Sides<&ReportSide>) ->
             }
         }
     }
-    let undecided = |reason, column| ContentChange::Undecided { reason, column };
     if let Some(gap) = gap {
         return undecided(NotEvaluated::EvidenceIncomplete { gap }, None);
     }
@@ -118,6 +135,21 @@ pub(crate) fn content_change(delta: &ReportDelta, sides: &Sides<&ReportSide>) ->
     }
 }
 
+/// The day the baseline's history vouches for, when the content is unchanged.
+///
+/// A baseline that ignored a column says nothing about that column before its
+/// own scan. If the current report compares the column again, the history
+/// starts at the baseline's last day, where equal bytes prove the content.
+pub(crate) fn unchanged_since(sides: &Sides<&ReportSide>) -> Option<chrono::NaiveDate> {
+    let seen = sides.a.content_seen?;
+    let covered = sides
+        .a
+        .unchanged_ignore_columns
+        .iter()
+        .all(|name| sides.b.unchanged_ignore_columns.contains(name));
+    Some(if covered { seen.first } else { seen.last })
+}
+
 impl QualityPolicy {
     /// The check behind [`Self::max_unchanged_days`].
     pub(super) fn unchanged_days_check(
@@ -127,7 +159,7 @@ impl QualityPolicy {
         max_days: u32,
     ) -> Check {
         let change = content_change(delta, sides);
-        let first_seen = sides.a.content_seen.map(|seen| seen.first);
+        let first_seen = unchanged_since(sides);
         let days = sides.b.content_seen.and_then(|seen| match change {
             ContentChange::Changed => Some(seen.days_unchanged()),
             ContentChange::Unchanged => {
@@ -217,6 +249,9 @@ fn undecided_check(mut check: Check, reason: NotEvaluated, column: Option<&str>)
         return check;
     }
     check.message = match &reason {
+        NotEvaluated::SettingChanged { setting } if setting == "unchanged_ignore_columns" => {
+            "the two reports ignored different columns in the whole-row comparison"
+        }
         NotEvaluated::FingerprintUnavailable { .. } => {
             "the column values match, but at least one report lacks a whole-row fingerprint"
         }

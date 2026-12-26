@@ -16,7 +16,7 @@ use dataprof_metrics::{
     QualityAssessment, QualityMetrics, TimelinessMetrics, ValidityMetrics,
 };
 
-use crate::quality_gate::unchanged_content::{ContentChange, content_change};
+use crate::quality_gate::unchanged_content::{ContentChange, content_change, unchanged_since};
 
 /// Version of the serialized `ProfileReport` schema written by this build.
 ///
@@ -812,6 +812,11 @@ pub struct AnalysisSettings {
     )]
     #[schemars(with = "crate::UniqueKeySettings")]
     pub unique_keys: Option<crate::UniqueKeySettings>,
+    /// Columns excluded from the whole-row fingerprint used by
+    /// `max_unchanged_days`, sorted and deduplicated (#1661). Absent when
+    /// none were ignored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unchanged_ignore_columns: Vec<String>,
 }
 
 /// A start/end column pair declared through `temporal_pairs`.
@@ -908,6 +913,7 @@ impl AnalysisSettings {
             value_counts: options.value_counts().clone(),
             group_by: GroupBySettings::from_options(options),
             unique_keys: crate::UniqueKeySettings::from_options(options),
+            unchanged_ignore_columns: options.unchanged_ignore_columns().to_vec(),
         }
     }
 }
@@ -2381,9 +2387,7 @@ impl ProfileReport {
     }
 
     fn carry_content_seen(&self, baseline: &crate::ReportSide, promoted: &mut Self) {
-        let (Some(seen), Some(baseline_seen)) =
-            (promoted.content_seen.as_mut(), baseline.content_seen)
-        else {
+        let Some(seen) = promoted.content_seen.as_mut() else {
             return;
         };
         let current = crate::ReportSide::from_report(self);
@@ -2392,8 +2396,10 @@ impl ProfileReport {
             a: baseline,
             b: &current,
         };
-        if content_change(&delta, &sides) == ContentChange::Unchanged {
-            *seen = seen.carried_from(baseline_seen.first);
+        if content_change(&delta, &sides) == ContentChange::Unchanged
+            && let Some(first) = unchanged_since(&sides)
+        {
+            *seen = seen.carried_from(first);
         }
     }
 

@@ -1811,13 +1811,22 @@ sum the results over every row, including duplicates. All additions wrap at
 128 bits and integer inputs to H use little-endian bytes. Row and column
 order do not matter. Compare the column names and row count too.
 
-A partial read, column selection or missing column fingerprint leaves the
-row fingerprint absent. A later value can decide slash-date order. The
+A partial read, column selection or missing column fingerprint on a compared
+column leaves the row fingerprint absent. Columns named in
+`analysis_settings.unchanged_ignore_columns` (sorted and deduplicated; absent
+when none were ignored) are omitted from `row_fingerprint` and from the
+column-fingerprint check inside `max_unchanged_days`, while staying in the
+report and in every other rule and metric; a missing fingerprint on an ignored
+column (such as a nested column) does not withhold `row_fingerprint`. A later
+value can decide slash-date order. The
 profiler tracks alternative row hashes for up to eight ambiguous date cells
 per row and 256 distinct groups of such columns per scan. Beyond those
 limits it omits the row fingerprint.
 
-Equal source digests still establish unchanged content. Otherwise,
+Equal source digests still establish unchanged content. Otherwise, two reports
+with different `unchanged_ignore_columns` sets (older reports without the field
+compare as ignoring nothing) leave `max_unchanged_days` `not_evaluated` with
+`setting_changed` on `unchanged_ignore_columns`. When the ignored sets match,
 `max_unchanged_days` needs comparable whole-row fingerprints to establish
 equality. Equal column fingerprints alone leave the check unevaluated.
 Reprofile older baselines to record row evidence. Like column fingerprints,

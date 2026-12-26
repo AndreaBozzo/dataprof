@@ -397,10 +397,11 @@ Two rules need more than the load's own rows:
   `dp.profile(table.select("updated_on").iter_arrow(chunk_size=50_000))`.
 - **A `replace` table that stopped changing** still gets new `_dlt_load_id` and
   `_dlt_id` values on every load, so `max_unchanged_days` sees new content each
-  time and passes. Leave both columns out in the relation's `select(...)`, for the
-  baseline and for each new report. `dp.profile(columns=...)` does not replace that
-  select: a report on a selection of columns cannot show that the whole content
-  stayed the same, and the check is inconclusive.
+  time and passes. Pass both names in `unchanged_ignore_columns` (0.17+), for the
+  baseline and for each new report. On an older version, leave them out in the
+  relation's `select(...)`. `dp.profile(columns=...)` does not replace either: a
+  report on a selection of columns cannot show that the whole content stayed the
+  same, and the check is inconclusive.
 
 The script uses Python 3.11–3.14 and pins dlt 1.33.0, which supports Python
 3.10–3.14. Streaming `iter_arrow()` needs dataprof 0.16. The pipeline runs locally with telemetry disabled. The first `uv run`

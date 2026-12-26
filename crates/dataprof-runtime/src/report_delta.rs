@@ -677,6 +677,10 @@ pub struct ConfigurationComparison {
     /// Requested key groups and effective distinct limits.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unique_keys: Option<SettingComparison<crate::UniqueKeySettings>>,
+    /// Columns excluded from the whole-row fingerprint used by
+    /// `max_unchanged_days`. Absent when neither report used the option.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unchanged_ignore_columns: Option<SettingComparison<Vec<String>>>,
 }
 
 /// Which columns each side has.
@@ -937,6 +941,18 @@ impl ReportDelta {
                     .into_iter()
                     .any(|keys| keys.as_ref().is_some_and(|keys| !keys.groups.is_empty()))
                     .then(|| SettingComparison::new(a.unique_keys.clone(), b.unique_keys.clone())),
+                unchanged_ignore_columns: [
+                    &a.unchanged_ignore_columns,
+                    &b.unchanged_ignore_columns,
+                ]
+                .into_iter()
+                .any(|columns| !columns.is_empty())
+                .then(|| {
+                    SettingComparison::new(
+                        Some(a.unchanged_ignore_columns.clone()),
+                        Some(b.unchanged_ignore_columns.clone()),
+                    )
+                }),
             },
             schema: SchemaChange {
                 added,
@@ -1082,6 +1098,9 @@ pub struct ReportSide {
     unique_count_exact_limits: Option<BTreeMap<String, usize>>,
     value_counts: Option<BTreeMap<String, usize>>,
     unique_keys: Option<crate::UniqueKeySettings>,
+    /// Columns excluded from the whole-row fingerprint, sorted and deduplicated.
+    /// Empty for reports without the setting, including older reports.
+    pub(crate) unchanged_ignore_columns: Vec<String>,
     /// Whether the source declares its columns up front, so the column set
     /// does not depend on how many rows were read.
     schema_declared: bool,
@@ -1095,6 +1114,13 @@ pub struct ReportSide {
     /// so their coverage is unrecorded (#749). Empty for a flat summary that
     /// records no exact list (#1027).
     unlisted_components: Vec<String>,
+}
+
+fn canonical_ignored_columns(columns: Option<&[String]>) -> Vec<String> {
+    let mut ignored = columns.map(<[String]>::to_vec).unwrap_or_default();
+    ignored.sort();
+    ignored.dedup();
+    ignored
 }
 
 /// The identifier hint's columns in binding order, the order they were given.
@@ -2049,6 +2075,12 @@ impl ReportSide {
                 .analysis_settings
                 .as_ref()
                 .map(|settings| settings.unique_keys.clone().unwrap_or_default()),
+            unchanged_ignore_columns: canonical_ignored_columns(
+                report
+                    .analysis_settings
+                    .as_ref()
+                    .map(|settings| settings.unchanged_ignore_columns.as_slice()),
+            ),
             schema_declared: declares_schema(&report.data_source),
             json_numbers: may_read_json_numbers(&report.data_source),
             separator_failures: quality
@@ -2553,6 +2585,12 @@ impl ReportSide {
                 .analysis_settings
                 .as_ref()
                 .map(|settings| settings.unique_keys.clone().unwrap_or_default()),
+            unchanged_ignore_columns: canonical_ignored_columns(
+                summary
+                    .analysis_settings
+                    .as_ref()
+                    .map(|settings| settings.unchanged_ignore_columns.as_slice()),
+            ),
             column_selection: summary
                 .analysis_settings
                 .as_ref()

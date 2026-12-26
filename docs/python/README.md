@@ -138,6 +138,7 @@ dp.profile(
     group_limit=None,                # int -- maximum distinct groups retained when group_by is set (default 64, 1 to 1,024)
     unique_keys=None,                # list[list[str]] -- column groups whose repeated keys are counted (0.15+)
     unique_keys_exact_limit=None,    # int -- distinct keys kept per group (default 1,000,000, 0.15+)
+    unchanged_ignore_columns=None,   # list[str] -- columns left out of the whole-row fingerprint for max_unchanged_days (0.17+)
     threads=None,                    # int -- most threads one scan uses (default: available processors, up to 8)
     source_version=None,             # str -- the caller's version of the source, recorded verbatim
     content_digest=None,             # bool | None -- SHA-256 of raw file or buffer bytes (default: on for CSV/JSON/JSONL, opt-in for Parquet)
@@ -1960,10 +1961,22 @@ different ID counts as a change even if each column still has the same values.
 If only the column fingerprints match, the check is inconclusive.
 Every column the report reads takes part, so a value the loader writes on each
 run (a load id, a load timestamp, a generated row key) counts as a change, and
-a frozen table then passes. Leave such columns out in the query that reads the
-table. `columns=` does not replace that: when nothing differs between two
-reports on a selection of columns, the check is inconclusive unless their
-`content_sha256` values are equal.
+a frozen table then passes. Name such columns in `unchanged_ignore_columns`
+(0.17+), or with `--unchanged-ignore-column COLUMN` on `python -m dataprof.check`:
+
+```python
+report = dp.profile(source, unchanged_ignore_columns=["_dlt_load_id", "_dlt_id"])
+```
+
+They stay in the report and in every other rule. A name the source does not have
+is an error, and so is ignoring every column. Use the same list for the baseline
+and for each new report: with different lists the check is inconclusive, unless
+the `content_sha256` values are equal. `columns=` does not replace this option:
+when nothing differs between two reports on a selection of columns, the check is
+inconclusive under the same exception. When a report compares a column that its
+baseline ignored, the days count from the baseline's last run. Read such reports
+with 0.17 or later: 0.16 does not know the option and takes a different list for
+changed content.
 Row order does not count as a change, and neither does rewriting the same rows
 as different bytes. Every saved report records `content_seen`, with the `first`
 and `last` day its content was seen. `for_promotion()`, and `--promote` on the
@@ -2230,6 +2243,7 @@ Each semantic hint flag can be repeated to supply the same hints as
 | `--temporal-column COLUMN` | `temporal_columns` | Include the column's dates in staleness checks. |
 | `--positive-column COLUMN` | `positive_columns` | Expect the column's numeric values to be non-negative. |
 | `--temporal-pair START,END` | `temporal_pairs` | Compare the columns as a start/end pair. |
+| `--unchanged-ignore-column COLUMN` | `unchanged_ignore_columns` | Leave the column out of the whole-row comparison for `--max-unchanged-days` (0.17+). |
 
 Use CSV double quotes around a pair member that contains a comma, and pass the
 pair as one shell argument, for example `--temporal-pair '"start,date",end'` in
