@@ -411,11 +411,10 @@ impl BoundCounts {
         let shown = dataprof_core::serde_helpers::settled_rounded_4(raw);
         for (i, bound) in [min, max].into_iter().enumerate() {
             let Some(bound) = bound else { continue };
-            let order = if raw == 0.0 && bound == 0.0 {
-                std::cmp::Ordering::Equal
-            } else {
-                number.value_cmp(ParsedNumber::Float(bound))
-            };
+            // Both zeros are one bound, so take the value's own sign: only a
+            // decimal too small for a float still differs from it.
+            let zero = raw == 0.0 && bound == 0.0;
+            let order = number.value_cmp(ParsedNumber::Float(if zero { raw } else { bound }));
             self.exact[i] += usize::from(if i == 0 { order.is_lt() } else { order.is_gt() });
             self.rounded[i] += usize::from(if i == 0 { shown < bound } else { shown > bound });
         }
@@ -723,6 +722,16 @@ impl ColumnState {
             .value_counts
             .as_ref()
             .map(ValueCountsAccumulator::limit);
+    }
+
+    /// Hold a column adopted from another collection to this one's bounds.
+    /// Counts taken against other bounds are dropped.
+    #[doc(hidden)]
+    pub fn restrict_value_bounds(&mut self, bounds: Option<dataprof_core::ValueBounds>) {
+        if self.plan.value_bounds != bounds {
+            self.plan.value_bounds = bounds;
+            self.bound_counts = None;
+        }
     }
 
     /// Refuse if `value_counts` was requested on a column that observed an

@@ -504,6 +504,15 @@ impl RowGroupState {
         }
     }
 
+    fn restrict_value_bounds(
+        &mut self,
+        bounds: impl Fn(&str) -> Option<dataprof_core::ValueBounds>,
+    ) {
+        for (name, state) in &mut self.columns {
+            state.restrict_value_bounds(bounds(name));
+        }
+    }
+
     fn merge_from(&mut self, other: Self) {
         let self_rows = self.rows;
         let other_rows = other.rows;
@@ -724,12 +733,15 @@ impl StreamingColumnCollection {
                 .copied()
                 .or(Some(GROUP_EXACT_DISTINCT_LIMIT)),
         )
-        .with_value_bounds(
-            self.group_value_bounds
-                .get(name)
-                .or_else(|| self.value_bounds.get(name))
-                .copied(),
-        )
+        .with_value_bounds(self.bounds_in_groups(name))
+    }
+
+    /// A group counts against its own rule, or the table's when it has none.
+    fn bounds_in_groups(&self, name: &str) -> Option<dataprof_core::ValueBounds> {
+        self.group_value_bounds
+            .get(name)
+            .or_else(|| self.value_bounds.get(name))
+            .copied()
     }
 
     fn column_plan_with_distinct_limit(
@@ -1343,6 +1355,9 @@ impl StreamingColumnCollection {
                     stats
                         .state
                         .restrict_value_counts(self.value_counts.get(&column_name).copied());
+                    stats
+                        .state
+                        .restrict_value_bounds(self.value_bounds.get(&column_name).copied());
                     self.columns.insert(column_name, stats);
                 }
             }
@@ -1374,6 +1389,7 @@ impl StreamingColumnCollection {
             // key is new here and is adopted without a merge.
             for group in incoming.groups_mut() {
                 group.restrict_value_counts(&own_value_counts);
+                group.restrict_value_bounds(|name| self.bounds_in_groups(name));
             }
         }
         if self_was_fresh && self.groups.is_none() {

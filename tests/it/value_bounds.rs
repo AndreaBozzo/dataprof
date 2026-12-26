@@ -849,3 +849,79 @@ fn typed_parquet_columns_count_against_their_bounds() {
     assert_eq!(counts("whole"), (2, 1));
     assert_eq!(counts("float"), (1, 1));
 }
+
+/// A nonzero decimal can be too small for a float. The extreme then breaks a
+/// zero bound, so the count has to include it.
+#[test]
+fn a_decimal_that_underflows_still_counts_against_zero() {
+    use dataprof_metrics::{ColumnPlan, ColumnState};
+    let counts = |bounds, values: &[&str]| {
+        let mut state = ColumnState::bind(
+            ColumnPlan::for_text("x")
+                .with_decimal_values(true)
+                .with_declared_type(Some(DataType::Float))
+                .with_value_bounds(Some(bounds)),
+        );
+        for value in values {
+            state.observe_value(value);
+        }
+        let profile = state.finish_profile();
+        let ColumnStats::Numeric(stats) = &profile.stats else {
+            panic!("numeric statistics expected");
+        };
+        assert!(stats.exact.is_some());
+        let counted = profile.value_bounds.unwrap();
+        (counted.below_min, counted.above_max)
+    };
+    let zeros = (Some(0.0), Some(0.0));
+    assert_eq!(counts(zeros, &["-1e-400", "0", "1"]), (1, 1));
+    assert_eq!(counts(zeros, &["1e-400", "-1", "0"]), (1, 1));
+    assert_eq!(counts(zeros, &["-0.0", "0", "-0"]), (0, 0));
+    assert_eq!(counts((Some(-0.0), Some(-0.0)), &["0", "0.0"]), (0, 0));
+}
+
+/// Counts taken against one bound say nothing about another.
+#[test]
+fn merged_collections_drop_counts_of_other_bounds() {
+    use dataprof_runtime::StreamingColumnCollection;
+    let options = |min: f64, group_min: f64| {
+        AnalysisOptions::default()
+            .with_group_by(Some("k".into()))
+            .with_value_bounds([("x".to_string(), (Some(min), None))].into())
+            .with_group_value_bounds([("x".to_string(), (Some(group_min), None))].into())
+    };
+    let scan = |options: &AnalysisOptions, key: &str| {
+        let mut part = StreamingColumnCollection::from_options(options);
+        part.process_record(
+            &["k".to_string(), "x".to_string()],
+            [key.to_string(), "-3".to_string()],
+        );
+        part
+    };
+    let own = options(0.0, 0.0);
+    for (other, table_kept, group_kept) in [
+        (options(0.0, 0.0), true, true),
+        (options(-5.0, 0.0), false, true),
+        (options(0.0, -5.0), true, false),
+    ] {
+        // A receiver with bounds and no rows, then one with another group.
+        for mut merged in [
+            StreamingColumnCollection::from_options(&own),
+            scan(&own, "a"),
+        ] {
+            merged.merge(scan(&other, "b"));
+            let finished = merged.finish_with_options(&own).unwrap();
+            let kept = |columns: &[ColumnProfile]| {
+                let column = columns.iter().find(|c| c.name == "x").unwrap();
+                column.value_bounds.is_some()
+            };
+            assert_eq!(kept(&finished.profiles), table_kept);
+            let Some(dataprof::ProfileGroups::Complete { items, .. }) = finished.groups else {
+                panic!("groups complete");
+            };
+            let adopted = items.last().unwrap();
+            assert_eq!(adopted.key, [Some("b".to_string())]);
+            assert_eq!(kept(&adopted.column_profiles), group_kept);
+        }
+    }
+}
