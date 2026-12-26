@@ -2375,9 +2375,9 @@ three of them from an always-filled column losing values.
 
 A second measurement used the rules above, as built from the development branch
 of 0.17, on 876 refresh pairs from twelve other public files, several of them
-pandemic series. The released 0.16.0 has fewer of these rules, so its results can
-differ. The starter policy failed 21 pairs: 10
-were incidents, 9 were deliberate changes by the publisher and 2 stayed unclear.
+pandemic series. The starter policy of 0.16.0 differs, so its results can too.
+The policy failed 21 pairs: 10 were incidents, 9 were deliberate changes by the
+publisher and 2 stayed unclear.
 Leaving out the known incidents, it failed 9 of 864 pairs on a good change
 (1.0%), or 11 (1.3%) if the unclear ones count too. Of the 855 pairs that passed,
 40 were checked: 2 held damage the policy missed (an impossible date, and 22 rows
