@@ -668,7 +668,17 @@ fn group_policy(key: Key, value: &PolicyValue) -> Result<GroupPolicy, ErrorKind>
                         .map_err(under_groups)?,
                 ),
             };
-            policy = policy.require_key(required);
+            let written = match item {
+                PolicyValue::Text(text) => Some(text.clone()),
+                PolicyValue::Number(number) => number
+                    .written()
+                    .map(|written| written.to_string())
+                    .or_else(|| {
+                        dataprof_metrics::stats::canonical_value::canonicalize_float(number.value)
+                    }),
+                _ => None,
+            };
+            policy = policy.require_key(required, written);
         }
     }
     if let Some(value) = stated("forbid_removed")

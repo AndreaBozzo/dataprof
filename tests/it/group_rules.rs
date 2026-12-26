@@ -119,6 +119,76 @@ fn a_required_group_without_rows_fails_a_full_scan() {
     );
 }
 
+/// The message of the one check a `require` of one key gives.
+fn required(report: &ProfileReport, key: Value) -> (String, String) {
+    let result = gate(report, json!({"require": [key]}));
+    assert_eq!(result.checks.len(), 1);
+    (verdict(&result), result.checks[0].message.clone())
+}
+
+#[test]
+fn a_required_key_the_report_reads_as_null_says_so() {
+    const CSV: &str = "region,amount\nNA,1\nXX,2\n-999,3\nIT,4\n";
+    let null = "the report reads this key as null";
+    let absent = "the required group has no rows in the source";
+    let default = grouped(CSV);
+    for (key, message) in [("NA", null), ("nUlL", null), ("XX", ""), ("LATAM", absent)] {
+        let (verdict, got) = required(&default, json!(key));
+        let expected = if message.is_empty() { "pass" } else { "fail" };
+        assert_eq!(verdict, expected, "{key}");
+        assert!(got.starts_with(message), "{key}: {got}");
+    }
+    // The null group itself is a key like any other.
+    assert_eq!(required(&default, Value::Null).0, "pass");
+    let (_, got) = required(&grouped(TWO), Value::Null);
+    assert_eq!(got, absent);
+
+    // The rule is the grouping column's own, not the table default.
+    let column = |values| NullValues::default().with_column("region", values);
+    let own = read(
+        profiler("region").null_values(column(NullValues::replace(["XX", "-999"]))),
+        CSV,
+    );
+    assert_eq!(required(&own, json!("NA")).0, "pass");
+    for key in [json!("XX"), json!("-999"), json!(-999)] {
+        let (verdict, got) = required(&own, key.clone());
+        assert_eq!(verdict, "fail", "{key}");
+        assert!(got.starts_with(null), "{key}: {got}");
+    }
+
+    // A token matches the cell as written, whatever key the cell would have.
+    let upper = |csv| {
+        let rule = column(NullValues::replace(["TRUE"]));
+        read(profiler("region").null_values(rule), csv)
+    };
+    let shouted = upper("region,amount\nTRUE,1\nfalse,2\n");
+    assert!(required(&shouted, json!("TRUE")).1.starts_with(null));
+    assert_eq!(required(&shouted, json!("true")).1, absent);
+    // One key in two spellings is one check, and either spelling can be null.
+    let twice = gate(&shouted, json!({"require": ["true", "TRUE"]}));
+    assert_eq!(twice.checks.len(), 1);
+    assert!(twice.checks[0].message.starts_with(null));
+    // No row was read as null, so the key is only absent.
+    let none = upper("region,amount\nfalse,2\n");
+    assert_eq!(required(&none, json!("TRUE")).1, absent);
+
+    // Text tokens never match a boolean.
+    let booleans = profiler("region")
+        .null_values(column(NullValues::replace(["true"])))
+        .analyze_bytes(
+            b"{\"region\": false}\n{\"region\": null}\n".to_vec(),
+            FileFormat::Jsonl,
+            "batch.jsonl",
+        )
+        .unwrap();
+    assert_eq!(required(&booleans, json!(true)).1, absent);
+
+    // A report that recorded no vocabulary cannot say why.
+    let mut unrecorded = default;
+    unrecorded.metric_semantics = None;
+    assert_eq!(required(&unrecorded, json!("NA")).1, absent);
+}
+
 #[test]
 fn a_group_a_partial_scan_missed_is_undecided() {
     let policy = json!({"require": ["APAC", "EMEA"], "max_null_count": {"amount": 5}});
