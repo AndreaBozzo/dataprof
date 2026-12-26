@@ -168,7 +168,7 @@ enum CsvInput<'a> {
 }
 
 impl<'a> CsvInput<'a> {
-    fn reader(self) -> std::io::Result<Box<dyn Read + 'a>> {
+    fn reader(self) -> std::io::Result<Box<dyn Read + Send + 'a>> {
         match self {
             Self::File(mut file, _) => {
                 file.rewind()?;
@@ -178,7 +178,7 @@ impl<'a> CsvInput<'a> {
         }
     }
 
-    fn independent(self) -> std::io::Result<Box<dyn Read + 'a>> {
+    fn independent(self) -> std::io::Result<Box<dyn Read + Send + 'a>> {
         match self {
             Self::File(file, _) => Ok(Box::new(PositionalReader {
                 file: file.try_clone()?,
@@ -535,6 +535,11 @@ impl ArrowProfiler {
         self.update_options(|options| options.with_duplicate_rows_exact_limit(Some(limit)))
     }
 
+    /// Limit the threads one scan uses. See [`AnalysisOptions::with_threads`].
+    pub fn threads(self, threads: usize) -> Self {
+        self.update_options(|options| options.with_threads(Some(threads)))
+    }
+
     /// Configure the null vocabulary before scanning.
     pub fn null_values(self, values: dataprof_core::NullValues) -> Self {
         self.update_options(|options| options.with_null_values(values))
@@ -845,7 +850,20 @@ impl ArrowProfiler {
             .map_err(|error| classify_arrow_csv_error(file, error))?;
 
         let mut memory_sampler = PeakMemorySampler::new();
-        for batch_result in csv_reader.by_ref() {
+        // The next batch is decoded while this one is profiled. A byte limit
+        // stops after the batch that crosses it, and looks at the input left
+        // over, so no later batch may be read there.
+        let read_ahead = analyzer.is_parallel() && !analyzer.scan.checks_bytes();
+        // The bytes are read off with each batch, so progress does not count
+        // the batch read ahead.
+        let mut decode = || {
+            let batch = csv_reader.next();
+            (batch, bytes_counter.load(Ordering::Relaxed))
+        };
+        let mut upcoming = Some(decode());
+        while let Some((Some(batch_result), bytes_read)) =
+            upcoming.take().or_else(|| Some(decode()))
+        {
             let mut batch = batch_result.map_err(|error| classify_arrow_csv_error(file, error))?;
 
             // Drop overflow and unselected columns before anything observes the
@@ -862,16 +880,18 @@ impl ArrowProfiler {
                 batch = null_padded_fields(batch, first_row, projection, &short)
                     .map_err(CsvDecodeFailure::Other)?;
             }
-            analyzer
-                .process_batch(&batch)
-                .map_err(CsvDecodeFailure::Other)?;
+            if read_ahead {
+                analyzer.process_batch_alongside(&batch, &mut || upcoming = Some(decode()))
+            } else {
+                analyzer.process_batch(&batch)
+            }
+            .map_err(CsvDecodeFailure::Other)?;
 
             // Sample after processing, while the batch and the analyzer state
             // it grew are both resident, so per-batch allocation spikes count
             // toward the peak.
             memory_sampler.sample();
 
-            let bytes_read = bytes_counter.load(Ordering::Relaxed);
             if analyzer.scan.checkpoint(batch.num_rows(), bytes_read) {
                 break;
             }

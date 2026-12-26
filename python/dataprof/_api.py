@@ -149,6 +149,7 @@ def profile_file(
     group_limit: int | None = None,
     unique_keys: list[list[str]] | None = None,
     unique_keys_exact_limit: int | None = None,
+    threads: int | None = None,
     null_values: _NullValuesInput | None = None,
     source_version: str | None = None,
     content_digest: bool | None = None,
@@ -257,6 +258,12 @@ def profile_file(
             bytes per distinct row, kept even past ``memory_limit_mb`` so the
             verdict does not depend on the machine. The report records it under
             ``quality.metrics.uniqueness["duplicate_rows_exact_limit"]``.
+        threads: The most threads one scan uses, so a shared machine can keep
+            cores for other work. None uses the processors available to the
+            process, up to eight. 1 keeps the scan on the calling thread. Only
+            CSV, Parquet and Arrow or DataFrame sources use more than one, and
+            a CSV with a byte stop condition is read one batch at a time. The
+            report is the same whatever the count, and does not record it.
         source_version: The version of the source being profiled, recorded
             verbatim as ``report.source_identity["version"]``: a table
             snapshot ID, a commit version, a load or batch ID. dataprof neither
@@ -294,6 +301,7 @@ def profile_file(
             "group_limit": group_limit,
             "unique_keys": unique_keys,
             "unique_keys_exact_limit": unique_keys_exact_limit,
+            "threads": threads,
         }
     )
     _check_source_version(source_version)
@@ -326,6 +334,7 @@ def profile_file(
         null_values=null_values,
         unique_keys=unique_keys,
         unique_keys_exact_limit=unique_keys_exact_limit,
+        threads=threads,
         content_digest=content_digest,
         group_value_bounds=value_bounds.groups if isinstance(value_bounds, _PolicyBounds) else None,
     )
@@ -370,6 +379,7 @@ def profile(
     group_limit: int | None = None,
     unique_keys: list[list[str]] | None = None,
     unique_keys_exact_limit: int | None = None,
+    threads: int | None = None,
     null_values: _NullValuesInput | None = None,
     source_version: str | None = None,
     content_digest: bool | None = None,
@@ -491,6 +501,12 @@ def profile(
             bytes per distinct row, kept even past ``memory_limit_mb`` so the
             verdict does not depend on the machine. The report records it under
             ``quality.metrics.uniqueness["duplicate_rows_exact_limit"]``.
+        threads: The most threads one scan uses, so a shared machine can keep
+            cores for other work. None uses the processors available to the
+            process, up to eight. 1 keeps the scan on the calling thread. Only
+            CSV, Parquet and Arrow or DataFrame sources use more than one, and
+            a CSV with a byte stop condition is read one batch at a time. The
+            report is the same whatever the count, and does not record it.
         source_version: The version of the source being profiled, recorded
             verbatim as ``report.source_identity["version"]``: a table
             snapshot ID, a commit version, a load or batch ID. dataprof neither
@@ -528,6 +544,7 @@ def profile(
             "group_limit": group_limit,
             "unique_keys": unique_keys,
             "unique_keys_exact_limit": unique_keys_exact_limit,
+            "threads": threads,
         }
     )
     _check_source_version(source_version)
@@ -562,6 +579,7 @@ def profile(
             null_values=null_values,
             unique_keys=unique_keys,
             unique_keys_exact_limit=unique_keys_exact_limit,
+            threads=threads,
             content_digest=content_digest,
         )
         if isinstance(source, (str, _pathlib.PurePath)):
@@ -600,6 +618,7 @@ def profile(
                 null_values,
                 unique_keys,
                 unique_keys_exact_limit,
+                threads,
             )
         ):
             return ProfilerConfig(
@@ -622,6 +641,7 @@ def profile(
                 null_values=null_values,
                 unique_keys=unique_keys,
                 unique_keys_exact_limit=unique_keys_exact_limit,
+                threads=threads,
             )
         return None
 

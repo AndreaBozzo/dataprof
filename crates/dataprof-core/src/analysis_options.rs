@@ -60,9 +60,38 @@ pub struct AnalysisOptions {
     group_by: Option<String>,
     group_limit: Option<usize>,
     null_values: NullValues,
+    threads: Option<usize>,
 }
 
+/// Threads a scan uses at most when the caller sets no limit. More rarely
+/// help: decoding stays on one thread, and a scan lasts as long as its slowest
+/// column.
+const DEFAULT_MAX_THREADS: usize = 8;
+
 impl AnalysisOptions {
+    /// Limit the threads one scan of columnar input uses (#1672).
+    ///
+    /// `None` (the default) uses the processors available to the process, up
+    /// to eight. 1 keeps the scan on the calling thread. The report is the
+    /// same whatever the count, so it does not record it. JSON input and
+    /// in-memory Python rows are read on one thread.
+    pub fn with_threads(mut self, threads: Option<usize>) -> Self {
+        self.threads = threads;
+        self
+    }
+
+    /// The threads one scan may use, at least 1.
+    #[doc(hidden)]
+    pub fn worker_threads(&self) -> usize {
+        self.threads.map_or_else(
+            || {
+                std::thread::available_parallelism()
+                    .map_or(1, |count| count.get().min(DEFAULT_MAX_THREADS))
+            },
+            |threads| threads.max(1),
+        )
+    }
+
     /// Select top-level columns to profile. `None` (the default) means every column.
     ///
     /// Selection is by name and reports remain in source-schema order. An empty
@@ -547,6 +576,12 @@ impl AnalysisOptions {
         &self,
         available: &[String],
     ) -> Result<Option<Vec<usize>>, DataProfilerError> {
+        if self.threads == Some(0) {
+            return Err(DataProfilerError::invalid_config(
+                "threads must be at least 1",
+                "Leave it unset to use the available processors.",
+            ));
+        }
         self.validate_null_values(available)?;
         self.validate_unique_count_exact_limits(available)?;
         self.validate_unique_keys(available)?;

@@ -676,6 +676,12 @@ def _parser(argv: list[str] | None = None) -> _CheckArgumentParser:
         help="track up to LIMIT distinct keys per group (default: 1000000)",
     )
     parser.add_argument(
+        "--threads",
+        type=_positive_int,
+        metavar="COUNT",
+        help="use at most COUNT threads per scan (default: available processors, up to 8)",
+    )
+    parser.add_argument(
         "--metric",
         dest="metrics",
         action="append",
@@ -1130,6 +1136,7 @@ def _profile_for_policy(
         group_limit=args.group_limit,
         unique_keys=policy.unique_keys or None,
         unique_keys_exact_limit=args.unique_keys_exact_limit,
+        threads=args.threads,
         source_version=args.source_version,
         content_digest=args.content_digest,
     )

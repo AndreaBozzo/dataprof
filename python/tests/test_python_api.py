@@ -670,6 +670,7 @@ class TestOptionErrors:
             "memory_limit_mb",
             "progress_interval_ms",
             "duplicate_rows_exact_limit",
+            "threads",
         ],
     )
     def test_a_float_for_an_integer_option_names_the_parameter(self, option):
@@ -808,6 +809,7 @@ class TestNamespace:
             "group_limit",
             "unique_keys",
             "unique_keys_exact_limit",
+            "threads",
             "null_values",
             "source_version",
             "content_digest",

@@ -189,6 +189,11 @@ class Profiler:
         self._kwargs["reference_date"] = date
         return self
 
+    def threads(self, threads: int) -> Profiler:
+        """Set the most threads one scan uses; see :func:`profile`."""
+        self._kwargs["threads"] = threads
+        return self
+
     def duplicate_rows_exact_limit(self, limit: int) -> Profiler:
         """Count duplicate rows exactly up to ``limit`` distinct rows, so
         ``max_duplicate_rows`` can decide on a source past one million rows.

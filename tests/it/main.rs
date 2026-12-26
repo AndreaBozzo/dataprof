@@ -149,6 +149,8 @@ mod sampled_score_estimate;
 mod scan_driver;
 #[cfg(feature = "arrow")]
 mod scan_packs;
+#[cfg(feature = "arrow")]
+mod scan_threads;
 mod schema_rules;
 mod score_drop_intervals;
 mod score_weights_recorded;

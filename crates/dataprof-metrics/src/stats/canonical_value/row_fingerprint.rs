@@ -25,6 +25,12 @@ impl RowCells {
         }
     }
 
+    /// Add the cells of the same row's other columns, hashed apart.
+    pub fn absorb(&mut self, other: Self) {
+        self.sum = self.sum.wrapping_add(other.sum);
+        self.alternatives.extend(other.alternatives);
+    }
+
     pub fn observe(&mut self, column: &ColumnState) {
         let fp = &column.fingerprint;
         self.push(

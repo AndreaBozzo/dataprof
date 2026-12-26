@@ -823,7 +823,32 @@ pub struct RecordBatchAnalyzer {
     options: AnalysisOptions,
     /// Bytes the exact distinct sets may hold before they spill.
     exact_sets_budget: usize,
+    /// Threads one batch may use, read once: the system's own count can cost
+    /// a file read.
+    threads: usize,
 }
+
+/// Independent work of one batch. Each column's state is its own, so the
+/// order they run in cannot change a result.
+enum BatchJob<'a, 'work> {
+    /// The caller's own work, such as decoding the next batch.
+    Alongside(&'a mut (dyn FnMut() + Send + 'work)),
+    /// Sign every row for the duplicate and completeness counts.
+    Rows(&'a mut BatchRowTracker),
+    Column(usize, &'a mut ColumnAnalyzer),
+}
+
+/// What one thread collects over the columns it took. The hashes are added up
+/// per thread, so a wide batch does not hold one set per column.
+#[derive(Default)]
+struct ColumnResults {
+    rows: Vec<RowCells>,
+    error: Option<(usize, DataProfilerError)>,
+}
+
+/// Cells worth one more thread. Profiling this many takes over half a
+/// millisecond, several times what starting a thread does.
+const CELLS_PER_THREAD: usize = 4096;
 
 /// Per-group accumulator for Arrow batch analysis, storing column states in
 /// `RecordBatchAnalyzer::column_order` order.
@@ -896,6 +921,7 @@ impl RecordBatchAnalyzer {
             timeliness_clock_mode,
             options: AnalysisOptions::default(),
             exact_sets_budget: DEFAULT_EXACT_SETS_BUDGET,
+            threads: AnalysisOptions::default().worker_threads(),
         }
     }
 
@@ -931,6 +957,7 @@ impl RecordBatchAnalyzer {
         let (window, mode) =
             TimelinessWindow::from_config(&IsoQualityConfig::default(), options.reference_date());
         self.options = options.clone();
+        self.threads = options.worker_threads();
         // Only quality reads the row counts, and signing a row renders every
         // cell of it again (#1563).
         self.track_rows = options.include_quality();
@@ -1156,6 +1183,22 @@ impl RecordBatchAnalyzer {
         self.process_batch_with_container_markers(batch, &[])
     }
 
+    /// Whether [`Self::process_batch_alongside`] has a second thread to give.
+    pub(crate) fn is_parallel(&self) -> bool {
+        self.threads > 1
+    }
+
+    /// [`Self::process_batch`] while `alongside` runs, once, on one of the
+    /// same threads. It does not run when the batch is refused before its
+    /// columns are read.
+    pub(crate) fn process_batch_alongside(
+        &mut self,
+        batch: &RecordBatch,
+        alongside: &mut (dyn FnMut() + Send),
+    ) -> Result<(), DataProfilerError> {
+        self.observe_batch(batch, &[], &[], &[], Some(alongside))
+    }
+
     /// Apply a top-level struct's row mask and record which columns gain
     /// counted nulls. Call on the validated rows and columns being profiled.
     pub fn mask_struct_parent_nulls(
@@ -1223,6 +1266,23 @@ impl RecordBatchAnalyzer {
         scalar_markers: &[Option<&[bool]>],
         number_markers: &[Option<&[bool]>],
     ) -> Result<(), DataProfilerError> {
+        self.observe_batch(
+            batch,
+            container_markers,
+            scalar_markers,
+            number_markers,
+            None,
+        )
+    }
+
+    fn observe_batch(
+        &mut self,
+        batch: &RecordBatch,
+        container_markers: &[Option<&[bool]>],
+        scalar_markers: &[Option<&[bool]>],
+        number_markers: &[Option<&[bool]>],
+        alongside: Option<&mut (dyn FnMut() + Send)>,
+    ) -> Result<(), DataProfilerError> {
         for (label, layout) in [
             ("container", container_markers),
             ("scalar", scalar_markers),
@@ -1272,25 +1332,45 @@ impl RecordBatchAnalyzer {
             self.observe_temporal_pairs_batch(batch, &classified, container_markers)?;
         }
         self.scan.advance(batch.num_rows());
+
+        // The longest work first, so no thread starts it when the rest is done.
+        let mut jobs = Vec::with_capacity(classified.len() + 2);
+        if let Some(work) = alongside {
+            jobs.push(BatchJob::Alongside(work));
+        }
         if self.track_rows {
-            self.row_tracker
-                .observe_batch(batch, &classified, container_markers);
+            jobs.push(BatchJob::Rows(&mut self.row_tracker));
+        }
+        let schema = batch.schema();
+        let mut analyzers: HashMap<&str, &mut ColumnAnalyzer> = self
+            .column_analyzers
+            .iter_mut()
+            .map(|(name, analyzer)| (name.as_str(), analyzer))
+            .collect();
+        for (index, field) in schema.fields().iter().enumerate() {
+            let analyzer = analyzers.remove(field.name().as_str()).ok_or_else(|| {
+                DataProfilerError::invalid_config(
+                    &format!(
+                        "the batch column {:?} is repeated or was not in the first batch",
+                        field.name()
+                    ),
+                    "Give every batch of one source the same columns.",
+                )
+            })?;
+            jobs.push(BatchJob::Column(index, analyzer));
         }
 
-        let mut rows = vec![RowCells::default(); batch.num_rows()];
-        for (column_index, column) in classified.iter().enumerate() {
-            let schema = batch.schema();
-            let field = schema.field(column_index);
-            let column_name = field.name();
-            let analyzer = self
-                .column_analyzers
-                .get_mut(column_name)
-                .expect("schema initialization creates every column analyzer");
+        let csv_text = self.csv_text;
+        let observe_column = |column_index: usize,
+                              analyzer: &mut ColumnAnalyzer,
+                              rows: &mut [RowCells]|
+         -> Result<(), DataProfilerError> {
+            let column = &classified[column_index];
             analyzer.state.begin_row_hashes();
-            if self.csv_text {
+            if csv_text {
                 observe_utf8_array(&mut analyzer.state, column.as_ref(), missing[column_index])?;
-                analyzer.state.finish_row_hashes(column.as_ref(), &mut rows);
-                continue;
+                analyzer.state.finish_row_hashes(column.as_ref(), rows);
+                return Ok(());
             }
             if container_markers.get(column_index).is_some_and(|markers| {
                 markers.is_some_and(|markers| markers.iter().any(|&marked| marked))
@@ -1317,8 +1397,55 @@ impl RecordBatchAnalyzer {
                     non_text,
                 )?;
             }
-            analyzer.state.finish_row_hashes(column.as_ref(), &mut rows);
+            analyzer.state.finish_row_hashes(column.as_ref(), rows);
+            Ok(())
+        };
+        let cells = batch.num_rows().saturating_mul(classified.len());
+        let results = crate::workers::run(
+            self.threads.min(1 + cells / CELLS_PER_THREAD),
+            jobs,
+            ColumnResults::default,
+            |results, job| match job {
+                BatchJob::Alongside(work) => work(),
+                BatchJob::Rows(tracker) => {
+                    tracker.observe_batch(batch, &classified, container_markers);
+                }
+                BatchJob::Column(index, analyzer) => {
+                    // Jobs come in column order, so a later column's error
+                    // would not be the one reported.
+                    if results.error.is_some() {
+                        return;
+                    }
+                    results
+                        .rows
+                        .resize_with(batch.num_rows(), RowCells::default);
+                    if let Err(error) = observe_column(index, analyzer, &mut results.rows) {
+                        results.error = Some((index, error));
+                    }
+                }
+            },
+        );
+        let mut rows: Vec<RowCells> = Vec::new();
+        let mut failed: Option<(usize, DataProfilerError)> = None;
+        for result in results {
+            if let Some((index, error)) = result.error
+                && failed.as_ref().is_none_or(|(first, _)| index < *first)
+            {
+                failed = Some((index, error));
+            }
+            if rows.is_empty() {
+                rows = result.rows;
+            } else {
+                for (row, part) in rows.iter_mut().zip(result.rows) {
+                    row.absorb(part);
+                }
+            }
         }
+        if let Some((_, error)) = failed {
+            return Err(error);
+        }
+        // A batch without columns still has rows.
+        rows.resize_with(batch.num_rows(), RowCells::default);
         for row in &mut rows {
             self.row_fingerprint.observe(row);
         }
@@ -2639,6 +2766,17 @@ mod tests {
     use arrow::record_batch::RecordBatch;
     use dataprof_core::ColumnStats;
     use std::sync::Arc;
+
+    /// The analyzer uses the threads the options allow, and one is serial.
+    #[test]
+    fn the_thread_limit_reaches_the_analyzer() {
+        for (threads, parallel) in [(1, false), (3, true)] {
+            let options = AnalysisOptions::default().with_threads(Some(threads));
+            let analyzer = RecordBatchAnalyzer::new().with_analysis_options(&options);
+            assert_eq!(analyzer.threads, threads);
+            assert_eq!(analyzer.is_parallel(), parallel);
+        }
+    }
 
     /// A typed column measures the text its samples hold, so an identifier
     /// hint reports lengths on it as on a string column (#1594). Each case is
