@@ -87,6 +87,7 @@ pub fn dataprof(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     // Core analysis
     m.add_function(wrap_pyfunction!(analyze_file, m)?)?;
+    m.add_function(wrap_pyfunction!(analysis::analyze_parquet_parts, m)?)?;
     m.add_function(wrap_pyfunction!(analyze_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(report_delta_json, m)?)?;
     m.add_function(wrap_pyfunction!(finding_codes, m)?)?;

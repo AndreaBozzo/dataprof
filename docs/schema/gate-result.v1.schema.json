@@ -1574,6 +1574,23 @@
           "$ref": "#/$defs/HttpSourceIdentity",
           "description": "HTTP validators observed during a remote HTTP read; see\n[`HttpSourceIdentity`]. `None` when no HTTP read happened."
         },
+        "part_count": {
+          "description": "Number of files in a Parquet dataset.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "parts_sha256": {
+          "description": "SHA-256 of ordered Parquet part names and sizes.",
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "parts_size_bytes": {
+          "description": "Total bytes of all Parquet parts, including in flat summaries.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "version": {
           "description": "A version of the source supplied by the caller and recorded verbatim:\na table snapshot ID, a commit version, a load or batch ID. dataprof\nneither interprets nor verifies it.",
           "type": "string"

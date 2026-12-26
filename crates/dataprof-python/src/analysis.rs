@@ -31,6 +31,18 @@ pub fn analyze_file(
     Ok(PyProfileReport::new(report))
 }
 
+#[pyfunction]
+pub fn analyze_parquet_parts(
+    py: Python<'_>,
+    paths: Vec<std::path::PathBuf>,
+    config: &PyProfilerConfig,
+) -> PyResult<PyProfileReport> {
+    let profiler = config.to_profiler();
+    py.detach(|| profiler.analyze_parquet_parts(&paths))
+        .map(PyProfileReport::new)
+        .map_err(|e| analysis_error_to_py(&e))
+}
+
 /// Keep the immutable Python buffer alive while Rust profiles it without the GIL.
 #[pyfunction]
 pub fn analyze_bytes(

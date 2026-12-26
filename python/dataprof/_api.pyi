@@ -61,7 +61,7 @@ class _UniqueCountLimits(dict[str, int]):
     def __init__(self, explicit: dict[str, int], optional: dict[str, int]) -> None: ...
 
 def profile_file(
-    path: str | PathLike[str],
+    path: str | PathLike[str] | list[str | PathLike[str]],
     *,
     engine: object = ...,
     chunk_size: object = ...,

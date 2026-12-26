@@ -396,6 +396,11 @@ def _parser(argv: list[str] | None = None) -> _CheckArgumentParser:
         help="CSV, JSON, JSONL, or Parquet file, or a directory containing them",
     )
     parser.add_argument(
+        "--one-dataset",
+        action="store_true",
+        help="profile one directory of Parquet parts as a single source",
+    )
+    parser.add_argument(
         "-r",
         "--recursive",
         action="store_true",
@@ -1504,7 +1509,12 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(_url_hint(scheme))
     if args.group_limit is not None and args.group_by is None:
         parser.error("--group-limit requires --group-by COLUMN")
-    single = len(args.sources) == 1 and not _is_directory(args.sources[0])
+    if args.one_dataset:
+        if len(args.sources) != 1 or not _is_directory(args.sources[0]):
+            parser.error("--one-dataset requires exactly one directory")
+        if args.recursive:
+            parser.error("--one-dataset cannot be combined with --recursive")
+    single = args.one_dataset or (len(args.sources) == 1 and not _is_directory(args.sources[0]))
     if single and args.report is not None:
         # Validate the unconditional report path against the inputs before
         # opening any of them, including the policy file.

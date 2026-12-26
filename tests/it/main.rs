@@ -121,6 +121,8 @@ mod optional_unique_exact_limit;
 mod oracle;
 mod outlier_component_units;
 #[cfg(feature = "parquet")]
+mod parquet_dataset;
+#[cfg(feature = "parquet")]
 mod parquet_encoding_parity;
 mod pattern_detection;
 mod pattern_locale_record;

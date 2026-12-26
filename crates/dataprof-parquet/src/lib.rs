@@ -56,9 +56,10 @@ pub use struct_batch::{
 #[cfg(feature = "parquet")]
 pub use parser::{
     ParquetConfig, analyze_parquet_bytes, analyze_parquet_bytes_with_options,
-    analyze_parquet_with_config, analyze_parquet_with_config_dims,
-    analyze_parquet_with_config_dims_and_hints, analyze_parquet_with_options,
-    analyze_parquet_with_quality, analyze_parquet_with_quality_dims, is_parquet_file,
+    analyze_parquet_directory, analyze_parquet_parts, analyze_parquet_with_config,
+    analyze_parquet_with_config_dims, analyze_parquet_with_config_dims_and_hints,
+    analyze_parquet_with_options, analyze_parquet_with_quality, analyze_parquet_with_quality_dims,
+    is_parquet_file,
 };
 
 /// Compiles the README examples as doctests, without showing the README twice.

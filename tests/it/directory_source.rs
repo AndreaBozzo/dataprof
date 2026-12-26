@@ -25,6 +25,16 @@ fn check_error(
          `python -m dataprof.check DIR` to check each supported file separately.",
         path.display()
     );
+    if cfg!(feature = "parquet") {
+        match result {
+            Err(err)
+                if err
+                    .to_string()
+                    .contains(&format!("{}: no .parquet parts", path.display())) => {}
+            other => wrong.push(format!("{route}: {other:?}")),
+        }
+        return;
+    }
     match result {
         Err(err @ DataProfilerError::IoError { .. }) if err.to_string() == expected => {}
         Err(err) => wrong.push(format!("{route} ({}): {err}", path.display())),

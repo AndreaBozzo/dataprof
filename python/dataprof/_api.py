@@ -26,6 +26,7 @@ from ._dataprof import (
     StopCondition,
     analyze_bytes as _analyze_bytes,
     analyze_file as _analyze_file,
+    analyze_parquet_parts as _analyze_parquet_parts,
     profile_arrow as _profile_arrow,
     profile_arrow_iterable as _profile_arrow_iterable,
     profile_columns as _profile_columns,
@@ -117,7 +118,7 @@ class _UniqueCountLimits(dict[str, int]):
 
 
 def profile_file(
-    path: str | _os.PathLike[str],
+    path: str | _os.PathLike[str] | list[str | _os.PathLike[str]],
     *,
     engine: object = _REMOVED,
     chunk_size: object = _REMOVED,
@@ -159,7 +160,7 @@ def profile_file(
     This is the explicit file-oriented counterpart to :func:`profile`.
 
     Args:
-        path: File path to profile.
+        path: File, directory of Parquet parts, or list of Parquet paths.
         engine: Removed in 0.16: passing it raises ValueError. The columnar
             engine reads every CSV file and ``report.execution["engine"]``
             reads ``"columnar"``.
@@ -340,8 +341,10 @@ def profile_file(
     )
     if isinstance(unique_count_exact_limits, _UniqueCountLimits):
         config = config._with_optional_unique_count_exact_limits(unique_count_exact_limits.optional)
-    normalized_path = _normalize_existing_file(path, arg_name="path")
-    rust_report = _analyze_file(normalized_path, config)
+    if isinstance(path, list):
+        rust_report = _analyze_parquet_parts([_normalize_existing_file(p) for p in path], config)
+    else:
+        rust_report = _analyze_file(_normalize_existing_file(path), config)
     return ProfileReport(rust_report)._record_source_version(source_version)
 
 
@@ -396,7 +399,8 @@ def profile(
     read as columns.
 
     Args:
-        source: Data source to profile.
+        source: Data source to profile. A directory or nonempty list of paths
+            reads one Parquet dataset in lexical filename order.
         engine: Removed in 0.16: passing it raises ValueError. The columnar
             engine reads every CSV file and ``report.execution["engine"]``
             reads ``"columnar"``.
@@ -549,7 +553,14 @@ def profile(
     )
     _check_source_version(source_version)
 
-    if isinstance(source, (str, _pathlib.PurePath, bytes, bytearray, memoryview, _io.BytesIO)):
+    parts = (
+        isinstance(source, list)
+        and bool(source)
+        and all(isinstance(p, (str, _os.PathLike)) for p in source)
+    )
+    if parts or isinstance(
+        source, (str, _pathlib.PurePath, bytes, bytearray, memoryview, _io.BytesIO)
+    ):
         config = ProfilerConfig(
             memory_limit_mb=memory_limit_mb,
             format=format,
@@ -582,7 +593,11 @@ def profile(
             threads=threads,
             content_digest=content_digest,
         )
-        if isinstance(source, (str, _pathlib.PurePath)):
+        if parts:
+            rust_report = _analyze_parquet_parts(
+                [_normalize_existing_file(p) for p in source], config
+            )
+        elif isinstance(source, (str, _pathlib.PurePath)):
             rust_report = _analyze_file(_normalize_existing_file(source, arg_name="path"), config)
         else:
             if format is None:
