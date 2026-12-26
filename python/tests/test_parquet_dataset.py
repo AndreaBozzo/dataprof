@@ -224,6 +224,9 @@ def test_repeated_path_unknown_column_and_extension_case(tmp_path):
     part = directory / "part-10.parquet"
     with pytest.raises(ValueError, match="listed twice"):
         dp.profile_file([part, part])
+    other_spelling = directory / ".." / directory.name / part.name
+    with pytest.raises(ValueError, match="listed twice"):
+        dp.profile_file([part, other_spelling])
     errors = []
     for source in (directory, single):
         with pytest.raises(ValueError) as exc:
@@ -244,6 +247,11 @@ def test_symlinks(tmp_path):
     assert dp.profile(link).rows == 1
     (directory / "alias.parquet").symlink_to(single)
     assert dp.profile(directory).rows == 2
+    latest = directory / "latest.parquet"
+    latest.symlink_to(directory / "part-10.parquet")
+    with pytest.raises(ValueError, match="listed twice"):
+        dp.profile(directory)
+    latest.unlink()
     (directory / "nested").symlink_to(tmp_path, target_is_directory=True)
     with pytest.raises(ValueError, match="partition directories"):
         dp.profile(directory)

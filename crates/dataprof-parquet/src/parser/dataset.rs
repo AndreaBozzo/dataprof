@@ -1,7 +1,7 @@
 use super::*;
 use arrow::datatypes::{DataType, Field, SchemaRef};
 use dataprof_core::content_digest::ContentHasher;
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf};
 
 fn invalid(message: impl AsRef<str>) -> DataProfilerError {
     DataProfilerError::invalid_config(
@@ -144,11 +144,17 @@ fn analyze(
         ));
     }
     paths.sort_by(|a, b| a.file_name().cmp(&b.file_name()).then_with(|| a.cmp(b)));
-    if let Some(pair) = paths.windows(2).find(|pair| pair[0] == pair[1]) {
-        return Err(invalid(format!(
-            "{}: listed twice, so its rows would count twice",
-            pair[0].display()
-        )));
+    // A link beside its target, or two spellings of one path, is one file.
+    let mut seen = HashMap::with_capacity(paths.len());
+    for path in &paths {
+        let real = path.canonicalize().map_err(|e| part_error(path, e))?;
+        if let Some(first) = seen.insert(real, path) {
+            return Err(invalid(format!(
+                "{} and {}: the same file is listed twice, so its rows would count twice",
+                first.display(),
+                path.display()
+            )));
+        }
     }
     let mut schema = None;
     let mut total = 0i64;
