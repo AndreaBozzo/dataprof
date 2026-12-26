@@ -2339,6 +2339,9 @@ pub(crate) fn csv_metadata_py<'py>(
     if let Some(encoding) = metadata.encoding {
         dict.set_item("encoding", encoding.name())?;
     }
+    if let Some(lines) = metadata.skip_lines {
+        dict.set_item("skip_lines", lines)?;
+    }
     if let Some(detection) = &metadata.delimiter_detection {
         let detected = PyDict::new(py);
         detected.set_item("delimiter", &detection.delimiter)?;

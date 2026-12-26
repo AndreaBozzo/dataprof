@@ -113,6 +113,7 @@ dp.profile(
     max_rows=None,                   # int -- row cap; Parquet samples across the file
     name=None,                       # str -- label for DataFrame/Arrow sources
     csv_delimiter=None,              # str -- override auto-detection (e.g. ";")
+    csv_skip_lines=None,             # int -- lines to skip before the CSV header, e.g. a title or timestamp (0.17+)
     csv_flexible=None,               # bool -- files and buffers count ragged rows by default, False rejects them
     encoding=None,                   # str -- CSV text encoding: "utf-8" (default), "latin-1" or "windows-1252"
     jsonl_on_error="skip",           # "skip" | "strict" -- malformed records; skip keeps the prefix before a JSON array syntax error
@@ -405,7 +406,7 @@ Returned by `profile()` and all analysis functions.
 | `source_exhausted` | `bool` | Whether the entire source was read |
 | `ragged_row_count` | `int \| None` | Rows whose field count differed from the header (`0` = no ragged rows). Fresh reports always return an `int`; `None` when a loaded document omits the field. Reported for CSV files and buffers |
 | `unterminated_quote` | `bool \| None` | `True` when a CSV source ended inside a quoted field: a quote was never closed, so the last record holds every row after it. `None` for non-CSV input and for a scan stopped before the end of the source. `csv_flexible=False` refuses such a source on both files and buffers |
-| `csv_metadata` | `dict \| None` | How a CSV source was split: `delimiter`, and `delimiter_detection` when detection chose it (`header_fields`, plus `runner_up` or `unlisted_delimiter` when the choice was not clear). `None` for other sources and for reports written before 0.14 |
+| `csv_metadata` | `dict \| None` | How a CSV source was split: `delimiter`, `skip_lines` when `csv_skip_lines` skipped any, and `delimiter_detection` when detection chose it (`header_fields`, plus `runner_up` or `unlisted_delimiter` when the choice was not clear). `None` for other sources and for reports written before 0.14 |
 | `recovery_events` | `list[dict[str, str]] \| None` | Ordered failed attempts and retries; `[]` means no recovery, `None` means history was not recorded |
 | `sampling_applied` | `bool` | Whether sampling was used |
 | `sampling_ratio` | `float \| None` | Fraction of data sampled |
@@ -2306,6 +2307,10 @@ Use `--encoding latin-1` or `--encoding windows-1252` to read legacy CSV files.
 UTF-8 remains the default. An explicit encoding applies to every source being
 checked and requires CSV input. A profile saved with `--report` records the
 canonical name at `data_source.csv_metadata.encoding`.
+
+Use `--csv-skip-lines N` (0.17+) when an export writes lines above the header, such as
+`# exported 2026-12-05T10:00:00Z`. It applies to every source being checked and
+requires CSV input.
 
 | Exit code | Single source | Multiple sources or directory |
 |---|---|---|

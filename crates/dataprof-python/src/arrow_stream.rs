@@ -278,6 +278,7 @@ fn check_stream_config(config: Option<&PyProfilerConfig>) -> PyResult<()> {
             || config.format_override.is_some()
             || config.csv_delimiter.is_some()
             || config.csv_flexible.is_some()
+            || config.csv_skip_lines.is_some()
             || config.stop_condition.is_some()
             || config.on_progress.is_some()
             || config.progress_interval_ms.is_some()

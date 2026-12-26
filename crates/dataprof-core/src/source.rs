@@ -259,15 +259,26 @@ pub struct CsvSourceMetadata {
     /// Canonical encoding explicitly selected by the caller. Absent for the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encoding: Option<CsvEncoding>,
+    /// Lines the caller asked to skip before the header (`csv_skip_lines`).
+    /// Absent when none were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_lines: Option<u64>,
 }
 
 impl CsvSourceMetadata {
+    /// Record how many lines the caller asked to skip; none is not recorded.
+    pub fn with_skip_lines(mut self, lines: u64) -> Self {
+        self.skip_lines = (lines > 0).then_some(lines);
+        self
+    }
+
     /// A delimiter the caller set explicitly.
     pub fn configured(delimiter: u8) -> Self {
         Self {
             delimiter: char::from(delimiter).to_string(),
             delimiter_detection: None,
             encoding: None,
+            skip_lines: None,
         }
     }
 
@@ -278,6 +289,7 @@ impl CsvSourceMetadata {
             delimiter: delimiter.to_string(),
             delimiter_detection: None,
             encoding: None,
+            skip_lines: None,
         }
     }
 
@@ -287,6 +299,7 @@ impl CsvSourceMetadata {
             delimiter: detection.delimiter.clone(),
             delimiter_detection: Some(detection),
             encoding: None,
+            skip_lines: None,
         }
     }
 

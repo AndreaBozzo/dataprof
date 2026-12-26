@@ -126,6 +126,7 @@ def profile_file(
     max_rows: int | None = None,
     csv_delimiter: str | None = None,
     csv_flexible: bool | None = None,
+    csv_skip_lines: int | None = None,
     encoding: str | None = None,
     jsonl_on_error: str = "skip",
     sampling: object = _REMOVED,
@@ -183,6 +184,9 @@ def profile_file(
             "latin1" and "iso-8859-1" select Latin-1. "cp1252" selects Windows-1252.
             The default requires UTF-8. An explicit choice is recorded in
             the report's CSV metadata.
+        csv_skip_lines: Lines to skip before the CSV header, for an export that
+            writes a title or a timestamp above it. Blank lines count. Recorded
+            in ``report.csv_metadata``; input that is not CSV raises ValueError.
         csv_flexible: Allow variable-length CSV records. Applies to files and bytes,
             where True (default) recovers a row whose field count
             differs from the header and counts it in
@@ -302,6 +306,7 @@ def profile_file(
             "unique_keys": unique_keys,
             "unique_keys_exact_limit": unique_keys_exact_limit,
             "threads": threads,
+            "csv_skip_lines": csv_skip_lines,
         }
     )
     _check_source_version(source_version)
@@ -311,6 +316,7 @@ def profile_file(
         max_rows=max_rows,
         csv_delimiter=csv_delimiter,
         csv_flexible=csv_flexible,
+        csv_skip_lines=csv_skip_lines,
         encoding=encoding,
         jsonl_on_error=jsonl_on_error,
         stop_condition=stop_condition,
@@ -356,6 +362,7 @@ def profile(
     name: str | None = None,
     csv_delimiter: str | None = None,
     csv_flexible: bool | None = None,
+    csv_skip_lines: int | None = None,
     encoding: str | None = None,
     jsonl_on_error: str = "skip",
     sampling: object = _REMOVED,
@@ -422,6 +429,9 @@ def profile(
             "latin1" and "iso-8859-1" select Latin-1. "cp1252" selects Windows-1252.
             The default requires UTF-8. An explicit choice is recorded in
             the report's CSV metadata.
+        csv_skip_lines: Lines to skip before the CSV header, for an export that
+            writes a title or a timestamp above it. Blank lines count. Recorded
+            in ``report.csv_metadata``; input that is not CSV raises ValueError.
         csv_flexible: Allow variable-length CSV records. Applies to files and bytes,
             where True (default) recovers a row whose field count
             differs from the header and counts it in
@@ -545,6 +555,7 @@ def profile(
             "unique_keys": unique_keys,
             "unique_keys_exact_limit": unique_keys_exact_limit,
             "threads": threads,
+            "csv_skip_lines": csv_skip_lines,
         }
     )
     _check_source_version(source_version)
@@ -556,6 +567,7 @@ def profile(
             max_rows=max_rows,
             csv_delimiter=csv_delimiter,
             csv_flexible=csv_flexible,
+            csv_skip_lines=csv_skip_lines,
             encoding=encoding,
             jsonl_on_error=jsonl_on_error,
             stop_condition=stop_condition,
@@ -707,6 +719,8 @@ def profile(
 
     if encoding is not None:
         raise ValueError("encoding applies only to CSV file paths or CSV bytes.")
+    if csv_skip_lines is not None:
+        raise ValueError("csv_skip_lines applies only to CSV file paths or CSV bytes.")
 
     if isinstance(source, dict):
         # A dict is a mapping of column name to cells, so an empty one is a

@@ -671,6 +671,7 @@ class TestOptionErrors:
             "progress_interval_ms",
             "duplicate_rows_exact_limit",
             "threads",
+            "csv_skip_lines",
         ],
     )
     def test_a_float_for_an_integer_option_names_the_parameter(self, option):
@@ -786,6 +787,7 @@ class TestNamespace:
             "name",
             "csv_delimiter",
             "csv_flexible",
+            "csv_skip_lines",
             "encoding",
             "jsonl_on_error",
             "sampling",

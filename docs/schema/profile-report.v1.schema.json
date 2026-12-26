@@ -911,6 +911,15 @@
             }
           ],
           "description": "Canonical encoding explicitly selected by the caller. Absent for the default."
+        },
+        "skip_lines": {
+          "description": "Lines the caller asked to skip before the header (`csv_skip_lines`).\nAbsent when none were.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [

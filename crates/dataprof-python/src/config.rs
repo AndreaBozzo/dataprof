@@ -27,6 +27,7 @@ pub struct PyProfilerConfig {
     pub(crate) max_rows: Option<u64>,
     pub(crate) csv_delimiter: Option<u8>,
     pub(crate) csv_flexible: Option<bool>,
+    pub(crate) csv_skip_lines: Option<u64>,
     pub(crate) csv_encoding: Option<dataprof::CsvEncoding>,
     pub(crate) json_error_policy: JsonErrorPolicy,
     pub(crate) stop_condition: Option<PyStopCondition>,
@@ -111,6 +112,7 @@ impl PyProfilerConfig {
         *,
         null_values = None,
         threads = None,
+        csv_skip_lines = None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -148,6 +150,7 @@ impl PyProfilerConfig {
         encoding: Option<&str>,
         null_values: Option<&Bound<'_, PyAny>>,
         threads: Option<usize>,
+        csv_skip_lines: Option<u64>,
     ) -> PyResult<Self> {
         for (name, value) in [
             ("engine", engine),
@@ -273,6 +276,7 @@ impl PyProfilerConfig {
             max_rows,
             csv_delimiter,
             csv_flexible,
+            csv_skip_lines,
             csv_encoding,
             json_error_policy,
             stop_condition,
@@ -341,6 +345,12 @@ impl PyProfilerConfig {
     #[getter]
     fn csv_flexible(&self) -> Option<bool> {
         self.csv_flexible
+    }
+
+    /// Lines skipped before the CSV header
+    #[getter]
+    fn csv_skip_lines(&self) -> Option<u64> {
+        self.csv_skip_lines
     }
 
     /// How malformed JSON/JSONL records are handled ("skip" or "strict")
@@ -529,6 +539,9 @@ impl PyProfilerConfig {
         }
         if let Some(f) = self.csv_flexible {
             profiler = profiler.csv_flexible(f);
+        }
+        if let Some(lines) = self.csv_skip_lines {
+            profiler = profiler.csv_skip_lines(lines);
         }
         if let Some(encoding) = self.csv_encoding {
             profiler = profiler.csv_encoding(encoding);
