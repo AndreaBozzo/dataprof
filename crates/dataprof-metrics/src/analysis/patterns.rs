@@ -293,7 +293,7 @@ static PATTERN_DEFS: LazyLock<[PatternDef; PATTERN_COUNT]> = LazyLock::new(|| {
             specificity: 75,
             locale: None,
             min_threshold: 10.0,
-            validator: None,
+            validator: Some(validators::validate_bic),
         },
         PatternDef {
             name: "Currency",
@@ -1656,10 +1656,25 @@ mod tests {
         let data = vec![
             "DEUTDEFF".to_string(),
             "BNPAFRPP".to_string(),
-            "CHASUS33XXX".to_string(),
+            "CHASUS33".to_string(),
+            "UNCRITMMXXX".to_string(),
+            "CBRZXKPR".to_string(),
         ];
         let patterns = detect_patterns(&data, None);
         assert!(patterns.iter().any(|p| p.name == "SWIFT/BIC"));
+    }
+
+    #[test]
+    fn uppercase_country_names_without_valid_bic_country_are_not_swift_bic() {
+        let data: Vec<String> = ["COLOMBIA", "MALAYSIA", "CAMBODIA", "HONDURAS"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let patterns = detect_patterns(&data, None);
+        assert!(
+            patterns.iter().all(|p| p.name != "SWIFT/BIC"),
+            "unexpected SWIFT/BIC pattern: {patterns:?}"
+        );
     }
 
     #[test]
