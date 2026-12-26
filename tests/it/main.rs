@@ -116,6 +116,7 @@ mod numeric_dates;
 mod numeric_stability;
 mod numeric_token_handoff;
 mod observed_estimates;
+mod optional_unique_exact_limit;
 mod oracle;
 mod outlier_component_units;
 #[cfg(feature = "parquet")]

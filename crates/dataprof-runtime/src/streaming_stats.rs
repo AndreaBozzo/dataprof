@@ -544,6 +544,8 @@ pub struct StreamingColumnCollection {
     /// Rows with no source-missing cell (before text null-token matching).
     typed_completeness_tracker: RowCompletenessTracker,
     unique_count_exact_limits: BTreeMap<String, usize>,
+    /// Limits for the whole table only, below any explicit one (#1673).
+    optional_unique_count_exact_limits: BTreeMap<String, usize>,
     value_counts: BTreeMap<String, usize>,
     composite_keys: crate::CompositeKeyTracker,
     groups: Option<GroupTracker<RowGroupState>>,
@@ -577,6 +579,7 @@ impl StreamingColumnCollection {
             completeness_tracker: RowCompletenessTracker::default(),
             typed_completeness_tracker: RowCompletenessTracker::default(),
             unique_count_exact_limits: BTreeMap::new(),
+            optional_unique_count_exact_limits: BTreeMap::new(),
             value_counts: BTreeMap::new(),
             composite_keys: crate::CompositeKeyTracker::default(),
             groups: None,
@@ -597,6 +600,7 @@ impl StreamingColumnCollection {
             .with_duplicate_rows_exact_limit(options.duplicate_rows_exact_limit())
             .with_null_values(options.null_values().clone())
             .with_unique_count_exact_limits(options.unique_count_exact_limits())
+            .with_optional_unique_count_exact_limits(options.optional_unique_count_exact_limits())
             .with_value_counts(options.value_counts())
             .with_unique_keys(options)
             .with_group_by(options)
@@ -635,6 +639,11 @@ impl StreamingColumnCollection {
     /// Configure exact distinct sets before any columns are initialized.
     pub fn with_unique_count_exact_limits(mut self, limits: &BTreeMap<String, usize>) -> Self {
         self.unique_count_exact_limits = limits.clone();
+        self
+    }
+
+    fn with_optional_unique_count_exact_limits(mut self, limits: &BTreeMap<String, usize>) -> Self {
+        self.optional_unique_count_exact_limits = limits.clone();
         self
     }
 
@@ -685,7 +694,10 @@ impl StreamingColumnCollection {
     fn column_plan(&self, name: &str) -> ColumnPlan {
         self.column_plan_with_distinct_limit(
             name,
-            self.unique_count_exact_limits.get(name).copied(),
+            self.unique_count_exact_limits
+                .get(name)
+                .or_else(|| self.optional_unique_count_exact_limits.get(name))
+                .copied(),
         )
     }
 
@@ -1238,6 +1250,7 @@ impl StreamingColumnCollection {
             mut completeness_tracker,
             mut typed_completeness_tracker,
             unique_count_exact_limits,
+            optional_unique_count_exact_limits,
             value_counts,
             composite_keys,
             groups,
@@ -1250,6 +1263,7 @@ impl StreamingColumnCollection {
         if self_rows == 0 && self.columns.is_empty() && self.unique_count_exact_limits.is_empty() {
             self.include_statistics = include_statistics;
             self.unique_count_exact_limits = unique_count_exact_limits;
+            self.optional_unique_count_exact_limits = optional_unique_count_exact_limits;
             if self.value_counts.is_empty() {
                 self.value_counts = value_counts;
             }

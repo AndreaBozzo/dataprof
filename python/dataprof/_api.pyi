@@ -54,6 +54,10 @@ def profile(
     """Profile a data source (file path, DataFrame, Arrow object, or iterable of Arrow objects)."""
     ...
 
+class _UniqueCountLimits(dict[str, int]):
+    optional: dict[str, int]
+    def __init__(self, explicit: dict[str, int], optional: dict[str, int]) -> None: ...
+
 def profile_file(
     path: str | PathLike[str],
     *,

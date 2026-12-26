@@ -63,6 +63,16 @@ impl PyQualityPolicy {
             .collect()
     }
 
+    /// Single columns named in `unique_columns` for the whole table.
+    #[getter]
+    fn unique_columns(&self) -> Vec<String> {
+        self.document
+            .policy()
+            .unique_column_names()
+            .map(str::to_owned)
+            .collect()
+    }
+
     /// The columns and minimum caps a profile needs for `allowed_values` and
     /// `forbid_new_values`.
     #[getter]

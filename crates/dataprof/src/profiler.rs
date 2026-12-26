@@ -178,6 +178,7 @@ impl Default for ProfilerConfig {
 /// ```
 pub struct Profiler {
     config: ProfilerConfig,
+    optional_unique_count_exact_limits: std::collections::BTreeMap<String, usize>,
     progress_sink: ProgressSink,
 }
 
@@ -186,6 +187,7 @@ impl Profiler {
     pub fn new() -> Self {
         Self {
             config: ProfilerConfig::default(),
+            optional_unique_count_exact_limits: std::collections::BTreeMap::new(),
             progress_sink: ProgressSink::None,
         }
     }
@@ -194,6 +196,7 @@ impl Profiler {
     pub fn with_config(config: ProfilerConfig) -> Self {
         Self {
             config,
+            optional_unique_count_exact_limits: std::collections::BTreeMap::new(),
             progress_sink: ProgressSink::None,
         }
     }
@@ -369,6 +372,17 @@ impl Profiler {
         limits: std::collections::BTreeMap<String, usize>,
     ) -> Self {
         self.config.unique_count_exact_limits = limits;
+        self
+    }
+
+    /// Best-effort exact distinct limits applied only when a column is present
+    /// and profiled, without overriding explicit limits or failing when absent.
+    #[doc(hidden)]
+    pub fn optional_unique_count_exact_limits(
+        mut self,
+        limits: std::collections::BTreeMap<String, usize>,
+    ) -> Self {
+        self.optional_unique_count_exact_limits = limits;
         self
     }
 
@@ -994,6 +1008,9 @@ impl Profiler {
             .with_reference_date(self.config.reference_date)
             .with_duplicate_rows_exact_limit(self.config.duplicate_rows_exact_limit)
             .with_unique_count_exact_limits(self.config.unique_count_exact_limits.clone())
+            .with_optional_unique_count_exact_limits(
+                self.optional_unique_count_exact_limits.clone(),
+            )
             .with_value_counts(self.config.value_counts.clone())
             .with_group_by(self.config.group_by.clone())
             .with_group_limit(self.config.group_limit)

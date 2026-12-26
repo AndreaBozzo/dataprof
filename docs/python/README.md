@@ -1167,7 +1167,10 @@ distinct count. Nulls never repeat; pair it with
 whatever the scan missed, and none passes under `"full_source"` only when
 every row was read. A distinct count that is an estimate, past one million
 distinct values or sooner under memory pressure, settles neither direction
-(`approximate_count`).
+(`approximate_count`). For a column with more than one million distinct values
+in Python, profile with `unique_count_exact_limits={"order_id": 2_000_000}`
+before calling `check()`; `python -m dataprof.check` sets this automatically up
+to 10,000,000 distinct values per named single column.
 `unique_columns` is a gate requirement, while `identifier_columns=` is a
 profiling option that picks the key the uniqueness score and the
 `key_duplicates` finding read. Neither implies the other: a pipeline that
@@ -1453,14 +1456,21 @@ distinct rows: 3e-8 at one million, 2e-5 at 27 million.
 
 Set `unique_count_exact_limits={"order_id": 2_000_000}` when profiling to
 let `unique_columns=["order_id"]` decide after the usual streaming distinct
-count becomes approximate. Use `--unique-count-exact-limit order_id=2000000`
-on `python -m dataprof.check`. Each named column keeps an in-memory set of
+count becomes approximate. `python -m dataprof.check` raises the limit
+automatically to 10,000,000 distinct values for each single column named in
+`unique_columns` (from `--unique-column` or a policy file). It covers the whole
+table only: with `--group-by`, each group still counts exactly up to 10,000.
+An explicit `--unique-count-exact-limit order_id=N` always wins for that
+column, even when `N` is smaller, and applies inside groups too. Each named column keeps an in-memory set of
 XXH3-128 fingerprints outside `memory_limit_mb`, using about 19 to 39 bytes
-per distinct non-null value before temporary growth costs. Once a column
+per distinct non-null value before temporary growth costs. At the 10,000,000
+automatic limit, one fully distinct column holds about 272 MiB in its final
+table and peaks at about 408 MiB during the final resize (about 440 MiB total
+process peak RSS for a single-column file). Once a column
 exceeds its limit, the report estimates its distinct count and the gate
-returns `approximate_count`. Each limit must be positive and name a profiled
-column. On a complete scan, a passing uniqueness check proves there are no
-repeats. A failing check can count a collision as a repeat.
+returns `approximate_count`. Each explicit limit must be positive and name a
+profiled column. On a complete scan, a passing uniqueness check proves there
+are no repeats. A failing check can count a collision as a repeat.
 
 The report records the requested map in
 `analysis_settings["unique_count_exact_limits"]`. `compare()` shows differences
@@ -2245,8 +2255,10 @@ other policy keywords. Empty policies, unknown keywords, and duplicate JSON keys
 inside dimension or column mappings) are policy errors (exit 3).
 
 `--format`, `--encoding`, `--max-rows`, `--duplicate-rows-exact-limit ROWS`
-(0.14+), `--unique-keys-exact-limit LIMIT`, and repeatable `--metric PACK` pass
-through to `profile_file()`. As with the library, capped or sampled evidence may leave a
+(0.14+), `--unique-count-exact-limit COLUMN=LIMIT`, `--unique-keys-exact-limit LIMIT`,
+and repeatable `--metric PACK` pass through to `profile_file()`. Single columns
+named in `unique_columns` automatically use an exact distinct limit of
+10,000,000 for the whole table unless overridden by `--unique-count-exact-limit`. As with the library, capped or sampled evidence may leave a
 full-source requirement inconclusive. `--scope observed` explicitly limits the
 claim to the analyzed population. A threshold on an unavailable metric stays
 unevaluated; an explicit `--require-metric` requirement fails if it is absent.

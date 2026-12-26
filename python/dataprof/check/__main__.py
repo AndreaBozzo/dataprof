@@ -19,6 +19,7 @@ from typing import Any, NoReturn
 
 import dataprof
 from dataprof import profile_file
+from dataprof._api import _UniqueCountLimits
 from dataprof._dataprof import (
     ProfilerConfig as _ProfilerConfig,
     QualityPolicy as _QualityPolicy,
@@ -35,6 +36,9 @@ from dataprof._paths import _url_hint, _url_scheme
 
 _EXIT_CODES = {"pass": 0, "fail": 1, "inconclusive": 2}
 _ERROR_EXIT_CODE = 3
+# Automatic exact distinct-value limit for each single column named in
+# unique_columns (#1673). An explicit --unique-count-exact-limit always wins.
+_AUTO_UNIQUE_COUNT_EXACT_LIMIT = 10_000_000
 # The extensions detect_format() in dataprof-core maps to a format; keep the
 # two lists in step. Files with any other extension (or none) are reported as
 # skipped unless --format is supplied explicitly.
@@ -1091,6 +1095,12 @@ def _profile_for_policy(
     value_counts = dict(policy.value_counts)
     for column, limit in args.value_counts_limit or ():
         value_counts[column] = limit
+    explicit = dict(args.unique_count_exact_limit or ())
+    automatic = {
+        column: _AUTO_UNIQUE_COUNT_EXACT_LIMIT
+        for column in policy.unique_columns
+        if column not in explicit
+    }
     return profile_file(
         source,
         format=args.format,
@@ -1104,7 +1114,7 @@ def _profile_for_policy(
         positive_columns=args.positive_columns,
         temporal_pairs=args.temporal_pairs,
         duplicate_rows_exact_limit=args.duplicate_rows_exact_limit,
-        unique_count_exact_limits=dict(args.unique_count_exact_limit or ()),
+        unique_count_exact_limits=_UniqueCountLimits(explicit, automatic),
         value_counts=value_counts or None,
         group_by=args.group_by,
         group_limit=args.group_limit,

@@ -7,8 +7,8 @@ use arrow::record_batch::RecordBatch;
 use arrow::util::display::ArrayFormatter;
 use dataprof_core::ingested::{CellKind, IngestedCell};
 use dataprof_core::{
-    AnalysisOptions, ColumnProfile, DataProfilerError, DataType, GROUP_EXACT_DISTINCT_LIMIT,
-    IsoQualityConfig, Locale, NativeType, SemanticHintBinding, SemanticHints,
+    AnalysisOptions, ColumnProfile, DataProfilerError, DataType, IsoQualityConfig, Locale,
+    NativeType, SemanticHintBinding, SemanticHints,
 };
 use dataprof_metrics::stats::canonical_value::{RowCells, RowFingerprint};
 mod nulls;
@@ -1357,7 +1357,7 @@ impl RecordBatchAnalyzer {
             .map(|name| {
                 let analyzer = &self.column_analyzers[name];
                 analyzer.group_state_template(
-                    self.options.unique_count_exact_limit(name),
+                    self.options.group_unique_count_exact_limit(name),
                     include_statistics,
                     include_patterns,
                 )
@@ -2059,7 +2059,7 @@ impl ColumnAnalyzer {
 
     fn group_state_template(
         &self,
-        exact_limit: Option<usize>,
+        exact_limit: usize,
         include_statistics: bool,
         include_patterns: bool,
     ) -> ColumnState {
@@ -2067,7 +2067,7 @@ impl ColumnAnalyzer {
         plan.include_statistics = include_statistics;
         plan.include_patterns = include_patterns;
         plan.include_value_quality = false;
-        plan.retention = ColumnRetention::bounded(exact_limit.or(Some(GROUP_EXACT_DISTINCT_LIMIT)));
+        plan.retention = ColumnRetention::bounded(Some(exact_limit));
         let mut state = ColumnState::bind(plan);
         if !dataprof_metrics::stats::canonical_value::supports_arrow_type(&self.data_type) {
             state.withhold_fingerprint();
