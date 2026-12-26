@@ -37,6 +37,18 @@ impl NumericDateForm {
     }
 }
 
+/// Inclusive minimum and maximum, at least one of which must be present.
+pub type ValueBounds = (Option<f64>, Option<f64>);
+
+/// Counts among the numeric values examined for this column's extremes.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ColumnValueBounds {
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub below_min: usize,
+    pub above_max: usize,
+}
+
 /// Profiling statistics for a single column.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[non_exhaustive]
@@ -193,6 +205,9 @@ pub struct ColumnProfile {
     /// serialized-value parity comparison.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_type: Option<NativeType>,
+    /// Counts against the inclusive bounds requested for this column.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value_bounds: Option<ColumnValueBounds>,
     /// Bounded exact counts of canonical non-null values when the caller named
     /// this column in `value_counts` (#1067). Absent when not requested.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -235,6 +250,7 @@ impl ColumnProfile {
             pattern_values_checked: None,
             native_type: None,
             value_counts: None,
+            value_bounds: None,
             stats: ColumnStats::None,
             patterns: None,
         }
@@ -1564,6 +1580,7 @@ mod tests {
             pattern_values_checked: None,
             native_type: None,
             value_counts: None,
+            value_bounds: None,
             stats: ColumnStats::Numeric(NumericStats {
                 min: 1.0,
                 max: 100.0,
@@ -1629,6 +1646,7 @@ mod tests {
             pattern_values_checked: None,
             native_type: None,
             value_counts: None,
+            value_bounds: None,
             stats: ColumnStats::Text(TextStats {
                 min_length: 3,
                 max_length: 7,
@@ -1672,6 +1690,7 @@ mod tests {
             pattern_values_checked: None,
             native_type: None,
             value_counts: None,
+            value_bounds: None,
             stats: ColumnStats::None,
             patterns: None,
         };

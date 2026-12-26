@@ -326,6 +326,17 @@
             "null"
           ]
         },
+        "value_bounds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ColumnValueBounds"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Counts against the inclusive bounds requested for this column."
+        },
         "value_counts": {
           "anyOf": [
             {
@@ -451,6 +462,42 @@
           "type": "object"
         }
       ]
+    },
+    "ColumnValueBounds": {
+      "description": "Counts among the numeric values examined for this column's extremes.",
+      "properties": {
+        "above_max": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "below_min": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "min": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "min",
+        "max",
+        "below_min",
+        "above_max"
+      ],
+      "type": "object"
     },
     "ColumnValueCounts": {
       "description": "Bounded exact value counts for a caller-named column (#1067).\n\nValues use the canonical cell encoding shared with `unique_keys`, so CSV\ntext and typed Arrow columns agree. Ordered by `count` descending, then by\n`value`. Nulls are not listed (`null_count` holds them under the report's\nnull vocabulary). Because equivalent canonical spellings collapse (`1`,\n`1.0`, `1e0`), the number of listed values can be fewer than `unique_count`.",
@@ -2898,6 +2945,16 @@
           "type": [
             "number",
             "null"
+          ]
+        },
+        "value_bounds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ColumnValueBounds"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "value_counts": {

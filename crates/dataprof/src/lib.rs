@@ -23,9 +23,9 @@ pub use arrow;
 pub use chrono::NaiveDate;
 pub use dataprof_core::{
     AccuracyComparison, AccuracyScoring, AnalysisOptions, BooleanStats, ColumnProfile, ColumnStats,
-    ColumnValueCounts, CompletenessScoring, CsvSourceMetadata, DATE_GAP_YEAR_LIMIT,
-    DEFAULT_GROUP_LIMIT, DEFAULT_VALUE_COUNTS_LIMIT, DataFrameLibrary, DataProfilerError,
-    DataSource, DataType, DateForms, DateGap, DateStatistics, DateTimeStats,
+    ColumnValueBounds, ColumnValueCounts, CompletenessScoring, CsvSourceMetadata,
+    DATE_GAP_YEAR_LIMIT, DEFAULT_GROUP_LIMIT, DEFAULT_VALUE_COUNTS_LIMIT, DataFrameLibrary,
+    DataProfilerError, DataSource, DataType, DateForms, DateGap, DateStatistics, DateTimeStats,
     DecimalSeparatorValues, DeclaredTextTyping, DelimiterDetection, DistinctRatioUnits,
     ExactNumericStats, ExecutionMetadata, FileFormat, FrequencyItem, GROUP_EXACT_DISTINCT_LIMIT,
     GroupBySettings, GroupProfile, IsoQualityConfig, JsonNumberReading, KeyColumnSource,
@@ -38,7 +38,7 @@ pub use dataprof_core::{
     SampledScoreEstimator, SemanticHintBinding, SemanticHintKind, SemanticHints,
     ShapeMomentEstimator, SlashDateConsistency, SlashDateOrder, StatisticRounding, StopCondition,
     StopEvaluator, TemporalPairOrder, TextLengthUnit, TextStats, TimelinessStaleness, TrimRule,
-    TruncationReason, TypeHomogeneity, TypedNullRule, ValueCountItem, ValueFacts,
+    TruncationReason, TypeHomogeneity, TypedNullRule, ValueBounds, ValueCountItem, ValueFacts,
     validate_unique_column_names,
 };
 pub use dataprof_csv::{

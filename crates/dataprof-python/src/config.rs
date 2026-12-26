@@ -41,6 +41,8 @@ pub struct PyProfilerConfig {
     pub(crate) unique_count_exact_limits: BTreeMap<String, usize>,
     pub(crate) optional_unique_count_exact_limits: BTreeMap<String, usize>,
     pub(crate) value_counts: BTreeMap<String, usize>,
+    pub(crate) value_bounds: BTreeMap<String, dataprof::ValueBounds>,
+    group_value_bounds: BTreeMap<String, dataprof::ValueBounds>,
     pub(crate) group_by: Option<String>,
     pub(crate) group_limit: Option<usize>,
     pub(crate) unique_keys: Vec<Vec<String>>,
@@ -97,6 +99,8 @@ impl PyProfilerConfig {
         duplicate_rows_exact_limit = None,
         unique_count_exact_limits = None,
         value_counts = None,
+        value_bounds = None,
+        group_value_bounds = None,
         group_by = None,
         group_limit = None,
         unique_keys = None,
@@ -132,6 +136,8 @@ impl PyProfilerConfig {
         duplicate_rows_exact_limit: Option<usize>,
         unique_count_exact_limits: Option<BTreeMap<String, usize>>,
         value_counts: Option<&Bound<'_, PyAny>>,
+        value_bounds: Option<&Bound<'_, pyo3::types::PyDict>>,
+        group_value_bounds: Option<&Bound<'_, pyo3::types::PyDict>>,
         group_by: Option<String>,
         group_limit: Option<&Bound<'_, PyAny>>,
         unique_keys: Option<Vec<Vec<String>>>,
@@ -275,6 +281,14 @@ impl PyProfilerConfig {
             unique_count_exact_limits,
             optional_unique_count_exact_limits: BTreeMap::new(),
             value_counts,
+            value_bounds: value_bounds
+                .map(parse_value_bounds)
+                .transpose()?
+                .unwrap_or_default(),
+            group_value_bounds: group_value_bounds
+                .map(parse_value_bounds)
+                .transpose()?
+                .unwrap_or_default(),
             group_by,
             group_limit,
             unique_keys: unique_keys.unwrap_or_default(),
@@ -374,6 +388,11 @@ impl PyProfilerConfig {
         let mut copy = self.clone();
         copy.optional_unique_count_exact_limits = limits;
         Ok(copy)
+    }
+
+    #[getter]
+    fn value_bounds(&self) -> BTreeMap<String, dataprof::ValueBounds> {
+        self.value_bounds.clone()
     }
 
     #[getter]
@@ -554,6 +573,8 @@ impl PyProfilerConfig {
             .unique_count_exact_limits(self.unique_count_exact_limits.clone())
             .optional_unique_count_exact_limits(self.optional_unique_count_exact_limits.clone())
             .value_counts(self.value_counts.clone())
+            .value_bounds(self.value_bounds.clone())
+            .group_value_bounds(self.group_value_bounds.clone())
             .unique_keys(self.unique_keys.clone())
     }
 
@@ -566,6 +587,44 @@ impl PyProfilerConfig {
             None => profiler,
         }
     }
+}
+
+// Validate the original Python numbers through the gate before conversion
+// to f64. In particular, extracting an integer directly can lose a digit.
+fn parse_value_bounds(
+    bounds: &Bound<'_, pyo3::types::PyDict>,
+) -> PyResult<BTreeMap<String, dataprof::ValueBounds>> {
+    use pyo3::types::PyDict;
+    let fields = PyDict::new(bounds.py());
+    let mins = PyDict::new(bounds.py());
+    let maxes = PyDict::new(bounds.py());
+    for (key, pair) in bounds.iter() {
+        let name: String = key.extract()?;
+        let (min, max): (Bound<'_, PyAny>, Bound<'_, PyAny>) = pair.extract().map_err(|_| {
+            PyTypeError::new_err("value_bounds needs a (minimum, maximum) pair per column")
+        })?;
+        if min.is_none() && max.is_none() {
+            return Err(PyValueError::new_err(format!(
+                "value_bounds[{name:?}] needs at least one bound"
+            )));
+        }
+        if !min.is_none() {
+            mins.set_item(&name, min)?;
+        }
+        if !max.is_none() {
+            maxes.set_item(&name, max)?;
+        }
+    }
+    if !mins.is_empty() {
+        fields.set_item("min_value", mins)?;
+    }
+    if !maxes.is_empty() {
+        fields.set_item("max_value", maxes)?;
+    }
+    Ok(crate::PyQualityPolicy::new(&fields)?
+        .document
+        .policy()
+        .value_bounds_requirements())
 }
 
 /// Parse `value_counts=` as either a list/sequence of column names (default

@@ -1116,6 +1116,7 @@ def _profile_for_policy(
         duplicate_rows_exact_limit=args.duplicate_rows_exact_limit,
         unique_count_exact_limits=_UniqueCountLimits(explicit, automatic),
         value_counts=value_counts or None,
+        value_bounds=policy.value_bounds,
         group_by=args.group_by,
         group_limit=args.group_limit,
         unique_keys=policy.unique_keys or None,

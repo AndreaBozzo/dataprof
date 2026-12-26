@@ -226,12 +226,16 @@ fn partial_scan_fails_on_witnessed_violation_and_is_not_evaluated_when_within() 
     let csv = temp_file(".csv", &rows);
 
     let truncated = Profiler::new()
+        .value_bounds([("bad".to_string(), (Some(0.0), None))].into())
         .stop_when(StopCondition::MaxRows(20))
         .analyze_file(csv.path())
         .unwrap();
     // CSV no longer samples rows. The gate reads only the recorded fact, so a whole
     // read that records sampling stands in for a sampled report.
-    let mut sampled = Profiler::new().analyze_file(csv.path()).unwrap();
+    let mut sampled = Profiler::new()
+        .value_bounds([("bad".to_string(), (Some(0.0), None))].into())
+        .analyze_file(csv.path())
+        .unwrap();
     sampled.execution.sampling_applied = true;
     sampled.execution.sampling_ratio = Some(0.2);
 
@@ -246,6 +250,9 @@ fn partial_scan_fails_on_witnessed_violation_and_is_not_evaluated_when_within() 
                 .min_value("bad", 0.0)
                 .evaluate(report)
                 .unwrap();
+            let check = check_for(&res, CheckCode::MinValue, "bad");
+            assert_eq!(check.violation_count, Some(1));
+            assert!(check.message.contains("partial scan"));
             assert_eq!(
                 res.verdict,
                 Verdict::Fail,
@@ -716,4 +723,90 @@ fn a_failing_extreme_past_2_to_53_names_its_exact_value() {
         .unwrap();
     let message = &check_for(&exact_in_f64, CheckCode::MaxValue, "id").message;
     assert!(!message.contains("exact"), "{message}");
+}
+
+#[test]
+fn counted_extremes_survive_stream_and_report_forms() {
+    use dataprof_runtime::flat_summary::FlatSummary;
+    let input = b"id,amount\n1,5\n2,-3\n3,-9\n4,7\n";
+    let policy = QualityPolicy::new()
+        .min_value("amount", 0.0)
+        .max_value("amount", 5.0);
+    let read = |profiler: Profiler| {
+        profiler
+            .analyze_reader(
+                std::io::Cursor::new(input),
+                dataprof::FileFormat::Csv,
+                "bounds.csv",
+            )
+            .unwrap()
+    };
+    let report = read(Profiler::new().value_bounds_from_policy(&policy));
+    let counts = report.column_profiles[1].value_bounds.unwrap();
+    assert_eq!((counts.below_min, counts.above_max), (2, 1));
+    assert_eq!(
+        round_trip(&report).column_profiles[1].value_bounds,
+        Some(counts)
+    );
+    let flat = FlatSummary::from_json(&report.summary_json().unwrap()).unwrap();
+    assert_eq!(flat.columns[1].value_bounds, Some(counts));
+    let old = read(Profiler::new());
+    assert!(
+        !serde_json::to_string(&old)
+            .unwrap()
+            .contains("value_bounds")
+    );
+    assert!(round_trip(&old).column_profiles[1].value_bounds.is_none());
+}
+
+#[test]
+fn only_matching_decisions_attach_counts() {
+    let csv = temp_file(".csv", "amount\n-3\n-9\n5\n7\n");
+    let policy = QualityPolicy::new()
+        .min_value("amount", 0.0)
+        .max_value("amount", 5.0);
+    let report = Profiler::new()
+        .value_bounds_from_policy(&policy)
+        .analyze_file(csv.path())
+        .unwrap();
+    let result = policy.evaluate(&report).unwrap();
+    let lower = check_for(&result, CheckCode::MinValue, "amount");
+    assert_eq!(lower.violation_count, Some(2));
+    assert_eq!(lower.observed, Some(MetricValue::Value(-9.0)));
+    assert!(lower.message.contains("2 values below"));
+    assert_eq!(
+        check_for(&result, CheckCode::MaxValue, "amount").violation_count,
+        Some(1)
+    );
+    let other = QualityPolicy::new()
+        .min_value("amount", -5.0)
+        .max_value("amount", 6.0);
+    let plain = Profiler::new().analyze_file(csv.path()).unwrap();
+    assert_eq!(
+        other.evaluate(&report).unwrap().checks,
+        other.evaluate(&plain).unwrap().checks
+    );
+}
+
+#[test]
+fn merged_counts_follow_the_final_extreme_precision() {
+    use dataprof_metrics::{ColumnPlan, ColumnState};
+    let part = |values: &[&str], min| {
+        let mut state = ColumnState::bind(
+            ColumnPlan::for_text("x").with_value_bounds(Some((Some(min), Some(1.0)))),
+        );
+        for value in values {
+            state.observe_value(value);
+        }
+        state
+    };
+    let mut left = part(&[], 0.0);
+    left.try_merge(&part(&["-2", "0", "1", "3"], 0.0)).unwrap();
+    left.try_merge(&part(&["-0.00001", "-1", "1.5"], 0.0))
+        .unwrap();
+    let counts = left.finish_profile().value_bounds.unwrap();
+    assert_eq!((counts.below_min, counts.above_max), (2, 2));
+    assert!(left.try_merge(&part(&["-2"], -1.0)).is_err());
+    left.merge(&part(&["-2"], -1.0));
+    assert!(left.finish_profile().value_bounds.is_none());
 }

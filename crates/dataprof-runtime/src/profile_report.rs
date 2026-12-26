@@ -1459,6 +1459,8 @@ struct PythonColumnDocument {
     #[serde(skip_serializing_if = "Option::is_none")]
     value_counts: Option<dataprof_core::ColumnValueCounts>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    value_bounds: Option<dataprof_core::ColumnValueBounds>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     stats: Option<PythonColumnStatsDocument>,
     #[serde(skip_serializing_if = "Option::is_none")]
     patterns: Option<Vec<PythonPatternDocument>>,
@@ -1824,6 +1826,7 @@ fn python_column_document(column: &ColumnProfile) -> serde_json::Result<PythonCo
         pattern_values_checked: column.pattern_values_checked,
         native_type: column.native_type.clone(),
         value_counts: column.value_counts.clone(),
+        value_bounds: column.value_bounds,
         stats,
         patterns: column.patterns.as_ref().map(|patterns| {
             patterns

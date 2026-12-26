@@ -1125,6 +1125,7 @@ impl RecordBatchAnalyzer {
             let column_name = field.name().to_string();
             let exact_limit = self.options.unique_count_exact_limit(&column_name);
             let value_counts_limit = self.options.value_counts_limit(&column_name);
+            let bounds = self.options.value_bounds().get(&column_name).copied();
             let matcher = self.options.null_values().for_column(&column_name).clone();
             if let Entry::Vacant(entry) = self.column_analyzers.entry(column_name.clone()) {
                 self.column_order.push(column_name.clone());
@@ -1138,6 +1139,7 @@ impl RecordBatchAnalyzer {
                     matcher,
                     exact_limit,
                     value_counts_limit,
+                    bounds,
                     self.timeliness_window,
                     Some(NativeType::new(NativeType::ARROW, arrow_type_name(field))),
                 );
@@ -1357,6 +1359,7 @@ impl RecordBatchAnalyzer {
             .map(|name| {
                 let analyzer = &self.column_analyzers[name];
                 analyzer.group_state_template(
+                    self.options.group_value_bounds().get(name).copied(),
                     self.options.group_unique_count_exact_limit(name),
                     include_statistics,
                     include_patterns,
@@ -1986,6 +1989,7 @@ impl ColumnAnalyzer {
             dataprof_core::ColumnNullMatcher::default(),
             None,
             None,
+            None,
             TimelinessWindow::from_config(&IsoQualityConfig::default(), None).0,
             None,
         )
@@ -2007,17 +2011,20 @@ impl ColumnAnalyzer {
             options.null_values().for_column(name).clone(),
             options.unique_count_exact_limit(name),
             options.value_counts_limit(name),
+            options.value_bounds().get(name).copied(),
             TimelinessWindow::from_config(&IsoQualityConfig::default(), options.reference_date()).0,
             None,
         ))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn from_parts(
         name: String,
         data_type: &arrow::datatypes::DataType,
         matcher: dataprof_core::ColumnNullMatcher,
         exact_limit: Option<usize>,
         value_counts_limit: Option<usize>,
+        bounds: Option<dataprof_core::ValueBounds>,
         timeliness_window: TimelinessWindow,
         native_type: Option<NativeType>,
     ) -> Self {
@@ -2037,6 +2044,7 @@ impl ColumnAnalyzer {
             .with_matcher(matcher)
             .with_timeliness_window(Some(timeliness_window))
             .with_retention(ColumnRetention::bounded(exact_limit))
+            .with_value_bounds(bounds)
             .with_value_counts_limit(value_counts_limit);
         let mut state = ColumnState::bind(plan);
         if !supports_arrow_type(&data_type) {
@@ -2059,11 +2067,13 @@ impl ColumnAnalyzer {
 
     fn group_state_template(
         &self,
+        bounds: Option<dataprof_core::ValueBounds>,
         exact_limit: usize,
         include_statistics: bool,
         include_patterns: bool,
     ) -> ColumnState {
         let mut plan = self.state.plan().clone();
+        plan.value_bounds = bounds.or(plan.value_bounds);
         plan.include_statistics = include_statistics;
         plan.include_patterns = include_patterns;
         plan.include_value_quality = false;

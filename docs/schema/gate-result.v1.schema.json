@@ -202,6 +202,12 @@
         "unexpected_values": {
           "$ref": "#/$defs/UnexpectedValuesEvidence",
           "description": "Unexpected-value evidence for a failed `allowed_values` or\n`forbid_new_values` check (#1067)."
+        },
+        "violation_count": {
+          "description": "Observed values outside this particular failed bound.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [

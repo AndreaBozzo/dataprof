@@ -76,6 +76,8 @@ pub struct ProfilerConfig {
     pub unique_count_exact_limits: std::collections::BTreeMap<String, usize>,
     /// Exact value-counts caps by column name (#1067).
     pub value_counts: std::collections::BTreeMap<String, usize>,
+    pub value_bounds: std::collections::BTreeMap<String, crate::ValueBounds>,
+    pub group_value_bounds: std::collections::BTreeMap<String, crate::ValueBounds>,
     /// Column name to group the profile by (#1154).
     pub group_by: Option<String>,
     /// Maximum distinct groups retained when `group_by` is set (default 64, 1..=1024).
@@ -120,6 +122,8 @@ impl Default for ProfilerConfig {
             duplicate_rows_exact_limit: None,
             unique_count_exact_limits: std::collections::BTreeMap::new(),
             value_counts: std::collections::BTreeMap::new(),
+            value_bounds: std::collections::BTreeMap::new(),
+            group_value_bounds: std::collections::BTreeMap::new(),
             group_by: None,
             group_limit: None,
             unique_keys: Vec::new(),
@@ -390,6 +394,29 @@ impl Profiler {
     /// (`1..=MAX_VALUE_COUNTS_LIMIT`) (#1067).
     pub fn value_counts(mut self, limits: std::collections::BTreeMap<String, usize>) -> Self {
         self.config.value_counts = limits;
+        self
+    }
+
+    /// Count numeric values strictly outside each pair of inclusive bounds.
+    pub fn value_bounds(
+        mut self,
+        bounds: std::collections::BTreeMap<String, crate::ValueBounds>,
+    ) -> Self {
+        self.config.value_bounds = bounds;
+        self
+    }
+
+    pub fn value_bounds_from_policy(self, policy: &QualityPolicy) -> Self {
+        self.value_bounds(policy.value_bounds_requirements())
+            .group_value_bounds(policy.group_value_bounds_requirements())
+    }
+
+    /// Override the table bounds for columns checked separately in each group.
+    pub fn group_value_bounds(
+        mut self,
+        bounds: std::collections::BTreeMap<String, crate::ValueBounds>,
+    ) -> Self {
+        self.config.group_value_bounds = bounds;
         self
     }
 
@@ -1012,6 +1039,8 @@ impl Profiler {
                 self.optional_unique_count_exact_limits.clone(),
             )
             .with_value_counts(self.config.value_counts.clone())
+            .with_value_bounds(self.config.value_bounds.clone())
+            .with_group_value_bounds(self.config.group_value_bounds.clone())
             .with_group_by(self.config.group_by.clone())
             .with_group_limit(self.config.group_limit)
             .with_unique_keys(self.config.unique_keys.clone())

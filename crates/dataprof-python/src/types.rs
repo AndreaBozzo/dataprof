@@ -125,6 +125,7 @@ pub struct PyColumnProfile {
     #[pyo3(get)]
     pub native_type: Option<std::collections::BTreeMap<String, String>>,
     value_counts: Option<dataprof::ColumnValueCounts>,
+    value_bounds: Option<dataprof::ColumnValueBounds>,
     /// Percentage of null values, or `None` for a zero-row column where the
     /// ratio (`null_count / total_count`) is undefined — absent means "not
     /// measured", never "0% nulls".
@@ -388,6 +389,7 @@ impl From<&ColumnProfile> for PyColumnProfile {
                 ])
             }),
             value_counts: profile.value_counts.clone(),
+            value_bounds: profile.value_bounds,
             null_percentage,
             uniqueness_ratio,
             min,
@@ -426,6 +428,13 @@ impl From<&ColumnProfile> for PyColumnProfile {
 
 #[pymethods]
 impl PyColumnProfile {
+    #[getter]
+    fn value_bounds<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+        self.value_bounds
+            .map(|b| value_bounds_py(py, b))
+            .transpose()
+    }
+
     #[getter]
     fn value_counts<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
         self.value_counts
@@ -2185,6 +2194,18 @@ fn slash_date_order_name(order: SlashDateOrder) -> &'static str {
         SlashDateOrder::AssumedDayFirst => "assumed_day_first",
         SlashDateOrder::Mixed => "mixed",
     }
+}
+
+pub(crate) fn value_bounds_py(
+    py: Python<'_>,
+    b: dataprof::ColumnValueBounds,
+) -> PyResult<Bound<'_, PyDict>> {
+    let dict = PyDict::new(py);
+    dict.set_item("min", b.min)?;
+    dict.set_item("max", b.max)?;
+    dict.set_item("below_min", b.below_min)?;
+    dict.set_item("above_max", b.above_max)?;
+    Ok(dict)
 }
 
 pub(crate) fn value_counts_py<'py>(

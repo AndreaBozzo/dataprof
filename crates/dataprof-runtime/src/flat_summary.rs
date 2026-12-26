@@ -1301,6 +1301,7 @@ pub struct FlatColumn {
     pub pattern_values_checked: Option<usize>,
     pub native_type: Option<NativeType>,
     pub value_counts: Option<ColumnValueCounts>,
+    pub value_bounds: Option<dataprof_core::ColumnValueBounds>,
     pub stats: Option<FlatColumnStats>,
     pub patterns: Option<Vec<FlatPattern>>,
 }
@@ -1820,6 +1821,7 @@ fn decode_column(raw: &RawValue, path: &str) -> Result<FlatColumn, FlatSummaryEr
         "native_type",
         "a mapping with string 'system' and 'name', or null",
     )?;
+    let value_bounds = reader.opt_nullable("value_bounds", "a value_bounds mapping or null")?;
     let value_counts: Option<ColumnValueCounts> = reader.opt_nullable(
         "value_counts",
         "a value_counts mapping with state 'complete', 'exceeded', or 'withheld', or null",
@@ -1853,6 +1855,7 @@ fn decode_column(raw: &RawValue, path: &str) -> Result<FlatColumn, FlatSummaryEr
         pattern_values_checked,
         native_type,
         value_counts,
+        value_bounds,
         stats,
         patterns,
     })

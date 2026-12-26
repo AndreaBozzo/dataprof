@@ -313,12 +313,20 @@ impl ReportAssembler {
         if withheld.is_empty() {
             return;
         }
+        for column in &mut self.columns {
+            if withheld.contains_key(column.name.as_str()) {
+                column.value_bounds = None;
+            }
+        }
         for key in self.composite_keys.iter_mut().flatten() {
             key.withhold_samples(&withheld);
         }
         if let Some(ProfileGroups::Complete { items, .. }) = &mut self.groups {
             for group in items {
                 for column in &mut group.column_profiles {
+                    if withheld.contains_key(column.name.as_str()) {
+                        column.value_bounds = None;
+                    }
                     if let Some(ColumnValueCounts::Complete { limit, .. }) = &column.value_counts
                         && let Some(reason) = withheld.get(column.name.as_str())
                     {

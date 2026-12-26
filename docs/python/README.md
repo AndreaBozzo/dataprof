@@ -131,6 +131,7 @@ dp.profile(
     reference_date=None,             # datetime.date | "YYYY-MM-DD" -- the date timeliness measures against
     duplicate_rows_exact_limit=None, # int -- distinct rows counted exactly for duplicate rows (default 1,000,000)
     unique_count_exact_limits=None,  # dict[str, int] -- exact distinct limits for named columns
+    value_bounds=None,               # e.g. {"amount": (0, None)} to count negative amounts
     value_counts=None,               # list[str] | dict[str, int] -- exact value counts for named columns (default cap 64, max 1,024)
     group_by=None,                   # str -- profile one group per canonical value of this column
     group_limit=None,                # int -- maximum distinct groups retained when group_by is set (default 64, 1 to 1,024)
@@ -1250,6 +1251,24 @@ saw every value, and is `evidence_incomplete` otherwise, whichever way the
 dates read point. A column not typed as a date, with no dates, profiled before
 0.14, or whose dates span more than 10,000 distinct years (where the profiler
 stops tracking days) is `not_assessed`. The rule needs no quality assessment.
+
+To count violations, name the bounds when profiling. Each pair holds an
+inclusive minimum and maximum. Either can be `None`, but at least one must
+be set. The command derives these pairs from its flags and policy, including
+rules for each group.
+
+```python
+report = dp.profile(b"amount\n5\n-3\n-9\n7\n", format="csv",
+                    value_bounds={"amount": (0, None)})
+failure = report.check(min_value={"amount": 0}).violations[0]
+assert failure.observed == -9
+assert failure.violation_count == report["amount"].value_bounds["below_min"] == 2
+```
+
+A failed check reports a count only for the same threshold on the same side.
+On a partial scan the message limits the count to the rows scanned.
+Columns without numeric statistics and columns whose values were withheld
+have no bound evidence.
 
 `min_value` and `max_value` bound a numeric column's reported minimum and
 maximum. Bounds are inclusive: a column whose minimum equals `min_value`

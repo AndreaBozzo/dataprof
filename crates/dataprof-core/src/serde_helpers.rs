@@ -193,6 +193,27 @@ pub fn rounded_4(value: f64) -> f64 {
     round_finite(value, 10000.0)
 }
 
+/// A float extreme at the 4 decimals a report shows, the same whether the
+/// report is live or was read back from its JSON.
+///
+/// `rounded_4` is not idempotent at every magnitude: near `4e11` the scaled
+/// value can land on a half, so rounding the serialized maximum again moves
+/// it by one unit of the fourth decimal, and a bound equal to the shown value
+/// passed live and failed after a reload. Rounding until the value stops
+/// moving gives both sides the same number; it settles in one extra step on
+/// every value sampled, and the cap only guards the loop.
+pub fn settled_rounded_4(value: f64) -> f64 {
+    let mut shown = rounded_4(value);
+    for _ in 0..8 {
+        let again = rounded_4(shown);
+        if again == shown {
+            break;
+        }
+        shown = again;
+    }
+    shown
+}
+
 /// Round f64 to 4 decimal places (statistics, data values, and `0..1` ratios).
 /// Returns null for NaN or infinite values.
 pub fn round_4<S>(value: &f64, serializer: S) -> Result<S::Ok, S::Error>

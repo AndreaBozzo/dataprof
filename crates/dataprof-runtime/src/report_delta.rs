@@ -253,6 +253,10 @@ pub enum ColumnStatistic {
     NullCount,
     /// Distinct non-null values read for the column.
     UniqueCount,
+    /// Count below the same declared minimum in both profiles.
+    BelowMin,
+    /// Count above the same declared maximum in both profiles.
+    AboveMax,
     /// Minimum numeric value, at `round_4` settled precision.
     Min,
     /// Maximum numeric value, at `round_4` settled precision.
@@ -1162,6 +1166,7 @@ pub(crate) struct ColumnSide {
     pub(crate) native_type: Option<NativeType>,
     pub(crate) fingerprint: Option<String>,
     pub(crate) value_counts: Option<dataprof_core::ColumnValueCounts>,
+    pub(crate) value_bounds: Option<dataprof_core::ColumnValueBounds>,
     mixed_slash_order: bool,
     /// Distinct values among the non-null values read, `None` when the side
     /// did not count them or did not record the count.
@@ -1677,6 +1682,41 @@ fn column_statistics(
         );
     }
 
+    if let (Some(a), Some(b)) = (
+        side_a.and_then(|c| c.value_bounds),
+        side_b.and_then(|c| c.value_bounds),
+    ) {
+        for (stat, left, right, count_a, count_b) in [
+            (
+                ColumnStatistic::BelowMin,
+                a.min,
+                b.min,
+                a.below_min,
+                b.below_min,
+            ),
+            (
+                ColumnStatistic::AboveMax,
+                a.max,
+                b.max,
+                a.above_max,
+                b.above_max,
+            ),
+        ] {
+            if left.is_some() && left == right {
+                stats.insert(
+                    stat,
+                    StatisticChange::from_counts(
+                        Some(count_a),
+                        Some(count_b),
+                        stat_evidence(stat),
+                        None,
+                        nulls_comparable,
+                    ),
+                );
+            }
+        }
+    }
+
     let num_a = side_a.and_then(|column| column.numeric_stats.as_ref());
     let num_b = side_b.and_then(|column| column.numeric_stats.as_ref());
 
@@ -1760,6 +1800,7 @@ fn profile_columns(
             native_type: column.native_type.clone(),
             fingerprint: column.fingerprint.clone(),
             value_counts: column.value_counts.clone(),
+            value_bounds: column.value_bounds,
             mixed_slash_order: matches!(
                 &column.stats,
                 ColumnStats::DateTime(stats)
@@ -1826,6 +1867,7 @@ fn flat_columns(summary: &FlatSummary, columns: &[FlatColumn]) -> Vec<ColumnSide
             native_type: column.native_type.clone(),
             fingerprint: column.fingerprint.clone(),
             value_counts: column.value_counts.clone(),
+            value_bounds: column.value_bounds,
             mixed_slash_order,
             unique_count: column.unique_count,
             unique_count_is_approximate: column.unique_count_is_approximate,

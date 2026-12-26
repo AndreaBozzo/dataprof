@@ -6,7 +6,12 @@ from datetime import date as _date
 from typing import Any as _Any, NoReturn as _NoReturn
 
 from ._api import profile
-from ._arguments import _NullValuesInput, _removed_option_error, _ValueCountsInput
+from ._arguments import (
+    _NullValuesInput,
+    _removed_option_error,
+    _ValueBoundsInput,
+    _ValueCountsInput,
+)
 from ._dataprof import ProfilerConfig, StopCondition
 from ._report import ProfileReport
 
@@ -196,6 +201,11 @@ class Profiler:
     def unique_count_exact_limits(self, limits: dict[str, int]) -> Profiler:
         """Keep exact distinct counts for the named columns up to their limits."""
         self._kwargs["unique_count_exact_limits"] = dict(limits)
+        return self
+
+    def value_bounds(self, bounds: _ValueBoundsInput) -> Profiler:
+        """Count values below each minimum and above each maximum."""
+        self._kwargs["value_bounds"] = dict(bounds)
         return self
 
     def value_counts(self, columns: _ValueCountsInput) -> Profiler:

@@ -18,7 +18,18 @@ from ._dataprof import NullValues as _NullValues
 
 _NullRule = _Sequence[str] | _NullValues
 _NullValuesInput = _NullRule | dict[str, _NullRule]
+_ValueBoundsInput = dict[str, tuple[float | None, float | None]]
 _ValueCountsInput = _Sequence[str] | _Mapping[str, int]
+
+
+class _PolicyBounds(_ValueBoundsInput):
+    """The command can have different bounds for the table and each group."""
+
+    def __init__(self, table: _ValueBoundsInput, groups: _ValueBoundsInput) -> None:
+        super().__init__(table)
+        self.groups = groups
+
+
 _VALUE_COUNTS_MAX_LIMIT = 1_024
 _GROUP_MAX_LIMIT = 1_024
 

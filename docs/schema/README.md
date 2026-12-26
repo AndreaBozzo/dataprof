@@ -1492,6 +1492,23 @@ check runs over the rows and over the sampled values, whether or not the
 same field in `key.repeats`. It is omitted otherwise. Reports saved before this
 change keep the samples they hold.
 
+## Counting values outside inclusive bounds
+
+A numeric column profiled with `value_bounds` can carry
+`"value_bounds": {"min": 0.0, "max": null, "below_min": 2, "above_max": 0}`
+in both report forms. A null threshold disables that side and leaves its
+counter at zero. An absent object means no usable counts. This includes
+older reports, columns without numeric statistics and withheld values.
+The thresholds stay with the counts and are omitted from analysis settings.
+
+Counts cover the same parsed, finite values as the extremes. Comparisons use
+exact statistics when available and the gate's rounded float precision
+otherwise. A failed `min_value` or `max_value` check can include
+`violation_count` when its threshold matches. The extreme remains
+`observed` and decides the verdict. The check's scan evidence also applies
+to the count. Each group uses its own population. Report comparisons include
+`below_min` and `above_max` only for matching declared thresholds.
+
 ## v1 additive change: `value_counts` and `analysis_settings.value_counts`
 
 A report profiled with `value_counts` carries an optional `value_counts` object
