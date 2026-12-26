@@ -10,7 +10,8 @@ use dataprof_core::{
     content_digest::HashingReader,
 };
 use dataprof_csv::{
-    CsvEncoding, CsvParserConfig, CsvTextReader, raw_csv_byte_offset, validate_csv_syntax,
+    CsvEncoding, CsvParserConfig, CsvTextReader, SkippedLines, csv_error_after,
+    raw_csv_byte_offset, skip_lines, validate_csv_syntax,
 };
 use dataprof_runtime::{ProfileReport, scan::Scan};
 use std::fs::File;
@@ -162,36 +163,85 @@ impl<R: std::io::Read> std::io::Read for CountingReader<R> {
 /// Each pass starts at zero. The short-row tracker runs concurrently with
 /// the main decode and needs an independent position even on a shared handle.
 #[derive(Clone, Copy)]
-enum CsvInput<'a> {
+struct CsvInput<'a> {
+    data: CsvData<'a>,
+    /// The lines before the header, which no pass parses (#1510).
+    skipped: SkippedLines,
+}
+
+#[derive(Clone, Copy)]
+enum CsvData<'a> {
     File(&'a File, &'a Path),
     Bytes(&'a [u8], &'a str),
 }
 
+/// The whole source, with nothing skipped.
+impl<'a> From<CsvData<'a>> for CsvInput<'a> {
+    fn from(data: CsvData<'a>) -> Self {
+        Self {
+            data,
+            skipped: SkippedLines::default(),
+        }
+    }
+}
+
 impl<'a> CsvInput<'a> {
+    /// `data`, read from past its first `lines` lines.
+    fn after_lines(data: CsvData<'a>, lines: u64) -> std::io::Result<Self> {
+        let mut input = Self::from(data);
+        if lines > 0 {
+            input.skipped = skip_lines(&mut BufReader::new(input.whole()?), lines)?;
+        }
+        Ok(input)
+    }
+
+    /// The source from its first byte, skipped lines included.
+    fn whole(self) -> std::io::Result<Box<dyn Read + Send + 'a>> {
+        self.reader_at(0)
+    }
+
+    /// The CSV itself, from past the skipped lines.
     fn reader(self) -> std::io::Result<Box<dyn Read + Send + 'a>> {
-        match self {
-            Self::File(mut file, _) => {
-                file.rewind()?;
+        self.reader_at(self.skipped.bytes)
+    }
+
+    fn reader_at(self, start: u64) -> std::io::Result<Box<dyn Read + Send + 'a>> {
+        match self.data {
+            CsvData::File(mut file, _) => {
+                file.seek(std::io::SeekFrom::Start(start))?;
                 Ok(Box::new(file))
             }
-            Self::Bytes(data, _) => Ok(Box::new(std::io::Cursor::new(data))),
+            CsvData::Bytes(data, _) => {
+                let mut cursor = std::io::Cursor::new(data);
+                cursor.set_position(start);
+                Ok(Box::new(cursor))
+            }
         }
     }
 
+    /// The length of the CSV itself, without the skipped lines.
+    fn len(self) -> std::io::Result<u64> {
+        let whole = match self.data {
+            CsvData::File(file, _) => file.metadata()?.len(),
+            CsvData::Bytes(data, _) => data.len() as u64,
+        };
+        Ok(whole.saturating_sub(self.skipped.bytes))
+    }
+
     fn independent(self) -> std::io::Result<Box<dyn Read + Send + 'a>> {
-        match self {
-            Self::File(file, _) => Ok(Box::new(PositionalReader {
+        match self.data {
+            CsvData::File(file, _) => Ok(Box::new(PositionalReader {
                 file: file.try_clone()?,
-                position: 0,
+                position: self.skipped.bytes,
             })),
-            Self::Bytes(..) => self.reader(),
+            CsvData::Bytes(..) => self.reader(),
         }
     }
 
     fn label(self) -> &'a Path {
-        match self {
-            Self::File(_, path) => path,
-            Self::Bytes(_, name) => Path::new(name),
+        match self.data {
+            CsvData::File(_, path) => path,
+            CsvData::Bytes(_, name) => Path::new(name),
         }
     }
 }
@@ -260,9 +310,16 @@ struct ShortRowTracker<R: Read> {
 }
 
 impl<R: Read> ShortRowTracker<R> {
-    fn new(builder: &csv::ReaderBuilder, source: R) -> Result<Self, DataProfilerError> {
+    fn new(
+        builder: &csv::ReaderBuilder,
+        source: R,
+        skipped: SkippedLines,
+    ) -> Result<Self, DataProfilerError> {
         let mut reader = builder.from_reader(source);
-        let header_width = reader.headers()?.len();
+        let header_width = reader
+            .headers()
+            .map_err(|error| csv_error_after(error, skipped))?
+            .len();
         Ok(Self {
             reader,
             header_width,
@@ -288,7 +345,7 @@ impl<R: Read> ShortRowTracker<R> {
     }
 }
 
-/// Reads an open file from the start with positional reads, so it leaves the
+/// Reads an open file from `position` with positional reads, so it leaves the
 /// handle's own cursor where whoever else reads that handle expects it.
 struct PositionalReader {
     file: File,
@@ -588,7 +645,10 @@ impl ArrowProfiler {
     fn read_headers(&self, file: CsvInput<'_>) -> Result<csv::StringRecord, DataProfilerError> {
         let (builder, _) = self.csv_reader_builder();
         let mut reader = builder.from_reader(CsvTextReader::new(file.reader()?, self.csv_encoding));
-        Ok(reader.headers()?.clone())
+        let headers = reader
+            .headers()
+            .map_err(|error| csv_error_after(error, file.skipped))?;
+        Ok(headers.clone())
     }
 
     /// One `csv`-crate pass over the body, taken only when Arrow cannot answer.
@@ -621,7 +681,10 @@ impl ArrowProfiler {
         let source = self.quote_tracked(CsvTextReader::new(file.reader()?, self.csv_encoding));
         let quote_outcome = source.outcome();
         let mut reader = builder.from_reader(source);
-        let header_width = reader.headers()?.len();
+        let header_width = reader
+            .headers()
+            .map_err(|error| csv_error_after(error, file.skipped))?
+            .len();
 
         let mut ragged_row_count = 0;
         let mut max_fields = header_width;
@@ -629,7 +692,9 @@ impl ArrowProfiler {
         // reaches is not part of it and must not show up in its report.
         let mut rows_scanned = 0;
         let mut record = csv::ByteRecord::new();
-        let mut byte_limit = byte_limit;
+        // The limit counts the source's bytes, the parser only those after the
+        // skipped lines.
+        let mut byte_limit = byte_limit.map(|limit| limit.saturating_sub(file.skipped.bytes));
         let mut legacy_encoding = self.csv_encoding.filter(|encoding| encoding.is_legacy());
         while max_rows.is_none_or(|max| rows_scanned < max) {
             if rows_scanned > 0
@@ -640,11 +705,7 @@ impl ArrowProfiler {
                 // The parser counts decoded bytes. Translate the source limit
                 // only on the first boundary that could reach it.
                 if let Some(encoding) = legacy_encoding.take() {
-                    byte_limit = if limit
-                        <= match file {
-                            CsvInput::File(f, _) => f.metadata()?.len(),
-                            CsvInput::Bytes(data, _) => data.len() as u64,
-                        } {
+                    byte_limit = if limit <= file.len()? {
                         Some(decoded_legacy_prefix_len(file, limit, encoding)?)
                     } else {
                         None
@@ -677,7 +738,7 @@ impl ArrowProfiler {
             && match reader.read_byte_record(&mut record) {
                 Ok(more) => more,
                 Err(error) if matches!(error.kind(), csv::ErrorKind::UnequalLengths { .. }) => true,
-                Err(error) => return Err(error.into()),
+                Err(error) => return Err(csv_error_after(error, file.skipped)),
             };
 
         Ok(CsvPreScan {
@@ -690,7 +751,7 @@ impl ArrowProfiler {
 
     fn pre_scan_error(&self, file: CsvInput<'_>, error: csv::Error) -> DataProfilerError {
         let Some(encoding) = self.csv_encoding.filter(|encoding| encoding.is_legacy()) else {
-            return error.into();
+            return csv_error_after(error, file.skipped);
         };
         let csv::ErrorKind::UnequalLengths {
             pos: Some(position),
@@ -712,7 +773,8 @@ impl ArrowProfiler {
         let message = format!(
             "CSV record {} (line {}, byte: {byte}) has {len} fields, expected {expected_len}",
             position.record(),
-            position.line(),
+            position.line() + file.skipped.lines,
+            byte = byte + file.skipped.bytes,
         );
         let mut diagnostic = DataProfilerError::csv_parsing(&message, None);
         if let DataProfilerError::CsvParsingError { source, .. } = &mut diagnostic {
@@ -738,7 +800,7 @@ impl ArrowProfiler {
         let (builder, _) = self.csv_reader_builder();
         let source = file.independent()?;
         let source = CsvTextReader::new(source, self.csv_encoding);
-        Ok(Some(ShortRowTracker::new(&builder, source)?))
+        Ok(Some(ShortRowTracker::new(&builder, source, file.skipped)?))
     }
 
     /// One Arrow decode of the whole file at a given schema width.
@@ -778,12 +840,19 @@ impl ArrowProfiler {
         }
         let schema = Arc::new(Schema::new(fields));
 
+        // The digest and the byte count describe the whole source, so the
+        // skipped lines pass through both before the CSV is read.
         let reader = file
-            .reader()
+            .whole()
             .map_err(|error| CsvDecodeFailure::Other(error.into()))?;
         let (counting, bytes_counter) = CountingReader::new(reader);
-        let hashing = HashingReader::new(counting, self.hashes_content());
+        let mut hashing = HashingReader::new(counting, self.hashes_content());
         let digest_outcome = hashing.outcome();
+        std::io::copy(
+            &mut hashing.by_ref().take(file.skipped.bytes),
+            &mut std::io::sink(),
+        )
+        .map_err(|error| CsvDecodeFailure::Other(error.into()))?;
         let text = CsvTextReader::new(hashing, self.csv_encoding);
 
         // No field at all means the `csv` crate found no record: the file is
@@ -946,7 +1015,7 @@ impl ArrowProfiler {
             parquet_metadata: None,
             csv_metadata: None,
         };
-        self.analyze_csv(CsvInput::File(&file, file_path), source, metadata.len())
+        self.analyze_csv(CsvData::File(&file, file_path), source, metadata.len())
     }
 
     #[doc(hidden)]
@@ -961,12 +1030,12 @@ impl ArrowProfiler {
             size_bytes: data.len() as u64,
             csv_metadata: None,
         };
-        self.analyze_csv(CsvInput::Bytes(data, name), source, data.len() as u64)
+        self.analyze_csv(CsvData::Bytes(data, name), source, data.len() as u64)
     }
 
     fn analyze_csv(
         &self,
-        file: CsvInput<'_>,
+        data: CsvData<'_>,
         source: DataSource,
         file_size_bytes: u64,
     ) -> Result<ProfileReport, DataProfilerError> {
@@ -989,6 +1058,11 @@ impl ArrowProfiler {
             ));
         }
         let start = std::time::Instant::now();
+        let skip = self
+            .csv_config
+            .as_ref()
+            .map_or(0, |config| config.skip_lines);
+        let file = CsvInput::after_lines(data, skip)?;
         // Only the header is needed up front. What the body looks like comes
         // from the decoder, and from `pre_scan` only when Arrow cannot say.
         let headers = self.read_headers(file)?;
@@ -1173,11 +1247,12 @@ fn classify_arrow_csv_error(
 fn map_arrow_csv_error(file: CsvInput<'_>, error: arrow::error::ArrowError) -> DataProfilerError {
     let file_path = file.label();
     if let Some(offset) = utf8_fault_offset(&error) {
+        let offset = offset + file.skipped.bytes;
         // The same variant the facade builds for a fault inside its sniff
         // window, so a fault anywhere in the file reports one way.
-        let diagnostic = match file {
-            CsvInput::File(..) => dataprof_csv::diagnose_non_utf8_at(file_path, offset),
-            CsvInput::Bytes(data, _) => {
+        let diagnostic = match file.data {
+            CsvData::File(..) => dataprof_csv::diagnose_non_utf8_at(file_path, offset),
+            CsvData::Bytes(data, _) => {
                 dataprof_csv::diagnose_byte(data.get(offset as usize).copied(), offset)
             }
         };
@@ -1274,7 +1349,7 @@ mod tests {
         );
         profiler
             .decode_csv(
-                CsvInput::File(&opened, file.path()),
+                CsvInput::from(CsvData::File(&opened, file.path())),
                 &header_names,
                 2,
                 &projection,
@@ -1978,7 +2053,7 @@ mod tests {
         let error = ArrowProfiler::new()
             .csv_encoding(Some(CsvEncoding::Latin1))
             .pre_scan_error(
-                CsvInput::File(&write_only, Path::new("unreadable.csv")),
+                CsvInput::from(CsvData::File(&write_only, Path::new("unreadable.csv"))),
                 parse_error,
             );
 
@@ -2118,7 +2193,7 @@ mod tests {
             builder.flexible(true);
             builder
         };
-        let mut tracker = ShortRowTracker::new(&builder, source).unwrap();
+        let mut tracker = ShortRowTracker::new(&builder, source, SkippedLines::default()).unwrap();
 
         let first = tracker.until(1_000).unwrap();
         assert_eq!(first.len(), 1_000);
@@ -2178,13 +2253,36 @@ mod tests {
             .batch_size(10)
             .csv_config(CsvParserConfig::default());
         let handle = File::open(file.path()).unwrap();
-        let input = CsvInput::File(&handle, file.path());
+        let input = CsvInput::from(CsvData::File(&handle, file.path()));
 
         let whole = profiler.pre_scan(input, None, None).unwrap();
         assert_eq!(whole.max_fields, 5);
         let bounded = profiler.pre_scan(input, None, Some(10)).unwrap();
         assert_eq!(bounded.max_fields, 3);
         assert_eq!(bounded.ragged_row_count, 1);
+    }
+
+    /// The limit counts from the start of the source, so the pass reads as far
+    /// into the table with skipped lines above it as without them.
+    #[test]
+    fn a_repair_scan_counts_skipped_lines_toward_the_byte_limit() {
+        let mut body = String::from("a,b\n1,2,3\n");
+        for i in 0..40 {
+            body.push_str(&format!("{i},{i}\n"));
+        }
+        body.push_str("1,2,3,4,5\n");
+        let title = [b"\xe9".repeat(500), b"\n".to_vec()].concat();
+        let data = [title.as_slice(), body.as_bytes()].concat();
+        let input = CsvInput::after_lines(CsvData::Bytes(&data, "b"), 1).unwrap();
+        for encoding in [None, Some(CsvEncoding::Latin1)] {
+            let mut profiler = ArrowProfiler::new()
+                .batch_size(10)
+                .csv_config(CsvParserConfig::default());
+            profiler.csv_encoding = encoding;
+            let scan = |limit| profiler.pre_scan(input, None, Some(limit)).unwrap();
+            assert_eq!(scan(title.len() as u64 + 10).max_fields, 3, "{encoding:?}");
+            assert_eq!(scan(data.len() as u64).max_fields, 5, "{encoding:?}");
+        }
     }
 
     #[test]

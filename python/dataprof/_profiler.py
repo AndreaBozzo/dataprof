@@ -89,6 +89,11 @@ class Profiler:
         self._kwargs["csv_flexible"] = flexible
         return self
 
+    def csv_skip_lines(self, n: int) -> Profiler:
+        """Skip this many lines before the CSV header."""
+        self._kwargs["csv_skip_lines"] = n
+        return self
+
     def encoding(self, encoding: str) -> Profiler:
         """Set the CSV text encoding ("utf-8", "latin-1" or "windows-1252")."""
         self._kwargs["encoding"] = encoding

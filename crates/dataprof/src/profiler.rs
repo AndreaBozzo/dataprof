@@ -40,6 +40,8 @@ pub struct ProfilerConfig {
     pub csv_delimiter: Option<u8>,
     /// Allow ragged CSV rows (None = use parser default).
     pub csv_flexible: Option<bool>,
+    /// Physical lines to skip before the CSV header (None = none).
+    pub csv_skip_lines: Option<u64>,
     /// Explicit CSV encoding. When unset, use UTF-8.
     pub csv_encoding: Option<CsvEncoding>,
     /// How JSON/JSONL malformed records are handled (default: skip and count).
@@ -114,6 +116,7 @@ impl Default for ProfilerConfig {
             null_values: Default::default(),
             csv_delimiter: None,
             csv_flexible: None,
+            csv_skip_lines: None,
             csv_encoding: None,
             json_error_policy: dataprof_json::JsonErrorPolicy::default(),
             quality_dimensions: None,
@@ -249,6 +252,18 @@ impl Profiler {
     /// Set whether to allow ragged CSV rows. None = use parser default.
     pub fn csv_flexible(mut self, flexible: bool) -> Self {
         self.config.csv_flexible = Some(flexible);
+        self
+    }
+
+    /// Skip this many physical lines before the CSV header, for an export that
+    /// writes a title, a timestamp or a licence note above it.
+    ///
+    /// A line ends at LF, CRLF or a lone CR, and blank lines count. Delimiter
+    /// detection and strict parsing do not see the skipped lines. The report
+    /// records the number in its CSV metadata, and its content digest and size
+    /// still describe the whole source. Input that is not CSV is refused.
+    pub fn csv_skip_lines(mut self, lines: u64) -> Self {
+        self.config.csv_skip_lines = Some(lines);
         self
     }
 
@@ -648,7 +663,13 @@ impl Profiler {
                 let result = self.run_file(path, format, options);
                 if csv {
                     result.map_err(|err| {
-                        map_csv_encoding_error(path, err, || dataprof_csv::diagnose_non_utf8(path))
+                        map_csv_encoding_error(path, err, || {
+                            // decode-audit: unknown -- this only enriches an
+                            // error the caller already has, which is kept when
+                            // the file cannot be reopened.
+                            let file = std::fs::File::open(path).ok()?;
+                            dataprof_csv::diagnose_reader_after(file, self.lines_to_skip())
+                        })
                     })
                 } else {
                     result
@@ -707,7 +728,7 @@ impl Profiler {
                     })
                     .map_err(|e| {
                         map_csv_encoding_error(Path::new(name), e, || {
-                            dataprof_csv::diagnose_reader(bytes)
+                            dataprof_csv::diagnose_reader_after(bytes, self.lines_to_skip())
                         })
                     })
                 }
@@ -823,6 +844,9 @@ impl Profiler {
             }
             if self.config.csv_flexible.is_some() {
                 return Err(unsupported("csv_flexible"));
+            }
+            if self.config.csv_skip_lines.is_some() {
+                return Err(unsupported("csv_skip_lines"));
             }
         }
         self.validate_encoding_format(&format)?;
@@ -955,7 +979,12 @@ impl Profiler {
         if let Some(f) = self.config.csv_flexible {
             csv_config.flexible = f;
         }
+        csv_config.skip_lines = self.lines_to_skip();
         csv_config
+    }
+
+    fn lines_to_skip(&self) -> u64 {
+        self.config.csv_skip_lines.unwrap_or(0)
     }
 
     fn text_content_digest(&self) -> bool {
@@ -972,6 +1001,12 @@ impl Profiler {
             return Err(DataProfilerError::invalid_config(
                 "The encoding option applies only to CSV input.",
                 "Select CSV format or omit the encoding option.",
+            ));
+        }
+        if self.config.csv_skip_lines.is_some() && *format != FileFormat::Csv {
+            return Err(DataProfilerError::invalid_config(
+                "The csv_skip_lines option applies only to CSV input.",
+                "Select CSV format or omit the csv_skip_lines option.",
             ));
         }
         validate_csv_syntax(
@@ -1245,10 +1280,9 @@ impl Profiler {
                 CsvSourceMetadata::configured(delimiter),
             ),
             None => {
-                let mut reader = CsvTextReader::new(
-                    std::io::BufReader::new(&mut reader),
-                    self.config.csv_encoding,
-                );
+                let mut reader = std::io::BufReader::new(&mut reader);
+                dataprof_csv::skip_lines(&mut reader, self.lines_to_skip())?;
+                let mut reader = CsvTextReader::new(reader, self.config.csv_encoding);
                 let (detection, _) =
                     dataprof_csv::detect_delimiter_detailed_with_head(&mut reader)?;
                 let delimiter = dataprof_csv::detection_byte(&detection);
@@ -1259,6 +1293,7 @@ impl Profiler {
             }
         };
         let report = run(self.arrow_engine(options, csv_config), reader)?;
+        let csv_metadata = csv_metadata.with_skip_lines(self.lines_to_skip());
         Ok(with_csv_metadata(report, Some(csv_metadata)))
     }
 

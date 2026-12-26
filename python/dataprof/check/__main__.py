@@ -604,6 +604,12 @@ def _parser(argv: list[str] | None = None) -> _CheckArgumentParser:
         help="CSV encoding (utf-8 by default, latin-1 or windows-1252 for legacy files)",
     )
     parser.add_argument(
+        "--csv-skip-lines",
+        type=_non_negative_int,
+        metavar="N",
+        help="lines to skip before the CSV header, such as an export's title or timestamp",
+    )
+    parser.add_argument(
         "--null-value",
         action="append",
         metavar="TOKEN",
@@ -1120,6 +1126,7 @@ def _profile_for_policy(
         source,
         format=args.format,
         encoding=args.encoding,
+        csv_skip_lines=args.csv_skip_lines,
         max_rows=args.max_rows,
         null_values=args.null_values,
         metrics=args.metrics,

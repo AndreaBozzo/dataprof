@@ -27,13 +27,15 @@ use dataprof_runtime::{
 
 mod encoding;
 mod quote_state;
+mod skip_lines;
 
 pub use dataprof_core::CsvEncoding;
 pub use encoding::{
     CsvTextReader, EncodingDiagnostic, diagnose_byte, diagnose_non_utf8, diagnose_non_utf8_at,
-    diagnose_reader, raw_csv_byte_offset, validate_csv_syntax,
+    diagnose_reader, diagnose_reader_after, raw_csv_byte_offset, validate_csv_syntax,
 };
 pub use quote_state::{QuoteOutcome, QuoteTrackingReader, unterminated_quote_error};
+pub use skip_lines::{SkippedLines, csv_error_after, skip_lines};
 
 /// Configuration for CSV parsing and analysis.
 ///
@@ -54,6 +56,9 @@ pub struct CsvParserConfig {
     pub has_header: bool,
     /// Maximum rows to process (None = all rows).
     pub max_rows: Option<usize>,
+    /// Physical lines to skip before the header, such as a preamble an export
+    /// writes (default 0). Delimiter detection does not see them.
+    pub skip_lines: u64,
     /// Compute the SHA-256 content digest of the raw file bytes during a full
     /// file scan and record it in `source_identity.content_sha256`.
     pub content_digest: bool,
@@ -68,6 +73,7 @@ impl Default for CsvParserConfig {
             trim_whitespace: false,
             has_header: true,
             max_rows: None,
+            skip_lines: 0,
             content_digest: true,
         }
     }
@@ -97,6 +103,12 @@ impl CsvParserConfig {
     /// Set maximum number of rows to evaluate.
     pub fn max_rows(mut self, max: Option<usize>) -> Self {
         self.max_rows = max;
+        self
+    }
+
+    /// Skip this many physical lines before the header.
+    pub fn skip_lines(mut self, lines: u64) -> Self {
+        self.skip_lines = lines;
         self
     }
 
@@ -560,6 +572,9 @@ fn scan_csv<R: Read>(
     if config.trim_whitespace {
         csv_builder.trim(csv::Trim::All);
     }
+    // A buffer in front of the skip keeps what it read past the last line.
+    let mut reader = std::io::BufReader::new(reader);
+    let skipped = skip_lines(&mut reader, config.skip_lines)?;
     // The byte is kept as it was given: the metadata holds it as a character,
     // and a configured byte above 0x7F would not read back as itself.
     let (boxed_reader, csv_metadata, delimiter): (Box<dyn std::io::Read + '_>, _, _) = match config
@@ -592,14 +607,18 @@ fn scan_csv<R: Read>(
     let mut csv_reader = csv_builder.from_reader(tracker);
 
     let header_names: Vec<String> = if config.has_header {
-        let headers = csv_reader.headers()?;
+        let headers = csv_reader
+            .headers()
+            .map_err(|error| csv_error_after(error, skipped))?;
         let names: Vec<String> = headers.iter().map(|header| header.to_string()).collect();
         // Reject duplicate headers before profiling: process_record keys on name,
         // so a repeat would merge two source columns into one inflated profile.
         dataprof_core::validate_unique_column_names(&names, "CSV header")?;
         names
     } else {
-        let headers = csv_reader.headers()?;
+        let headers = csv_reader
+            .headers()
+            .map_err(|error| csv_error_after(error, skipped))?;
         (0..headers.len())
             .map(|index| format!("column_{index}"))
             .collect()
@@ -618,7 +637,7 @@ fn scan_csv<R: Read>(
             break;
         }
 
-        let record = result?;
+        let record = result.map_err(|error| csv_error_after(error, skipped))?;
         let header_len = header_names.len();
         if record.len() != header_len {
             ragged_rows += 1;
@@ -661,7 +680,7 @@ fn scan_csv<R: Read>(
         driver,
         ragged_rows,
         unterminated_quote,
-        csv_metadata,
+        csv_metadata: csv_metadata.with_skip_lines(config.skip_lines),
     })
 }
 
@@ -718,7 +737,7 @@ pub fn report_from_reader(
 ) -> Result<ProfileReport, DataProfilerError> {
     let mut hashing = HashingReader::new(reader, config.content_digest);
     let text = CsvTextReader::new(&mut hashing, encoding);
-    let scan = scan_csv(std::io::BufReader::new(text), config, options)?;
+    let scan = scan_csv(text, config, options)?;
     let finished = FinishedEvidence::new(scan.column_stats.finish_with_options(options)?, true);
     let file_source = source.with_csv_metadata(scan.csv_metadata.with_encoding(encoding));
 

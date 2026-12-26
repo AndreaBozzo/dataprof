@@ -172,6 +172,7 @@ impl Profiler {
             (config.csv_encoding.is_some(), "csv_encoding"),
             (config.csv_delimiter.is_some(), "csv_delimiter"),
             (config.csv_flexible.is_some(), "csv_flexible"),
+            (config.csv_skip_lines.is_some(), "csv_skip_lines"),
             (config.content_digest == Some(true), "content_digest"),
         ] {
             if given {

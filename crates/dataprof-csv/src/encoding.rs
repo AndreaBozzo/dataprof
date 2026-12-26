@@ -170,6 +170,27 @@ pub fn diagnose_non_utf8(path: &Path) -> Option<EncodingDiagnostic> {
     diagnose_reader(std::fs::File::open(path).ok()?)
 }
 
+/// [`diagnose_reader`] for a CSV source read after `lines` skipped lines: a
+/// byte in those lines is not why the read failed, and the reported offset
+/// still counts them.
+#[doc(hidden)]
+pub fn diagnose_reader_after(source: impl Read, lines: u64) -> Option<EncodingDiagnostic> {
+    let mut source = io::BufReader::new(source);
+    // decode-audit: unknown -- a read failure abandons the guess and preserves
+    // the caller's original error, as in `diagnose_reader`.
+    let head = source.fill_buf().ok()?;
+    if lines == 0 || head.starts_with(&[0xFF, 0xFE]) || head.starts_with(&[0xFE, 0xFF]) {
+        return diagnose_reader(source);
+    }
+    // decode-audit: unknown -- as above.
+    let skipped = crate::skip_lines(&mut source, lines).ok()?;
+    let mut diagnostic = diagnose_reader(source)?;
+    diagnostic.first_invalid_byte = diagnostic
+        .first_invalid_byte
+        .map(|offset| offset + skipped.bytes as usize);
+    Some(diagnostic)
+}
+
 #[doc(hidden)]
 pub fn diagnose_reader(mut file: impl Read) -> Option<EncodingDiagnostic> {
     let mut sample = Vec::new();

@@ -462,6 +462,13 @@ detection still gets a file wrong, name the delimiter with
 1 MiB to finish the header; a header longer than that stops with an error that
 asks for `csv_delimiter`.
 
+Some exports write a title or a timestamp above the header. Skip those lines
+with `csv_skip_lines` (0.17+), or `--csv-skip-lines` on `python -m dataprof.check`:
+
+```python
+report = dp.profile("export.csv", csv_skip_lines=1)
+```
+
 In a CSV file, rows with another number of fields than the header are read by
 default and reported: `report.ragged_row_count` and the `ragged_rows` finding count them.
 CSV bytes follow the same rule. Set `csv_flexible=False` to refuse ragged rows on either route.
