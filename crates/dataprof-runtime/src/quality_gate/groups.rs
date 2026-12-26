@@ -340,6 +340,11 @@ impl QualityPolicy {
             date_lag_days: None,
             ..report.clone()
         };
+        // The recorded limits are the table's. A group may have a smaller one,
+        // so no message may name them as its own.
+        if let Some(settings) = &mut view.analysis_settings {
+            settings.unique_count_exact_limits.clear();
+        }
         for item in items {
             view.column_profiles = item.column_profiles.clone();
             view.execution.rows_processed = item.rows;

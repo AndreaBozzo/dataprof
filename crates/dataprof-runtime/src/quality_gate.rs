@@ -4819,9 +4819,7 @@ impl QualityPolicy {
                     .analysis_settings
                     .as_ref()
                     .and_then(|settings| settings.unique_count_exact_limits.get(column));
-                // A group has its own limit, so name the recorded one only
-                // where it can be the reason.
-                if let Some(limit) = requested.filter(|limit| values > **limit) {
+                if let Some(limit) = requested {
                     check
                         .message
                         .push_str(&format!(". The configured limit was {limit}"));
