@@ -11,7 +11,7 @@ from collections.abc import Callable, Sequence
 from datetime import date
 from typing import Any, NoReturn
 
-from ._arguments import _NullValuesInput, _ValueCountsInput
+from ._arguments import _NullValuesInput, _ValueBoundsInput, _ValueCountsInput
 
 __version__: str
 _build_commit: str | None
@@ -56,6 +56,8 @@ class ProfilerConfig:
         duplicate_rows_exact_limit: int | None = None,
         unique_count_exact_limits: dict[str, int] | None = None,
         value_counts: _ValueCountsInput | None = None,
+        value_bounds: _ValueBoundsInput | None = None,
+        group_value_bounds: _ValueBoundsInput | None = None,
         group_by: str | None = None,
         group_limit: int | None = None,
         unique_keys: list[list[str]] | None = None,
@@ -96,6 +98,8 @@ class ProfilerConfig:
     ) -> ProfilerConfig: ...
     @property
     def value_counts(self) -> dict[str, int]: ...
+    @property
+    def value_bounds(self) -> _ValueBoundsInput: ...
     @property
     def group_by(self) -> str | None: ...
     @property
@@ -233,6 +237,7 @@ class ColumnProfile:
     #: Bounded exact value counts for a caller-named column, or ``None`` when
     #: not requested.
     value_counts: dict[str, Any] | None
+    value_bounds: dict[str, Any] | None
     null_percentage: float | None
     #: Distinct-value ratio over non-null values
     #: (``unique_count / (total_count - null_count)``), or ``None`` when
@@ -309,6 +314,8 @@ class DataQualityMetrics:
 # --- Raw report ---
 
 class QualityPolicy:
+    @property
+    def group_value_bounds(self) -> _ValueBoundsInput: ...
     """A policy read from `ProfileReport.check()` keywords."""
 
     def __init__(self, keywords: dict[str, Any]) -> None: ...
@@ -321,6 +328,8 @@ class QualityPolicy:
     def unique_columns(self) -> list[str]: ...
     @property
     def value_counts(self) -> dict[str, int]: ...
+    @property
+    def value_bounds(self) -> _ValueBoundsInput: ...
 
 class FlatSummary:
     """A flat summary decoded once by the Rust runtime."""

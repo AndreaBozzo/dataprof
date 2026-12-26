@@ -9,6 +9,7 @@ policy-file keys.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 from collections.abc import Callable
@@ -138,8 +139,8 @@ def test_partial_scan_both_scopes(tmp_path: Path):
     path = tmp_path / "partial.csv"
     path.write_text("".join(lines), encoding="utf-8")
 
-    truncated = dp.profile_file(path, max_rows=20)
-    sampled = as_sampled(dp.profile_file(path))
+    truncated = dp.profile_file(path, max_rows=20, value_bounds={"bad": (0, None)})
+    sampled = as_sampled(dp.profile_file(path, value_bounds={"bad": (0, None)}))
 
     for label, report, expected_gap in (
         ("truncated", truncated, "truncated"),
@@ -149,6 +150,8 @@ def test_partial_scan_both_scopes(tmp_path: Path):
             res = report.check(min_value={"bad": 0}, scope=scope)
             assert res.verdict == "fail", f"{label} {scope}"
             assert _check(res, "min_value", "bad").status == "failed"
+            assert res.violations[0].violation_count == 1
+            assert "partial scan" in res.violations[0].message
 
         full = report.check(min_value={"clean": 0}, max_value={"clean": 1000}, scope="full_source")
         assert full.verdict == "inconclusive", label
@@ -462,3 +465,214 @@ def test_policy_file_decimal_bounds_keep_their_digits(tmp_path: Path, capsys: An
     )
     assert entrypoint.main([str(csv), "--policy", str(policy), "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["verdict"] == "pass"
+
+
+def test_counts_on_every_route(tmp_path: Path):
+    import polars as pl
+
+    data = {
+        "amount": [5, -3, -9, 7],
+        "wide": [9007199254740993, 9007199254740992, 1, 2],
+        "small": [-0.00001, 0.0, 1.0, 1.5],
+    }
+    bounds: dict[str, tuple[float | None, float | None]] = {
+        "amount": (0, 5),
+        "wide": (None, 9007199254740992),
+        "small": (0, 1),
+    }
+    rows = [dict(zip(data, row, strict=True)) for row in zip(*data.values(), strict=True)]
+    table = pa.table(data)
+    csv = tmp_path / "input.csv"
+    csv.write_text(
+        ",".join(data) + "\n" + "".join(",".join(map(str, row.values())) + "\n" for row in rows)
+    )
+    parquet = tmp_path / "input.parquet"
+    pq.write_table(table, parquet, row_group_size=2)
+    js = tmp_path / "input.json"
+    js.write_text(json.dumps(rows))
+    lines = tmp_path / "input.jsonl"
+    lines.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    routes: dict[str, Any] = {
+        "csv": csv,
+        "json": js,
+        "jsonl": lines,
+        "parquet": parquet,
+        "table": table,
+        "stream": table.to_reader(max_chunksize=2),
+        "pandas": pd.DataFrame(data),
+        "polars": pl.DataFrame(data),
+        "rows": rows,
+        "dict": data,
+    }
+    reports = {name: dp.profile(src, value_bounds=bounds) for name, src in routes.items()}
+    for path in (csv, js, lines, parquet):
+        reports[path.suffix + " bytes"] = dp.profile(
+            path.read_bytes(), format=path.suffix[1:], value_bounds=bounds
+        )
+    reports["async"] = asyncio.run(asyncio.to_thread(dp.profile_file, csv, value_bounds=bounds))
+    reports["builder"] = dp.Profiler().value_bounds(bounds).profile(csv)
+    wrong = []
+    for route, r in reports.items():
+        for name, (below, above) in {"amount": (2, 1), "wide": (0, 1), "small": (0, 1)}.items():
+            low, high = bounds[name]
+            expected = {"min": low, "max": high, "below_min": below, "above_max": above}
+            for form, doc in [
+                ("document", json.loads(r.to_json())["column_profiles"]),
+                ("flat", r.to_dict()["columns"]),
+            ]:
+                got = next(c for c in doc if c["name"] == name).get("value_bounds")
+                if got != expected:
+                    wrong.append((route, name, form, got))
+            for rule, bound, count in [("min_value", low, below), ("max_value", high, above)]:
+                if bound is None:
+                    continue
+                chk = (
+                    r.check(min_value={name: bound})
+                    if rule == "min_value"
+                    else r.check(max_value={name: bound})
+                ).checks[0]
+                if chk.is_violation != bool(count) or chk.violation_count != (count or None):
+                    wrong.append((route, name, rule, chk))
+    assert not wrong, wrong
+
+
+def test_special_values_match_the_extreme():
+    wide = 10**15
+    cases: list[tuple[str, Any, float, int, int]] = [
+        ("spellings", ["1", "1.0", "1e0"], 1, 0, 0),
+        ("signed zero", [-0.0, 0.0, -1.0, 1.0], 0, 1, 1),
+        ("infinite", [float("inf"), float("-inf"), float("nan"), None, -2.0, 0.0], 0, 1, 0),
+        (
+            "decimal",
+            pa.array(
+                [
+                    Decimal("999999999999999.99"),
+                    Decimal("1000000000000000.00"),
+                    Decimal("1000000000000000.01"),
+                ]
+            ),
+            wide,
+            1,
+            1,
+        ),
+        ("integer", [-9007199254740993, -9007199254740992], -9007199254740992, 1, 0),
+        ("late", ["-3"] * 12000 + ["0.5"], 0, 12000, 1),
+    ]
+    wrong = []
+    for label, values, bound, below, above in cases:
+        r = dp.profile(pa.table({"x": values}), value_bounds={"x": (bound, bound)})
+        for report in [r, dp.ProfileReport.from_json(r.to_json())]:
+            counts = report["x"].value_bounds
+            result = report.check(min_value={"x": bound}, max_value={"x": bound})
+            for code, key, n in [
+                ("min_value", "below_min", below),
+                ("max_value", "above_max", above),
+            ]:
+                c = _check(result, code, "x")
+                if (
+                    not counts
+                    or counts[key] != n
+                    or c.is_violation != bool(n)
+                    or c.violation_count != (n or None)
+                ):
+                    wrong.append((label, code, counts, c))
+    assert not wrong, wrong
+
+
+def test_no_numeric_extreme_or_no_bound():
+    for values in [
+        ["01", "02"],
+        ["1,2", "3,4"],
+        ["abc"],
+        [True, False],
+        ["2020-01-01"],
+        [None, None],
+        [[1], [2]],
+        [],
+    ]:
+        r = dp.profile(pa.table({"x": values}), value_bounds={"x": (0, None), "missing": (0, None)})
+        assert all("value_bounds" not in c for c in r.to_dict()["columns"])
+        assert all(
+            c.violation_count is None for c in r.check(min_value={"x": 0, "missing": 0}).checks
+        )
+    plain = dp.profile({"x": [-2, 1]})
+    assert "value_bounds" not in plain.to_json()
+    assert dp.ProfileReport.from_json(plain.to_json())["x"].value_bounds is None
+    assert "violation_count" not in plain.check(min_value={"x": 0}).to_json()
+
+
+def test_command_counts_flags_and_group_policy(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    path = tmp_path / "file.csv"
+    path.write_text("region,amount\na,5\na,-3\nb,-9\nb,7\n")
+    assert entrypoint.main([str(path), "--min-value", "amount=0"]) == 1
+    assert "2 values below" in capsys.readouterr().err
+    policy = tmp_path / "policy.json"
+    policy.write_text(
+        json.dumps({"min_value": {"amount": -5}, "groups": {"min_value": {"amount": 0}}})
+    )
+    assert (
+        entrypoint.main([str(path), "--policy", str(policy), "--group-by", "region", "--json"]) == 1
+    )
+    checks = json.loads(capsys.readouterr().out)["checks"]
+    assert [c.get("violation_count") for c in checks if c["code"] == "min_value"] == [1, 1, 1]
+
+
+def test_database_record_batches():
+    sqlite = pytest.importorskip("adbc_driver_sqlite.dbapi")
+    with sqlite.connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT 5 AS amount UNION ALL SELECT -3 UNION ALL SELECT -9 UNION ALL SELECT 7")
+        r = dp.profile(cur.fetch_record_batch(), value_bounds={"amount": (0, None)})
+    assert r.check(min_value={"amount": 0}).violations[0].violation_count == 2
+
+
+@pytest.mark.parametrize(
+    "pair", [(None, None), (1, 0), (float("nan"), None), (True, None), (None, 2**53 + 1)]
+)
+def test_bad_profiling_bounds(pair: Any):
+    with pytest.raises(ValueError):
+        dp.profile({"x": [1, 2]}, value_bounds={"x": pair})
+
+
+def test_invalid_and_null_values_do_not_contribute():
+    data = b"x,y\n-2,a\n-3,b\nbad,c\n,d\n" + b"1,e\n" * 100
+    report = dp.profile(data, format="csv", value_bounds={"x": (0, 1)})
+    assert report["x"].invalid_count == 1
+    assert report["x"].value_bounds == {"min": 0, "max": 1, "below_min": 2, "above_max": 0}
+    assert (
+        dp.ProfileReport.from_dict(report.to_dict())["x"].value_bounds == report["x"].value_bounds
+    )
+    plain = dp.profile(data, format="csv")
+    assert dp.ProfileReport.from_dict(plain.to_dict())["x"].value_bounds is None
+    assert report.check(min_value={"x": -2}).checks == plain.check(min_value={"x": -2}).checks
+
+
+def test_withheld_bounds_stay_out_of_reports():
+    data = {"card": [4111111111111111] * 95 + [1, 2, 3, 4], "group": ["a"] * 95 + ["b"] * 4}
+    report = dp.profile(
+        pa.table(data),
+        value_counts=["card"],
+        value_bounds={"card": (123456.75, None)},
+        group_by="group",
+    )
+    counts = report["card"].value_counts
+    assert counts is not None and counts["state"] == "withheld"
+    assert "123456.75" not in report.to_json()
+    assert "123456.75" not in json.dumps(report.to_dict())
+
+
+def test_counts_compare_only_for_the_same_threshold():
+    base = dp.profile({"x": [-1, 2]}, value_bounds={"x": (0, 1)})
+    current = dp.profile({"x": [-2, -1]}, value_bounds={"x": (0, 2)})
+    for baseline in (base, dp.ProfileReport.from_dict(base.to_dict())):
+        stats = baseline.compare(current)["columns"]["x"]["statistics"]
+        assert stats["below_min"]["delta"] == 1
+        assert "above_max" not in stats
+
+
+def test_partial_count_excludes_unread_violations():
+    data = b"amount\n-1\n2\n-3\n-4\n"
+    report = dp.profile(data, format="csv", max_rows=2, value_bounds={"amount": (0, None)})
+    c = report.check(min_value={"amount": 0}).violations[0]
+    assert c.observed == -1 and c.violation_count == 1
+    assert "partial scan" in c.message
+    assert c.evidence["coverage"] == "incomplete"

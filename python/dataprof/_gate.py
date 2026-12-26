@@ -22,6 +22,7 @@ from collections.abc import (
 from dataclasses import dataclass as _dataclass, field as _field
 from typing import TYPE_CHECKING, Any as _Any, Literal as _Literal
 
+from ._arguments import _PolicyBounds
 from ._dataprof import QualityPolicy as _QualityPolicy, __version__ as _version, _starter_date_forms
 from ._report_schema import (
     _DATA_TYPES,
@@ -108,6 +109,7 @@ class QualityCheck:
     #: The key of the group the requirement concerns, one value per grouping
     #: column, with ``None`` for a null. ``None`` on a check about the table.
     group: tuple[str | None, ...] | None = None
+    violation_count: int | None = None
 
     @property
     def is_violation(self) -> bool:
@@ -140,6 +142,8 @@ class QualityCheck:
             document["findings"] = [dict(finding) for finding in self.findings]
         if self.key is not None:
             document["key"] = dict(self.key)
+        if self.violation_count is not None:
+            document["violation_count"] = self.violation_count
         if self.unexpected_values is not None:
             document["unexpected_values"] = dict(self.unexpected_values)
         document["status"] = self.status
@@ -440,6 +444,9 @@ class _Policy:
         self.unique_columns = self._native.unique_columns
         #: The columns and caps needed for `allowed_values` and `forbid_new_values`.
         self.value_counts = self._native.value_counts
+        self.value_bounds = _PolicyBounds(
+            self._native.value_bounds, self._native.group_value_bounds
+        )
 
     def evaluate(self, native: _RustProfileReport | None) -> QualityGateResult:
         """Evaluate against a report's runtime object, ``None`` for a report
@@ -476,6 +483,7 @@ _CHECK_FIELDS = (
     "findings",
     "key",
     "unexpected_values",
+    "violation_count",
     "status",
     "message",
 )
@@ -499,6 +507,7 @@ def _check_from_document(document: dict[str, _Any]) -> QualityCheck:
         findings=tuple(document.get("findings", ())),
         key=document.get("key"),
         unexpected_values=document.get("unexpected_values"),
+        violation_count=document.get("violation_count"),
         group=None if group is None else tuple(group),
         status=document["status"],
         reason=reason or None,

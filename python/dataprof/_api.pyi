@@ -7,7 +7,7 @@ from datetime import date
 from os import PathLike
 from typing import Any
 
-from ._arguments import _NullValuesInput, _ValueCountsInput
+from ._arguments import _NullValuesInput, _ValueBoundsInput, _ValueCountsInput
 from ._dataprof import (
     ProgressEvent,
     StopCondition,
@@ -43,6 +43,7 @@ def profile(
     duplicate_rows_exact_limit: int | None = None,
     unique_count_exact_limits: dict[str, int] | None = None,
     value_counts: _ValueCountsInput | None = None,
+    value_bounds: _ValueBoundsInput | None = None,
     group_by: str | None = None,
     group_limit: int | None = None,
     unique_keys: list[list[str]] | None = None,
@@ -86,6 +87,7 @@ def profile_file(
     duplicate_rows_exact_limit: int | None = None,
     unique_count_exact_limits: dict[str, int] | None = None,
     value_counts: _ValueCountsInput | None = None,
+    value_bounds: _ValueBoundsInput | None = None,
     group_by: str | None = None,
     group_limit: int | None = None,
     unique_keys: list[list[str]] | None = None,

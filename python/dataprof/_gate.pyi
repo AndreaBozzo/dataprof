@@ -29,6 +29,7 @@ class QualityCheck:
     baseline_column: str | None
     unexpected_values: dict[str, Any] | None
     group: tuple[str | None, ...] | None
+    violation_count: int | None
 
     def __init__(
         self,
@@ -50,6 +51,7 @@ class QualityCheck:
         baseline_column: str | None = ...,
         unexpected_values: dict[str, Any] | None = ...,
         group: tuple[str | None, ...] | None = ...,
+        violation_count: int | None = ...,
     ) -> None: ...
     @property
     def is_violation(self) -> bool: ...
@@ -113,6 +115,7 @@ class _Policy:
     unique_keys: list[list[str]]
     unique_columns: list[str]
     value_counts: dict[str, int]
+    value_bounds: dict[str, tuple[float | None, float | None]]
 
     def __init__(self, *, baseline: Any = ..., **keywords: Any) -> None: ...
     # Takes the report's runtime object, or `None` for a report restored

@@ -140,6 +140,8 @@ def column_to_dict(col: ColumnProfile | _NativeColumn) -> dict[str, _Any]:
             "system": col.native_type["system"],
             "name": col.native_type["name"],
         }
+    if col.value_bounds is not None:
+        col_data["value_bounds"] = dict(col.value_bounds)
     if col.value_counts is not None:
         vc = col.value_counts
         vc_out: dict[str, _Any] = {

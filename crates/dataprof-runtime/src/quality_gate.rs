@@ -270,7 +270,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 
-use dataprof_core::serde_helpers::{rounded_2, rounded_4};
+use dataprof_core::serde_helpers::rounded_2;
 use dataprof_core::{
     ColumnProfile, ColumnStats, DataType, DateStatistics, ExecutionMetadata, MetricPack,
     NativeType, QualityDimension, SemanticHintKind, SlashDateOrder, ValueFacts,
@@ -1130,6 +1130,10 @@ pub struct Check {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "UnexpectedValuesEvidence")]
     pub unexpected_values: Option<UnexpectedValuesEvidence>,
+    /// Observed values outside this particular failed bound.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "usize")]
+    pub violation_count: Option<usize>,
     /// Passed, failed, not evaluated, or not applicable.
     #[serde(flatten)]
     pub status: CheckStatus,
@@ -2027,6 +2031,26 @@ impl QualityPolicy {
         self
     }
 
+    /// Bounds to count separately when evaluating the rules for each group.
+    pub fn group_value_bounds_requirements(&self) -> BTreeMap<String, dataprof_core::ValueBounds> {
+        self.groups
+            .as_ref()
+            .map(|g| g.rules.value_bounds_requirements())
+            .unwrap_or_default()
+    }
+
+    /// Bounds to count for the table.
+    pub fn value_bounds_requirements(&self) -> BTreeMap<String, dataprof_core::ValueBounds> {
+        let mut bounds: BTreeMap<String, dataprof_core::ValueBounds> = BTreeMap::new();
+        for (name, &min) in &self.min_value {
+            bounds.entry(name.clone()).or_default().0 = Some(min);
+        }
+        for (name, &max) in &self.max_value {
+            bounds.entry(name.clone()).or_default().1 = Some(max);
+        }
+        bounds
+    }
+
     /// Columns that require `value_counts` for this policy, mapped to the
     /// minimum cap each column needs (`64` by default, raised to the allowed
     /// set size up to `1,024`).
@@ -2407,6 +2431,7 @@ impl QualityPolicy {
                 findings: Vec::new(),
                 key: None,
                 unexpected_values: None,
+                violation_count: None,
                 expected,
                 observed: None,
                 scope: self.scope,
@@ -2724,6 +2749,7 @@ impl QualityPolicy {
                     findings: Vec::new(),
                     key: None,
                     unexpected_values: None,
+                    violation_count: None,
                     expected: Expectation::Unchanged,
                     observed: None,
                     scope: self.scope,
@@ -2805,6 +2831,7 @@ impl QualityPolicy {
                     findings: Vec::new(),
                     key: None,
                     unexpected_values: None,
+                    violation_count: None,
                     expected: Expectation::InBaseline,
                     observed: None,
                     scope: self.scope,
@@ -3063,6 +3090,7 @@ impl QualityPolicy {
             findings: Vec::new(),
             key: None,
             unexpected_values: None,
+            violation_count: None,
             expected: Expectation::InAllowedSet {
                 value: MetricValue::Count(allowed_count),
             },
@@ -3250,6 +3278,7 @@ impl QualityPolicy {
             findings: Vec::new(),
             key: None,
             unexpected_values: None,
+            violation_count: None,
             expected: date_regression_expectation(),
             observed: newest_b.map(MetricValue::Date),
             scope: self.scope,
@@ -3528,6 +3557,7 @@ impl QualityPolicy {
             findings: Vec::new(),
             key: None,
             unexpected_values: None,
+            violation_count: None,
             expected: date_lag_increase_expectation(max_days),
             observed: current_lag.map(MetricValue::Days),
             scope: self.scope,
@@ -4003,6 +4033,7 @@ impl QualityPolicy {
             findings: found,
             key: None,
             unexpected_values: None,
+            violation_count: None,
             status,
             message: with_exact_count_hint(message, report, estimated_duplicates),
         }
@@ -4056,6 +4087,7 @@ impl QualityPolicy {
             findings: Vec::new(),
             key: None,
             unexpected_values: None,
+            violation_count: None,
             expected: Expectation::Analyzed,
             observed: None,
             scope: self.scope,
@@ -4105,6 +4137,7 @@ impl QualityPolicy {
             findings: Vec::new(),
             key: None,
             unexpected_values: None,
+            violation_count: None,
             expected: Expectation::AtLeast {
                 value: MetricValue::Count(min),
             },
@@ -4129,6 +4162,7 @@ impl QualityPolicy {
             findings: Vec::new(),
             key: None,
             unexpected_values: None,
+            violation_count: None,
             expected: Expectation::AtLeast {
                 value: MetricValue::Percentage(min),
             },
@@ -4183,6 +4217,7 @@ impl QualityPolicy {
             findings: Vec::new(),
             key: None,
             unexpected_values: None,
+            violation_count: None,
             expected: Expectation::AtLeast {
                 value: MetricValue::Percentage(min),
             },
@@ -4328,6 +4363,7 @@ impl QualityPolicy {
             findings: Vec::new(),
             key: None,
             unexpected_values: None,
+            violation_count: None,
             expected: Expectation::AtMost {
                 value: MetricValue::Percentage(max),
             },
@@ -4392,6 +4428,7 @@ impl QualityPolicy {
             findings: Vec::new(),
             key: None,
             unexpected_values: None,
+            violation_count: None,
             expected: Expectation::AtMost { value: max },
             observed: None,
             scope: self.scope,
@@ -4454,6 +4491,7 @@ impl QualityPolicy {
             findings: Vec::new(),
             key: None,
             unexpected_values: None,
+            violation_count: None,
             expected: Expectation::AtMost {
                 value: MetricValue::Count(max),
             },
@@ -4534,6 +4572,7 @@ impl QualityPolicy {
             findings: Vec::new(),
             key: None,
             unexpected_values: None,
+            violation_count: None,
             expected: Expectation::AtMost {
                 value: MetricValue::Percentage(max),
             },
@@ -4625,6 +4664,7 @@ impl QualityPolicy {
             findings: Vec::new(),
             key: None,
             unexpected_values: None,
+            violation_count: None,
             expected: Expectation::AtMost {
                 value: MetricValue::Count(max),
             },
@@ -4696,6 +4736,7 @@ impl QualityPolicy {
             findings: Vec::new(),
             key: None,
             unexpected_values: None,
+            violation_count: None,
             expected: Expectation::AtMost {
                 value: MetricValue::Count(max),
             },
@@ -4787,6 +4828,7 @@ impl QualityPolicy {
             findings: Vec::new(),
             key: None,
             unexpected_values: None,
+            violation_count: None,
             expected: Expectation::AtMost {
                 value: MetricValue::Count(0),
             },
@@ -4885,6 +4927,7 @@ impl QualityPolicy {
                 }),
             }),
             unexpected_values: None,
+            violation_count: None,
             expected: Expectation::AtMost {
                 value: MetricValue::Count(0),
             },
@@ -4963,6 +5006,7 @@ impl QualityPolicy {
             findings: Vec::new(),
             key: None,
             unexpected_values: None,
+            violation_count: None,
             expected: Expectation::AtMost {
                 value: MetricValue::Days(i64::from(max_days)),
             },
@@ -5080,6 +5124,7 @@ impl QualityPolicy {
             findings: Vec::new(),
             key: None,
             unexpected_values: None,
+            violation_count: None,
             expected: Expectation::AtMost {
                 value: MetricValue::Days(i64::from(max_days)),
             },
@@ -5189,6 +5234,7 @@ impl QualityPolicy {
             findings: Vec::new(),
             key: None,
             unexpected_values: None,
+            violation_count: None,
             expected,
             observed: None,
             scope: self.scope,
@@ -5338,6 +5384,22 @@ impl QualityPolicy {
                     .to_string()
             }
         };
+        if violated && let Some(counts) = profile.value_bounds {
+            let (declared, count, direction) = match kind {
+                ValueBoundKind::Min => (counts.min, counts.below_min, "below the lower bound"),
+                ValueBoundKind::Max => (counts.max, counts.above_max, "above the upper bound"),
+            };
+            if declared == Some(bound) {
+                check.violation_count = Some(count);
+                let noun = if count == 1 { "value" } else { "values" };
+                let coverage = if scan.is_complete() {
+                    "in this column"
+                } else {
+                    "in the rows scanned (partial scan)"
+                };
+                check.message = format!("{count} {noun} {direction} {coverage}");
+            }
+        }
         if let Some(exact) = exact_note {
             let extreme = match kind {
                 ValueBoundKind::Min => "minimum",
@@ -5378,6 +5440,7 @@ impl QualityPolicy {
             findings: Vec::new(),
             key: None,
             unexpected_values: None,
+            violation_count: None,
             expected: Expectation::IsType {
                 value: MetricValue::Type(expected.name()),
             },
@@ -5572,6 +5635,7 @@ impl QualityPolicy {
             findings: Vec::new(),
             key: None,
             unexpected_values: None,
+            violation_count: None,
             expected: score_drop_expectation(points),
             observed: change.b.map(MetricValue::Percentage),
             scope: self.scope,
@@ -5842,6 +5906,7 @@ impl QualityPolicy {
             findings: Vec::new(),
             key: None,
             unexpected_values: None,
+            violation_count: None,
             expected: Expectation::ChangeAtMost {
                 value: MetricValue::Percentage(points),
             },
@@ -5993,6 +6058,7 @@ impl QualityPolicy {
             findings: Vec::new(),
             key: None,
             unexpected_values: None,
+            violation_count: None,
             expected: Expectation::ChangeAtMost {
                 value: MetricValue::Count(nulls),
             },
@@ -6104,6 +6170,7 @@ impl QualityPolicy {
             findings: Vec::new(),
             key: None,
             unexpected_values: None,
+            violation_count: None,
             expected,
             observed: b.rows_processed.map(MetricValue::Count),
             scope: self.scope,
@@ -6290,6 +6357,7 @@ impl QualityPolicy {
             findings: Vec::new(),
             key: None,
             unexpected_values: None,
+            violation_count: None,
             expected: distinct_drop_expectation(percent),
             observed: count_b.map(MetricValue::Count),
             scope: self.scope,
@@ -6677,6 +6745,7 @@ impl QualityPolicy {
             findings: Vec::new(),
             key: None,
             unexpected_values: None,
+            violation_count: None,
             expected,
             observed: None,
             scope: self.scope,
@@ -7968,26 +8037,7 @@ enum ValueBoundKind {
     Max,
 }
 
-/// A float extreme at the 4 decimals a report shows, the same whether the
-/// report is live or was read back from its JSON.
-///
-/// `rounded_4` is not idempotent at every magnitude: near `4e11` the scaled
-/// value can land on a half, so rounding the serialized maximum again moves
-/// it by one unit of the fourth decimal, and a bound equal to the shown value
-/// passed live and failed after a reload. Rounding until the value stops
-/// moving gives both sides the same number; it settles in one extra step on
-/// every value sampled, and the cap only guards the loop.
-pub(crate) fn settled_rounded_4(value: f64) -> f64 {
-    let mut shown = rounded_4(value);
-    for _ in 0..8 {
-        let again = rounded_4(shown);
-        if again == shown {
-            break;
-        }
-        shown = again;
-    }
-    shown
-}
+pub(crate) use dataprof_core::serde_helpers::settled_rounded_4;
 
 /// What to do about a bound that [`bound_reads_as_itself`] refuses. Its
 /// shortest decimal form is the same `f64`, so it would be refused again.

@@ -63,10 +63,11 @@ pub use pattern::{
     is_sensitive_pattern, is_sensitive_pattern_name,
 };
 pub use profile::{
-    BooleanStats, ColumnProfile, ColumnStats, ColumnValueCounts, DATE_GAP_YEAR_LIMIT, DateGap,
-    DateTimeStats, ExactNumericStats, FrequencyItem, GroupBySettings, GroupProfile, NativeType,
-    NumericDateForm, NumericStats, ProfileGroups, Quartiles, ShapeMomentEstimator, SlashDateOrder,
-    StatisticRounding, TextStats, ValueCountItem,
+    BooleanStats, ColumnProfile, ColumnStats, ColumnValueBounds, ColumnValueCounts,
+    DATE_GAP_YEAR_LIMIT, DateGap, DateTimeStats, ExactNumericStats, FrequencyItem, GroupBySettings,
+    GroupProfile, NativeType, NumericDateForm, NumericStats, ProfileGroups, Quartiles,
+    ShapeMomentEstimator, SlashDateOrder, StatisticRounding, TextStats, ValueBounds,
+    ValueCountItem,
 };
 #[doc(hidden)]
 pub use progress::ProgressTracker;

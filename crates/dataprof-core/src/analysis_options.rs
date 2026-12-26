@@ -41,7 +41,7 @@ pub const GROUP_EXACT_DISTINCT_LIMIT: usize = 10_000;
 ///
 /// Construct with [`AnalysisOptions::default`] (analyze everything) and narrow
 /// with the builder methods.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct AnalysisOptions {
     columns: Option<Vec<String>>,
     metric_packs: Option<Vec<MetricPack>>,
@@ -55,6 +55,8 @@ pub struct AnalysisOptions {
     unique_keys: Vec<Vec<String>>,
     unique_keys_exact_limit: Option<usize>,
     value_counts: BTreeMap<String, usize>,
+    value_bounds: BTreeMap<String, crate::ValueBounds>,
+    group_value_bounds: BTreeMap<String, crate::ValueBounds>,
     group_by: Option<String>,
     group_limit: Option<usize>,
     null_values: NullValues,
@@ -186,8 +188,38 @@ impl AnalysisOptions {
         self.value_counts.get(column).copied()
     }
 
-    /// Validate that every configured `value_counts` cap is in `1..=1024`.
+    pub fn with_value_bounds(mut self, bounds: BTreeMap<String, crate::ValueBounds>) -> Self {
+        self.value_bounds = bounds;
+        self
+    }
+
+    pub fn value_bounds(&self) -> &BTreeMap<String, crate::ValueBounds> {
+        &self.value_bounds
+    }
+
+    pub fn with_group_value_bounds(mut self, bounds: BTreeMap<String, crate::ValueBounds>) -> Self {
+        self.group_value_bounds = bounds;
+        self
+    }
+
+    pub fn group_value_bounds(&self) -> &BTreeMap<String, crate::ValueBounds> {
+        &self.group_value_bounds
+    }
+
+    /// Validate the requested value bounds and value-count caps. Missing
+    /// bound columns remain a gate decision, as for a check on an older report.
     pub fn validate_value_counts_limits(&self) -> Result<(), DataProfilerError> {
+        for (name, &(min, max)) in self.value_bounds.iter().chain(&self.group_value_bounds) {
+            if (min.is_none() && max.is_none())
+                || min.zip(max).is_some_and(|(a, b)| a > b)
+                || min.into_iter().chain(max).any(|v| !v.is_finite())
+            {
+                return Err(DataProfilerError::invalid_config(
+                    &format!("invalid value_bounds for column {name:?}"),
+                    "Give a finite minimum or maximum, with minimum <= maximum.",
+                ));
+            }
+        }
         for (name, &limit) in &self.value_counts {
             if limit == 0 || limit > MAX_VALUE_COUNTS_LIMIT {
                 return Err(DataProfilerError::invalid_config(

@@ -28,7 +28,7 @@ impl PyQualityPolicy {
     /// key, for a value its rule refuses. A policy without a requirement is
     /// left to [`require_rules`](Self::require_rules).
     #[new]
-    fn new(keywords: &Bound<'_, PyDict>) -> PyResult<Self> {
+    pub(crate) fn new(keywords: &Bound<'_, PyDict>) -> PyResult<Self> {
         let depth = Cell::new(0);
         let fields = keywords
             .iter()
@@ -78,6 +78,16 @@ impl PyQualityPolicy {
     #[getter]
     fn value_counts(&self) -> std::collections::BTreeMap<String, usize> {
         self.document.policy().value_counts_requirements()
+    }
+
+    #[getter]
+    fn value_bounds(&self) -> std::collections::BTreeMap<String, dataprof::ValueBounds> {
+        self.document.policy().value_bounds_requirements()
+    }
+
+    #[getter]
+    fn group_value_bounds(&self) -> std::collections::BTreeMap<String, dataprof::ValueBounds> {
+        self.document.policy().group_value_bounds_requirements()
     }
 }
 

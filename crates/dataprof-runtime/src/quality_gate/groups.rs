@@ -361,6 +361,7 @@ impl QualityPolicy {
                             CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete { gap });
                         check.message = UNSETTLED_KEY.to_string();
                         check.unexpected_values = None;
+                        check.violation_count = None;
                     }
                 }
             }
@@ -586,6 +587,7 @@ impl QualityPolicy {
             findings: Vec::new(),
             key: None,
             unexpected_values: None,
+            violation_count: None,
             expected: Expectation::Present,
             observed: None,
             scope: self.scope,

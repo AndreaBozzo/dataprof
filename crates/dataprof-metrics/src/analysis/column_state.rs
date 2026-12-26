@@ -72,7 +72,7 @@ impl ColumnRetention {
 }
 
 /// Frozen per-column configuration decided at [`ColumnState::bind`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct ColumnPlan {
     pub name: String,
@@ -94,6 +94,7 @@ pub struct ColumnPlan {
     pub timeliness_window: Option<TimelinessWindow>,
     pub retention: ColumnRetention,
     pub value_counts_limit: Option<usize>,
+    pub value_bounds: Option<dataprof_core::ValueBounds>,
 }
 
 impl ColumnPlan {
@@ -116,6 +117,7 @@ impl ColumnPlan {
             timeliness_window: None,
             retention: ColumnRetention::bounded(None),
             value_counts_limit: None,
+            value_bounds: None,
         }
     }
 
@@ -137,6 +139,7 @@ impl ColumnPlan {
             identifier: options.semantic_hints().is_identifier_column(&name),
             retention: ColumnRetention::bounded(options.unique_count_exact_limit(&name)),
             value_counts_limit: options.value_counts_limit(&name),
+            value_bounds: options.value_bounds().get(&name).copied(),
             timeliness_window,
             declared_type: None,
             native_type: None,
@@ -150,6 +153,11 @@ impl ColumnPlan {
 
     pub fn with_retention(mut self, retention: ColumnRetention) -> Self {
         self.retention = retention;
+        self
+    }
+
+    pub fn with_value_bounds(mut self, bounds: Option<dataprof_core::ValueBounds>) -> Self {
+        self.value_bounds = bounds;
         self
     }
 
@@ -283,6 +291,11 @@ impl ColumnPlan {
         if self.retention != other.retention {
             return Err(ColumnStateMergeError::IncompatiblePlan { field: "retention" });
         }
+        if self.value_bounds != other.value_bounds {
+            return Err(ColumnStateMergeError::IncompatiblePlan {
+                field: "value_bounds",
+            });
+        }
         if self.value_counts_limit != other.value_counts_limit {
             return Err(ColumnStateMergeError::IncompatiblePlan {
                 field: "value_counts_limit",
@@ -384,6 +397,30 @@ enum RetentionState {
     },
 }
 
+// The final statistics decide which ordering the gate uses. Keep both
+// until then, even when a partition looks entirely integral.
+#[derive(Debug, Clone, Default)]
+struct BoundCounts {
+    exact: [usize; 2],
+    rounded: [usize; 2],
+}
+
+impl BoundCounts {
+    fn observe(&mut self, number: ParsedNumber, (min, max): dataprof_core::ValueBounds) {
+        let raw = number.to_f64();
+        let shown = dataprof_core::serde_helpers::settled_rounded_4(raw);
+        for (i, bound) in [min, max].into_iter().enumerate() {
+            let Some(bound) = bound else { continue };
+            // Both zeros are one bound, so take the value's own sign: only a
+            // decimal too small for a float still differs from it.
+            let zero = raw == 0.0 && bound == 0.0;
+            let order = number.value_cmp(ParsedNumber::Float(if zero { raw } else { bound }));
+            self.exact[i] += usize::from(if i == 0 { order.is_lt() } else { order.is_gt() });
+            self.rounded[i] += usize::from(if i == 0 { shown < bound } else { shown > bound });
+        }
+    }
+}
+
 /// Per-column accumulator shared across bounded streaming and materialized paths.
 #[derive(Debug, Clone)]
 pub struct ColumnState {
@@ -396,9 +433,36 @@ pub struct ColumnState {
     dates: DateTimeAccumulator,
     lexical: LexicalTally,
     value_counts: Option<ValueCountsAccumulator>,
+    bound_counts: Option<Box<BoundCounts>>,
 }
 
 impl ColumnState {
+    fn count_against_bounds(&mut self, number: ParsedNumber) {
+        if let (Some(counts), Some(bounds)) = (&mut self.bound_counts, self.plan.value_bounds) {
+            counts.observe(number, bounds);
+        }
+    }
+
+    fn attach_bounds(&self, mut profile: ColumnProfile) -> ColumnProfile {
+        if let (Some(bounds), Some(counts), dataprof_core::ColumnStats::Numeric(stats)) =
+            (self.plan.value_bounds, &self.bound_counts, &profile.stats)
+            && !matches!(
+                profile.value_counts,
+                Some(dataprof_core::ColumnValueCounts::Withheld { .. })
+            )
+        {
+            let [below_min, above_max] = if stats.exact.is_some() {
+                counts.exact
+            } else {
+                counts.rounded
+            };
+            profile.value_bounds = Some(dataprof_core::ColumnValueBounds::new(
+                bounds, below_min, above_max,
+            ));
+        }
+        profile
+    }
+
     /// Freeze `plan` and allocate accumulators for a new column.
     pub fn bind(plan: ColumnPlan) -> Self {
         let retention = match plan.retention {
@@ -431,9 +495,10 @@ impl ColumnState {
             }
         }
         Self {
-            plan,
             counters: ColumnCounters::default(),
             fingerprint,
+            bound_counts: plan.value_bounds.map(|_| Box::default()),
+            plan,
             numeric: NumericAccumulator::new(),
             retention,
             text_lengths: TextLengthStats::new(),
@@ -563,6 +628,7 @@ impl ColumnState {
         self.dates
             .update_present_classified_returning_date(rendered, classified.class);
         if let Some(number) = numeric {
+            self.count_against_bounds(number);
             self.numeric.update_number(number);
         }
         if let Some(value) = float_fingerprint {
@@ -656,6 +722,16 @@ impl ColumnState {
             .value_counts
             .as_ref()
             .map(ValueCountsAccumulator::limit);
+    }
+
+    /// Hold a column adopted from another collection to this one's bounds.
+    /// Counts taken against other bounds are dropped.
+    #[doc(hidden)]
+    pub fn restrict_value_bounds(&mut self, bounds: Option<dataprof_core::ValueBounds>) {
+        if self.plan.value_bounds != bounds {
+            self.plan.value_bounds = bounds;
+            self.bound_counts = None;
+        }
     }
 
     /// Refuse if `value_counts` was requested on a column that observed an
@@ -773,7 +849,7 @@ impl ColumnState {
             }
         }
 
-        if is_bounded {
+        if is_bounded || self.bound_counts.is_some() {
             // The reading the sample's statistics use: these aggregates
             // replace the sample's, so a decimal must keep its digits here too.
             let number = if self.plan.decimal_values {
@@ -782,7 +858,10 @@ impl ColumnState {
                 ParsedNumber::from_classified(classified)
             };
             if let Some(number) = number {
-                self.numeric.update_number(number);
+                self.count_against_bounds(number);
+                if is_bounded {
+                    self.numeric.update_number(number);
+                }
             }
         }
 
@@ -854,6 +933,7 @@ impl ColumnState {
                 self.fingerprint.withhold();
             }
             self.numeric = other.numeric;
+            self.bound_counts = other.bound_counts.clone();
             self.retention = other.retention.clone();
             self.text_lengths = other.text_lengths.clone();
             self.dates = other.dates.clone();
@@ -872,6 +952,15 @@ impl ColumnState {
             container_count,
         };
         self.numeric.merge(&other.numeric);
+        match (&mut self.bound_counts, &other.bound_counts) {
+            (Some(a), Some(b)) if self.plan.value_bounds == other.plan.value_bounds => {
+                for i in 0..2 {
+                    a.exact[i] += b.exact[i];
+                    a.rounded[i] += b.rounded[i];
+                }
+            }
+            _ => self.bound_counts = None,
+        }
         match (&mut self.retention, &other.retention) {
             (
                 RetentionState::Bounded {
@@ -1178,7 +1267,7 @@ impl ColumnState {
         let text_stats = self.text_length_stats();
         let encoded_bytes = self.plan.encoded_bytes;
 
-        build_column_profile(ColumnProfileView {
+        self.attach_bounds(build_column_profile(ColumnProfileView {
             name: name.to_string(),
             data_type: data_type.clone(),
             total_count: self.counters.count,
@@ -1210,7 +1299,7 @@ impl ColumnState {
             fingerprint: self.fingerprint(),
             native_type: self.plan.native_type.clone(),
             value_counts: self.value_counts.as_ref().map(|vc| vc.finish(locale)),
-        })
+        }))
     }
 
     /// Consuming finish using the frozen plan, moving samples, lexical tally
@@ -1314,7 +1403,7 @@ impl ColumnState {
             None
         };
 
-        build_column_profile(ColumnProfileView {
+        self.attach_bounds(build_column_profile(ColumnProfileView {
             name: self.plan.name.clone(),
             data_type: data_type.clone(),
             total_count: self.counters.count,
@@ -1339,7 +1428,7 @@ impl ColumnState {
                 .value_counts
                 .as_ref()
                 .map(|vc| vc.finish(self.plan.locale)),
-        })
+        }))
     }
 }
 

@@ -803,6 +803,7 @@ class TestNamespace:
             "duplicate_rows_exact_limit",
             "unique_count_exact_limits",
             "value_counts",
+            "value_bounds",
             "group_by",
             "group_limit",
             "unique_keys",

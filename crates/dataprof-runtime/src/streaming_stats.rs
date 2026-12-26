@@ -504,6 +504,15 @@ impl RowGroupState {
         }
     }
 
+    fn restrict_value_bounds(
+        &mut self,
+        bounds: impl Fn(&str) -> Option<dataprof_core::ValueBounds>,
+    ) {
+        for (name, state) in &mut self.columns {
+            state.restrict_value_bounds(bounds(name));
+        }
+    }
+
     fn merge_from(&mut self, other: Self) {
         let self_rows = self.rows;
         let other_rows = other.rows;
@@ -547,6 +556,8 @@ pub struct StreamingColumnCollection {
     /// Limits for the whole table only, below any explicit one (#1673).
     optional_unique_count_exact_limits: BTreeMap<String, usize>,
     value_counts: BTreeMap<String, usize>,
+    value_bounds: BTreeMap<String, dataprof_core::ValueBounds>,
+    group_value_bounds: BTreeMap<String, dataprof_core::ValueBounds>,
     composite_keys: crate::CompositeKeyTracker,
     groups: Option<GroupTracker<RowGroupState>>,
     timeliness_window: TimelinessWindow,
@@ -581,6 +592,8 @@ impl StreamingColumnCollection {
             unique_count_exact_limits: BTreeMap::new(),
             optional_unique_count_exact_limits: BTreeMap::new(),
             value_counts: BTreeMap::new(),
+            value_bounds: BTreeMap::new(),
+            group_value_bounds: BTreeMap::new(),
             composite_keys: crate::CompositeKeyTracker::default(),
             groups: None,
             timeliness_window,
@@ -602,6 +615,7 @@ impl StreamingColumnCollection {
             .with_unique_count_exact_limits(options.unique_count_exact_limits())
             .with_optional_unique_count_exact_limits(options.optional_unique_count_exact_limits())
             .with_value_counts(options.value_counts())
+            .with_value_bounds(options.value_bounds())
             .with_unique_keys(options)
             .with_group_by(options)
             .with_timeliness(options)
@@ -653,6 +667,14 @@ impl StreamingColumnCollection {
         self
     }
 
+    pub fn with_value_bounds(
+        mut self,
+        bounds: &BTreeMap<String, dataprof_core::ValueBounds>,
+    ) -> Self {
+        self.value_bounds = bounds.clone();
+        self
+    }
+
     /// Configure null matching before any columns are initialized.
     pub fn with_null_values(mut self, values: dataprof_core::NullValues) -> Self {
         self.null_values = values;
@@ -667,6 +689,8 @@ impl StreamingColumnCollection {
 
     /// Configure grouped profiling before any records are processed (#1154).
     pub fn with_group_by(mut self, options: &dataprof_core::AnalysisOptions) -> Self {
+        self.group_value_bounds
+            .clone_from(options.group_value_bounds());
         self.groups = options
             .group_by()
             .map(|column| GroupTracker::new(column, options.group_limit()));
@@ -709,6 +733,15 @@ impl StreamingColumnCollection {
                 .copied()
                 .or(Some(GROUP_EXACT_DISTINCT_LIMIT)),
         )
+        .with_value_bounds(self.bounds_in_groups(name))
+    }
+
+    /// A group counts against its own rule, or the table's when it has none.
+    fn bounds_in_groups(&self, name: &str) -> Option<dataprof_core::ValueBounds> {
+        self.group_value_bounds
+            .get(name)
+            .or_else(|| self.value_bounds.get(name))
+            .copied()
     }
 
     fn column_plan_with_distinct_limit(
@@ -728,6 +761,7 @@ impl StreamingColumnCollection {
             .with_timeliness_window(Some(self.timeliness_window))
             .with_retention(ColumnRetention::bounded(distinct_exact_limit))
             .with_value_counts_limit(self.value_counts.get(name).copied())
+            .with_value_bounds(self.value_bounds.get(name).copied())
     }
 
     fn new_column(&self, name: &str) -> StreamingStatistics {
@@ -1252,6 +1286,8 @@ impl StreamingColumnCollection {
             unique_count_exact_limits,
             optional_unique_count_exact_limits,
             value_counts,
+            value_bounds,
+            group_value_bounds,
             composite_keys,
             groups,
             timeliness_window,
@@ -1264,6 +1300,12 @@ impl StreamingColumnCollection {
             self.include_statistics = include_statistics;
             self.unique_count_exact_limits = unique_count_exact_limits;
             self.optional_unique_count_exact_limits = optional_unique_count_exact_limits;
+            if self.group_value_bounds.is_empty() {
+                self.group_value_bounds = group_value_bounds;
+            }
+            if self.value_bounds.is_empty() {
+                self.value_bounds = value_bounds;
+            }
             if self.value_counts.is_empty() {
                 self.value_counts = value_counts;
             }
@@ -1313,6 +1355,9 @@ impl StreamingColumnCollection {
                     stats
                         .state
                         .restrict_value_counts(self.value_counts.get(&column_name).copied());
+                    stats
+                        .state
+                        .restrict_value_bounds(self.value_bounds.get(&column_name).copied());
                     self.columns.insert(column_name, stats);
                 }
             }
@@ -1344,6 +1389,7 @@ impl StreamingColumnCollection {
             // key is new here and is adopted without a merge.
             for group in incoming.groups_mut() {
                 group.restrict_value_counts(&own_value_counts);
+                group.restrict_value_bounds(|name| self.bounds_in_groups(name));
             }
         }
         if self_was_fresh && self.groups.is_none() {
