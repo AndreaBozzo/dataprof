@@ -1594,7 +1594,11 @@ for check in result.violations:
   finding or the column set, is refused.
 - **Keys.** `check.group` is the group's key, `("EMEA",)`, and `None` on a check
   about the table. `require` keys are read as the cells are, so `1.0` names the
-  group `1`; `None` names the group of rows with a null key.
+  group `1`, and `None` names the group of rows with a null key. A key the null
+  vocabulary covers, such as `"NA"` for Namibia, has no group of its own, and
+  `require` says so. Profile with
+  `null_values={"country": dp.NullValues.replace([""])}` to keep it as text. A
+  plain list adds to the default tokens.
 - **Groups that were not seen.** The `groups_listed` check says whether the
   rules reached every group of the source. Under `scope="full_source"`, a
   partial scan leaves it, and any missing group, `evidence_incomplete`. Groups that were not requested, exceeded

@@ -242,6 +242,15 @@ impl TokenShape {
     }
 }
 
+impl NullTokenRule {
+    /// Whether a text cell is null under this rule, decided by the matcher a
+    /// profile uses.
+    #[doc(hidden)]
+    pub fn is_text_null(&self, text: &str) -> bool {
+        ColumnNullMatcher::new(self.clone()).is_text_null(text)
+    }
+}
+
 impl ColumnNullMatcher {
     fn new(rule: NullTokenRule) -> Self {
         if rule == *COMMON_MARKERS_RULE {

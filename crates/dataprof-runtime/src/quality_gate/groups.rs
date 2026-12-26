@@ -259,12 +259,13 @@ impl QualityPolicy {
                 (None, Some(None)) => true,
                 _ => false,
             });
-            checks.push(self.require_group_check(
-                required_key(key.as_ref(), order, decimal),
-                found.is_some(),
-                order,
-                scan,
-            ));
+            let wanted = required_key(key.as_ref(), order, decimal);
+            let reads_as_null = reads_as_null(report, columns, &wanted);
+            let mut check = self.require_group_check(wanted, found.is_some(), order, scan);
+            if check.status == CheckStatus::Failed && reads_as_null {
+                check.message = NULL_KEY.to_string();
+            }
+            checks.push(check);
         }
 
         let side = match baseline {
@@ -605,6 +606,23 @@ impl QualityPolicy {
 
 const UNSETTLED_KEY: &str = "the values that were not read may change the day and month order the \
                              grouping column's slash dates are read in";
+
+const NULL_KEY: &str = "the report reads this key as null, so any rows that hold it are in the \
+                        group with the null key. To make it a group of its own, profile with \
+                        null_values that leave it out for the grouping column";
+
+/// Whether the null vocabulary the report records turns this key into a null
+/// (`NA`, unless `null_values` says otherwise), so no group can carry it.
+fn reads_as_null(report: &ProfileReport, columns: &[String], key: &GroupKey) -> bool {
+    let (Some(column), Some(Some(text))) = (columns.first(), key.first()) else {
+        return false;
+    };
+    report
+        .metric_semantics
+        .as_ref()
+        .and_then(|semantics| semantics.null_tokens.as_ref())
+        .is_some_and(|tokens| tokens.rule_for_column(column).is_text_null(text))
+}
 
 /// The key a required group has in this report.
 fn required_key(
