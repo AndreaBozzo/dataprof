@@ -502,6 +502,18 @@ impl AnalysisOptions {
         &self.null_values
     }
 
+    /// Refuse a scan on zero threads.
+    #[doc(hidden)]
+    pub fn validate_threads(&self) -> Result<(), DataProfilerError> {
+        if self.threads == Some(0) {
+            return Err(DataProfilerError::invalid_config(
+                "threads must be at least 1",
+                "Leave it unset to use the available processors.",
+            ));
+        }
+        Ok(())
+    }
+
     /// Validate per-column null vocabulary overrides against the discovered
     /// source schema.
     pub fn validate_null_values(&self, available: &[String]) -> Result<(), DataProfilerError> {
@@ -576,12 +588,7 @@ impl AnalysisOptions {
         &self,
         available: &[String],
     ) -> Result<Option<Vec<usize>>, DataProfilerError> {
-        if self.threads == Some(0) {
-            return Err(DataProfilerError::invalid_config(
-                "threads must be at least 1",
-                "Leave it unset to use the available processors.",
-            ));
-        }
+        self.validate_threads()?;
         self.validate_null_values(available)?;
         self.validate_unique_count_exact_limits(available)?;
         self.validate_unique_keys(available)?;

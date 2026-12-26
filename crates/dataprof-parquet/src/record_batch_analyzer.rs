@@ -1136,6 +1136,7 @@ impl RecordBatchAnalyzer {
             .collect();
         dataprof_core::validate_unique_column_names(&names, "Arrow/Parquet schema")?;
 
+        self.options.validate_threads()?;
         self.options.validate_unique_count_exact_limits(&names)?;
         self.options.validate_unique_keys(&names)?;
         self.options.validate_value_counts(&names)?;
@@ -2776,6 +2777,18 @@ mod tests {
             assert_eq!(analyzer.threads, threads);
             assert_eq!(analyzer.is_parallel(), parallel);
         }
+        let none = AnalysisOptions::default().with_threads(Some(0));
+        let batch = RecordBatch::try_from_iter([(
+            "a",
+            Arc::new(Int64Array::from(vec![1])) as arrow::array::ArrayRef,
+        )])
+        .unwrap();
+        let error = RecordBatchAnalyzer::new()
+            .with_analysis_options(&none)
+            .process_batch(&batch)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("threads must be at least 1"), "{error}");
     }
 
     /// A typed column measures the text its samples hold, so an identifier
