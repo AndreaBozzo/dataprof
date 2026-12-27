@@ -131,6 +131,114 @@ fn no_quality_report() -> ProfileReport {
         .build()
 }
 
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn row_rules_keep_one_row_at_u64_count_boundaries() {
+    let mut before = complete_report();
+    let mut after = before.clone();
+    let rows = usize::MAX;
+    let mut wrong = Vec::new();
+    for (a, b, limit, code, expected) in [
+        (
+            rows,
+            rows - 1,
+            0.0,
+            CheckCode::MaxRowCountDrop,
+            CheckStatus::Failed,
+        ),
+        (
+            rows - 1,
+            rows,
+            0.0,
+            CheckCode::MaxRowCountGrowth,
+            CheckStatus::Failed,
+        ),
+        (
+            rows,
+            rows,
+            0.0,
+            CheckCode::MaxRowCountDrop,
+            CheckStatus::Passed,
+        ),
+        (
+            rows,
+            rows - 1,
+            1e-7,
+            CheckCode::MaxRowCountDrop,
+            CheckStatus::Passed,
+        ),
+        (
+            1,
+            rows,
+            1e300,
+            CheckCode::MaxRowCountGrowth,
+            CheckStatus::Passed,
+        ),
+        (
+            1,
+            2,
+            f64::from_bits(1),
+            CheckCode::MaxRowCountGrowth,
+            CheckStatus::Failed,
+        ),
+    ] {
+        before.execution.rows_processed = a;
+        after.execution.rows_processed = b;
+        let result = QualityPolicy::new()
+            .max_row_count_drop(if code == CheckCode::MaxRowCountDrop {
+                limit
+            } else {
+                0.0
+            })
+            .max_row_count_growth(if code == CheckCode::MaxRowCountGrowth {
+                limit
+            } else {
+                0.0
+            })
+            .evaluate_against(&after, &ReportSide::from_report(&before))
+            .unwrap();
+        let got = &result
+            .checks
+            .iter()
+            .find(|check| check.code == code)
+            .unwrap()
+            .status;
+        if *got != expected {
+            wrong.push(format!(
+                "{code} {a}->{b} at {limit:e}: {got:?}, expected {expected:?}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn count_comparison_handles_wide_products_and_many_decimal_digits() {
+    let max = u128::from(u64::MAX);
+    let wide = max * max;
+    let cases = [
+        (wide, wide, 100.0, true),
+        (wide, wide, 99.999_999_999_999_99, false),
+        (wide / 2, wide, 50.0, true),
+        (wide / 2 + 1, wide, 50.0, false),
+        (1, 100, 0.999_999_999_999_999_9, false),
+        (1, 100, 1.000_000_000_000_000_2, true),
+        (1, 1_000_000_000, 1e-7, true),
+        (2, 1_000_000_000, 1e-7, false),
+        (1, (max - 1) * (max - 1), 0.0, false),
+    ];
+    let mut wrong = Vec::new();
+    for (difference, baseline, limit, expected) in cases {
+        let got = count_change_within_limit(difference, baseline, limit);
+        if got != expected {
+            wrong.push(format!(
+                "{difference}/{baseline} at {limit:e}: {got}, expected {expected}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// Every rule on its own leaves a check, whichever side has no columns
 /// (#1473). A field added to the policy stops this from compiling until it
 /// is listed here.

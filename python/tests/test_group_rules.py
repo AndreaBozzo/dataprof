@@ -29,6 +29,23 @@ def _outcomes(result: dp.QualityGateResult) -> list[tuple[Any, ...]]:
     return [(check.code, check.column, check.group, check.status) for check in result]
 
 
+def test_one_row_fails_a_zero_change_allowance_per_group() -> None:
+    def report(rows: int) -> dp.ProfileReport:
+        return _grouped("region,amount\n" + "DE,1\n" * rows + "IT,2\n")
+
+    before = report(20_001)
+    wrong = []
+    for rows, expected in ((20_000, ("failed", "passed")), (20_002, ("passed", "failed"))):
+        result = report(rows).check(
+            baseline=before,
+            groups={"max_row_count_drop": 0, "max_row_count_growth": 0},
+        )
+        got = tuple(check.status for check in result if check.group == ("DE",))
+        if got != expected:
+            wrong.append(f"{rows}: {got}, expected {expected}")
+    assert not wrong, "\n".join(wrong)
+
+
 def test_a_stopped_group_fails_while_the_table_passes() -> None:
     report = _grouped()
     assert report.check(max_date_age={"date": 3}).verdict == "pass"

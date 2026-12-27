@@ -42,8 +42,10 @@
 //! count may rise, in nulls (#1346), how far a column's distinct count may
 //! fall, in percent of the baseline's (#1026), and how far
 //! the row count may fall or grow, in percent of the baseline's (#1291). A
-//! change is decided only when both sides measured the same thing the same
-//! way. Otherwise the rule is left unevaluated, naming what differs:
+//! relative count limit is compared on exact counts using the shortest
+//! decimal form of the threshold. The reported percentage change is rounded
+//! to two decimals. A change is decided only when both sides measured the same
+//! thing the same way. Otherwise the rule is left unevaluated, naming what differs:
 //!
 //! - for the validity score, and for the overall score when validity is
 //!   assessed on one side only, pattern detection run on one side only
@@ -1171,6 +1173,13 @@ impl Check {
             _ => None,
         }
     }
+
+    fn explain_rounded_failure(&mut self, shown_satisfies: bool) {
+        if self.is_violation() && shown_satisfies {
+            self.message
+                .push_str(". The displayed change is rounded to two decimals");
+        }
+    }
 }
 
 /// What the baseline said about the metric a rule about change reads.
@@ -1922,8 +1931,9 @@ impl QualityPolicy {
     /// (0..=100) of the baseline's (#1026). Fewer rows alone do not make a
     /// collapse, so the check fails only when the column's distinct share of
     /// non-null values fell by more than `percent` of the baseline's share as
-    /// well. Decided on exact counts only: an estimate on either side leaves
-    /// it [`NotEvaluated::ApproximateCount`] under either scope. Takes precedence
+    /// well. Both comparisons use exact counts and the shortest decimal form
+    /// of `percent`. An estimate on either side leaves it
+    /// [`NotEvaluated::ApproximateCount`] under either scope. Takes precedence
     /// over [`max_distinct_drop_any`](Self::max_distinct_drop_any) for that column.
     /// Needs [`evaluate_against`](Self::evaluate_against).
     pub fn max_distinct_drop(mut self, column: impl Into<String>, percent: f64) -> Self {
@@ -1941,7 +1951,8 @@ impl QualityPolicy {
 
     /// Allow the row count to fall at most `percent` (0..=100) of the
     /// baseline's `rows_processed` (#1291), so a truncated extract that keeps
-    /// its header and its shares fails. Needs
+    /// its header and its shares fails. Compares the exact row counts against
+    /// the shortest decimal form of `percent`. Needs
     /// [`evaluate_against`](Self::evaluate_against).
     ///
     /// A scan that stopped early read a lower bound of its source's rows. So
@@ -1961,7 +1972,8 @@ impl QualityPolicy {
 
     /// Allow the row count to grow at most `percent` (0 or more) of the
     /// baseline's `rows_processed` (#1291), so a join that fans out or a file
-    /// published twice fails. The mirror of
+    /// published twice fails. Compares the exact row counts against the
+    /// shortest decimal form of `percent`. The mirror of
     /// [`max_row_count_drop`](Self::max_row_count_drop): an incomplete scan
     /// of this report still decides a failure, and an incomplete baseline a
     /// pass. Needs [`evaluate_against`](Self::evaluate_against).
@@ -6227,11 +6239,11 @@ impl QualityPolicy {
     ) -> Check {
         let (a, b) = (&delta.reports.a, &delta.reports.b);
         // A baseline that read no rows has no count to take a share of.
-        let baseline_rows = a.rows_processed.filter(|&rows| rows > 0);
-        let change = baseline_rows
-            .zip(b.rows_processed)
-            .map(|(a, b)| relative_change(a as f64, b as f64));
-        let allowed = rounded_2(percent);
+        let counts = a
+            .rows_processed
+            .filter(|&rows| rows > 0)
+            .zip(b.rows_processed);
+        let change = counts.map(|(a, b)| displayed_count_change(a, b));
         let (code, expected) = rule.requirement(percent);
         let check = Check {
             code,
@@ -6263,18 +6275,18 @@ impl QualityPolicy {
         // changed column set does not redefine the count (#1459): a file
         // wiped to a blank line or republished under a new header still has
         // its drop decided. `baseline.schema` names the columns that differ.
-        let Some(change) = change else {
+        let Some((before, after)) = counts else {
             return not_evaluated_change(check, NotEvaluated::NotInBaseline, subject);
         };
-        let (satisfied, verb) = match rule {
-            RowCountRule::Drop => (change >= 0.0 - allowed, "fell"),
-            RowCountRule::Growth => (change <= allowed, "grew"),
+        let (difference, verb) = match rule {
+            RowCountRule::Drop => (before.saturating_sub(after), "fell"),
+            RowCountRule::Growth => (after.saturating_sub(before), "grew"),
         };
+        let satisfied = count_change_within_limit(difference as u128, before as u128, percent);
         let mut check = check;
         // A count cannot fall by more than all of it, so a drop allowance of
-        // 100% (at the serialized precision) holds whatever a scan did not
-        // read.
-        check.status = if rule == RowCountRule::Drop && allowed >= PERCENTAGE_MAX {
+        // 100% holds whatever a scan did not read.
+        check.status = if rule == RowCountRule::Drop && percent == PERCENTAGE_MAX {
             CheckStatus::Passed
         } else {
             self.decide_row_count_change(
@@ -6298,6 +6310,10 @@ impl QualityPolicy {
                 if satisfied { "no more" } else { "more" }
             ),
         };
+        check.explain_rounded_failure(change.is_some_and(|shown| match rule {
+            RowCountRule::Drop => shown >= -percent,
+            RowCountRule::Growth => shown <= percent,
+        }));
         check
     }
 
@@ -6398,7 +6414,7 @@ impl QualityPolicy {
     /// over every scanned row, so each side's scan coverage is its evidence.
     /// A count that fell with the rows is not a collapse: the check fails
     /// only when the distinct share of non-null values fell by more than the
-    /// allowance too. Both changes are compared at the serialized precision.
+    /// allowance too. Both changes are compared using the exact counts.
     #[allow(clippy::too_many_arguments)]
     fn distinct_drop_check(
         &self,
@@ -6477,8 +6493,8 @@ impl QualityPolicy {
         let nulls_comparable = struct_ok && tokens_ok;
         let count_change = count_a
             .zip(count_b)
-            .filter(|_| nulls_comparable)
-            .map(|(a, b)| relative_change(a as f64, b as f64));
+            .filter(|&(a, _)| nulls_comparable && a > 0)
+            .map(|(a, b)| displayed_count_change(a, b));
         check.baseline = Some(BaselineReading {
             observed: count_a.map(MetricValue::Count),
             evidence: evidence.a,
@@ -6519,16 +6535,20 @@ impl QualityPolicy {
             }
             return check;
         }
-        let (Some(a), Some(b), Some(count_change)) = (a, b, count_change) else {
-            unreachable!("a counted column has a reading and a change on both sides")
+        let (Some(a), Some(b), Some(before), Some(after)) = (a, b, count_a, count_b) else {
+            unreachable!("a counted column has a reading and count on both sides")
         };
-        let allowed = 0.0 - rounded_2(percent);
-        let count_held = count_change >= allowed;
+        let count_held = count_change_within_limit(
+            before.saturating_sub(after) as u128,
+            before as u128,
+            percent,
+        );
         let share_held = || {
-            let share = |reading: DistinctReading| {
-                reading.count.expect("counted") as f64 / reading.non_null.expect("counted") as f64
-            };
-            relative_change(share(a), share(b)) >= allowed
+            // Put both shares over the same denominator. It cancels out
+            // when taking the relative drop, leaving just the cross-products.
+            let before = before as u128 * b.non_null.expect("counted") as u128;
+            let after = after as u128 * a.non_null.expect("counted") as u128;
+            count_change_within_limit(before.saturating_sub(after), before, percent)
         };
         check.status = self.decide_change(&evidence, count_held || share_held());
         check.message = match check.status {
@@ -6546,6 +6566,7 @@ impl QualityPolicy {
             ),
             CheckStatus::NotEvaluated(_) => evidence_message(subject),
         };
+        check.explain_rounded_failure(count_change.is_some_and(|shown| shown >= -percent));
         check
     }
 
@@ -7081,13 +7102,13 @@ impl RowCountRule {
             RowCountRule::Drop => (
                 CheckCode::MaxRowCountDrop,
                 Expectation::RelativeChangeAtLeast {
-                    value: MetricValue::Percentage(0.0 - percent),
+                    value: relative_count_limit(0.0 - percent),
                 },
             ),
             RowCountRule::Growth => (
                 CheckCode::MaxRowCountGrowth,
                 Expectation::RelativeChangeAtMost {
-                    value: MetricValue::Percentage(percent),
+                    value: relative_count_limit(percent),
                 },
             ),
         }
@@ -7103,7 +7124,17 @@ fn score_drop_expectation(points: f64) -> Expectation {
 
 fn distinct_drop_expectation(percent: f64) -> Expectation {
     Expectation::RelativeChangeAtLeast {
-        value: MetricValue::Percentage(0.0 - percent),
+        value: relative_count_limit(0.0 - percent),
+    }
+}
+
+/// Keep the usual percentage representation when it already holds the
+/// threshold. A more precise limit still serializes as a number.
+fn relative_count_limit(percent: f64) -> MetricValue {
+    if rounded_2(percent) == percent {
+        MetricValue::Percentage(percent)
+    } else {
+        MetricValue::Value(percent)
     }
 }
 
@@ -7316,9 +7347,28 @@ fn fingerprint_date_forms_comparable(
     !a.may_reclassify_date_forms(change) && !b.may_reclassify_date_forms(change)
 }
 
-/// `(b - a) / a` in percent, at the serialized precision. `a` is positive.
-fn relative_change(a: f64, b: f64) -> f64 {
-    rounded_2((b - a) / a * 100.0)
+/// Display the relative change to two decimals. Subtract the counts first
+/// so conversion to `f64` cannot erase their difference.
+fn displayed_count_change(before: usize, after: usize) -> f64 {
+    let magnitude = rounded_2(before.abs_diff(after) as f64 / before as f64 * 100.0);
+    if after < before {
+        -magnitude
+    } else {
+        magnitude
+    }
+}
+
+/// Compare `difference * 100 <= baseline * percent` exactly, including when
+/// the integers are cross-products of two counts. Policy validation has
+/// already checked that the limit is finite and nonnegative.
+fn count_change_within_limit(difference: u128, baseline: u128, percent: f64) -> bool {
+    if difference == 0 || percent == 0.0 {
+        return difference == 0;
+    }
+    let change =
+        NormalizedDecimal::parse(&format!("{difference}e2")).expect("integer with exponent");
+    let limit = NormalizedDecimal::parse(&format!("{percent:e}")).expect("finite percentage");
+    change.cmp(&limit.times_count(baseline)).is_le()
 }
 
 /// `message`, followed when `estimated` by what would make the report's
@@ -8217,6 +8267,36 @@ pub(crate) struct NormalizedDecimal {
 }
 
 impl NormalizedDecimal {
+    /// Scale a shortest f64 decimal by a positive count or cross-product.
+    /// Its significand has at most 17 digits. Multiplying one base-10 digit
+    /// at a time keeps each product and carry in u64, even if the full
+    /// product exceeds u128. The exponent stays separate.
+    fn times_count(mut self, count: u128) -> Self {
+        debug_assert!(count > 0 && !self.digits.is_empty() && self.digits.len() <= 17);
+        let significand = self
+            .digits
+            .iter()
+            .fold(0_u64, |value, &digit| value * 10 + u64::from(digit - b'0'));
+        let mut carry = 0;
+        let mut product = Vec::new();
+        for digit in count.to_string().bytes().rev() {
+            let value = u64::from(digit - b'0') * significand + carry;
+            product.push(b'0' + (value % 10) as u8);
+            carry = value / 10;
+        }
+        while carry > 0 {
+            product.push(b'0' + (carry % 10) as u8);
+            carry /= 10;
+        }
+        self.msb_exp += product.len() as i128 - self.digits.len() as i128;
+        let first = product
+            .iter()
+            .position(|&digit| digit != b'0')
+            .expect("nonzero product");
+        self.digits = product.into_iter().skip(first).rev().collect();
+        self
+    }
+
     pub(crate) fn parse(text: &str) -> Option<Self> {
         let text = text.trim();
         let (negative, rest) = match text.as_bytes().first()? {

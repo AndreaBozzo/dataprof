@@ -47,6 +47,50 @@ fn side(report: &ProfileReport) -> ReportSide {
     ReportSide::from_report(report)
 }
 
+#[test]
+fn a_single_row_change_fails_a_zero_allowance_per_group() {
+    let group = |rows| {
+        grouped(&format!(
+            "region,amount\n{}EMEA,2\n",
+            "APAC,1\n".repeat(rows)
+        ))
+    };
+    let before = group(20_001);
+    let document: ProfileReport =
+        serde_json::from_str(&serde_json::to_string(&before).unwrap()).unwrap();
+    let summary = ReportSide::from_summary_json(&before.summary_json().unwrap()).unwrap();
+    let mut wrong = Vec::new();
+    for (form, baseline) in [
+        ("live", side(&before)),
+        ("document", side(&document)),
+        ("summary", summary),
+    ] {
+        for (rows, drop, growth) in [
+            (20_000, "failed", "passed"),
+            (20_001, "passed", "passed"),
+            (20_002, "passed", "failed"),
+        ] {
+            let result = gate_against(
+                &group(rows),
+                &baseline,
+                json!({"max_row_count_drop": 0, "max_row_count_growth": 0}),
+            );
+            let expected = [
+                "groups_listed passed".to_string(),
+                format!(r#"max_row_count_drop ["APAC"] {drop}"#),
+                format!(r#"max_row_count_growth ["APAC"] {growth}"#),
+                r#"max_row_count_drop ["EMEA"] passed"#.to_string(),
+                r#"max_row_count_growth ["EMEA"] passed"#.to_string(),
+            ];
+            let got = lines(&result);
+            if got != expected {
+                wrong.push(format!("{form}/{rows}: {got:?}, expected {expected:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// `code group status[ reason]` for each check, the reason with its detail.
 fn lines(result: &GateResult) -> Vec<String> {
     result
