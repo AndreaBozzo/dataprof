@@ -10,6 +10,8 @@ back from ``to_json()`` and from a flat ``to_dict()`` summary, and the
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -239,11 +241,73 @@ def test_a_full_drop_allowance_passes_whatever_the_scans_missed(tmp_path: Path):
 
     capped = scan(400, 100)
     wrong = []
-    for percent in (100, 99.999):
+    for percent, expected in ((100, "passed"), (99.996, "evidence_incomplete")):
         for case, report in (("baseline capped", scan(80)), ("both capped", scan(400, 50))):
             got = _status(
                 report.check(baseline=capped, max_row_count_drop=percent), "max_row_count_drop"
             )
-            if got != "passed":
-                wrong.append(f"{percent}, {case}: {got}")
+            if got != expected:
+                wrong.append(f"{percent}, {case}: {got}, expected {expected}")
+    assert not wrong, "\n".join(wrong)
+
+
+def test_exact_count_boundaries_with_saved_baselines():
+    wrong = []
+    for before, after, code, limit, expected in (
+        (20_001, 20_000, "max_row_count_drop", 0, "failed"),
+        (20_001, 20_002, "max_row_count_growth", 0, "failed"),
+        (20_001, 19_000, "max_row_count_drop", 5, "failed"),
+        (25_000, 24_999, "max_row_count_drop", 0.004, "passed"),
+        (25_000, 24_998, "max_row_count_drop", 0.004, "failed"),
+        (10_000, 9_993, "max_row_count_drop", 0.07, "passed"),
+        (10_000, 9_992, "max_row_count_drop", 0.07, "failed"),
+    ):
+        baseline = ROUTES["csv bytes"](before)
+        report = ROUTES["csv bytes"](after)
+        for form, read in BASELINE_FORMS.items():
+            result = report.check(
+                baseline=read(baseline),
+                max_row_count_drop=limit if code == "max_row_count_drop" else None,
+                max_row_count_growth=limit if code == "max_row_count_growth" else None,
+            )
+            got = _status(result, code)
+            if got != expected:
+                wrong.append(f"{form}/{before}->{after}/{code}={limit}: {got}, expected {expected}")
+    assert not wrong, "\n".join(wrong)
+
+
+def test_cli_explains_a_failure_with_a_rounded_zero_change(tmp_path: Path):
+    baseline = tmp_path / "baseline.json"
+    ROUTES["csv bytes"](22_000).save(baseline)
+    source = tmp_path / "today.csv"
+    source.write_bytes(_csv(21_999))
+    policy = tmp_path / "policy.json"
+    policy.write_text('{"max_row_count_drop": 4e-3}', encoding="utf-8")
+    wrong = []
+    for args, limit in ((["--max-row-drop", "0"], 0.0), (["--policy", str(policy)], -0.004)):
+        run = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "dataprof.check",
+                str(source),
+                "--baseline",
+                str(baseline),
+                "--json",
+                *args,
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        if run.returncode != 1:
+            wrong.append(f"{args}: exit {run.returncode}, expected 1 ({run.stderr})")
+            continue
+        (check,) = json.loads(run.stdout)["checks"]
+        if check["baseline"]["change"] != 0.0 or check["expected"]["value"] != limit:
+            wrong.append(f"{args}: {check}")
+        for phrase in ("displayed change is rounded", "observed 21999", "baseline 22000"):
+            if phrase not in run.stderr:
+                wrong.append(f"{args}: missing {phrase!r} in {run.stderr}")
     assert not wrong, "\n".join(wrong)

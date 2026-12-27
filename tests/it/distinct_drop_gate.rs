@@ -125,6 +125,94 @@ fn a_collapse_fails_and_fewer_rows_or_held_counts_pass_on_every_route() {
 }
 
 #[test]
+fn count_and_share_drop_use_exact_decimal_boundaries() {
+    let mut before = routes(&keys(2, 2)).remove(0).1;
+    let mut after = before.clone();
+    let set_counts = |report: &mut ProfileReport, (rows, distinct)| {
+        report.execution.rows_processed = rows;
+        report.column_profiles[0].total_count = rows;
+        report.column_profiles[0].unique_count = Some(distinct);
+    };
+    let mut wrong = Vec::new();
+    for (case, percent, baseline, current, expected) in [
+        (
+            "lost value",
+            0.0,
+            (20_001, 20_001),
+            (20_001, 20_000),
+            "failed",
+        ),
+        (
+            "unchanged share",
+            0.0,
+            (20_001, 20_001),
+            (20_000, 20_000),
+            "passed",
+        ),
+        (
+            "unchanged count",
+            0.0,
+            (20_001, 20_001),
+            (20_002, 20_001),
+            "passed",
+        ),
+        (
+            "count at limit",
+            0.004,
+            (25_000, 25_000),
+            (50_000, 24_999),
+            "passed",
+        ),
+        (
+            "count past limit",
+            0.004,
+            (25_000, 25_000),
+            (50_000, 24_998),
+            "failed",
+        ),
+        (
+            "share at limit",
+            0.07,
+            (200_000, 100_000),
+            (100_000, 49_965),
+            "passed",
+        ),
+        (
+            "share past limit",
+            0.07,
+            (200_000, 100_000),
+            (100_000, 49_964),
+            "failed",
+        ),
+        (
+            "no current values",
+            0.0,
+            (20_001, 20_001),
+            (0, 0),
+            "not_assessed",
+        ),
+        (
+            "no baseline values",
+            0.0,
+            (0, 0),
+            (20_001, 20_001),
+            "not_in_baseline",
+        ),
+    ] {
+        set_counts(&mut before, baseline);
+        set_counts(&mut after, current);
+        let policy = QualityPolicy::new().max_distinct_drop("k", percent);
+        for (form, baseline) in baselines(&before) {
+            let got = status(&evaluate(&policy, &after, &baseline));
+            if got != expected {
+                wrong.push(format!("{form}/{case}: {got}, expected {expected}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
 fn the_check_carries_both_counts_and_the_relative_change() {
     let baseline = &routes(&keys(100, 100))[0].1;
     let report = &routes(&keys(100, 10))[0].1;

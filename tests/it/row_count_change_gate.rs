@@ -498,13 +498,13 @@ fn the_rules_need_a_baseline_and_a_valid_percentage() {
         .unwrap();
 }
 
-/// A count cannot fall by more than all of it, so a 100% drop allowance, or
-/// one that rounds to it, passes whatever the scans missed.
+/// A count cannot fall by more than all of it. A smaller allowance still
+/// needs enough evidence, even when it would round to 100%.
 #[test]
 fn a_full_drop_allowance_passes_whatever_the_scans_missed() {
     let capped_baseline = ReportSide::from_report(&scan(400, Some(100)));
     let mut wrong = Vec::new();
-    for percent in [100.0, 99.999] {
+    for (percent, expected) in [(100.0, "passed"), (99.996, "evidence_incomplete")] {
         let policy = QualityPolicy::new().max_row_count_drop(percent);
         for (case, report) in [
             ("baseline capped", scan(80, None)),
@@ -512,9 +512,159 @@ fn a_full_drop_allowance_passes_whatever_the_scans_missed() {
         ] {
             let result = policy.evaluate_against(&report, &capped_baseline).unwrap();
             let got = status_of(&result, CheckCode::MaxRowCountDrop);
-            if got != "passed" {
-                wrong.push(format!("{percent}, {case}: {got}"));
+            if got != expected {
+                wrong.push(format!("{percent}, {case}: {got}, expected {expected}"));
             }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn count_changes_use_the_exact_decimal_boundary_in_every_baseline_form() {
+    // Keep the million-row cases cheap: the row rules read only execution
+    // counts and coverage. Existing route tests exercise real scans.
+    let mut before = scan(1, None);
+    let mut after = before.clone();
+    let mut wrong = Vec::new();
+    for (rows, percent, allowed_rows) in [
+        (1, 0.0, 0),
+        (19_999, 0.0, 0),
+        (20_001, 0.0, 0),
+        (1_000_000, 0.0, 0),
+        (25_000, 0.004, 1),
+        (10_000, 0.07, 7),
+        (10_000, 0.29, 29),
+        (20_000, 5.0, 1_000),
+        (10_000, 33.3, 3_330),
+        (25_000, 99.996, 24_999),
+        (25_000, 100.0, 25_000),
+    ] {
+        before.execution.rows_processed = rows;
+        for (form, baseline) in baselines(&before) {
+            for (drop, expected) in [(allowed_rows, "passed"), (allowed_rows + 1, "failed")] {
+                let Some(current) = rows.checked_sub(drop) else {
+                    continue; // There is no count below zero at the 100% boundary.
+                };
+                after.execution.rows_processed = current;
+                let policy = QualityPolicy::new().max_row_count_drop(percent);
+                let result = policy.evaluate_against(&after, &baseline).unwrap();
+                let got = status_of(&result, CheckCode::MaxRowCountDrop);
+                if got != expected {
+                    wrong.push(format!(
+                        "{form}: {rows} -> {current}, drop {percent}%: {got}, expected {expected}"
+                    ));
+                }
+            }
+        }
+    }
+    for (rows, percent, allowed_rows) in [(1, 0.0, 0), (20_001, 0.0, 0), (20_000, 150.0, 30_000)] {
+        before.execution.rows_processed = rows;
+        for (form, baseline) in baselines(&before) {
+            for (growth, expected) in [(allowed_rows, "passed"), (allowed_rows + 1, "failed")] {
+                let current = rows + growth;
+                after.execution.rows_processed = current;
+                let policy = QualityPolicy::new().max_row_count_growth(percent);
+                let result = policy.evaluate_against(&after, &baseline).unwrap();
+                let got = status_of(&result, CheckCode::MaxRowCountGrowth);
+                if got != expected {
+                    wrong.push(format!(
+                        "{form}: {rows} -> {current}, growth {percent}%: {got}, expected {expected}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn partial_scans_use_the_exact_count_with_the_same_evidence_rules() {
+    let full = scan(1, None);
+    let capped = scan(3, Some(1));
+    let mut wrong = Vec::new();
+    for (before, after, expected) in [
+        (&capped, &full, ("failed", "passed")),
+        (&full, &capped, ("passed", "failed")),
+        (
+            &capped,
+            &capped,
+            ("evidence_incomplete", "evidence_incomplete"),
+        ),
+    ] {
+        let mut before = before.clone();
+        let mut after = after.clone();
+        before.execution.rows_processed = 20_001;
+        after.execution.rows_processed = if expected.0 == "failed" {
+            20_000
+        } else {
+            20_002
+        };
+        let policy = QualityPolicy::new()
+            .max_row_count_drop(0.0)
+            .max_row_count_growth(0.0);
+        let got = statuses(
+            &policy
+                .evaluate_against(&after, &ReportSide::from_report(&before))
+                .unwrap(),
+        );
+        if (got.0.as_str(), got.1.as_str()) != expected {
+            wrong.push(format!("{got:?}, expected {expected:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn rounded_count_failures_explain_the_display_and_keep_the_limit() {
+    let mut before = scan(1, None);
+    let mut after = before.clone();
+    before.execution.rows_processed = 22_000;
+    let baseline = ReportSide::from_report(&before);
+    let mut wrong = Vec::new();
+    for (rows, code, value, expected_json) in [
+        (
+            21_999,
+            CheckCode::MaxRowCountDrop,
+            -0.004_f64,
+            r#"{"comparison":"relative_change_at_least","value":-0.004}"#,
+        ),
+        (
+            22_001,
+            CheckCode::MaxRowCountGrowth,
+            0.004,
+            r#"{"comparison":"relative_change_at_most","value":0.004}"#,
+        ),
+        (
+            21_999,
+            CheckCode::MaxRowCountDrop,
+            0.0,
+            r#"{"comparison":"relative_change_at_least","value":0.0}"#,
+        ),
+        (
+            22_001,
+            CheckCode::MaxRowCountGrowth,
+            0.0,
+            r#"{"comparison":"relative_change_at_most","value":0.0}"#,
+        ),
+    ] {
+        after.execution.rows_processed = rows;
+        let policy = QualityPolicy::new()
+            .max_row_count_drop(value.abs())
+            .max_row_count_growth(value.abs());
+        let result = policy.evaluate_against(&after, &baseline).unwrap();
+        let check = result
+            .checks
+            .iter()
+            .find(|check| check.code == code)
+            .unwrap();
+        let json = serde_json::to_value(check).unwrap();
+        if check.status != CheckStatus::Failed
+            || json["baseline"]["change"].as_f64() != Some(0.0)
+            || !check.message.contains("displayed change is rounded")
+            || serde_json::to_string(&check.expected).unwrap() != expected_json
+        {
+            wrong.push(format!("{code} at {value}: {json}"));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");

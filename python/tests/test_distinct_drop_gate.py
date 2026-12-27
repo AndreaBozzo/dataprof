@@ -71,6 +71,34 @@ def test_a_collapse_fails_and_fewer_rows_or_held_counts_pass_on_every_route():
     assert not wrong, "\n".join(wrong)
 
 
+def test_one_lost_distinct_value_depends_on_whether_its_share_held():
+    def profile(rows: int, distinct: int) -> dp.ProfileReport:
+        return dp.profile(
+            _csv(_keys(rows, distinct)), format="csv", unique_count_exact_limits={"k": 20_001}
+        )
+
+    baseline = profile(20_001, 20_001)
+    wrong = []
+    for rows, distinct, expected in (
+        (20_001, 20_000, "failed"),
+        (20_000, 20_000, "passed"),
+        (20_001, 20_001, "passed"),
+    ):
+        report = profile(rows, distinct)
+        for form, read in BASELINE_FORMS.items():
+            result = report.check(baseline=read(baseline), max_distinct_drop={"k": 0})
+            got = _status(result)
+            if got != expected:
+                wrong.append(f"{form}/{rows}/{distinct}: {got}, expected {expected}")
+            elif expected == "failed":
+                (check,) = result.to_dict()["checks"]
+                if check["baseline"]["change"] != 0.0 or "displayed change is rounded" not in str(
+                    result
+                ):
+                    wrong.append(f"{form}/{rows}/{distinct}: {result}")
+    assert not wrong, "\n".join(wrong)
+
+
 def test_the_check_carries_both_counts_and_the_relative_change():
     baseline = dp.profile({"k": _keys(100, 100)})
     result = dp.profile({"k": _keys(100, 10)}).check(baseline=baseline, max_distinct_drop={"k": 10})

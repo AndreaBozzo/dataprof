@@ -1804,9 +1804,12 @@ as a truncated extract that lost one year or one page and kept its header and
 its null shares, which every other rule passes. `max_row_count_growth=10`
 fails when it grew by more than 10%, as a join that matched twice or a file
 published twice. Growth has no upper end, so `150` allows a source to more
-than double. `observed` and the baseline's `observed` are the two row counts,
-and `change` is in percent of the baseline's (`-15.68` for 6,963 rows to
-5,871). A scan that stopped early (`max_rows`, sampling, skipped records)
+than double. Both rules compare the exact row counts using the limit's
+shortest round-tripping decimal representation. A change exactly at the
+limit passes. `observed` and the baseline's `observed` are the two row counts.
+`change` shows their relative change in percent, rounded to two decimals
+(`-15.68` for 6,963 rows to 5,871). A change that rounds to zero can still fail.
+A scan that stopped early (`max_rows`, sampling, skipped records)
 read a lower bound of its source's rows, so under `scope="full_source"` it
 still settles the outcome that its unread rows could not reverse, as
 `min_rows` does:
@@ -1843,10 +1846,12 @@ baseline's, as a key that suddenly repeats. Fewer rows alone are not a
 collapse: 10 distinct keys over 10 rows against 100 over 100 passes, because
 the distinct share of non-null values held. The check fails only when that
 share fell by more than the same percentage of the baseline's share too.
+Both comparisons use exact distinct and non-null counts and the limit's
+shortest round-tripping decimal representation.
 `observed` and the baseline's `observed` are the two distinct counts, and the
-baseline's `change` is the count's change in percent of the baseline's
-(`-90.0` for 100 to 10). A column with no non-null values in this report is
-`not_assessed`. More rows over the same distinct values is not a fall in
+baseline's `change` shows the count's relative change in percent, rounded to
+two decimals (`-90.0` for 100 to 10). A column with no non-null values in this
+report is `not_assessed`. More rows over the same distinct values is not a fall in
 the count, so this rule does not read it.
 
 **The timeliness clock (0.14+).** Timeliness counts dates later than a
@@ -1883,7 +1888,8 @@ drop or `change_at_most` for an increase. For `max_null_count_increase`,
 `change` and `value` are whole numbers of nulls. `max_distinct_drop` and the row
 count rules are relative instead: `change` is in percent of the baseline's
 count, and `expected` is `{"comparison": "relative_change_at_least", "value":
--10.0}` for a drop or `relative_change_at_most` for growth. `result.baseline` names both reports
+-10.0}` for a drop or `relative_change_at_most` for growth. The limit in
+`expected` keeps its precision. `result.baseline` names both reports
 (`a` is the baseline), the `schema` change between them, and the
 `timeliness_clock` rule the score rules read. The baseline may be
 loaded from a flat `to_dict()` summary; what it did not record reads as
