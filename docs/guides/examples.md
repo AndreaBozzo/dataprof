@@ -522,8 +522,8 @@ result = report.check(min_rows=1, max_null_count={"label": 0}, max_duplicate_row
 print(result.verdict)
 ```
 
-This works for `streaming=True` too. Nested columns, such as token lists, are
-refused: select the flat ones first with `ds.select_columns(["text", "label"])`.
+This works for `streaming=True` too. Token lists such as `input_ids` can stay
+in the batches. They profile as `nested` and contribute to duplicate row checks.
 For checks specific to training data, see
 [gate a training set](#gate-a-training-set-before-a-training-run).
 

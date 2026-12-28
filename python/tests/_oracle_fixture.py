@@ -195,9 +195,7 @@ def canonical(value: Any) -> tuple[str, ...]:
 
 
 def nested_case(case_id: str, values: list[Any], homogeneous: bool = True) -> dict[str, Any]:
-    # An Arrow stream rejects a nested column with an error, so the stream
-    # route cannot carry these.
-    typed = ["arrow", "arrow_chunked", "parquet", "polars"]
+    typed = ["arrow", "arrow_chunked", "arrow_stream", "parquet", "polars"]
     return {
         "id": case_id,
         "kind": "nested",

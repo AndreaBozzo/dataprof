@@ -219,7 +219,7 @@ files outside that directory.
 | polars `DataFrame` | In-memory Polars DataFrame |
 | Narwhals `DataFrame` | Through its Arrow stream export; a Narwhals `LazyFrame` needs `.collect()` first |
 | PyArrow `Table` or `RecordBatch` | Zero-copy via PyCapsule interface |
-| Arrow `RecordBatchReader` / `__arrow_c_stream__` producer, or iterable of Arrow tables/batches | One-shot, incremental batch profiling; supports DuckDB relations, any object exposing `__arrow_c_stream__`, `polars.LazyFrame.collect_batches()`, and any list, tuple, generator or other iterable yielding objects with `__arrow_c_stream__` or `__arrow_c_array__` (such as PyArrow tables or batches, `dlt` `iter_arrow()`, Polars DataFrames, or a Hugging Face dataset's `with_format("arrow").iter(batch_size=1000)`). Nested columns are refused on this route: select the flat ones first, or call `.collect()` on a Polars `LazyFrame`. The first item sets the schema, later items must match it, and `max_rows` stops pulling from the iterator once reached. |
+| Arrow `RecordBatchReader` / `__arrow_c_stream__` producer, or iterable of Arrow tables/batches | One-shot, incremental batch profiling; supports DuckDB relations, any object exposing `__arrow_c_stream__`, `polars.LazyFrame.collect_batches()`, and any list, tuple, generator or other iterable yielding objects with `__arrow_c_stream__` or `__arrow_c_array__` (such as PyArrow tables or batches, `dlt` `iter_arrow()`, Polars DataFrames, or a Hugging Face dataset's `with_format("arrow").iter(batch_size=1000)`). Structs, lists and maps profile as `nested`, as on Arrow tables. The first item sets the schema, later items must match it, and `max_rows` stops pulling from the iterator once reached. |
 | `dict[str, list]` | Columns of cells; profiled natively, no dependencies |
 | `list[dict]` | Row-oriented notebook data; rows may omit keys, which read as nulls |
 | `bytes`, `bytearray`, `memoryview` or `io.BytesIO` | In-memory file contents; requires `format="csv"`, `"json"`, `"jsonl"`, or `"parquet"` |
@@ -2864,8 +2864,7 @@ Known limits of this route:
   rounded extrema and quantiles, with no `exact` sub-object (#1358). Arrow
   `decimal128`/`decimal256` columns, as DuckDB returns them, keep their exact
   extrema and quartiles in `exact`.
-- Array and other nested columns raise `TypeError`; select flat columns in the
-  query.
+- Arrays exported as Arrow lists profile as `nested`, as do structs and maps.
 
 The matrix behind these notes, per database type and driver version, is in
 [dataprof-adbc-matrix](https://github.com/AndreaBozzo/dataprof-adbc-matrix).
@@ -2888,7 +2887,7 @@ assert report.source_type == "stream"
 # With DuckDB installed, pass a relation directly:
 # report = dataprof.profile(duckdb.sql("select * from my_table"), max_rows=1000)
 
-# With Polars installed, stream a flat LazyFrame selection without collecting it:
+# With Polars installed, stream a LazyFrame without collecting it:
 # report = dataprof.profile(lf.collect_batches(chunk_size=10_000), max_rows=1000)
 ```
 
@@ -2909,9 +2908,8 @@ The stream is one-shot: use a fresh reader for another profile.
 Metric packs, quality dimensions, locale, semantic hints, and column selection
 work as on Arrow tables. Unsupported file/transport controls raise `ValueError`
 before capsule export. Duplicate names are rejected before any batch is read,
-even with column selection. Selected nested types (structs, lists, maps, unions)
-raise `TypeError`; select flat columns before exporting, with `columns=`, or
-materialize a Polars `LazyFrame` with `.collect()` instead of `.collect_batches()`.
+even with column selection. Structs, lists and maps have the same row and
+null counts as on Arrow tables. Use `columns=` to select or skip them.
 An empty stream with a schema retains its columns and unassessed quality.
 Batch/schema failures abort the call; no partial report is returned. The C
 interface carries producer error text, which is retained as `__cause__`, rather

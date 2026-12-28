@@ -263,6 +263,8 @@ def test_nested_non_nullable_children_profile_and_keep_declared_type() -> None:
         rb = pa.RecordBatch.from_arrays([arr], schema=schema)
         for route_name, source in [
             (f"{label}/table", table),
+            (f"{label}/reader", table.to_reader()),
+            (f"{label}/iterable", [rb]),
             (f"{label}/RecordBatch", rb),
             (f"{label}/custom_array", ArrayCapsuleProducer(rb)),
         ]:

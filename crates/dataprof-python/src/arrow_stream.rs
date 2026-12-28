@@ -178,6 +178,28 @@ impl ImportedStream {
     }
 }
 
+// arrow-rs checks that each struct child covers offset + length, but slicing
+// the parent can hide a mismatch between siblings. Check before slicing,
+// allowing equally long children to extend past the end of a parent slice.
+fn check_struct_lengths(data: &arrow::array::ArrayData) -> PyResult<()> {
+    let children = data.child_data();
+    if matches!(data.data_type(), DataType::Struct(_))
+        && children
+            .windows(2)
+            .any(|pair| pair[0].len() != pair[1].len())
+    {
+        return Err(PyValueError::new_err(
+            "Arrow stream batch violates the Arrow columnar spec: struct children have different lengths",
+        ));
+    }
+    for child in children {
+        if !child.child_data().is_empty() {
+            check_struct_lengths(child)?;
+        }
+    }
+    Ok(())
+}
+
 fn import_ffi_array_to_batch(
     array: FFI_ArrowArray,
     relaxed_data_type: DataType,
@@ -188,13 +210,20 @@ fn import_ffi_array_to_batch(
     // even if conversion/validation fails. Validate before typed access.
     let data = unsafe { arrow::ffi::from_ffi_and_data_type(array, relaxed_data_type) }
         .map_err(|error| arrow_error_to_py(error, "Arrow stream batch import failed: "))?;
-    // Check structural bounds before slicing unchecked imported children.
+    // FFI trusts the producer's pointers and buffer sizes. List and map
+    // offsets don't size their children: validate child bounds before slicing,
+    // then validate every offset in the requested slice before typed access.
     data.validate().map_err(|error| {
         arrow_error_to_py(
             error,
             "Arrow stream batch violates the Arrow columnar spec: ",
         )
     })?;
+    for column in data.child_data() {
+        if column.data_type().is_nested() {
+            check_struct_lengths(column)?;
+        }
+    }
     let data = match remaining {
         Some(limit) => data.slice(0, limit.min(data.len())),
         None => data,
@@ -258,17 +287,6 @@ fn stream_error_message(stage: &str, status: i32, producer_message: Option<&str>
     {
         Some(first_line) => format!("{prefix}: {first_line}"),
         None => prefix,
-    }
-}
-
-fn reject_nested(data_type: &DataType, name: &str) -> PyResult<()> {
-    match data_type {
-        DataType::Dictionary(_, values) => reject_nested(values, name),
-        DataType::RunEndEncoded(_, values) => reject_nested(values.data_type(), name),
-        value if value.is_nested() => Err(PyTypeError::new_err(format!(
-            "Arrow stream column '{name}' has unsupported nested type {value}; select flat columns before exporting the stream"
-        ))),
-        _ => Ok(()),
     }
 }
 
@@ -967,14 +985,6 @@ impl BatchSource for IterableStreamSource<'_> {
         }
     }
 
-    fn check_columns(&self, selected: &[usize]) -> Result<(), BatchFault> {
-        for &index in selected {
-            let field = self.schema.field(index);
-            reject_nested(field.data_type(), field.name())?;
-        }
-        Ok(())
-    }
-
     fn check_batch(&self, batch: &RecordBatch) -> Result<(), BatchFault> {
         if self.pandas_native_types.is_some() {
             for column in batch.columns() {
@@ -987,7 +997,8 @@ impl BatchSource for IterableStreamSource<'_> {
     fn stage_error(&self, stage: BatchStage, error: DataProfilerError) -> BatchFault {
         let context = match stage {
             BatchStage::Analyze => "Analysis failed: ",
-            BatchStage::Project | BatchStage::Mask => "",
+            BatchStage::Mask => "Arrow struct array cannot be profiled: ",
+            BatchStage::Project => "",
         };
         arrow_error_to_py(error, context).into()
     }
@@ -1006,18 +1017,11 @@ impl BatchSource for StreamSource<'_> {
         Ok(self.stream.next(self.py, remaining)?)
     }
 
-    fn check_columns(&self, selected: &[usize]) -> Result<(), BatchFault> {
-        for &index in selected {
-            let field = self.stream.schema.field(index);
-            reject_nested(field.data_type(), field.name())?;
-        }
-        Ok(())
-    }
-
     fn stage_error(&self, stage: BatchStage, error: DataProfilerError) -> BatchFault {
         let context = match stage {
             BatchStage::Analyze => "Analysis failed: ",
-            BatchStage::Project | BatchStage::Mask => "",
+            BatchStage::Mask => "Arrow struct array cannot be profiled: ",
+            BatchStage::Project => "",
         };
         arrow_error_to_py(error, context).into()
     }
