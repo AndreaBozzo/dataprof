@@ -578,9 +578,34 @@ pub const POLICY_KEYS: [&str; 38] = [
     "promote",
 ];
 
+/// The per-group rules accepted directly inside `groups` and inside an entry of
+/// `groups.overrides` (#1154, #1698).
+pub const GROUP_RULE_KEYS: [&str; 20] = [
+    "min_rows",
+    "max_null_percentage",
+    "max_null_count",
+    "max_invalid_percentage",
+    "max_invalid_count",
+    "unique_columns",
+    "max_date_age",
+    "max_date_gap",
+    "min_value",
+    "max_value",
+    "column_types",
+    "allowed_values",
+    "max_null_percentage_increase",
+    "max_null_count_increase",
+    "max_distinct_drop",
+    "max_row_count_drop",
+    "max_row_count_growth",
+    "forbid_value_changes",
+    "forbid_new_values",
+    "forbid_date_regression",
+];
+
 /// The keys of the `groups` object: the rules of [`POLICY_KEYS`] that read one
-/// group's rows, and the two about the list of groups (#1154).
-pub const GROUP_KEYS: [&str; 22] = [
+/// group's rows, and the four about the list of groups (#1154, #1698).
+pub const GROUP_KEYS: [&str; 24] = [
     "min_rows",
     "max_null_percentage",
     "max_null_count",
@@ -603,7 +628,35 @@ pub const GROUP_KEYS: [&str; 22] = [
     "forbid_date_regression",
     "require",
     "forbid_removed",
+    "exclude",
+    "overrides",
 ];
+
+const GROUP_LIST_KEYS: [&str; 4] = ["require", "forbid_removed", "exclude", "overrides"];
+
+fn read_group_key(
+    key: Key,
+    item: &PolicyValue,
+) -> Result<(Option<AllowedValues>, Option<String>), ErrorKind> {
+    let parsed = match item {
+        // The group of rows with a null key.
+        PolicyValue::Null => None,
+        item => Some(allowed_value_set(
+            key,
+            None,
+            &PolicyValue::List(vec![item.clone()]),
+        )?),
+    };
+    let written = match item {
+        PolicyValue::Text(text) => Some(text.clone()),
+        PolicyValue::Number(number) => number
+            .written()
+            .map(|written| written.to_string())
+            .or_else(|| dataprof_metrics::stats::canonical_value::canonicalize_float(number.value)),
+        _ => None,
+    };
+    Ok((parsed, written))
+}
 
 /// The `groups` object: rules for each group, read as the same rules of the
 /// document are.
@@ -625,7 +678,7 @@ fn group_policy(key: Key, value: &PolicyValue) -> Result<GroupPolicy, ErrorKind>
                 },
             );
         }
-        if name != "require" && name != "forbid_removed" {
+        if !GROUP_LIST_KEYS.contains(&name) {
             rules.push((name.to_string(), value.clone()));
         }
     }
@@ -661,24 +714,7 @@ fn group_policy(key: Key, value: &PolicyValue) -> Result<GroupPolicy, ErrorKind>
     if let Some(value) = stated("require") {
         const REQUIRE: Key = "groups.require";
         for item in list(REQUIRE, value, "group keys").map_err(under_groups)? {
-            let required = match item {
-                // The group of rows with a null key.
-                PolicyValue::Null => None,
-                item => Some(
-                    allowed_value_set(REQUIRE, None, &PolicyValue::List(vec![item.clone()]))
-                        .map_err(under_groups)?,
-                ),
-            };
-            let written = match item {
-                PolicyValue::Text(text) => Some(text.clone()),
-                PolicyValue::Number(number) => number
-                    .written()
-                    .map(|written| written.to_string())
-                    .or_else(|| {
-                        dataprof_metrics::stats::canonical_value::canonicalize_float(number.value)
-                    }),
-                _ => None,
-            };
+            let (required, written) = read_group_key(REQUIRE, item).map_err(under_groups)?;
             policy = policy.require_key(required, written);
         }
     }
@@ -687,6 +723,101 @@ fn group_policy(key: Key, value: &PolicyValue) -> Result<GroupPolicy, ErrorKind>
     {
         policy = policy.forbid_removed();
     }
+    if let Some(value) = stated("exclude")
+        && !matches!(value, PolicyValue::Null)
+    {
+        const EXCLUDE: Key = "groups.exclude";
+        let items = list(EXCLUDE, value, "group keys").map_err(under_groups)?;
+        if items.is_empty() {
+            return refuse(
+                key,
+                format!("{EXCLUDE} must list at least one group key, got []"),
+            );
+        }
+        for item in items {
+            let (excluded, written) = read_group_key(EXCLUDE, item).map_err(under_groups)?;
+            policy = policy.exclude_key(excluded, written);
+        }
+    }
+    if let Some(value) = stated("overrides") {
+        const OVERRIDES: Key = "groups.overrides";
+        for item in list(OVERRIDES, value, "group overrides").map_err(under_groups)? {
+            let PolicyValue::Map(override_entries) = item else {
+                return refuse(
+                    key,
+                    format!(
+                        "{OVERRIDES} entries must be objects with `group` and at least one rule, \
+                         got {item}"
+                    ),
+                );
+            };
+            let Some((_, group_value)) = override_entries
+                .iter()
+                .find(|(name, _)| name.name() == "group")
+            else {
+                return refuse(key, format!("{OVERRIDES} entry must name a `group` key"));
+            };
+            let (target_key, target_written) =
+                read_group_key(OVERRIDES, group_value).map_err(under_groups)?;
+            let mut override_rules = Vec::new();
+            for (name, value) in override_entries {
+                let name = name.name();
+                if name == "group" {
+                    continue;
+                }
+                if !GROUP_RULE_KEYS.contains(&name) {
+                    return refuse(
+                        key,
+                        if GROUP_LIST_KEYS.contains(&name) {
+                            format!(
+                                "{OVERRIDES} does not take {name}, which is about the list of \
+                                 groups; state it in {key}"
+                            )
+                        } else if POLICY_KEYS.contains(&name) {
+                            format!(
+                                "{OVERRIDES} does not take {name}, which is about the whole \
+                                 table; state it outside {key}"
+                            )
+                        } else {
+                            format!(
+                                "{OVERRIDES} has no rule {name}. Valid: {}",
+                                GROUP_RULE_KEYS.join(", ")
+                            )
+                        },
+                    );
+                }
+                override_rules.push((name.to_string(), value.clone()));
+            }
+            let override_doc =
+                PolicyDocument::build(&override_rules).map_err(|error| match error {
+                    ErrorKind::Field { message, .. } => ErrorKind::Field {
+                        key,
+                        message: format!("{OVERRIDES}: {message}"),
+                    },
+                    other => other,
+                })?;
+            if let Some(rule) = GroupPolicy::table_rule_of(&override_doc.policy) {
+                return refuse(
+                    key,
+                    format!(
+                        "{OVERRIDES} does not take {rule}, which is about the whole table; state \
+                         it outside {key}"
+                    ),
+                );
+            }
+            if override_doc.policy.is_empty() {
+                return refuse(
+                    key,
+                    format!("{OVERRIDES} entry must state at least one rule"),
+                );
+            }
+            policy = policy.override_key(target_key, target_written, override_doc.policy);
+        }
+    }
+    policy.validate().map_err(|error| ErrorKind::Field {
+        key,
+        message: error.to_string(),
+    })?;
     Ok(policy)
 }
 

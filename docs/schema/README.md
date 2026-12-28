@@ -1617,7 +1617,10 @@ These additions are absent from the result of a policy without `groups`:
 | `checks[].code` | `groups_listed` | whether the group rules reached every group of the source; `observed` is the number of groups |
 | `checks[].code` | `require_group` | a group named in `require` has rows |
 | `checks[].code` | `forbid_removed_group` | a group the baseline lists still has rows |
+| `checks[].code` | `exclude_group` | a group named in `exclude` was left out of the per-group rules (`not_applicable`), or had no rows in the source |
+| `checks[].code` | `override_group` | a group named in `overrides` had no rows (`failed` on a full scan, `evidence_incomplete` on a partial scan), conflicted with another entry (`group_key_conflict`), or could not be checked (`groups_unavailable`) |
 | `checks[].reason` | `groups_unavailable` | the report lists no groups; `state` is `not_requested`, `exceeded` or `withheld` |
+| `checks[].reason` | `group_key_conflict` | two entries in `groups.overrides` or `groups.exclude` resolved to the same group under this report's key reading |
 
 A `ReportDelta` (`compare()` in Python) carries `groups` when either side was
 profiled with `group_by`: `columns`, `state`, `added`, `removed`, `not_observed`

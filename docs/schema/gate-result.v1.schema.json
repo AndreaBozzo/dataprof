@@ -432,6 +432,16 @@
           "const": "forbid_removed_group",
           "description": "A group the baseline listed must still be in the source (#1154).",
           "type": "string"
+        },
+        {
+          "const": "exclude_group",
+          "description": "A group named in `exclude` was left out of the per-group rules (#1698).",
+          "type": "string"
+        },
+        {
+          "const": "override_group",
+          "description": "A group named in `overrides` had no rows, conflicted with another entry,\nor could not be checked (#1698).",
+          "type": "string"
         }
       ]
     },
@@ -1310,6 +1320,19 @@
           "required": [
             "reason",
             "state"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Two entries in `groups` (`overrides` or `exclude`) name the same group\nunder this report's key reading, so neither was applied (#1698).",
+          "properties": {
+            "reason": {
+              "const": "group_key_conflict",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason"
           ],
           "type": "object"
         },

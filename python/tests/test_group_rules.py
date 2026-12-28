@@ -278,3 +278,153 @@ def test_table_withholding_reaches_repeated_keys() -> None:
         result = report.check(unique_columns=[["x"]])
         assert result.verdict == "fail"
         assert marker not in report.to_json() + result.to_json()
+
+
+def test_overrides_and_exclude_in_python_and_cli(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Issue #1698 example, key spellings, baseline-from-override, and CLI text + JSON."""
+    csv_text = (
+        "region,date,seen,amount\n"
+        "north,2026-12-20,2026-12-20,10\n"
+        "south,2026-12-19,2026-12-19,20\n"
+        "west,2026-12-04,2026-12-19,30\n"
+        "2019,2019-01-01,2019-01-01,\n"
+        ",2018-01-01,2018-01-01,\n"
+    )
+    report = dp.profile(
+        csv_text.encode(), format="csv", group_by="region", reference_date="2026-12-20"
+    )
+    wrong: list[str] = []
+
+    # Shared limit fails west/2019/null; override + exclude passes while keeping seen=3 on west.
+    result = report.check(
+        groups={
+            "max_date_age": {"date": 7, "seen": 3},
+            "max_null_count": {"amount": 0},
+            "overrides": [{"group": "west", "max_date_age": {"date": 21}}],
+            "exclude": ["2019", None],
+        }
+    )
+    if result.verdict != "pass":
+        wrong.append(f"override+exclude pass: {result.verdict} {_outcomes(result)}")
+    text = str(result)
+    for snippet in (
+        'not_applicable: exclude_group [group "2019"]',
+        "not_applicable: exclude_group [group null]",
+    ):
+        if snippet not in text:
+            wrong.append(f"text missing {snippet!r}: {text}")
+
+    # Schema validation on a result with exclude, override, and unmatched override.
+    with_typo = report.check(
+        groups={
+            "max_date_age": {"date": 7},
+            "overrides": [
+                {"group": "west", "max_date_age": {"date": 21}},
+                {"group": "typo", "max_date_age": {"date": 21}},
+            ],
+            "exclude": ["2019", None, "2018"],
+        }
+    )
+    if with_typo.verdict != "fail":
+        wrong.append(f"typo verdict: {with_typo.verdict}")
+    jsonschema.Draft202012Validator(json.loads(SCHEMA.read_text(encoding="utf-8"))).validate(
+        with_typo.to_dict()
+    )
+
+    # Baseline asked for when only an override states a change rule.
+    try:
+        report.check(groups={"overrides": [{"group": "west", "max_row_count_drop": 10}]})
+        wrong.append("override change rule did not ask for baseline")
+    except ValueError as exc:
+        if "baseline" not in str(exc):
+            wrong.append(f"unexpected baseline error: {exc}")
+
+    # CLI route: both text (stderr) and --json (stdout), with policy file and --baseline.
+    source = tmp_path / "daily.csv"
+    source.write_text(csv_text, encoding="utf-8")
+    baseline_path = tmp_path / "baseline.json"
+    dp.profile(
+        (csv_text + "retired,2026-12-20,2026-12-20,5\n").encode(),
+        format="csv",
+        group_by="region",
+        reference_date="2026-12-20",
+    ).save(baseline_path)
+    policy_path = tmp_path / "policy.json"
+    policy_path.write_text(
+        json.dumps(
+            {
+                "groups": {
+                    "max_date_age": {"date": 7},
+                    "forbid_removed": True,
+                    "exclude": ["2019", None, "retired"],
+                    "overrides": [{"group": "west", "max_date_age": {"date": 21}}],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    code, doc, err = _cli(
+        capsys,
+        source,
+        "--policy",
+        policy_path,
+        "--baseline",
+        baseline_path,
+        "--reference-date",
+        "2026-12-20",
+        "--group-by",
+        "region",
+    )
+    if code != 0 or doc["verdict"] != "pass":
+        wrong.append(f"cli pass: code={code} doc={doc}")
+    if 'not_applicable: exclude_group [group "retired"]' not in err:
+        wrong.append(f"cli stderr missing retired exclude: {err}")
+
+    # CLI text-only output (without --json) also exits 0 and prints excluded groups.
+    text_code = entrypoint.main(
+        [
+            str(source),
+            "--policy",
+            str(policy_path),
+            "--baseline",
+            str(baseline_path),
+            "--reference-date",
+            "2026-12-20",
+            "--group-by",
+            "region",
+        ]
+    )
+    out_plain, err_plain = capsys.readouterr()
+    if text_code != 0 or out_plain != "" or 'exclude_group [group "2019"]' not in err_plain:
+        wrong.append(f"cli text-only: code={text_code} out={out_plain!r} err={err_plain!r}")
+
+    # Bad inputs raise ValueError naming the full path.
+    for label, groups_arg, fragment in (
+        ("empty exclude", {"min_rows": 1, "exclude": []}, "groups.exclude"),
+        ("non-list exclude", {"min_rows": 1, "exclude": "2019"}, "groups.exclude"),
+        ("nested exclude", {"min_rows": 1, "exclude": [["2019"]]}, "groups.exclude"),
+        ("non-list overrides", {"overrides": {"group": "west", "min_rows": 1}}, "groups.overrides"),
+        ("no group", {"overrides": [{"min_rows": 1}]}, "groups.overrides"),
+        ("no rule", {"overrides": [{"group": "west"}]}, "groups.overrides"),
+        ("unknown rule", {"overrides": [{"group": "west", "min_row": 1}]}, "groups.overrides"),
+        (
+            "conflict 1 vs 1.0",
+            {"min_rows": 1, "exclude": ["1"], "overrides": [{"group": 1.0, "min_rows": 2}]},
+            "groups.exclude",
+        ),
+        (
+            "dup override 1 vs 1.0",
+            {"overrides": [{"group": "1", "min_rows": 1}, {"group": 1.0, "min_rows": 2}]},
+            "groups.overrides",
+        ),
+    ):
+        try:
+            report.check(groups=groups_arg)
+            wrong.append(f"bad input {label}: unexpectedly accepted")
+        except ValueError as exc:
+            if fragment not in str(exc):
+                wrong.append(f"bad input {label}: {exc!r} missing {fragment!r}")
+
+    assert not wrong, "\n".join(wrong)
