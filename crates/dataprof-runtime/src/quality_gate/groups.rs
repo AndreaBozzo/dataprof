@@ -4,6 +4,8 @@
 //! group in turn: the group becomes a report of its own rows, and the same
 //! check decides it. Only what is about the list of groups itself lives here.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use super::{
     AllowedValues, BaselineReading, Check, CheckCode, CheckStatus, Evidence, Expectation,
     MetricValue, NO_BASELINE, NotEvaluated, PolicyError, PolicyScope, QualityPolicy,
@@ -16,7 +18,7 @@ use crate::report_delta::{
 use dataprof_core::{NativeType, ProfileGroups, SlashDateOrder};
 
 /// Rules for the groups of a report profiled with `group_by`, set with
-/// [`QualityPolicy::groups`] (#1154).
+/// [`QualityPolicy::groups`] (#1154, #1698).
 ///
 /// ```
 /// use dataprof_runtime::{GroupPolicy, QualityPolicy};
@@ -24,6 +26,8 @@ use dataprof_core::{NativeType, ProfileGroups, SlashDateOrder};
 /// let policy = QualityPolicy::new().groups(
 ///     GroupPolicy::new(QualityPolicy::new().min_rows(100).max_date_age("date", 3))
 ///         .require(["EMEA", "APAC"])
+///         .exclude(["2019"])
+///         .override_group("west", QualityPolicy::new().max_date_age("date", 21))
 ///         .forbid_removed(),
 /// );
 /// assert!(policy.validate().is_ok());
@@ -32,19 +36,60 @@ use dataprof_core::{NativeType, ProfileGroups, SlashDateOrder};
 #[non_exhaustive]
 pub struct GroupPolicy {
     pub(super) rules: QualityPolicy,
-    require: Vec<RequiredKey>,
+    require: Vec<NamedKey>,
+    exclude: Vec<NamedKey>,
+    overrides: Vec<GroupOverride>,
     forbid_removed: bool,
 }
 
 /// A group the policy names.
 #[derive(Debug, Clone)]
-struct RequiredKey {
+struct NamedKey {
     /// `None` is the group of rows with a null key.
     key: Option<AllowedValues>,
     /// The key as the policy writes it, once per spelling. A null token matches
     /// a cell as written, and `key` holds canonical values (`TRUE` is `true`).
     /// A boolean has none, because text tokens never match one.
     written: Vec<String>,
+}
+
+impl NamedKey {
+    fn display_key(&self) -> String {
+        if let Some(first) = self.written.first() {
+            format!("`{first}`")
+        } else if let Some(allowed) = &self.key {
+            allowed
+                .read_in(None, false)
+                .first()
+                .map_or_else(|| "null".to_string(), |value| format!("`{value}`"))
+        } else {
+            "null".to_string()
+        }
+    }
+
+    fn matches(
+        &self,
+        group: &[Option<String>],
+        order: Option<SlashDateOrder>,
+        decimal: bool,
+    ) -> bool {
+        match (&self.key, group.first()) {
+            (Some(key), Some(Some(value))) => key.contains(value, order, decimal),
+            (None, Some(None)) => true,
+            _ => false,
+        }
+    }
+
+    fn resolved_key(&self, order: Option<SlashDateOrder>, decimal: bool) -> GroupKey {
+        required_key(self.key.as_ref(), order, decimal)
+    }
+}
+
+/// Separate or additional rules for one named group (#1698).
+#[derive(Debug, Clone)]
+struct GroupOverride {
+    target: NamedKey,
+    rules: QualityPolicy,
 }
 
 impl GroupPolicy {
@@ -89,11 +134,80 @@ impl GroupPolicy {
     ) -> Self {
         match self.require.iter_mut().find(|named| named.key == key) {
             Some(named) => named.written.extend(written),
-            None => self.require.push(RequiredKey {
+            None => self.require.push(NamedKey {
                 key,
                 written: written.into_iter().collect(),
             }),
         }
+        self
+    }
+
+    /// Leave named groups out of the per-group rules and `forbid_removed`
+    /// (#1698). A key is read as the grouping column's cells are: `"1.0"` names
+    /// the group `1`. Each excluded group stays visible in the result as
+    /// [`CheckStatus::NotApplicable`]. [`require`](Self::require) still holds
+    /// for an excluded group.
+    pub fn exclude<I, S>(mut self, keys: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        for key in keys {
+            let mut value = AllowedValues::default();
+            value.insert_text(key.as_ref());
+            self = self.exclude_key(Some(value), Some(key.as_ref().to_string()));
+        }
+        self
+    }
+
+    /// [`exclude`](Self::exclude) the group of rows with a null key (#1698).
+    pub fn exclude_null(self) -> Self {
+        self.exclude_key(None, None)
+    }
+
+    pub(crate) fn exclude_key(
+        mut self,
+        key: Option<AllowedValues>,
+        written: Option<String>,
+    ) -> Self {
+        match self.exclude.iter_mut().find(|named| named.key == key) {
+            Some(named) => named.written.extend(written),
+            None => self.exclude.push(NamedKey {
+                key,
+                written: written.into_iter().collect(),
+            }),
+        }
+        self
+    }
+
+    /// Apply different or additional rules to one named group (#1698), merged
+    /// per rule and per column on top of the shared rules. A key is read as the
+    /// grouping column's cells are: `"1.0"` names the group `1`.
+    pub fn override_group(self, key: impl AsRef<str>, rules: QualityPolicy) -> Self {
+        let mut value = AllowedValues::default();
+        value.insert_text(key.as_ref());
+        self.override_key(Some(value), Some(key.as_ref().to_string()), rules)
+    }
+
+    /// [`override_group`](Self::override_group) for the group of rows with a
+    /// null key (#1698).
+    pub fn override_null(self, rules: QualityPolicy) -> Self {
+        self.override_key(None, None, rules)
+    }
+
+    pub(crate) fn override_key(
+        mut self,
+        key: Option<AllowedValues>,
+        written: Option<String>,
+        rules: QualityPolicy,
+    ) -> Self {
+        self.overrides.push(GroupOverride {
+            target: NamedKey {
+                key,
+                written: written.into_iter().collect(),
+            },
+            rules,
+        });
         self
     }
 
@@ -105,26 +219,133 @@ impl GroupPolicy {
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.rules.is_empty() && self.require.is_empty() && !self.forbid_removed
+        self.rules.is_empty()
+            && self.require.is_empty()
+            && !self.forbid_removed
+            && self.exclude.is_empty()
+            && self.overrides.is_empty()
     }
 
     pub(super) fn has_change_rules(&self) -> bool {
-        self.forbid_removed || self.rules.has_change_rules()
+        self.forbid_removed
+            || self.rules.has_change_rules()
+            || self
+                .overrides
+                .iter()
+                .any(|entry| entry.rules.has_change_rules())
     }
 
-    pub(super) fn validate(&self) -> Result<(), PolicyError> {
+    pub(super) fn value_counts_requirements(&self) -> BTreeMap<String, usize> {
+        let mut limits = self.rules.value_counts_requirements();
+        for entry in &self.overrides {
+            for (column, needed) in entry.rules.value_counts_requirements() {
+                let limit = limits.entry(column).or_insert(needed);
+                *limit = needed.max(*limit);
+            }
+        }
+        limits
+    }
+
+    pub(super) fn value_bounds_requirements(&self) -> BTreeMap<String, dataprof_core::ValueBounds> {
+        let mut bounds = self.rules.value_bounds_requirements();
+        let mut override_mins: BTreeMap<String, Option<f64>> = BTreeMap::new();
+        let mut override_maxs: BTreeMap<String, Option<f64>> = BTreeMap::new();
+        let record = |map: &mut BTreeMap<String, Option<f64>>, column: &str, value: f64| {
+            map.entry(column.to_string())
+                .and_modify(|existing| {
+                    if *existing != Some(value) {
+                        *existing = None;
+                    }
+                })
+                .or_insert(Some(value));
+        };
+        for entry in &self.overrides {
+            for (column, (min, max)) in entry.rules.value_bounds_requirements() {
+                if let Some(min) = min {
+                    record(&mut override_mins, &column, min);
+                }
+                if let Some(max) = max {
+                    record(&mut override_maxs, &column, max);
+                }
+            }
+        }
+        for (column, min) in override_mins {
+            if let Some(min) = min {
+                let slot = bounds.entry(column).or_default();
+                if slot.0.is_none() {
+                    slot.0 = Some(min);
+                }
+            }
+        }
+        for (column, max) in override_maxs {
+            if let Some(max) = max {
+                let slot = bounds.entry(column).or_default();
+                if slot.1.is_none() {
+                    slot.1 = Some(max);
+                }
+            }
+        }
+        // Bounds of different groups can cross, and one profile cannot count
+        // for both. Counting is optional here, so only the shared ones stay.
+        let shared = self.rules.value_bounds_requirements();
+        bounds.retain(|column, slot| {
+            if matches!(*slot, (Some(min), Some(max)) if min > max) {
+                *slot = shared.get(column).copied().unwrap_or_default();
+            }
+            *slot != (None, None)
+        });
+        bounds
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), PolicyError> {
         if let Some(rule) = self.table_rule() {
             return Err(PolicyError::NotAGroupRule { rule });
         }
-        if self.rules.is_empty() {
-            return Ok(());
+        if !self.rules.is_empty() {
+            self.rules.validate()?;
         }
-        self.rules.validate()
+        if !self.exclude.is_empty() && self.rules.is_empty() && !self.forbid_removed {
+            return Err(PolicyError::ExcludeWithoutGroupRules);
+        }
+        for (index, entry) in self.overrides.iter().enumerate() {
+            if let Some(rule) = Self::table_rule_of(&entry.rules) {
+                return Err(PolicyError::NotAGroupRule { rule });
+            }
+            if entry.rules.is_empty() {
+                return Err(PolicyError::EmptyGroupOverride {
+                    key: entry.target.display_key(),
+                });
+            }
+            if self.overrides[..index]
+                .iter()
+                .any(|previous| previous.target.key == entry.target.key)
+            {
+                return Err(PolicyError::DuplicateGroupOverride {
+                    key: entry.target.display_key(),
+                });
+            }
+            if self
+                .exclude
+                .iter()
+                .any(|excluded| excluded.key == entry.target.key)
+            {
+                return Err(PolicyError::GroupKeyConflict {
+                    key: entry.target.display_key(),
+                });
+            }
+            entry.rules.validate()?;
+            self.rules.merge_override(&entry.rules).validate()?;
+        }
+        Ok(())
     }
 
     /// The first rule that has nothing to read in a group.
     pub(crate) fn table_rule(&self) -> Option<&'static str> {
-        let rules = &self.rules;
+        Self::table_rule_of(&self.rules)
+    }
+
+    /// The first rule in `rules` that has nothing to read in a group.
+    pub(crate) fn table_rule_of(rules: &QualityPolicy) -> Option<&'static str> {
         [
             (rules.min_quality_score.is_some(), "min_quality_score"),
             (
@@ -160,6 +381,35 @@ impl GroupPolicy {
         .into_iter()
         .find_map(|(stated, rule)| stated.then_some(rule))
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConflictKind {
+    MultipleOverrides,
+    ExcludeAndOverride,
+}
+
+impl ConflictKind {
+    fn message(self) -> &'static str {
+        match self {
+            Self::MultipleOverrides => {
+                "more than one entry in overrides names this group under this report's key \
+                 reading, so none was applied"
+            }
+            Self::ExcludeAndOverride => {
+                "this group matches both exclude and overrides under this report's key reading, \
+                 so neither was applied"
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ItemAction {
+    Shared,
+    Excluded,
+    Override(usize),
+    Conflict(ConflictKind),
 }
 
 /// What the rules about change compare the groups with.
@@ -273,21 +523,56 @@ impl QualityPolicy {
                 .is_some_and(NativeType::declares_decimal)
         });
         let null_group = items.iter().any(|item| item.key.first() == Some(&None));
-        for RequiredKey { key, written } in &policy.require {
-            let found = items.iter().find(|item| match (key, item.key.first()) {
-                (Some(key), Some(Some(value))) => key.contains(value, order, decimal),
-                (None, Some(None)) => true,
-                _ => false,
-            });
-            let wanted = required_key(key.as_ref(), order, decimal);
-            let mut check = self.require_group_check(wanted, found.is_some(), order, scan);
+        for named in &policy.require {
+            let found = items
+                .iter()
+                .any(|item| named.matches(&item.key, order, decimal));
+            let wanted = named.resolved_key(order, decimal);
+            let mut check = self.require_group_check(wanted, found, order, scan);
             if check.status == CheckStatus::Failed
                 && null_group
-                && reads_as_null(report, columns, written)
+                && reads_as_null(report, columns, &named.written)
             {
                 check.message = NULL_KEY.to_string();
             }
             checks.push(check);
+        }
+
+        let mut exclude_matched = vec![false; policy.exclude.len()];
+        let mut override_matched = vec![false; policy.overrides.len()];
+        let mut item_actions = Vec::with_capacity(items.len());
+        for item in items {
+            let mut matched_exclude = false;
+            for (index, excluded) in policy.exclude.iter().enumerate() {
+                if excluded.matches(&item.key, order, decimal) {
+                    exclude_matched[index] = true;
+                    matched_exclude = true;
+                }
+            }
+            let mut first_override = None;
+            let mut multiple_overrides = false;
+            for (index, entry) in policy.overrides.iter().enumerate() {
+                if entry.target.matches(&item.key, order, decimal) {
+                    override_matched[index] = true;
+                    if first_override.is_some() {
+                        multiple_overrides = true;
+                    } else {
+                        first_override = Some(index);
+                    }
+                }
+            }
+            let action = if multiple_overrides {
+                ItemAction::Conflict(ConflictKind::MultipleOverrides)
+            } else if matched_exclude && first_override.is_some() {
+                ItemAction::Conflict(ConflictKind::ExcludeAndOverride)
+            } else if matched_exclude {
+                ItemAction::Excluded
+            } else if let Some(index) = first_override {
+                ItemAction::Override(index)
+            } else {
+                ItemAction::Shared
+            };
+            item_actions.push(action);
         }
 
         let side = match baseline {
@@ -308,22 +593,34 @@ impl QualityPolicy {
                     ));
                 }
                 (Some(side), Some(current), None) => {
-                    checks.extend(self.removed_group_checks(side, current, scan));
+                    checks.extend(
+                        self.removed_group_checks(side, current, scan, policy, order, decimal),
+                    );
                 }
                 _ => checks.push(self.no_baseline_check(scan)),
             }
         }
-        if policy.rules.is_empty() {
+        if policy.rules.is_empty() && policy.exclude.is_empty() && policy.overrides.is_empty() {
             return checks;
         }
 
-        let rules = QualityPolicy {
+        let shared_rules = QualityPolicy {
             scope: self.scope,
             timeliness_clock: self.timeliness_clock,
             ..policy.rules.clone()
         };
-        let change_rules = rules.has_change_rules();
-        if change_rules && let (Some(side), Some(message)) = (side, &baseline_unlisted) {
+        let merged_overrides: Vec<QualityPolicy> = policy
+            .overrides
+            .iter()
+            .map(|entry| QualityPolicy {
+                scope: self.scope,
+                timeliness_clock: self.timeliness_clock,
+                ..policy.rules.merge_override(&entry.rules)
+            })
+            .collect();
+        let any_item_change_rules = shared_rules.has_change_rules()
+            || merged_overrides.iter().any(QualityPolicy::has_change_rules);
+        if any_item_change_rules && let (Some(side), Some(message)) = (side, &baseline_unlisted) {
             // Said once: every group is in the same position.
             checks.push(self.baseline_unlisted_check(
                 CheckCode::GroupsListed,
@@ -346,52 +643,153 @@ impl QualityPolicy {
         if let Some(settings) = &mut view.analysis_settings {
             settings.unique_count_exact_limits.clear();
         }
-        for item in items {
-            view.column_profiles = item.column_profiles.clone();
-            view.execution.rows_processed = item.rows;
-            let mut of_group = rules.absolute_checks(&view);
-            if let Some(gap) = self.full_source_gap(scan)
-                && !date_order_settled(order)
-                && is_date_key(&item.key)
-            {
-                // Another row can move this group's rows to other keys, so no
-                // count or bound read here holds for the group it names.
-                for check in &mut of_group {
-                    if !matches!(check.status, CheckStatus::NotEvaluated(_)) {
+        for (item, action) in items.iter().zip(item_actions) {
+            match action {
+                ItemAction::Excluded => {
+                    let mut check =
+                        self.group_check(CheckCode::ExcludeGroup, Some(item.key.clone()), scan);
+                    check.expected = Expectation::Analyzed;
+                    if let Some(gap) = self.full_source_gap(scan)
+                        && !date_order_settled(order)
+                        && is_date_key(&item.key)
+                    {
                         check.status =
                             CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete { gap });
                         check.message = UNSETTLED_KEY.to_string();
-                        check.unexpected_values = None;
-                        check.violation_count = None;
+                    } else {
+                        check.status = CheckStatus::NotApplicable;
+                        check.message = "the policy leaves this group out of its rules".to_string();
                     }
+                    checks.push(check);
+                }
+                ItemAction::Conflict(kind) => {
+                    checks.push(self.group_conflict_check(item.key.clone(), kind, scan));
+                }
+                ItemAction::Shared if policy.rules.is_empty() => {}
+                ItemAction::Shared | ItemAction::Override(_) => {
+                    let rules = match action {
+                        ItemAction::Override(index) => &merged_overrides[index],
+                        _ => &shared_rules,
+                    };
+                    view.column_profiles = item.column_profiles.clone();
+                    view.execution.rows_processed = item.rows;
+                    let mut of_group = rules.absolute_checks(&view);
+                    if let Some(gap) = self.full_source_gap(scan)
+                        && !date_order_settled(order)
+                        && is_date_key(&item.key)
+                    {
+                        // Another row can move this group's rows to other keys, so no
+                        // count or bound read here holds for the group it names.
+                        for check in &mut of_group {
+                            if !matches!(check.status, CheckStatus::NotEvaluated(_)) {
+                                check.status =
+                                    CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete {
+                                        gap,
+                                    });
+                                check.message = UNSETTLED_KEY.to_string();
+                                check.unexpected_values = None;
+                                check.violation_count = None;
+                            }
+                        }
+                    }
+                    if rules.has_change_rules() {
+                        match (baseline, side, &current) {
+                            (GroupBaseline::Missing, _, _) => rules.record_undecided_changes(
+                                &mut of_group,
+                                scan,
+                                &CheckStatus::NotApplicable,
+                                NO_BASELINE,
+                            ),
+                            (_, Some(side), Some(current)) if baseline_unlisted.is_none() => {
+                                self.group_change_checks(
+                                    rules,
+                                    &view,
+                                    &item.key,
+                                    (side, current),
+                                    scan,
+                                    &mut of_group,
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                    checks.extend(of_group.into_iter().map(|check| Check {
+                        group: Some(item.key.clone()),
+                        ..check
+                    }));
                 }
             }
-            if change_rules {
-                match (baseline, side, &current) {
-                    (GroupBaseline::Missing, _, _) => rules.record_undecided_changes(
-                        &mut of_group,
-                        scan,
-                        &CheckStatus::NotApplicable,
-                        NO_BASELINE,
-                    ),
-                    (_, Some(side), Some(current)) if baseline_unlisted.is_none() => {
-                        self.group_change_checks(
-                            &rules,
-                            &view,
-                            &item.key,
-                            (side, current),
-                            scan,
-                            &mut of_group,
-                        );
-                    }
-                    _ => {}
-                }
-            }
-            checks.extend(of_group.into_iter().map(|check| Check {
-                group: Some(item.key.clone()),
-                ..check
-            }));
         }
+
+        // Unmatched exclude and override keys, including two spellings that
+        // resolve to the same missing group under this report's reading.
+        let mut unmatched_excludes: Vec<(&NamedKey, GroupKey)> = Vec::new();
+        let mut unmatched_overrides: Vec<(&NamedKey, GroupKey)> = Vec::new();
+        let mut unmatched_ex_counts: BTreeMap<GroupKey, usize> = BTreeMap::new();
+        let mut unmatched_ov_counts: BTreeMap<GroupKey, usize> = BTreeMap::new();
+        for (excluded, matched) in policy.exclude.iter().zip(&exclude_matched) {
+            if !matched {
+                let resolved = excluded.resolved_key(order, decimal);
+                *unmatched_ex_counts.entry(resolved.clone()).or_default() += 1;
+                unmatched_excludes.push((excluded, resolved));
+            }
+        }
+        for (entry, matched) in policy.overrides.iter().zip(&override_matched) {
+            if !matched {
+                let resolved = entry.target.resolved_key(order, decimal);
+                *unmatched_ov_counts.entry(resolved.clone()).or_default() += 1;
+                unmatched_overrides.push((&entry.target, resolved));
+            }
+        }
+        let unmatched_conflict = |key: &GroupKey| -> Option<ConflictKind> {
+            let ov = unmatched_ov_counts.get(key).copied().unwrap_or(0);
+            let ex = unmatched_ex_counts.get(key).copied().unwrap_or(0);
+            if ov > 1 {
+                Some(ConflictKind::MultipleOverrides)
+            } else if ov >= 1 && ex >= 1 {
+                Some(ConflictKind::ExcludeAndOverride)
+            } else {
+                None
+            }
+        };
+
+        let mut seen_unmatched_excludes: BTreeSet<GroupKey> = BTreeSet::new();
+        for (excluded, resolved) in &unmatched_excludes {
+            if unmatched_conflict(resolved).is_some()
+                || !seen_unmatched_excludes.insert(resolved.clone())
+            {
+                continue;
+            }
+            let mut check = self.group_check(CheckCode::ExcludeGroup, Some(resolved.clone()), scan);
+            check.expected = Expectation::Analyzed;
+            check.status = CheckStatus::NotApplicable;
+            check.message = if null_group && reads_as_null(report, columns, &excluded.written) {
+                format!("no group in the rows read has this key; {NULL_KEY}")
+            } else {
+                // Partial scans read this too, so it does not speak for the source.
+                "no group in the rows read has this key".to_string()
+            };
+            checks.push(check);
+        }
+
+        let mut seen_unmatched_conflicts: BTreeSet<GroupKey> = BTreeSet::new();
+        for (target, resolved) in &unmatched_overrides {
+            if let Some(kind) = unmatched_conflict(resolved) {
+                if seen_unmatched_conflicts.insert(resolved.clone()) {
+                    checks.push(self.group_conflict_check(resolved.clone(), kind, scan));
+                }
+                continue;
+            }
+            let mut check = self.override_missing_check(resolved.clone(), order, scan);
+            if check.status == CheckStatus::Failed
+                && null_group
+                && reads_as_null(report, columns, &target.written)
+            {
+                check.message = NULL_KEY.to_string();
+            }
+            checks.push(check);
+        }
+
         checks
     }
 
@@ -434,6 +832,9 @@ impl QualityPolicy {
         baseline: &ReportSide,
         current: &ReportSide,
         scan: Evidence,
+        policy: &GroupPolicy,
+        order: Option<SlashDateOrder>,
+        decimal: bool,
     ) -> Vec<Check> {
         let listed = baseline.groups().map_or(&[][..], |groups| groups.items());
         if listed.is_empty() {
@@ -444,15 +845,38 @@ impl QualityPolicy {
         }
         listed
             .iter()
-            .map(|group| {
+            .filter_map(|group| {
                 let mut check =
                     self.group_check(CheckCode::ForbidRemovedGroup, Some(group.key.clone()), scan);
                 check.baseline = Some(baseline_evidence(baseline));
-                (check.status, check.message) = if let Some((reason, message)) =
-                    self.unmatched_key(&group.key, baseline, current)
+                let excluded = policy
+                    .exclude
+                    .iter()
+                    .any(|entry| entry.matches(&group.key, order, decimal));
+                // The baseline may have read a date key as another day than the
+                // one excluded, so only the other keys are known to be excluded
+                // before the two readings are compared.
+                if (!excluded || is_date_key(&group.key))
+                    && let Some((reason, message)) =
+                        self.unmatched_key(&group.key, baseline, current)
                 {
-                    (CheckStatus::NotEvaluated(reason), message.to_string())
-                } else if current.group(&group.key).is_some() {
+                    check.status = CheckStatus::NotEvaluated(reason);
+                    check.message = message.to_string();
+                    return Some(check);
+                }
+                if excluded {
+                    let overridden = policy
+                        .overrides
+                        .iter()
+                        .any(|entry| entry.target.matches(&group.key, order, decimal));
+                    if overridden {
+                        check.status = CheckStatus::NotEvaluated(NotEvaluated::GroupKeyConflict);
+                        check.message = ConflictKind::ExcludeAndOverride.message().to_string();
+                        return Some(check);
+                    }
+                    return None;
+                }
+                (check.status, check.message) = if current.group(&group.key).is_some() {
                     (
                         CheckStatus::Passed,
                         "the group the baseline lists is still in the source".to_string(),
@@ -470,9 +894,43 @@ impl QualityPolicy {
                         "a group the baseline lists has no rows in the source".to_string(),
                     )
                 };
-                check
+                Some(check)
             })
             .collect()
+    }
+
+    fn group_conflict_check(&self, key: GroupKey, kind: ConflictKind, scan: Evidence) -> Check {
+        let mut check = self.group_check(CheckCode::OverrideGroup, Some(key), scan);
+        check.status = CheckStatus::NotEvaluated(NotEvaluated::GroupKeyConflict);
+        check.message = kind.message().to_string();
+        check
+    }
+
+    fn override_missing_check(
+        &self,
+        key: GroupKey,
+        order: Option<SlashDateOrder>,
+        scan: Evidence,
+    ) -> Check {
+        let is_date = is_date_key(&key);
+        let mut check = self.group_check(CheckCode::OverrideGroup, Some(key), scan);
+        (check.status, check.message) = match self.full_source_gap(scan) {
+            Some(gap) if is_date && !date_order_settled(order) => (
+                CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete { gap }),
+                UNSETTLED_KEY.to_string(),
+            ),
+            Some(gap) => (
+                CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete { gap }),
+                "the group named in overrides is not in the rows read, and the rows that were not \
+                 read may hold it"
+                    .to_string(),
+            ),
+            None => (
+                CheckStatus::Failed,
+                "the group named in overrides has no rows in the source".to_string(),
+            ),
+        };
+        check
     }
 
     fn require_group_check(
@@ -550,6 +1008,20 @@ impl QualityPolicy {
                 _ => self.no_baseline_check(scan),
             });
         }
+        checks.extend(policy.exclude.iter().map(|key| {
+            undecided(
+                CheckCode::ExcludeGroup,
+                Some(key.resolved_key(None, false)),
+                Expectation::Analyzed,
+            )
+        }));
+        checks.extend(policy.overrides.iter().map(|entry| {
+            undecided(
+                CheckCode::OverrideGroup,
+                Some(entry.target.resolved_key(None, false)),
+                Expectation::Present,
+            )
+        }));
         checks
     }
 

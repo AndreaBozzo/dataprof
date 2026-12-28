@@ -114,12 +114,20 @@ VALID_FIXTURES: list[tuple[str, Any]] = [
                 "forbid_new_values": ["status"],
                 "forbid_date_regression": ["d"],
                 "require": ["EMEA", 1, True, None],
+                "exclude": ["2019"],
+                "overrides": [{"group": "west", "max_date_age": {"d": 21}}],
                 "forbid_removed": True,
             }
         },
     ),
     ("group_rules_left_out", {"min_rows": 1, "groups": None}),
-    ("group_list_left_out", {"min_rows": 1, "groups": {"require": None, "min_rows": None}}),
+    (
+        "group_list_left_out",
+        {
+            "min_rows": 1,
+            "groups": {"require": None, "exclude": None, "overrides": None, "min_rows": None},
+        },
+    ),
     (
         "all_absolute_rules_and_wildcards",
         {
@@ -250,6 +258,29 @@ INVALID_FIXTURES: list[tuple[str, Any]] = [
     ("groups_bad_inner_value", {"groups": {"min_rows": -1}}),
     ("groups_require_string", {"groups": {"require": "EMEA"}}),
     ("groups_require_nested", {"groups": {"require": [["EMEA"]]}}),
+    ("groups_exclude_empty", {"groups": {"min_rows": 1, "exclude": []}}),
+    ("groups_exclude_string", {"groups": {"min_rows": 1, "exclude": "2019"}}),
+    ("groups_exclude_nested", {"groups": {"min_rows": 1, "exclude": [["2019"]]}}),
+    ("groups_overrides_not_list", {"groups": {"overrides": {"group": "west", "min_rows": 1}}}),
+    ("groups_overrides_nested", {"groups": {"overrides": [[{"group": "west", "min_rows": 1}]]}}),
+    ("groups_overrides_no_group", {"groups": {"overrides": [{"min_rows": 1}]}}),
+    ("groups_overrides_no_rule", {"groups": {"overrides": [{"group": "west"}]}}),
+    (
+        "groups_overrides_unknown_rule",
+        {"groups": {"overrides": [{"group": "west", "min_row": 1}]}},
+    ),
+    (
+        "groups_overrides_table_rule",
+        {"groups": {"overrides": [{"group": "west", "min_quality_score": 90}]}},
+    ),
+    (
+        "groups_overrides_list_rule",
+        {"groups": {"overrides": [{"group": "west", "require": ["east"]}]}},
+    ),
+    (
+        "groups_overrides_key_group",
+        {"groups": {"overrides": [{"group": "west", "unique_columns": [["a", "b"]]}]}},
+    ),
     ("groups_forbid_removed_null", {"min_rows": 1, "groups": {"forbid_removed": None}}),
     ("unknown_key", {"typo": 90}),
     (

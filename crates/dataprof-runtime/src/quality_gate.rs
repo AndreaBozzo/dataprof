@@ -372,6 +372,27 @@ pub enum PolicyError {
         /// The policy key of the rule.
         rule: &'static str,
     },
+    /// The same group key appears in both `exclude` and `overrides` (#1698).
+    #[non_exhaustive]
+    GroupKeyConflict {
+        /// The group key as written.
+        key: String,
+    },
+    /// Two entries in `groups.overrides` name the same group key (#1698).
+    #[non_exhaustive]
+    DuplicateGroupOverride {
+        /// The group key as written.
+        key: String,
+    },
+    /// An entry in `groups.overrides` states no rules (#1698).
+    #[non_exhaustive]
+    EmptyGroupOverride {
+        /// The group key as written.
+        key: String,
+    },
+    /// `groups.exclude` was set without any shared group rules or
+    /// `forbid_removed` to exclude from (#1698).
+    ExcludeWithoutGroupRules,
     /// The policy states no requirement at all. An empty policy passes every
     /// report, which is never what a gate is for.
     NoRequirements,
@@ -435,6 +456,20 @@ impl fmt::Display for PolicyError {
                 f,
                 "{rule} is about the whole table and cannot be applied to each group; state it \
                  outside groups"
+            ),
+            Self::GroupKeyConflict { key } => write!(
+                f,
+                "groups: {key} cannot appear in both groups.exclude and groups.overrides"
+            ),
+            Self::DuplicateGroupOverride { key } => {
+                write!(f, "groups.overrides lists {key} more than once")
+            }
+            Self::EmptyGroupOverride { key } => {
+                write!(f, "groups.overrides for {key} must state at least one rule")
+            }
+            Self::ExcludeWithoutGroupRules => write!(
+                f,
+                "groups.exclude has no group rules or forbid_removed to exclude from"
             ),
             Self::NoRequirements => write!(
                 f,
@@ -714,6 +749,11 @@ pub enum CheckCode {
     RequireGroup,
     /// A group the baseline listed must still be in the source (#1154).
     ForbidRemovedGroup,
+    /// A group named in `exclude` was left out of the per-group rules (#1698).
+    ExcludeGroup,
+    /// A group named in `overrides` had no rows, conflicted with another entry,
+    /// or could not be checked (#1698).
+    OverrideGroup,
 }
 
 impl fmt::Display for CheckCode {
@@ -756,6 +796,8 @@ impl fmt::Display for CheckCode {
             Self::GroupsListed => write!(f, "groups_listed"),
             Self::RequireGroup => write!(f, "require_group"),
             Self::ForbidRemovedGroup => write!(f, "forbid_removed_group"),
+            Self::ExcludeGroup => write!(f, "exclude_group"),
+            Self::OverrideGroup => write!(f, "override_group"),
         }
     }
 }
@@ -982,6 +1024,9 @@ pub enum NotEvaluated {
         /// `withheld`.
         state: String,
     },
+    /// Two `overrides`, or an override and an `exclude`, name the same group
+    /// under this report's key reading, so neither was applied (#1698).
+    GroupKeyConflict,
     /// A setting that moves the score on unchanged data differs between the
     /// two reports.
     #[non_exhaustive]
@@ -2082,8 +2127,8 @@ impl QualityPolicy {
     /// Bounds to count separately when evaluating the rules for each group.
     pub fn group_value_bounds_requirements(&self) -> BTreeMap<String, dataprof_core::ValueBounds> {
         self.groups
-            .as_ref()
-            .map(|g| g.rules.value_bounds_requirements())
+            .as_deref()
+            .map(GroupPolicy::value_bounds_requirements)
             .unwrap_or_default()
     }
 
@@ -2117,7 +2162,7 @@ impl QualityPolicy {
                 .or_insert(dataprof_core::DEFAULT_VALUE_COUNTS_LIMIT);
         }
         if let Some(groups) = &self.groups {
-            for (column, needed) in groups.rules.value_counts_requirements() {
+            for (column, needed) in groups.value_counts_requirements() {
                 let limit = limits.entry(column).or_insert(needed);
                 *limit = needed.max(*limit);
             }
@@ -2354,7 +2399,173 @@ impl QualityPolicy {
         Ok(())
     }
 
-    fn is_empty(&self) -> bool {
+    /// Merge a group override's rules on top of these shared group rules (#1698).
+    ///
+    /// Every field of [`QualityPolicy`] is destructured without `..`, so adding
+    /// a rule later forces deciding how it merges.
+    pub(super) fn merge_override(&self, overrides: &Self) -> Self {
+        fn merge_map<V: Clone>(
+            base: &BTreeMap<String, V>,
+            over: &BTreeMap<String, V>,
+        ) -> BTreeMap<String, V> {
+            let mut merged = base.clone();
+            for (column, limit) in over {
+                merged.insert(column.clone(), limit.clone());
+            }
+            merged
+        }
+        fn merge_set<T: Clone + Ord>(base: &BTreeSet<T>, over: &BTreeSet<T>) -> BTreeSet<T> {
+            base.union(over).cloned().collect()
+        }
+
+        let Self {
+            min_rows,
+            min_quality_score,
+            min_dimension_scores,
+            max_null_percentage,
+            max_null_percentage_any,
+            max_null_count,
+            max_null_count_any,
+            max_invalid_percentage,
+            max_invalid_count,
+            max_duplicate_rows,
+            unique_columns,
+            unique_keys,
+            max_date_age,
+            max_date_gap,
+            min_value,
+            max_value,
+            column_types,
+            allowed_values,
+            require_metrics,
+            max_quality_score_drop,
+            max_dimension_score_drops,
+            max_null_percentage_increase,
+            max_null_percentage_increase_any,
+            max_null_count_increase,
+            max_null_count_increase_any,
+            forbid_value_changes,
+            forbid_new_values,
+            forbid_date_regression,
+            max_date_lag_increase,
+            max_unchanged_days,
+            max_distinct_drop,
+            max_distinct_drop_any,
+            max_row_count_drop,
+            max_row_count_growth,
+            require_columns,
+            exact_columns,
+            forbid_removed_columns,
+            forbid_added_columns,
+            forbid_findings,
+            groups,
+            timeliness_clock,
+            scope,
+        } = self;
+        let Self {
+            min_rows: o_min_rows,
+            min_quality_score: o_min_quality_score,
+            min_dimension_scores: o_min_dimension_scores,
+            max_null_percentage: o_max_null_percentage,
+            max_null_percentage_any: o_max_null_percentage_any,
+            max_null_count: o_max_null_count,
+            max_null_count_any: o_max_null_count_any,
+            max_invalid_percentage: o_max_invalid_percentage,
+            max_invalid_count: o_max_invalid_count,
+            max_duplicate_rows: o_max_duplicate_rows,
+            unique_columns: o_unique_columns,
+            unique_keys: o_unique_keys,
+            max_date_age: o_max_date_age,
+            max_date_gap: o_max_date_gap,
+            min_value: o_min_value,
+            max_value: o_max_value,
+            column_types: o_column_types,
+            allowed_values: o_allowed_values,
+            require_metrics: o_require_metrics,
+            max_quality_score_drop: o_max_quality_score_drop,
+            max_dimension_score_drops: o_max_dimension_score_drops,
+            max_null_percentage_increase: o_max_null_percentage_increase,
+            max_null_percentage_increase_any: o_max_null_percentage_increase_any,
+            max_null_count_increase: o_max_null_count_increase,
+            max_null_count_increase_any: o_max_null_count_increase_any,
+            forbid_value_changes: o_forbid_value_changes,
+            forbid_new_values: o_forbid_new_values,
+            forbid_date_regression: o_forbid_date_regression,
+            max_date_lag_increase: o_max_date_lag_increase,
+            max_unchanged_days: o_max_unchanged_days,
+            max_distinct_drop: o_max_distinct_drop,
+            max_distinct_drop_any: o_max_distinct_drop_any,
+            max_row_count_drop: o_max_row_count_drop,
+            max_row_count_growth: o_max_row_count_growth,
+            require_columns: o_require_columns,
+            exact_columns: o_exact_columns,
+            forbid_removed_columns: o_forbid_removed_columns,
+            forbid_added_columns: o_forbid_added_columns,
+            forbid_findings: o_forbid_findings,
+            groups: o_groups,
+            timeliness_clock: _,
+            scope: _,
+        } = overrides;
+
+        // Whole-table rules are refused in both shared group rules and overrides.
+        let mut merged_require_metrics = require_metrics.clone();
+        merged_require_metrics.extend(o_require_metrics.iter().copied());
+
+        Self {
+            min_rows: o_min_rows.or(*min_rows),
+            min_quality_score: o_min_quality_score.or(*min_quality_score),
+            min_dimension_scores: merge_map(min_dimension_scores, o_min_dimension_scores),
+            max_null_percentage: merge_map(max_null_percentage, o_max_null_percentage),
+            max_null_percentage_any: o_max_null_percentage_any.or(*max_null_percentage_any),
+            max_null_count: merge_map(max_null_count, o_max_null_count),
+            max_null_count_any: o_max_null_count_any.or(*max_null_count_any),
+            max_invalid_percentage: merge_map(max_invalid_percentage, o_max_invalid_percentage),
+            max_invalid_count: merge_map(max_invalid_count, o_max_invalid_count),
+            max_duplicate_rows: o_max_duplicate_rows.or(*max_duplicate_rows),
+            unique_columns: merge_set(unique_columns, o_unique_columns),
+            unique_keys: merge_set(unique_keys, o_unique_keys),
+            max_date_age: merge_map(max_date_age, o_max_date_age),
+            max_date_gap: merge_map(max_date_gap, o_max_date_gap),
+            min_value: merge_map(min_value, o_min_value),
+            max_value: merge_map(max_value, o_max_value),
+            column_types: merge_map(column_types, o_column_types),
+            allowed_values: merge_map(allowed_values, o_allowed_values),
+            require_metrics: merged_require_metrics,
+            max_quality_score_drop: o_max_quality_score_drop.or(*max_quality_score_drop),
+            max_dimension_score_drops: merge_map(
+                max_dimension_score_drops,
+                o_max_dimension_score_drops,
+            ),
+            max_null_percentage_increase: merge_map(
+                max_null_percentage_increase,
+                o_max_null_percentage_increase,
+            ),
+            max_null_percentage_increase_any: o_max_null_percentage_increase_any
+                .or(*max_null_percentage_increase_any),
+            max_null_count_increase: merge_map(max_null_count_increase, o_max_null_count_increase),
+            max_null_count_increase_any: o_max_null_count_increase_any
+                .or(*max_null_count_increase_any),
+            forbid_value_changes: merge_set(forbid_value_changes, o_forbid_value_changes),
+            forbid_new_values: merge_set(forbid_new_values, o_forbid_new_values),
+            forbid_date_regression: merge_set(forbid_date_regression, o_forbid_date_regression),
+            max_date_lag_increase: merge_map(max_date_lag_increase, o_max_date_lag_increase),
+            max_unchanged_days: o_max_unchanged_days.or(*max_unchanged_days),
+            max_distinct_drop: merge_map(max_distinct_drop, o_max_distinct_drop),
+            max_distinct_drop_any: o_max_distinct_drop_any.or(*max_distinct_drop_any),
+            max_row_count_drop: o_max_row_count_drop.or(*max_row_count_drop),
+            max_row_count_growth: o_max_row_count_growth.or(*max_row_count_growth),
+            require_columns: merge_set(require_columns, o_require_columns),
+            exact_columns: o_exact_columns.clone().or_else(|| exact_columns.clone()),
+            forbid_removed_columns: *forbid_removed_columns || *o_forbid_removed_columns,
+            forbid_added_columns: *forbid_added_columns || *o_forbid_added_columns,
+            forbid_findings: merge_set(forbid_findings, o_forbid_findings),
+            groups: o_groups.clone().or_else(|| groups.clone()),
+            timeliness_clock: *timeliness_clock,
+            scope: *scope,
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
         self.min_rows.is_none()
             && self.min_quality_score.is_none()
             && self.min_dimension_scores.is_empty()
@@ -7701,6 +7912,9 @@ fn not_evaluated_change(mut check: Check, reason: NotEvaluated, subject: &str) -
         // carries this reason.
         NotEvaluated::FindingNotEvaluated { .. } => FINDING_NOT_EVALUATED.to_string(),
         NotEvaluated::GroupsUnavailable { state } => groups_unavailable_message(state),
+        NotEvaluated::GroupKeyConflict => {
+            "two policy entries name this group under this report's key reading".to_string()
+        }
         NotEvaluated::SlashOrderConflict => {
             format!("{subject} reads ambiguous slash dates in opposite orders")
         }

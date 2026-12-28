@@ -1183,7 +1183,7 @@ if not result.passed:
 | `forbid_removed_columns` | `bool` | Every column the baseline profiled must still be profiled |
 | `forbid_added_columns` | `bool` | No column the baseline did not profile: a closed schema |
 | `forbid_findings` | `list[str]` | `findings()` codes the report must not hold, such as `"locale_numbers"`; needs no baseline (0.14+) |
-| `groups` | `dict[str, Any]` | Rules applied to each group of a report profiled with `group_by`: `{"max_date_age": {"date": 3}, "require": ["EMEA"], "forbid_removed": True}`. See [Rules per group](#rules-per-group) |
+| `groups` | `dict[str, Any]` | Rules applied to each group of a report profiled with `group_by`: `{"max_date_age": {"date": 3}, "overrides": [{"group": "west", "max_date_age": {"date": 21}}], "exclude": ["2019"], "require": ["EMEA"], "forbid_removed": True}`. See [Rules per group](#rules-per-group) |
 | `timeliness_clock` | `str` | `"fixed"` (default) or `"rolling"`: how the timeliness reference dates of the baseline and this report may differ (0.14+) |
 
 Thresholds are percentages on the same 0--100 scale the report reports, not
@@ -1667,6 +1667,48 @@ for check in result.violations:
   `require` says so. Profile with
   `null_values={"country": dp.NullValues.replace([""])}` to keep it as text. A
   plain list adds to the default tokens.
+- **Overrides.** `overrides` gives named groups their own limits, merged per
+  rule and per column on top of the shared rules:
+
+  ```python
+  result = report.check(
+      groups={
+          "max_date_age": {"date": 7, "seen": 3},
+          "overrides": [{"group": "west", "max_date_age": {"date": 21}}],
+      }
+  )
+  ```
+
+  Here `"west"` gets 21 days for `date` and keeps 3 days for `seen`. In a
+  wildcard map (`"*"`), naming a column replaces that column's limit and `"*"`
+  replaces `"*"`; a single-value rule is replaced; an override may also add a
+  rule the shared rules do not state. Removing a shared rule for one group is
+  not supported here (use `exclude` to skip all rules for a group). An override
+  key with no matching group fails (`override_group`), with the same null-token
+  hint as `require`. On a partial scan it is `evidence_incomplete` under
+  `scope="full_source"` and fails under `scope="observed"`.
+- **Exclusions.** `exclude` leaves named groups out of the per-group rules and
+  `forbid_removed`, for example older years where a column was never filled or
+  a retired region:
+
+  ```python
+  result = report.check(
+      groups={
+          "max_null_percentage": {"id": 50},
+          "exclude": ["2019", None],
+      }
+  )
+  ```
+
+  Each excluded group stays visible as one `exclude_group` check with status
+  `not_applicable` (never `passed`), whether it has rows or not. The check is
+  `not_evaluated` when the report lists no groups, or when a partial scan leaves
+  the day and month order of a date key open. `require` still holds for an excluded group. The same key cannot appear in both
+  `exclude` and `overrides`, nor twice in `overrides` (`1`, `1.0` and `"1"` are
+  one key). Two overrides, or an override and an exclusion, that only turn out
+  to name one group when the report is read (such as an ambiguous slash date and
+  its ISO form) leave that group `not_evaluated` (`group_key_conflict`) rather
+  than picking by list order.
 - **Groups that were not seen.** The `groups_listed` check says whether the
   rules reached every group of the source. Under `scope="full_source"`, a
   partial scan leaves it, and any missing group, `evidence_incomplete`. Groups that were not requested, exceeded

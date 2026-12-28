@@ -175,6 +175,8 @@ fn the_schema_keeps_every_published_name() {
                 "groups_listed",
                 "require_group",
                 "forbid_removed_group",
+                "exclude_group",
+                "override_group",
             ],
         ),
         (
@@ -293,6 +295,7 @@ fn the_schema_keeps_every_published_name() {
                 "definition_not_comparable",
                 "fingerprint_unavailable",
                 "groups_unavailable",
+                "group_key_conflict",
                 "setting_changed",
                 "setting_unrecorded",
                 "finding_not_evaluated",

@@ -571,6 +571,88 @@ fn required_keys_are_read_as_the_cells_are() {
 }
 
 #[test]
+fn bounds_of_different_groups_that_cross_do_not_stop_the_profile() {
+    let csv = "region,amount\nA,100\nA,200\nB,1\nB,60\n";
+    // Two overrides whose bounds cross, then a shared bound and an override's.
+    for (groups, counted, expected) in [
+        (
+            json!({"overrides": [
+                {"group": "A", "min_value": {"amount": 100}},
+                {"group": "B", "max_value": {"amount": 50}},
+            ]}),
+            None,
+            vec![
+                r#"min_value amount ["A"] passed"#,
+                r#"max_value amount ["B"] failed"#,
+            ],
+        ),
+        (
+            json!({
+                "min_value": {"amount": 100},
+                "overrides": [
+                    {"group": "B", "min_value": {"amount": 0}, "max_value": {"amount": 50}},
+                ],
+            }),
+            Some((Some(100.0), None)),
+            vec![
+                "groups_listed passed",
+                r#"min_value amount ["A"] passed"#,
+                r#"min_value amount ["B"] passed"#,
+                r#"max_value amount ["B"] failed"#,
+            ],
+        ),
+    ] {
+        let document = PolicyDocument::from_json(json!({"groups": groups}).to_string()).unwrap();
+        let policy = document.policy();
+        assert_eq!(
+            policy
+                .group_value_bounds_requirements()
+                .get("amount")
+                .copied(),
+            counted
+        );
+        let report = read(profiler("region").value_bounds_from_policy(policy), csv);
+        assert_gate(&policy.evaluate(&report).unwrap(), "fail", &expected);
+    }
+}
+
+#[test]
+fn an_excluded_group_is_skipped_unless_its_date_may_be_another_day() {
+    // Different null tokens leave the groups unpaired, but not what is excluded.
+    let baseline = read(
+        profiler("region").null_values(NullValues::replace(["-"])),
+        TWO,
+    );
+    let policy = json!({"forbid_removed": true, "exclude": ["EMEA"]});
+    let result = gate_against(
+        &grouped("region,amount\nAPAC,1\n"),
+        &side(&baseline),
+        policy,
+    );
+    let removed: Vec<_> = lines(&result)
+        .into_iter()
+        .filter(|line| line.starts_with("forbid_removed_group"))
+        .collect();
+    assert_eq!(removed.len(), 1, "{removed:?}");
+    assert!(removed[0].contains("APAC"), "{removed:?}");
+
+    // The baseline's 2026-03-04 is 04/03, which this report reads as April 3rd,
+    // a group the policy does not exclude.
+    let day_first = grouped("region,amount\n04/03/2026,1\n05/03/2026,1\n");
+    let month_first = grouped("region,amount\n03/25/2026,1\n");
+    let policy = json!({"forbid_removed": true, "exclude": ["2026-03-04"]});
+    let result = gate_against(&month_first, &side(&day_first), policy);
+    assert!(
+        lines(&result).contains(
+            &r#"forbid_removed_group ["2026-03-04"] not_evaluated slash_order_conflict"#
+                .to_string()
+        ),
+        "{:?}",
+        lines(&result)
+    );
+}
+
+#[test]
 fn date_keys_read_in_opposite_orders_are_not_paired() {
     // Nothing in the first file decides the order, so day first is assumed.
     let day_first = grouped("region,amount\n04/03/2026,1\n05/03/2026,1\n");
@@ -809,24 +891,1045 @@ fn results_validate_against_the_committed_schema() {
         serde_json::from_str(include_str!("../../docs/schema/gate-result.v1.schema.json")).unwrap();
     let validator = jsonschema::draft202012::options().build(&schema).unwrap();
     let policy = json!({
-        "require": ["APAC", null, "LATAM"], "forbid_removed": true, "max_row_count_drop": 5
+        "require": ["APAC", null, "LATAM"],
+        "exclude": ["EMEA", "MISSING"],
+        "overrides": [
+            {"group": "APAC", "min_rows": 1},
+            {"group": "TYPO", "min_rows": 1}
+        ],
+        "forbid_removed": true,
+        "max_row_count_drop": 5
     });
     let before = side(&grouped(TWO));
-    for (name, report) in [
-        ("full", grouped(ONE)),
-        ("partial", first_rows(TWO, 2)),
-        ("not requested", read(Profiler::new(), TWO)),
+    let conflict = gate(
+        &grouped("region,amount\n25/03/2026,1\n04/03/2026,2\n"),
+        json!({
+            "min_rows": 1,
+            "overrides": [
+                {"group": "04/03/2026", "min_rows": 1},
+                {"group": "2026-03-04", "min_rows": 2}
+            ]
+        }),
+    );
+    let mut wrong = Vec::new();
+    for (name, result) in [
+        ("full", gate_against(&grouped(ONE), &before, policy.clone())),
+        (
+            "partial",
+            gate_against(&first_rows(TWO, 2), &before, policy.clone()),
+        ),
+        (
+            "not requested",
+            gate_against(&read(Profiler::new(), TWO), &before, policy),
+        ),
+        ("conflict", conflict),
     ] {
-        let document =
-            serde_json::to_value(gate_against(&report, &before, policy.clone())).unwrap();
-        let errors: Vec<String> = validator
-            .iter_errors(&document)
-            .map(|error| format!("{}: {error}", error.instance_path()))
-            .collect();
-        assert!(errors.is_empty(), "{name}: {errors:?}");
+        let document = serde_json::to_value(result).unwrap();
+        for error in validator.iter_errors(&document) {
+            wrong.push(format!("{name}: {}: {error}", error.instance_path()));
+        }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
     // A policy without groups writes what it always did.
     let plain = PolicyDocument::from_json(r#"{"min_rows": 1}"#).unwrap();
     let document = serde_json::to_string(&plain.policy().evaluate(&grouped(TWO)).unwrap()).unwrap();
     assert!(!document.contains("group"), "{document}");
+}
+
+#[test]
+fn overrides_merge_every_group_rule_per_rule_and_per_column() {
+    let header = "region,id,amount,date,seen,supplier\n";
+    let before = grouped(&format!(
+        "{header}\
+         A,1,10,2026-06-18,2026-06-18,x\n\
+         A,2,20,2026-06-19,2026-06-19,x\n\
+         A,3,30,2026-06-20,2026-06-20,y\n\
+         B,1,10,2026-06-18,2026-06-18,x\n\
+         B,2,20,2026-06-19,2026-06-19,x\n\
+         B,3,30,2026-06-20,2026-06-20,y\n"
+    ));
+    let after = grouped(&format!(
+        "{header}\
+         A,1,10,2026-06-19,2026-06-19,x\n\
+         A,2,20,2026-06-20,2026-06-20,x\n\
+         A,3,30,2026-06-20,2026-06-20,y\n\
+         B,1,,2026-06-05,2026-06-10,x\n\
+         B,1,900,2026-06-10,2026-06-18,q\n"
+    ));
+    let invalid_after = grouped(&format!(
+        "{header}\
+         A,1,10,2026-06-20,2026-06-20,x\n\
+         A,2,20,2026-06-20,2026-06-20,y\n\
+         B,1,10,2026-06-20,2026-06-20,x\n\
+         B,2,20,2026-06-20,2026-06-20,y\n\
+         B,3,30,2026-06-20,2026-06-20,x\n\
+         B,4,40,2026-06-20,2026-06-20,y\n\
+         B,5,50,2026-06-20,2026-06-20,x\n\
+         B,6,oops,2026-06-20,2026-06-20,y\n"
+    ));
+    let growth_after = grouped(&format!(
+        "{header}\
+         A,1,10,2026-06-20,2026-06-20,x\n\
+         A,2,20,2026-06-20,2026-06-20,y\n\
+         A,3,30,2026-06-20,2026-06-20,x\n\
+         B,1,10,2026-06-20,2026-06-20,x\n\
+         B,2,20,2026-06-20,2026-06-20,y\n\
+         B,3,30,2026-06-20,2026-06-20,x\n\
+         B,4,40,2026-06-20,2026-06-20,y\n\
+         B,5,50,2026-06-20,2026-06-20,x\n\
+         B,6,60,2026-06-20,2026-06-20,y\n"
+    ));
+    let text_after = grouped(&format!(
+        "{header}\
+         A,1,10,2026-06-20,2026-06-20,x\n\
+         B,1,alpha,2026-06-20,2026-06-20,x\n"
+    ));
+    let min_after = grouped(&format!(
+        "{header}\
+         A,1,10,2026-06-20,2026-06-20,x\n\
+         B,1,-5,2026-06-20,2026-06-20,x\n"
+    ));
+    let base = side(&before);
+
+    // Every one of the 20 GROUP_RULE_KEYS works in an override: either loosening
+    // a shared limit so B passes, or adding a rule on B so B fails while A passes.
+    let cases: Vec<(&str, &ProfileReport, Value, &str, &str)> = vec![
+        (
+            "min_rows",
+            &after,
+            json!({"min_rows": 3, "overrides": [{"group": "B", "min_rows": 2}]}),
+            "fail",
+            "pass",
+        ),
+        (
+            "max_null_percentage",
+            &after,
+            json!({"max_null_percentage": {"amount": 0}, "overrides": [{"group": "B", "max_null_percentage": {"amount": 50}}]}),
+            "fail",
+            "pass",
+        ),
+        (
+            "max_null_count",
+            &after,
+            json!({"max_null_count": {"amount": 0}, "overrides": [{"group": "B", "max_null_count": {"amount": 1}}]}),
+            "fail",
+            "pass",
+        ),
+        (
+            "max_invalid_percentage",
+            &invalid_after,
+            json!({"max_invalid_percentage": {"amount": 0}, "overrides": [{"group": "B", "max_invalid_percentage": {"amount": 50}}]}),
+            "fail",
+            "pass",
+        ),
+        (
+            "max_invalid_count",
+            &invalid_after,
+            json!({"max_invalid_count": {"amount": 0}, "overrides": [{"group": "B", "max_invalid_count": {"amount": 1}}]}),
+            "fail",
+            "pass",
+        ),
+        (
+            "unique_columns",
+            &after,
+            json!({"min_rows": 1, "overrides": [{"group": "B", "unique_columns": ["id"]}]}),
+            "pass",
+            "fail",
+        ),
+        (
+            "max_date_age",
+            &after,
+            json!({"max_date_age": {"date": 3}, "overrides": [{"group": "B", "max_date_age": {"date": 15}}]}),
+            "fail",
+            "pass",
+        ),
+        (
+            "max_date_gap",
+            &after,
+            json!({"max_date_gap": {"date": 2}, "overrides": [{"group": "B", "max_date_gap": {"date": 10}}]}),
+            "fail",
+            "pass",
+        ),
+        (
+            "min_value",
+            &min_after,
+            json!({"min_value": {"amount": 0}, "overrides": [{"group": "B", "min_value": {"amount": -10}}]}),
+            "fail",
+            "pass",
+        ),
+        (
+            "max_value",
+            &after,
+            json!({"max_value": {"amount": 100}, "overrides": [{"group": "B", "max_value": {"amount": 1000}}]}),
+            "fail",
+            "pass",
+        ),
+        (
+            "column_types",
+            &text_after,
+            json!({"column_types": {"amount": "integer"}, "overrides": [{"group": "B", "column_types": {"amount": "string"}}]}),
+            "fail",
+            "pass",
+        ),
+        (
+            "allowed_values",
+            &after,
+            json!({"allowed_values": {"supplier": ["x", "y"]}, "overrides": [{"group": "B", "allowed_values": {"supplier": ["x", "y", "q"]}}]}),
+            "fail",
+            "pass",
+        ),
+        (
+            "max_null_percentage_increase",
+            &after,
+            json!({"max_null_percentage_increase": {"amount": 0}, "overrides": [{"group": "B", "max_null_percentage_increase": {"amount": 50}}]}),
+            "fail",
+            "pass",
+        ),
+        (
+            "max_null_count_increase",
+            &after,
+            json!({"max_null_count_increase": {"amount": 0}, "overrides": [{"group": "B", "max_null_count_increase": {"amount": 1}}]}),
+            "fail",
+            "pass",
+        ),
+        (
+            "max_distinct_drop",
+            &after,
+            json!({"max_distinct_drop": {"id": 10}, "overrides": [{"group": "B", "max_distinct_drop": {"id": 80}}]}),
+            "fail",
+            "pass",
+        ),
+        (
+            "max_row_count_drop",
+            &after,
+            json!({"max_row_count_drop": 10, "overrides": [{"group": "B", "max_row_count_drop": 50}]}),
+            "fail",
+            "pass",
+        ),
+        (
+            "max_row_count_growth",
+            &growth_after,
+            json!({"max_row_count_growth": 10, "overrides": [{"group": "B", "max_row_count_growth": 100}]}),
+            "fail",
+            "pass",
+        ),
+        (
+            "forbid_value_changes",
+            &after,
+            json!({"min_rows": 1, "overrides": [{"group": "B", "forbid_value_changes": ["id"]}]}),
+            "pass",
+            "fail",
+        ),
+        (
+            "forbid_new_values",
+            &after,
+            json!({"min_rows": 1, "overrides": [{"group": "B", "forbid_new_values": ["supplier"]}]}),
+            "pass",
+            "fail",
+        ),
+        (
+            "forbid_date_regression",
+            &after,
+            json!({"min_rows": 1, "overrides": [{"group": "B", "forbid_date_regression": ["date"]}]}),
+            "pass",
+            "fail",
+        ),
+    ];
+    assert_eq!(
+        cases.len(),
+        dataprof_runtime::policy_document::GROUP_RULE_KEYS.len()
+    );
+    let mut wrong = Vec::new();
+    for (rule, report, with_override, expected_shared, expected_override) in cases {
+        let mut shared_only = with_override.clone();
+        shared_only.as_object_mut().unwrap().remove("overrides");
+        let shared_verdict = verdict(&gate_against(report, &base, shared_only));
+        let override_verdict = verdict(&gate_against(report, &base, with_override));
+        if (shared_verdict.as_str(), override_verdict.as_str())
+            != (expected_shared, expected_override)
+        {
+            wrong.push(format!(
+                "{rule}: shared={shared_verdict} (want {expected_shared}), \
+                 override={override_verdict} (want {expected_override})"
+            ));
+        }
+    }
+
+    // Per-column merge keeps untouched columns of the same rule: B gets 15 for
+    // `date` (passes) and keeps 3 for `seen` (passes since seen=2026-06-18, 2d;
+    // fails when shared `seen` is 1d).
+    let per_col = gate(
+        &after,
+        json!({
+            "max_date_age": {"date": 3, "seen": 1},
+            "overrides": [{"group": "B", "max_date_age": {"date": 15}}]
+        }),
+    );
+    let b_date_checks: Vec<_> = lines(&per_col)
+        .into_iter()
+        .filter(|line| line.contains(r#"["B"]"#))
+        .collect();
+    if b_date_checks
+        != [
+            r#"max_date_age date ["B"] passed"#,
+            r#"max_date_age seen ["B"] failed"#,
+        ]
+    {
+        wrong.push(format!("per-column merge: {b_date_checks:?}"));
+    }
+
+    // Wildcard `"*"` merge: naming a column replaces only that column; `"*"` replaces `"*"`.
+    let wild_csv = grouped("region,a,b\nA,1,1\nA,,\nB,1,\nB,,\n");
+    let col_override = gate(
+        &wild_csv,
+        json!({
+            "max_null_percentage": {"*": 50, "a": 0},
+            "overrides": [{"group": "B", "max_null_percentage": {"a": 50}}]
+        }),
+    );
+    let b_col_wild: Vec<_> = lines(&col_override)
+        .into_iter()
+        .filter(|line| line.contains(r#"["B"]"#))
+        .collect();
+    if b_col_wild
+        != [
+            r#"max_null_percentage a ["B"] passed"#,
+            r#"max_null_percentage region ["B"] passed"#,
+            r#"max_null_percentage b ["B"] failed"#,
+        ]
+    {
+        wrong.push(format!("wildcard column override: {b_col_wild:?}"));
+    }
+    let star_override = gate(
+        &wild_csv,
+        json!({
+            "max_null_percentage": {"*": 50, "a": 0},
+            "overrides": [{"group": "B", "max_null_percentage": {"*": 100}}]
+        }),
+    );
+    let b_star_wild: Vec<_> = lines(&star_override)
+        .into_iter()
+        .filter(|line| line.contains(r#"["B"]"#))
+        .collect();
+    if b_star_wild
+        != [
+            r#"max_null_percentage a ["B"] failed"#,
+            r#"max_null_percentage region ["B"] passed"#,
+            r#"max_null_percentage b ["B"] passed"#,
+        ]
+    {
+        wrong.push(format!("wildcard star override: {b_star_wild:?}"));
+    }
+
+    // Profile requirements include rules stated only inside an override.
+    let doc = PolicyDocument::from_json(
+        json!({
+            "groups": {
+                "overrides": [{
+                    "group": "B",
+                    "allowed_values": {"supplier": ["x", "y"]},
+                    "min_value": {"amount": 0}
+                }]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    if doc.policy().value_counts_requirements().get("supplier") != Some(&64) {
+        wrong.push(format!(
+            "value_counts_requirements: {:?}",
+            doc.policy().value_counts_requirements()
+        ));
+    }
+    if doc.policy().group_value_bounds_requirements().get("amount") != Some(&(Some(0.0), None)) {
+        wrong.push(format!(
+            "group_value_bounds_requirements: {:?}",
+            doc.policy().group_value_bounds_requirements()
+        ));
+    }
+
+    // Rust builder matches the JSON policy document.
+    let rust_policy = dataprof::QualityPolicy::new().groups(
+        dataprof::GroupPolicy::new(dataprof::QualityPolicy::new().max_date_age("date", 3))
+            .override_group("B", dataprof::QualityPolicy::new().max_date_age("date", 15)),
+    );
+    let json_result = gate(
+        &after,
+        json!({"max_date_age": {"date": 3}, "overrides": [{"group": "B", "max_date_age": {"date": 15}}]}),
+    );
+    let rust_result = rust_policy.evaluate(&after).unwrap();
+    if serde_json::to_value(&rust_result).unwrap() != serde_json::to_value(&json_result).unwrap() {
+        wrong.push("Rust GroupPolicy::override_group diverged from JSON".to_string());
+    }
+
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn excluded_groups_skip_absolute_change_and_removed_rules_and_stay_visible() {
+    let base_report = grouped(
+        "region,amount\n\
+         2019,\n\
+         2020,\n\
+         2021,10\n\
+         2021,20\n",
+    );
+    // 2019 is gone (retired on purpose), 2020 stays in both with nulls, 2021 stays clean,
+    // 2022 is new and excluded with nulls.
+    let next_report = grouped(
+        "region,amount\n\
+         2020,\n\
+         2021,10\n\
+         2021,20\n\
+         2022,\n",
+    );
+    let base = side(&base_report);
+    let mut wrong = Vec::new();
+
+    // Absolute + change + forbid_removed with excluded groups (gone, in both, new, never existed).
+    let result = gate_against(
+        &next_report,
+        &base,
+        json!({
+            "max_null_count": {"amount": 0},
+            "max_row_count_drop": 0,
+            "forbid_removed": true,
+            "exclude": ["2019", "2020", "2022", "2018"]
+        }),
+    );
+    let expected = [
+        "groups_listed passed",
+        r#"forbid_removed_group ["2021"] passed"#,
+        r#"exclude_group ["2020"] not_applicable"#,
+        r#"max_null_count amount ["2021"] passed"#,
+        r#"max_row_count_drop ["2021"] passed"#,
+        r#"exclude_group ["2022"] not_applicable"#,
+        r#"exclude_group ["2019"] not_applicable"#,
+        r#"exclude_group ["2018"] not_applicable"#,
+    ];
+    if lines(&result) != expected || verdict(&result) != "pass" {
+        wrong.push(format!(
+            "exclude full matrix: verdict={}, lines={:?}",
+            verdict(&result),
+            lines(&result)
+        ));
+    }
+    // Excluded groups are never `passed`, and messages distinguish present vs absent.
+    for check in &result.checks {
+        if check.code == dataprof::CheckCode::ExcludeGroup {
+            if check.status != dataprof::CheckStatus::NotApplicable {
+                wrong.push(format!("exclude status: {check:?}"));
+            }
+            let key = check.group.as_ref().unwrap()[0].as_deref().unwrap();
+            let expect_msg = if matches!(key, "2020" | "2022") {
+                "leaves this group out"
+            } else {
+                "no group in the rows read has this key"
+            };
+            if !check.message.contains(expect_msg) {
+                wrong.push(format!("exclude message for {key}: {}", check.message));
+            }
+        }
+    }
+
+    // `require` still holds for an excluded group (present passes, absent fails).
+    let req_present = gate(
+        &next_report,
+        json!({"max_null_count": {"amount": 0}, "require": ["2020"], "exclude": ["2020", "2022"]}),
+    );
+    if verdict(&req_present) != "pass"
+        || !lines(&req_present).contains(&r#"require_group ["2020"] passed"#.to_string())
+    {
+        wrong.push(format!(
+            "require+exclude present: {} {:?}",
+            verdict(&req_present),
+            lines(&req_present)
+        ));
+    }
+    let req_absent = gate(
+        &next_report,
+        json!({"max_null_count": {"amount": 0}, "require": ["2019"], "exclude": ["2019", "2020", "2022"]}),
+    );
+    if verdict(&req_absent) != "fail"
+        || !lines(&req_absent).contains(&r#"require_group ["2019"] failed"#.to_string())
+    {
+        wrong.push(format!(
+            "require+exclude absent: {} {:?}",
+            verdict(&req_absent),
+            lines(&req_absent)
+        ));
+    }
+
+    // `forbid_removed` alone with `exclude` (no shared rules) skips the retired group.
+    let only_removed = gate_against(
+        &next_report,
+        &base,
+        json!({"forbid_removed": true, "exclude": ["2019", "2020"]}),
+    );
+    if verdict(&only_removed) != "pass"
+        || lines(&only_removed)
+            != [
+                r#"forbid_removed_group ["2021"] passed"#,
+                r#"exclude_group ["2020"] not_applicable"#,
+                r#"exclude_group ["2019"] not_applicable"#,
+            ]
+    {
+        wrong.push(format!(
+            "forbid_removed+exclude only: {} {:?}",
+            verdict(&only_removed),
+            lines(&only_removed)
+        ));
+    }
+
+    // `evaluate_first_run` still excludes the group from change rules.
+    let first_run = PolicyDocument::from_json(
+        json!({"groups": {"max_row_count_drop": 0, "exclude": ["2020", "2022"]}}).to_string(),
+    )
+    .unwrap()
+    .policy()
+    .evaluate_first_run(&next_report)
+    .unwrap();
+    if lines(&first_run)
+        != [
+            "groups_listed passed",
+            r#"exclude_group ["2020"] not_applicable"#,
+            r#"max_row_count_drop ["2021"] not_applicable"#,
+            r#"exclude_group ["2022"] not_applicable"#,
+        ]
+    {
+        wrong.push(format!("first_run exclude: {:?}", lines(&first_run)));
+    }
+
+    // Rust builder `exclude` and `exclude_null`.
+    let with_null = grouped("region,amount\n,1\nA,1\nA,2\n");
+    let rust_excl = dataprof::QualityPolicy::new()
+        .groups(
+            dataprof::GroupPolicy::new(dataprof::QualityPolicy::new().min_rows(2)).exclude_null(),
+        )
+        .evaluate(&with_null)
+        .unwrap();
+    if verdict(&rust_excl) != "pass"
+        || lines(&rust_excl)
+            != [
+                "groups_listed passed",
+                r#"min_rows ["A"] passed"#,
+                "exclude_group [null] not_applicable",
+            ]
+    {
+        wrong.push(format!(
+            "exclude_null: {} {:?}",
+            verdict(&rust_excl),
+            lines(&rust_excl)
+        ));
+    }
+
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn unmatched_override_fails_full_scan_and_is_undecided_on_partial_scan() {
+    let mut wrong = Vec::new();
+    let full = grouped(TWO);
+    let partial = first_rows(TWO, 2);
+
+    // Full scan: typo in override fails.
+    let full_res = gate(
+        &full,
+        json!({"min_rows": 1, "overrides": [{"group": "TYPO", "min_rows": 5}]}),
+    );
+    if verdict(&full_res) != "fail"
+        || lines(&full_res).last().map(String::as_str) != Some(r#"override_group ["TYPO"] failed"#)
+    {
+        wrong.push(format!(
+            "full unmatched: {} {:?}",
+            verdict(&full_res),
+            lines(&full_res)
+        ));
+    }
+
+    // Partial scan under full_source: unmatched override is evidence_incomplete.
+    let partial_res = gate(
+        &partial,
+        json!({"min_rows": 1, "overrides": [{"group": "EMEA", "min_rows": 5}]}),
+    );
+    if verdict(&partial_res) != "inconclusive"
+        || lines(&partial_res).last().map(String::as_str)
+            != Some(r#"override_group ["EMEA"] not_evaluated evidence_incomplete"#)
+    {
+        wrong.push(format!(
+            "partial full_source unmatched: {} {:?}",
+            verdict(&partial_res),
+            lines(&partial_res)
+        ));
+    }
+
+    // An unmatched exclude says what was read, not what the source holds: the
+    // source has EMEA, the two rows read do not.
+    let partial_exclude = gate(&partial, json!({"min_rows": 1, "exclude": ["EMEA"]}));
+    let absent = partial_exclude
+        .checks
+        .iter()
+        .find(|check| check.code == dataprof::CheckCode::ExcludeGroup)
+        .map(|check| (check.status.clone(), check.message.as_str()));
+    if absent
+        != Some((
+            dataprof::CheckStatus::NotApplicable,
+            "no group in the rows read has this key",
+        ))
+    {
+        wrong.push(format!("partial unmatched exclude: {absent:?}"));
+    }
+
+    // Partial scan under observed: unmatched override fails.
+    let observed_res = PolicyDocument::from_json(
+        json!({
+            "scope": "observed",
+            "groups": {"min_rows": 1, "overrides": [{"group": "EMEA", "min_rows": 5}]}
+        })
+        .to_string(),
+    )
+    .unwrap()
+    .policy()
+    .evaluate(&partial)
+    .unwrap();
+    if verdict(&observed_res) != "fail"
+        || lines(&observed_res).last().map(String::as_str)
+            != Some(r#"override_group ["EMEA"] failed"#)
+    {
+        wrong.push(format!(
+            "partial observed unmatched: {} {:?}",
+            verdict(&observed_res),
+            lines(&observed_res)
+        ));
+    }
+
+    // Overrides alone (no shared rules): evaluates only the named group; fails when missing.
+    let alone_ok = gate(
+        &full,
+        json!({"overrides": [{"group": "APAC", "min_rows": 2}]}),
+    );
+    if verdict(&alone_ok) != "pass" || lines(&alone_ok) != [r#"min_rows ["APAC"] passed"#] {
+        wrong.push(format!(
+            "overrides alone ok: {} {:?}",
+            verdict(&alone_ok),
+            lines(&alone_ok)
+        ));
+    }
+    let alone_miss = gate(
+        &full,
+        json!({"overrides": [{"group": "TYPO", "min_rows": 2}]}),
+    );
+    if verdict(&alone_miss) != "fail" || lines(&alone_miss) != [r#"override_group ["TYPO"] failed"#]
+    {
+        wrong.push(format!(
+            "overrides alone miss: {} {:?}",
+            verdict(&alone_miss),
+            lines(&alone_miss)
+        ));
+    }
+
+    // Null vocabulary message applies to unmatched override (and exclude hint).
+    let with_na = grouped("region,amount\nNA,1\nIT,2\n");
+    let na_override = gate(
+        &with_na,
+        json!({"overrides": [{"group": "NA", "min_rows": 1}]}),
+    );
+    if verdict(&na_override) != "fail"
+        || !na_override.checks[0]
+            .message
+            .starts_with("the report reads this key as null")
+    {
+        wrong.push(format!("NA override: {:?}", na_override.checks));
+    }
+    let na_exclude = gate(&with_na, json!({"min_rows": 1, "exclude": ["NA"]}));
+    let na_ex_check = na_exclude
+        .checks
+        .iter()
+        .find(|c| c.code == dataprof::CheckCode::ExcludeGroup)
+        .unwrap();
+    if !na_ex_check
+        .message
+        .contains("the report reads this key as null")
+    {
+        wrong.push(format!("NA exclude message: {}", na_ex_check.message));
+    }
+
+    // Unlisted reports (not_requested, exceeded, withheld) leave overrides and exclude undecided.
+    let emails = "region,amount\na@example.com,1\nb@example.com,2\n";
+    let policy = json!({
+        "min_rows": 1,
+        "exclude": ["2019"],
+        "overrides": [{"group": "APAC", "min_rows": 5}]
+    });
+    for (state, report) in [
+        ("not_requested", read(Profiler::new(), TWO)),
+        ("exceeded", read(profiler("region").group_limit(1), TWO)),
+        ("withheld", grouped(emails)),
+    ] {
+        let res = gate(&report, policy.clone());
+        let expected = [
+            format!("groups_listed not_evaluated groups_unavailable {state}"),
+            format!(r#"exclude_group ["2019"] not_evaluated groups_unavailable {state}"#),
+            format!(r#"override_group ["APAC"] not_evaluated groups_unavailable {state}"#),
+        ];
+        if verdict(&res) != "inconclusive" || lines(&res) != expected {
+            wrong.push(format!(
+                "unlisted {state}: {} {:?}",
+                verdict(&res),
+                lines(&res)
+            ));
+        }
+    }
+
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn override_and_exclude_match_every_key_kind_and_report_form() {
+    let mut wrong = Vec::new();
+    // Keys: text, integer, decimal, boolean, date with slashes, null, null token, other spelling.
+    let mixed = grouped(
+        "region,amount\n\
+         west,1\n\
+         1,1\n\
+         1.5,1\n\
+         true,1\n\
+         ,1\n",
+    );
+    let res = gate(
+        &mixed,
+        json!({
+            "min_rows": 2,
+            "exclude": ["west", 1.50, true],
+            "overrides": [
+                {"group": 1.0, "min_rows": 1},
+                {"group": null, "min_rows": 1}
+            ]
+        }),
+    );
+    if verdict(&res) != "pass" {
+        wrong.push(format!(
+            "mixed key kinds: {} {:?}",
+            verdict(&res),
+            lines(&res)
+        ));
+    }
+
+    // Slash dates respect the column's day-first vs month-first order.
+    let day_first = grouped("region,amount\n25/03/2026,1\n25/03/2026,2\n04/03/2026,3\n");
+    let df_res = gate(
+        &day_first,
+        json!({"min_rows": 2, "overrides": [{"group": "04/03/2026", "min_rows": 1}]}),
+    );
+    if verdict(&df_res) != "pass" {
+        wrong.push(format!(
+            "slash day-first: {} {:?}",
+            verdict(&df_res),
+            lines(&df_res)
+        ));
+    }
+    let month_first = grouped("region,amount\n03/25/2026,1\n03/25/2026,2\n04/03/2026,3\n");
+    let mf_res = gate(
+        &month_first,
+        json!({"min_rows": 2, "exclude": ["2026-04-03"]}),
+    );
+    if verdict(&mf_res) != "pass" {
+        wrong.push(format!(
+            "slash month-first: {} {:?}",
+            verdict(&mf_res),
+            lines(&mf_res)
+        ));
+    }
+
+    // Baseline needed ONLY because of an override: asked for, works across live/document/summary.
+    let change_only_doc = PolicyDocument::from_json(
+        json!({"groups": {"overrides": [{"group": "APAC", "max_row_count_drop": 0}]}}).to_string(),
+    )
+    .unwrap();
+    if !change_only_doc.needs_baseline() {
+        wrong.push("needs_baseline was false for change rule only in override".to_string());
+    }
+    if change_only_doc
+        .policy()
+        .evaluate(&grouped(TWO))
+        .unwrap_err()
+        != dataprof::PolicyError::BaselineRequired
+    {
+        wrong.push("evaluate did not return BaselineRequired".to_string());
+    }
+    let first_run = change_only_doc
+        .policy()
+        .evaluate_first_run(&grouped(TWO))
+        .unwrap();
+    if verdict(&first_run) != "pass"
+        || lines(&first_run) != [r#"max_row_count_drop ["APAC"] not_applicable"#]
+    {
+        wrong.push(format!("override-only first_run: {:?}", lines(&first_run)));
+    }
+    let before = grouped("region,amount\nAPAC,1\nAPAC,2\nEMEA,3\nEMEA,4\n");
+    let after = grouped("region,amount\nAPAC,1\nEMEA,3\n");
+    let saved: ProfileReport =
+        serde_json::from_str(&serde_json::to_string(&before).unwrap()).unwrap();
+    let summary = ReportSide::from_summary_json(&before.summary_json().unwrap()).unwrap();
+    for (form, base) in [
+        ("live", side(&before)),
+        ("document", side(&saved)),
+        ("summary", summary),
+    ] {
+        let out = change_only_doc
+            .policy()
+            .evaluate_against(&after, &base)
+            .unwrap();
+        if verdict(&out) != "fail" || lines(&out) != [r#"max_row_count_drop ["APAC"] failed"#] {
+            wrong.push(format!("{form}: {} {:?}", verdict(&out), lines(&out)));
+        }
+    }
+    // Baseline without groups when only an override has change rules -> not_in_baseline.
+    let ungrouped_base = side(&read(Profiler::new(), TWO));
+    let missing_base = change_only_doc
+        .policy()
+        .evaluate_against(&after, &ungrouped_base)
+        .unwrap();
+    if verdict(&missing_base) != "inconclusive"
+        || lines(&missing_base) != ["groups_listed not_evaluated not_in_baseline"]
+    {
+        wrong.push(format!(
+            "override-only ungrouped baseline: {} {:?}",
+            verdict(&missing_base),
+            lines(&missing_base)
+        ));
+    }
+
+    // Policy without exclude/overrides produces byte-for-byte identical output to Rust builder.
+    let legacy_json = gate(&grouped(TWO), json!({"min_rows": 2, "require": ["APAC"]}));
+    let legacy_rust = dataprof::QualityPolicy::new()
+        .groups(
+            dataprof::GroupPolicy::new(dataprof::QualityPolicy::new().min_rows(2))
+                .require(["APAC"]),
+        )
+        .evaluate(&grouped(TWO))
+        .unwrap();
+    if serde_json::to_string(&legacy_json).unwrap() != serde_json::to_string(&legacy_rust).unwrap()
+    {
+        wrong.push("legacy policy output changed".to_string());
+    }
+
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn conflicts_and_bad_inputs_are_refused_and_runtime_slash_conflicts_are_order_independent() {
+    let mut wrong = Vec::new();
+
+    // Build-time conflicts and bad inputs.
+    let bad_cases: [(&str, Value, &str); 20] = [
+        (
+            "exclude+override same text",
+            json!({"min_rows": 1, "exclude": ["west"], "overrides": [{"group": "west", "min_rows": 2}]}),
+            "groups.exclude",
+        ),
+        (
+            "exclude+override 1 vs 1.0",
+            json!({"min_rows": 1, "exclude": ["1"], "overrides": [{"group": 1.0, "min_rows": 2}]}),
+            "groups.overrides",
+        ),
+        (
+            "exclude+override null",
+            json!({"min_rows": 1, "exclude": [null], "overrides": [{"group": null, "min_rows": 2}]}),
+            "groups.exclude",
+        ),
+        (
+            "duplicate override 1 vs 1.0",
+            json!({"overrides": [{"group": "1", "min_rows": 1}, {"group": 1.0, "min_rows": 2}]}),
+            "groups.overrides",
+        ),
+        (
+            "duplicate override null",
+            json!({"overrides": [{"group": null, "min_rows": 1}, {"group": null, "min_rows": 2}]}),
+            "groups.overrides",
+        ),
+        (
+            "exclude alone",
+            json!({"exclude": ["2019"]}),
+            "groups.exclude",
+        ),
+        (
+            "exclude with only require",
+            json!({"require": ["2020"], "exclude": ["2019"]}),
+            "groups.exclude",
+        ),
+        (
+            "exclude with only overrides",
+            json!({"overrides": [{"group": "2020", "min_rows": 1}], "exclude": ["2019"]}),
+            "groups.exclude",
+        ),
+        (
+            "empty exclude",
+            json!({"min_rows": 1, "exclude": []}),
+            "groups.exclude",
+        ),
+        (
+            "exclude non-list",
+            json!({"min_rows": 1, "exclude": "2019"}),
+            "groups.exclude",
+        ),
+        (
+            "exclude nested list",
+            json!({"min_rows": 1, "exclude": [["2019"]]}),
+            "groups.exclude",
+        ),
+        (
+            "overrides non-list",
+            json!({"overrides": {"group": "west", "min_rows": 1}}),
+            "groups.overrides",
+        ),
+        (
+            "overrides nested list",
+            json!({"overrides": [[{"group": "west", "min_rows": 1}]]}),
+            "groups.overrides",
+        ),
+        (
+            "override missing group",
+            json!({"overrides": [{"min_rows": 1}]}),
+            "groups.overrides",
+        ),
+        (
+            "override no rules",
+            json!({"overrides": [{"group": "west"}]}),
+            "groups.overrides",
+        ),
+        (
+            "override null rule only",
+            json!({"overrides": [{"group": "west", "min_rows": null}]}),
+            "groups.overrides",
+        ),
+        (
+            "override unknown rule",
+            json!({"overrides": [{"group": "west", "min_row": 1}]}),
+            "groups.overrides",
+        ),
+        (
+            "override table rule",
+            json!({"overrides": [{"group": "west", "min_quality_score": 90}]}),
+            "groups.overrides",
+        ),
+        (
+            "override list rule",
+            json!({"overrides": [{"group": "west", "require": ["east"]}]}),
+            "groups.overrides",
+        ),
+        (
+            "override merged bounds conflict",
+            json!({"min_value": {"amount": 100}, "overrides": [{"group": "west", "max_value": {"amount": 50}}]}),
+            "min_value",
+        ),
+    ];
+    for (name, groups_val, expected_fragment) in bad_cases {
+        match PolicyDocument::from_json(json!({"groups": groups_val}).to_string()) {
+            Ok(_) => wrong.push(format!("{name}: unexpectedly accepted")),
+            Err(error) => {
+                if error.key() != Some("groups") {
+                    wrong.push(format!(
+                        "{name}: key was {:?}, want Some(\"groups\")",
+                        error.key()
+                    ));
+                }
+                if !error.to_string().contains(expected_fragment) {
+                    wrong.push(format!(
+                        "{name}: message {:?} missing {:?}",
+                        error.to_string(),
+                        expected_fragment
+                    ));
+                }
+            }
+        }
+    }
+
+    // Exclude with top-level rule but no group rules is also refused.
+    if PolicyDocument::from_json(r#"{"min_rows": 1, "groups": {"exclude": ["2019"]}}"#).is_ok() {
+        wrong.push("top-level min_rows + groups.exclude alone was accepted".to_string());
+    }
+
+    // Runtime slash-date conflicts: distinct on month-first, order-independent conflict on day-first.
+    let month_first = grouped("region,amount\n03/25/2026,1\n04/03/2026,1\n2026-03-04,1\n");
+    let day_first = grouped("region,amount\n25/03/2026,1\n04/03/2026,1\n");
+    let day_first_absent = grouped("region,amount\n25/03/2026,1\n25/03/2026,2\n");
+
+    let mf_both = gate(
+        &month_first,
+        json!({
+            "min_rows": 2,
+            "overrides": [
+                {"group": "04/03/2026", "min_rows": 1},
+                {"group": "2026-03-04", "min_rows": 1},
+                {"group": "2026-03-25", "min_rows": 1}
+            ]
+        }),
+    );
+    if verdict(&mf_both) != "pass" {
+        wrong.push(format!(
+            "month-first distinct dates: {} {:?}",
+            verdict(&mf_both),
+            lines(&mf_both)
+        ));
+    }
+
+    // Two overrides colliding on day-first: identical regardless of list order.
+    let df_order_a = gate(
+        &day_first,
+        json!({
+            "min_rows": 1,
+            "overrides": [
+                {"group": "04/03/2026", "min_rows": 1},
+                {"group": "2026-03-04", "min_rows": 99}
+            ]
+        }),
+    );
+    let df_order_b = gate(
+        &day_first,
+        json!({
+            "min_rows": 1,
+            "overrides": [
+                {"group": "2026-03-04", "min_rows": 99},
+                {"group": "04/03/2026", "min_rows": 1}
+            ]
+        }),
+    );
+    if lines(&df_order_a) != lines(&df_order_b)
+        || verdict(&df_order_a) != "inconclusive"
+        || !lines(&df_order_a).contains(
+            &r#"override_group ["2026-03-04"] not_evaluated group_key_conflict"#.to_string(),
+        )
+    {
+        wrong.push(format!(
+            "day-first override conflict: a={:?}, b={:?}",
+            lines(&df_order_a),
+            lines(&df_order_b)
+        ));
+    }
+
+    // Exclude + override colliding on day-first (present and absent).
+    for (label, report) in [("present", &day_first), ("absent", &day_first_absent)] {
+        let ex_ov = gate(
+            report,
+            json!({
+                "min_rows": 1,
+                "exclude": ["04/03/2026"],
+                "overrides": [{"group": "2026-03-04", "min_rows": 99}]
+            }),
+        );
+        if verdict(&ex_ov) != "inconclusive"
+            || !lines(&ex_ov).contains(
+                &r#"override_group ["2026-03-04"] not_evaluated group_key_conflict"#.to_string(),
+            )
+        {
+            wrong.push(format!(
+                "day-first exclude+override ({label}): {} {:?}",
+                verdict(&ex_ov),
+                lines(&ex_ov)
+            ));
+        }
+    }
+
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
