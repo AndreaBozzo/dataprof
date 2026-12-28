@@ -1614,7 +1614,7 @@ These additions are absent from the result of a policy without `groups`:
 | field | value | meaning |
 | --- | --- | --- |
 | `checks[].group` | `["EMEA"]`, `[null]` | the key of the group the check is about |
-| `checks[].code` | `groups_listed` | whether the group rules reached every group of the source; `observed` is the number of groups |
+| `checks[].code` | `groups_listed` | whether the report lists every group in scope. `observed` counts all listed groups, including excluded ones |
 | `checks[].code` | `require_group` | a group named in `require` has rows |
 | `checks[].code` | `forbid_removed_group` | a group the baseline lists still has rows |
 | `checks[].code` | `exclude_group` | a group named in `exclude` was left out of the per-group rules, or is not in the rows read (`not_applicable` either way); `not_evaluated` when the report lists no groups or a partial scan leaves a date key's day and month order open |
