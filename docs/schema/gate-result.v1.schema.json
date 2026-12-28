@@ -1324,7 +1324,7 @@
           "type": "object"
         },
         {
-          "description": "Two entries in `groups` (`overrides` or `exclude`) name the same group\nunder this report's key reading, so neither was applied (#1698).",
+          "description": "Two `overrides`, or an override and an `exclude`, name the same group\nunder this report's key reading, so neither was applied (#1698).",
           "properties": {
             "reason": {
               "const": "group_key_conflict",

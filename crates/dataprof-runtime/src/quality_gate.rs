@@ -1024,7 +1024,7 @@ pub enum NotEvaluated {
         /// `withheld`.
         state: String,
     },
-    /// Two entries in `groups` (`overrides` or `exclude`) name the same group
+    /// Two `overrides`, or an override and an `exclude`, name the same group
     /// under this report's key reading, so neither was applied (#1698).
     GroupKeyConflict,
     /// A setting that moves the score on unchanged data differs between the

@@ -571,6 +571,88 @@ fn required_keys_are_read_as_the_cells_are() {
 }
 
 #[test]
+fn bounds_of_different_groups_that_cross_do_not_stop_the_profile() {
+    let csv = "region,amount\nA,100\nA,200\nB,1\nB,60\n";
+    // Two overrides whose bounds cross, then a shared bound and an override's.
+    for (groups, counted, expected) in [
+        (
+            json!({"overrides": [
+                {"group": "A", "min_value": {"amount": 100}},
+                {"group": "B", "max_value": {"amount": 50}},
+            ]}),
+            None,
+            vec![
+                r#"min_value amount ["A"] passed"#,
+                r#"max_value amount ["B"] failed"#,
+            ],
+        ),
+        (
+            json!({
+                "min_value": {"amount": 100},
+                "overrides": [
+                    {"group": "B", "min_value": {"amount": 0}, "max_value": {"amount": 50}},
+                ],
+            }),
+            Some((Some(100.0), None)),
+            vec![
+                "groups_listed passed",
+                r#"min_value amount ["A"] passed"#,
+                r#"min_value amount ["B"] passed"#,
+                r#"max_value amount ["B"] failed"#,
+            ],
+        ),
+    ] {
+        let document = PolicyDocument::from_json(json!({"groups": groups}).to_string()).unwrap();
+        let policy = document.policy();
+        assert_eq!(
+            policy
+                .group_value_bounds_requirements()
+                .get("amount")
+                .copied(),
+            counted
+        );
+        let report = read(profiler("region").value_bounds_from_policy(policy), csv);
+        assert_gate(&policy.evaluate(&report).unwrap(), "fail", &expected);
+    }
+}
+
+#[test]
+fn an_excluded_group_is_skipped_unless_its_date_may_be_another_day() {
+    // Different null tokens leave the groups unpaired, but not what is excluded.
+    let baseline = read(
+        profiler("region").null_values(NullValues::replace(["-"])),
+        TWO,
+    );
+    let policy = json!({"forbid_removed": true, "exclude": ["EMEA"]});
+    let result = gate_against(
+        &grouped("region,amount\nAPAC,1\n"),
+        &side(&baseline),
+        policy,
+    );
+    let removed: Vec<_> = lines(&result)
+        .into_iter()
+        .filter(|line| line.starts_with("forbid_removed_group"))
+        .collect();
+    assert_eq!(removed.len(), 1, "{removed:?}");
+    assert!(removed[0].contains("APAC"), "{removed:?}");
+
+    // The baseline's 2026-03-04 is 04/03, which this report reads as April 3rd,
+    // a group the policy does not exclude.
+    let day_first = grouped("region,amount\n04/03/2026,1\n05/03/2026,1\n");
+    let month_first = grouped("region,amount\n03/25/2026,1\n");
+    let policy = json!({"forbid_removed": true, "exclude": ["2026-03-04"]});
+    let result = gate_against(&month_first, &side(&day_first), policy);
+    assert!(
+        lines(&result).contains(
+            &r#"forbid_removed_group ["2026-03-04"] not_evaluated slash_order_conflict"#
+                .to_string()
+        ),
+        "{:?}",
+        lines(&result)
+    );
+}
+
+#[test]
 fn date_keys_read_in_opposite_orders_are_not_paired() {
     // Nothing in the first file decides the order, so day first is assumed.
     let day_first = grouped("region,amount\n04/03/2026,1\n05/03/2026,1\n");

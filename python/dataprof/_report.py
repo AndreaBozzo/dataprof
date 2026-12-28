@@ -1633,11 +1633,12 @@ class ProfileReport:
                 ``require`` lists keys that must have rows, ``None`` for the
                 null key, and ``forbid_removed`` keeps every group the
                 baseline lists. ``exclude`` leaves named groups out of the
-                per-group rules and ``forbid_removed`` (staying visible as
-                ``not_applicable`` while ``require`` still holds), and
+                per-group rules and ``forbid_removed`` (each stays
+                visible in the result, never as passed, and ``require`` still
+                holds), and
                 ``overrides`` merges per-rule, per-column limits for named
-                groups on top of the shared rules (an unmatched override fails
-                a full scan). A rule about the whole table, such as a score
+                groups on top of the shared rules (an override that matches no
+                group fails a full scan). A rule about the whole table, such as a score
                 or a finding, is refused here.
                 A group the scan did not reach never passes unseen: a
                 ``groups_listed`` check says whether every group was listed,

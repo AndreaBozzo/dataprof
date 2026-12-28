@@ -285,6 +285,15 @@ impl GroupPolicy {
                 }
             }
         }
+        // Bounds of different groups can cross, and one profile cannot count
+        // for both. Counting is optional here, so only the shared ones stay.
+        let shared = self.rules.value_bounds_requirements();
+        bounds.retain(|column, slot| {
+            if matches!(*slot, (Some(min), Some(max)) if min > max) {
+                *slot = shared.get(column).copied().unwrap_or_default();
+            }
+            *slot != (None, None)
+        });
         bounds
     }
 
@@ -840,15 +849,21 @@ impl QualityPolicy {
                 let mut check =
                     self.group_check(CheckCode::ForbidRemovedGroup, Some(group.key.clone()), scan);
                 check.baseline = Some(baseline_evidence(baseline));
-                if let Some((reason, message)) = self.unmatched_key(&group.key, baseline, current) {
-                    check.status = CheckStatus::NotEvaluated(reason);
-                    check.message = message.to_string();
-                    return Some(check);
-                }
                 let excluded = policy
                     .exclude
                     .iter()
                     .any(|entry| entry.matches(&group.key, order, decimal));
+                // The baseline may have read a date key as another day than the
+                // one excluded, so only the other keys are known to be excluded
+                // before the two readings are compared.
+                if (!excluded || is_date_key(&group.key))
+                    && let Some((reason, message)) =
+                        self.unmatched_key(&group.key, baseline, current)
+                {
+                    check.status = CheckStatus::NotEvaluated(reason);
+                    check.message = message.to_string();
+                    return Some(check);
+                }
                 if excluded {
                     let overridden = policy
                         .overrides

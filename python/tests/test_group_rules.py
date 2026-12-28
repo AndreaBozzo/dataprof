@@ -428,3 +428,22 @@ def test_overrides_and_exclude_in_python_and_cli(
                 wrong.append(f"bad input {label}: {exc!r} missing {fragment!r}")
 
     assert not wrong, "\n".join(wrong)
+
+
+def test_the_command_line_profiles_overrides_whose_bounds_cross(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = tmp_path / "amounts.csv"
+    source.write_text("region,amount\nA,100\nA,200\nB,1\nB,60\n", encoding="utf-8")
+    policy = tmp_path / "policy.json"
+    overrides = [
+        {"group": "A", "min_value": {"amount": 100}},
+        {"group": "B", "max_value": {"amount": 50}},
+    ]
+    policy.write_text(json.dumps({"groups": {"overrides": overrides}}), encoding="utf-8")
+    code, document, _ = _cli(capsys, source, "--group-by", "region", "--policy", policy)
+    assert code == 1
+    assert [(check["group"], check["status"]) for check in document["checks"]] == [
+        (["A"], "passed"),
+        (["B"], "failed"),
+    ]

@@ -1684,9 +1684,9 @@ for check in result.violations:
   replaces `"*"`; a single-value rule is replaced; an override may also add a
   rule the shared rules do not state. Removing a shared rule for one group is
   not supported here (use `exclude` to skip all rules for a group). An override
-  key with no matching group fails a full scan (`override_group`) and is
-  `evidence_incomplete` on a partial scan, with the same null-token hint as
-  `require`.
+  key with no matching group fails (`override_group`), with the same null-token
+  hint as `require`. On a partial scan it is `evidence_incomplete` under
+  `scope="full_source"` and fails under `scope="observed"`.
 - **Exclusions.** `exclude` leaves named groups out of the per-group rules and
   `forbid_removed`, for example older years where a column was never filled or
   a retired region:
@@ -1701,12 +1701,14 @@ for check in result.violations:
   ```
 
   Each excluded group stays visible as one `exclude_group` check with status
-  `not_applicable` (never `passed`), whether it has rows or not. `require`
-  still holds for an excluded group. The same key cannot appear in both
+  `not_applicable` (never `passed`), whether it has rows or not. The check is
+  `not_evaluated` when the report lists no groups, or when a partial scan leaves
+  the day and month order of a date key open. `require` still holds for an excluded group. The same key cannot appear in both
   `exclude` and `overrides`, nor twice in `overrides` (`1`, `1.0` and `"1"` are
-  one key). Two spellings that only turn out to be one group when the report is
-  read (such as an ambiguous slash date and its ISO form) leave that group
-  `not_evaluated` (`group_key_conflict`) rather than picking by list order.
+  one key). Two overrides, or an override and an exclusion, that only turn out
+  to name one group when the report is read (such as an ambiguous slash date and
+  its ISO form) leave that group `not_evaluated` (`group_key_conflict`) rather
+  than picking by list order.
 - **Groups that were not seen.** The `groups_listed` check says whether the
   rules reached every group of the source. Under `scope="full_source"`, a
   partial scan leaves it, and any missing group, `evidence_incomplete`. Groups that were not requested, exceeded
