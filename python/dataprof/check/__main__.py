@@ -26,7 +26,7 @@ from dataprof._dataprof import (
     policy_file_keywords as _policy_file_keywords,
 )
 from dataprof._gate import (
-    _check_summary,
+    _open_check_lines,
     _Policy,
     _PolicyFieldError,
     _starter_policy_with_omissions,
@@ -1190,9 +1190,7 @@ def _multi_summary_lines(
             f"({len(result.checks)} checks, {len(result.violations)} violations, "
             f"{len(result.unevaluated)} unevaluated)"
         )
-        for check in result.checks:
-            if check.status != "passed":
-                lines.append(f"    {_check_summary(check)}")
+        lines.extend(f"    {line}" for line in _open_check_lines(result.checks))
     for path, reason in skipped:
         lines.append(f"  skipped: {path}: {_SKIP_REASONS[reason]}")
     return lines

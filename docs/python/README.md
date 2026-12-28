@@ -179,7 +179,8 @@ column per thread at a time. A scan uses the processors available to the
 process, up to eight, and ends its threads when it returns. Pass `threads=2` to
 leave cores to other work on a shared machine, or `threads=1` to stay on the
 calling thread. `dp.Profiler().threads(...)` and `python -m dataprof.check
---threads` take it too. The report is the same whatever the count. JSON, dict
+--threads` take it too. The profile metrics are the same whatever the count.
+Execution time, throughput and peak memory can vary. JSON, dict
 and row sources, and the per-group work of `group_by`, use one thread.
 
 ### Parquet directories
@@ -1307,7 +1308,8 @@ assert failure.violation_count == report["amount"].value_bounds["below_min"] == 
 A failed check reports a count only for the same threshold on the same side.
 On a partial scan the message limits the count to the rows scanned.
 Columns without numeric statistics and columns whose values were withheld
-have no bound evidence.
+have no violation counts. Withholding value counts does not hide numeric
+minima and maxima. A check can still report an extreme as `observed`.
 
 `min_value` and `max_value` bound a numeric column's reported minimum and
 maximum. Bounds are inclusive: a column whose minimum equals `min_value`
@@ -1700,6 +1702,7 @@ for check in result.violations:
   )
   ```
 
+  Omit `exclude` when there are no exclusions. An empty list is refused.
   Each excluded group stays visible as one `exclude_group` check with status
   `not_applicable` (never `passed`), whether it has rows or not. The check is
   `not_evaluated` when the report lists no groups, or when a partial scan leaves
@@ -1710,8 +1713,9 @@ for check in result.violations:
   its ISO form) leave that group `not_evaluated` (`group_key_conflict`) rather
   than picking by list order.
 - **Groups that were not seen.** The `groups_listed` check says whether the
-  rules reached every group of the source. Under `scope="full_source"`, a
-  partial scan leaves it, and any missing group, `evidence_incomplete`. Groups that were not requested, exceeded
+  report lists every group in scope. Its count includes excluded groups.
+  Under `scope="full_source"`, a partial scan leaves it, and any missing
+  required group, `evidence_incomplete`. Groups that were not requested, exceeded
   `group_limit` or were withheld are `groups_unavailable`. Neither reads as a
   group with no rows.
 - **Against a baseline.** Groups pair by key. The change rules of a group that
@@ -2411,7 +2415,9 @@ requires CSV input.
 
 Human summaries go to stderr and include the verdict, checks that did not
 pass with the values they observed and expected, and any schema-change
-diagnostics. With `--json`, a single-source
+diagnostics. Failed checks come first, then the undecided ones. Excluded groups
+share one line that names up to five of them, and excluded names with no rows
+share another. The JSON result lists every check. With `--json`, a single-source
 check writes the `QualityGateResult.to_json()` document to stdout. It starts
 with `"schema_version": 1` from 0.15 and follows the
 [gate result schema](../schema/README.md#gate-result-json-schema);

@@ -335,6 +335,11 @@ def _check_numbers(check: QualityCheck) -> str:
     return f" ({', '.join(parts)})"
 
 
+def _group_name(group: _Iterable[object] | None) -> str:
+    # Quoted, so the group "null" and the group of null keys differ.
+    return ", ".join(_json.dumps(value, ensure_ascii=False) for value in group or ())
+
+
 def _check_summary(check: QualityCheck) -> str:
     subject = next(
         (s for s in (check.column, check.dimension, check.finding) if s is not None), None
@@ -342,8 +347,7 @@ def _check_summary(check: QualityCheck) -> str:
     if check.key is not None:
         subject = ", ".join(repr(column) for column in check.key["columns"])
     if check.group is not None:
-        # Quoted, so the group "null" and the group of null keys differ.
-        key = ", ".join(_json.dumps(value, ensure_ascii=False) for value in check.group)
+        key = _group_name(check.group)
         subject = f"group {key}" if subject is None else f"{subject}, group {key}"
     label = f" [{subject}]" if subject is not None else ""
     line = f"{check.status}: {check.code}{label}: {check.message}"
@@ -374,10 +378,49 @@ def _check_summary(check: QualityCheck) -> str:
     return line
 
 
+_SUMMARY_ORDER = ("failed", "not_evaluated", "not_applicable")
+_SUMMARY_GROUP_NAMES = 5
+
+
+def _open_check_lines(checks: _Iterable[QualityCheck]) -> list[str]:
+    """One line per check that did not pass, failures first.
+
+    Excluded groups that share a message share one line, so a long list of them
+    does not bury the rest.
+    """
+    entries: list[tuple[str, list[QualityCheck]]] = []
+    excluded: dict[str, list[QualityCheck]] = {}
+    for check in checks:
+        if check.status == "passed":
+            continue
+        if check.code == "exclude_group" and check.status == "not_applicable":
+            if check.message in excluded:
+                excluded[check.message].append(check)
+                continue
+            members = excluded[check.message] = [check]
+        else:
+            members = [check]
+        entries.append((check.status, members))
+    entries.sort(key=lambda entry: _SUMMARY_ORDER.index(entry[0]))
+    lines = []
+    for status, members in entries:
+        if len(members) == 1:
+            lines.append(_check_summary(members[0]))
+            continue
+        names = [_group_name(check.group) for check in members[:_SUMMARY_GROUP_NAMES]]
+        if rest := len(members) - len(names):
+            names.append(f"{rest} more")
+        lines.append(
+            f"{status}: exclude_group [{len(members)} groups: {'; '.join(names)}]: "
+            f"{members[0].message}"
+        )
+    return lines
+
+
 def _summary_lines(
     result: QualityGateResult, *, version: str, baseline_path: object = None
 ) -> list[str]:
-    """The lines of the short summary: verdict, counts, then what did not pass.
+    """The lines of the short summary: verdict, counts, then what did not pass, failures first.
 
     The command line prints these to stderr and ``str(result)`` joins them.
     ``baseline_path`` adds the line naming the baseline file, which only the
@@ -393,9 +436,7 @@ def _summary_lines(
         lines.append("  baseline: none (missing baseline allowed)")
     elif baseline_path is not None:
         lines.append(f"  baseline: {baseline_path}")
-    for check in result.checks:
-        if check.status != "passed":
-            lines.append(f"  {_check_summary(check)}")
+    lines.extend(f"  {line}" for line in _open_check_lines(result.checks))
     # Schema changes from the baseline never move the verdict, so a pass can
     # carry them; without these lines only --json would show them.
     for diagnostic in (result.baseline or {}).get("diagnostics", []):
