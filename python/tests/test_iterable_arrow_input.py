@@ -298,15 +298,14 @@ def test_values_nulls_all_null_zero_row_and_dictionary():
         (pa.map_(pa.string(), pa.int64()), [[("a", 1)], [("b", 2)]]),
     ],
 )
-def test_nested_columns_rejected_like_stream_and_projection_allows_flat(nested_type, values):
+def test_nested_columns_match_table_with_and_without_projection(nested_type, values):
     t1 = pa.table({"flat": [1, 2], "nested": pa.array(values, type=nested_type)})
     t2 = pa.table({"flat": [3, 4], "nested": pa.array(values, type=nested_type)})
 
-    with pytest.raises(TypeError) as stream_err:
-        dp.profile(t1.to_reader())
-    with pytest.raises(TypeError) as iter_err:
-        dp.profile([t1, t2])
-    assert str(iter_err.value) == str(stream_err.value)
+    table = pa.concat_tables([t1, t2])
+    expected = _strip_flat_provenance(dp.profile(table).to_dict())
+    for source in (table.to_reader(), [t1, t2], iter(table.to_batches())):
+        assert _strip_flat_provenance(dp.profile(source).to_dict()) == expected
 
     projected = dp.profile((t for t in [t1, t2]), columns=["flat"])
     reference = dp.profile(pa.concat_tables([t1, t2]), columns=["flat"])
@@ -673,3 +672,164 @@ def test_iterable_of_python_fs_scanners_does_not_deadlock(tmp_path):
     result = subprocess.run(command, capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr
     assert result.stdout.startswith("rows: 4000"), result.stdout
+
+
+def _nested_result(source, *, parquet=False, **options):
+    try:
+        report = dp.profile(source, **options)
+    except (TypeError, ValueError) as error:
+        return type(error), str(error)
+    doc = _strip_json_provenance(json.loads(report.to_json()))
+    if parquet:
+        # Parquet can rename list children and lower views to ordinary lists.
+        doc["execution"].pop("engine")
+        for column in doc["column_profiles"]:
+            column.pop("native_type", None)
+    return doc, report.findings(), report.check(unique_columns=["v"]).verdict
+
+
+def test_nested_batch_boundaries_and_parquet(tmp_path):
+    """Compare every serialized metric, including absence, across cuts (#1537)."""
+    import pyarrow.parquet as pq
+
+    class Tokens(pa.ExtensionType):
+        def __init__(self):
+            super().__init__(pa.list_(pa.int64()), "test.tokens")
+
+        def __arrow_ext_serialize__(self):
+            return b""
+
+        @classmethod
+        def __arrow_ext_deserialize__(cls, storage, serialized):
+            return cls()
+
+    lists = pa.array([[1, None], [], None, [1, None]])
+    cases = {
+        "list": lists,
+        "large": lists.cast(pa.large_list(pa.int64())),
+        "fixed": pa.array([[1, None], [2, 3], [4, 5], [1, None]], pa.list_(pa.int64(), 2)),
+        "map": pa.array([[("x", 1)], [], None, [("x", 1)]], pa.map_(pa.string(), pa.int64())),
+        "struct": pa.StructArray.from_arrays(
+            [pa.array([1, 9, 3, 1])], names=["x"], mask=pa.array([False, True, False, False])
+        ),
+        "nested": pa.array([[{"x": [1]}], [], None, [{"x": [1]}]]),
+        "nulls": pa.nulls(4, lists.type),
+    }
+    if hasattr(pa, "list_view"):
+        for name, kind in [("view", pa.list_view), ("large_view", pa.large_list_view)]:
+            cases[name] = pa.array(lists.to_pylist(), kind(pa.int64()))
+    physical = set(cases)
+    cases.update(
+        {
+            "dictionary": pa.DictionaryArray.from_arrays([0, 1, None, 0], lists),
+            "runs": pa.RunEndEncodedArray.from_arrays(
+                pa.array([2, 3, 4], pa.int32()), lists.slice(0, 3)
+            ),
+            "union": pa.UnionArray.from_sparse(
+                pa.array([0, 1, 1, 0], pa.int8()),
+                [pa.array([1, 2, 3, 1]), pa.array(["a", "b", "c", "a"])],
+            ),
+            "extension": pa.ExtensionArray.from_storage(Tokens(), lists),
+        }
+    )
+    wrong = []
+    for name, array in cases.items():
+        table = pa.table({"v": array})
+        expected = _nested_result(table)
+        if not isinstance(expected[0], dict):
+            wrong.append((name, "table", expected))
+            continue
+        batches = table.to_batches(max_chunksize=1)
+        batches.insert(1, batches[0].slice(0, 0))
+        for route, source in [
+            ("reader", table.to_reader()),
+            ("slices", pa.RecordBatchReader.from_batches(table.schema, batches)),
+            ("arrays", batches),
+            ("tables", (pa.Table.from_batches([batch]) for batch in batches)),
+        ]:
+            actual = _nested_result(source)
+            if actual != expected:
+                wrong.append(
+                    (name, route, actual if not isinstance(actual[0], dict) else "different report")
+                )
+        if name in physical:
+            path = tmp_path / f"{name}.parquet"
+            pq.write_table(table, path)
+            if _nested_result(str(path), parquet=True) != _nested_result(table, parquet=True):
+                wrong.append((name, "parquet"))
+    assert not wrong, wrong
+
+
+def test_a_batch_only_reads_the_child_values_its_rows_refer_to():
+    """Slices export the whole child, so reading all of it per batch is quadratic (#1537).
+
+    The value no row refers to is invalid UTF-8, which a full read refuses.
+    """
+    offsets = pa.py_buffer(pa.array([0, 1, 2, 3], pa.int32()).buffers()[1])
+    text = pa.StringArray.from_buffers(3, offsets, pa.py_buffer(b"a\xffa"))
+    items = pa.StructArray.from_arrays([text], names=["x"])
+    numbers = pa.array([1, 2, 1])
+    columns = {
+        "list": pa.ListArray.from_arrays(pa.array([0, 1, 2, 3], pa.int32()), text),
+        "large": pa.LargeListArray.from_arrays(pa.array([0, 1, 2, 3], pa.int64()), items),
+        "fixed": pa.FixedSizeListArray.from_arrays(text, 1),
+        "map": pa.MapArray.from_arrays(pa.array([0, 1, 2, 3], pa.int32()), text, numbers),
+    }
+    columns["struct"] = pa.StructArray.from_arrays([columns["list"]], names=["x"])
+    columns["lists"] = pa.ListArray.from_arrays(pa.array([0, 1, 2, 3], pa.int32()), columns["list"])
+    wrong = []
+    for name, column in columns.items():
+        table = pa.table({"v": column})
+        rows = [table.slice(0, 1), table.slice(2, 1)]
+        clean = pa.table({"v": pa.array([column[0].as_py(), column[2].as_py()], column.type)})
+        actual, expected = _nested_result(rows), _nested_result(clean)
+        if actual != expected:
+            wrong.append((name, actual if not isinstance(actual[0], dict) else "different report"))
+        if _nested_result([table])[0] is not ValueError:
+            wrong.append((name, "accepted the invalid value"))
+    assert not wrong, wrong
+
+
+def test_nested_stream_options():
+    table = pa.table({"v": [[1], [], None, [1]], "city": ["NA", "A", "B", "NA"]})
+    wrong = []
+    for options in [
+        {"columns": ["v"]},
+        {"columns": ["city"]},
+        {"max_rows": 2},
+        {"null_values": ["NA"]},
+        {"group_by": "city"},
+        {"group_by": "v"},
+        {"unique_keys": [["v"]]},
+        {"value_counts": ["v"]},
+        {"value_bounds": {"v": (1, 2)}},
+        {"threads": 2},
+    ]:
+        expected = _nested_result(table, **options)
+        for source in (table.to_reader(max_chunksize=1), table.to_batches(max_chunksize=1)):
+            actual = _nested_result(source, **options)
+            if actual != expected:
+                wrong.append(
+                    (
+                        options,
+                        type(source),
+                        actual if not isinstance(actual[0], dict) else "different report",
+                    )
+                )
+    assert not wrong, wrong
+
+
+def test_token_lists_in_stored_and_rebatched_arrow_data():
+    tokens = pa.array([[1, 2], [], None] * 701, pa.list_(pa.int32()))
+    table = pa.table({"v": tokens})
+    stored = pa.concat_tables([table.slice(0, 7), table.slice(7, 1500), table.slice(1507)])
+    expected = _nested_result(table)
+    wrong = []
+    for name, source in [
+        ("stored", stored.to_reader()),
+        ("rebatched", table.to_reader(max_chunksize=1000)),
+        ("arrow iterator", (table.slice(i, 1000) for i in range(0, len(table), 1000))),
+    ]:
+        if _nested_result(source) != expected:
+            wrong.append(name)
+    assert not wrong, wrong

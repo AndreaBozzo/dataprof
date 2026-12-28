@@ -104,9 +104,12 @@ def test_duplicate_schema_fails_before_reading_even_with_projection():
         pa.map_(pa.string(), pa.int64()),
     ],
 )
-def test_nested_stream_types_are_rejected(nested):
-    with pytest.raises(TypeError, match="nested.*column|column.*nested"):
-        dataprof.profile(StreamProducer(pa.schema([("nested", nested)]), []))
+def test_empty_nested_stream_matches_table(nested):
+    schema = pa.schema([("nested", nested)])
+    report = dataprof.profile(StreamProducer(schema, []))
+    reference = dataprof.profile(pa.Table.from_batches([], schema=schema))
+    assert report.to_dict()["columns"] == reference.to_dict()["columns"]
+    assert report.rows == 0
 
 
 def test_producer_failure_does_not_return_partial_report():
@@ -145,13 +148,16 @@ def test_producer_first_line_is_visible_without_losing_full_cause():
         {"engine": "streaming"},
         {"chunk_size": 10},
         {"metrics": ["bogus"]},
+        {"csv_delimiter": ","},
+        {"csv_skip_lines": 1},
+        {"csv_flexible": True},
         {"locale": "bogus"},
         {"sampling": "random"},
         {"max_rows": 1, "stop_condition": dataprof.StopCondition.max_rows(1)},
     ],
 )
 def test_invalid_controls_fail_before_export(kwargs):
-    source = StreamProducer(_batches()[0].schema, [])
+    source = StreamProducer(pa.schema([("v", pa.list_(pa.int64()))]), [])
     with pytest.raises(ValueError):
         dataprof.profile(source, **kwargs)
     assert source.exports == 0
@@ -185,7 +191,10 @@ def test_stream_option_parity():
 
 def test_duckdb_relation():
     duckdb = pytest.importorskip("duckdb")
-    relation = duckdb.sql("select * from (values (1, 'Rome'), (2, NULL)) t(id, city)")
+    relation = duckdb.sql(
+        "select * from (values (1, 'Rome', [1,2]), (2, NULL, [])) t(id, city, tags)"
+    )
+    assert relation is not None
     report = dataprof.profile(relation)
     reference = dataprof.profile(relation.to_arrow_table())
     assert report.to_dict()["columns"] == reference.to_dict()["columns"]
@@ -223,7 +232,7 @@ def test_polars_collect_batches_matches_dataframe():
     )
 
 
-def test_polars_collect_batches_stream_controls_and_nested_rejection():
+def test_polars_collect_batches_stream_controls_and_nested_columns():
     pl = _polars_with_collect_batches()
     df = pl.DataFrame({"a": [1, 2, 3, 4, 5], "b": ["x", "y", "z", "w", "v"]})
     lf = df.lazy()
@@ -240,10 +249,11 @@ def test_polars_collect_batches_stream_controls_and_nested_rejection():
     assert capped.source_type == "stream"
     assert capped.truncation_reason is not None
 
-    # Nested columns are rejected on the stream route while flat projection or .collect() work.
     nested_df = pl.DataFrame({"flat": [1, 2, 3], "items": [[1, 2], [3], []]})
-    with pytest.raises(TypeError, match="nested"):
-        dataprof.profile(nested_df.lazy().collect_batches(chunk_size=2))
+    streamed = dataprof.profile(nested_df.lazy().collect_batches(chunk_size=2))
+    assert _without_native_type(streamed.to_dict()["columns"]) == _without_native_type(
+        dataprof.profile(nested_df).to_dict()["columns"]
+    )
     projected = dataprof.profile(nested_df.lazy().collect_batches(chunk_size=2), columns=["flat"])
     assert projected.rows == 3
     assert list(projected) == ["flat"]
@@ -295,21 +305,25 @@ def test_pandas_dataframe_stays_dataframe_while_non_dataframe_stream_routes_by_p
     assert stream_report.source_type == "stream"
 
 
-def test_batches_are_released_during_consumption():
-    schema = pa.schema([("n", pa.int64())])
+@pytest.mark.parametrize("nested", [False, True])
+def test_batches_are_released_during_consumption(nested):
+    schema = pa.schema([("n", pa.list_(pa.int64()) if nested else pa.int64())])
     before = pa.total_allocated_bytes()
     observations = []
 
     def produce():
         for _ in range(12):
-            batch = pa.record_batch([pa.array(range(4096), type=pa.int64())], schema=schema)
+            values = pa.array(range(4096), type=pa.int64())
+            if nested:
+                values = pa.ListArray.from_arrays(pa.array(range(4097), pa.int32()), values)
+            batch = pa.record_batch([values], schema=schema)
             observations.append(pa.total_allocated_bytes() - before)
             yield batch
 
     assert dataprof.profile(StreamProducer(schema, produce())).rows == 12 * 4096
     # Allow the generator and C exporter to hold the previous/current batch.
     # Retaining all twelve imported batches exceeds this bound by a wide margin.
-    assert max(observations) <= 3 * 4096 * 8
+    assert max(observations) <= 3 * (4096 * 8 + (4097 * 4 if nested else 0))
 
 
 # A PyArrow scanner reads on its own I/O threads, and a filesystem written in
@@ -592,3 +606,75 @@ def test_a_refused_option_leaves_a_one_shot_stream_usable():
     with pytest.raises(ValueError, match="positive"):
         dataprof.profile(source, metrics=["statistics"], positive_columns=["x"])
     assert dataprof.profile(source).rows == 2
+
+
+def test_invalid_nested_c_arrays_raise_value_error():
+    """Corrupt metadata on live C exports, keeping every backing allocation valid."""
+    import ctypes as ct
+
+    class Array(ct.Structure):
+        pass
+
+    Array._fields_ = [
+        *[
+            (name, ct.c_int64)
+            for name in ("length", "null_count", "offset", "n_buffers", "n_children")
+        ],
+        ("buffers", ct.POINTER(ct.c_void_p)),
+        ("children", ct.POINTER(ct.POINTER(Array))),
+    ]
+    pointer = ct.pythonapi.PyCapsule_GetPointer
+    pointer.argtypes = [ct.py_object, ct.c_char_p]
+    pointer.restype = ct.c_void_p
+
+    class Producer:
+        def __init__(self, values, defect):
+            self.batch = pa.record_batch({"nested": values})
+            self.defect = defect
+
+        def __arrow_c_array__(self, requested_schema=None):
+            schema, capsule = self.batch.__arrow_c_array__()
+            root = Array.from_address(pointer(capsule, b"arrow_array"))
+            column = root.children[0].contents
+            if self.defect == "short":
+                column.children[0].contents.length -= 1
+            elif self.defect == "unequal":
+                # Both children still cover the two rows in the parent slice.
+                column.children[0].contents.length = 2
+            else:
+                width = (
+                    ct.c_int64 if pa.types.is_large_list(self.batch.column(0).type) else ct.c_int32
+                )
+                offsets = (width * 4).from_address(column.buffers[1])
+                offsets[1] = self.defect
+            return schema, capsule
+
+    struct = pa.array([{"x": i, "y": i} for i in range(3)])
+    # Longer children cover every row, so they read as on the Table route.
+    longer = dataprof.profile([Producer(struct.slice(0, 2), "unequal")])
+    expected = dataprof.profile(pa.table({"nested": struct.slice(0, 2)}))
+    assert longer.to_dict()["columns"] == expected.to_dict()["columns"]
+
+    cases = [
+        (struct, "short"),
+        (pa.array([[1, 2], [3, 4]], pa.list_(pa.int64(), 2)), "short"),
+    ]
+    for kind in (pa.list_(pa.int64()), pa.large_list(pa.int64()), pa.map_(pa.int64(), pa.int64())):
+        values = [[(i, i)] for i in range(3)] if pa.types.is_map(kind) else [[0], [1], [2]]
+        # [0, 1, 2, 3] with a negative, backwards or past-end interior offset.
+        cases.extend((pa.array(values, kind), defect) for defect in (-1, 3, 4, "short"))
+
+    wrong = []
+    # A row limit can turn a bad interior offset into the last one. Offset 3 is then in range.
+    runs = [(values, defect, None) for values, defect in cases]
+    runs.extend((values, defect, 1) for values, defect in cases if defect != 3)
+    for values, defect, max_rows in runs:
+        try:
+            dataprof.profile([Producer(values, defect)], max_rows=max_rows)
+        except ValueError:
+            continue
+        except Exception as exc:
+            wrong.append((values.type, defect, str(exc)))
+        else:
+            wrong.append((values.type, defect, "accepted"))
+    assert not wrong, wrong

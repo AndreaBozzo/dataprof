@@ -263,6 +263,8 @@ def test_list_column_across_frames_narwhals_and_iterables() -> None:
         ("narwhals(pandas)", nw.from_native(pdf)),
         ("polars", pldf),
         ("narwhals(polars)", nw.from_native(pldf)),
+        ("pandas_iterable", [pdf.iloc[:2], pdf.iloc[2:]]),
+        ("polars_iterable", [pldf.slice(0, 2), pldf.slice(2)]),
     ):
         report = dp.profile(source)
         if list(report) != ["id", "tags"]:
@@ -275,20 +277,6 @@ def test_list_column_across_frames_narwhals_and_iterables() -> None:
             wrong.append(f"{route}: to_dict() mismatch")
         if _strip_json(report) != want_json:
             wrong.append(f"{route}: to_json() mismatch")
-
-    # Frame iterables follow the Arrow stream rule for nested columns: reject
-    # nested columns unless projected out to flat columns.
-    for route, source in (
-        ("pandas_iterable", [pdf.iloc[:2], pdf.iloc[2:]]),
-        ("polars_iterable", [pldf.slice(0, 2), pldf.slice(2)]),
-    ):
-        try:
-            dp.profile(source)
-        except TypeError as exc:
-            if "tags" not in str(exc):
-                wrong.append(f"{route}: TypeError did not name 'tags': {exc}")
-        else:
-            wrong.append(f"{route}: unexpectedly accepted nested column on stream route")
 
     proj_ref = _strip_flat(dp.profile(pdf, columns=["id"]))
     for route, source in (
