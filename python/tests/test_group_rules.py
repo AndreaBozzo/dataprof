@@ -309,12 +309,9 @@ def test_overrides_and_exclude_in_python_and_cli(
     if result.verdict != "pass":
         wrong.append(f"override+exclude pass: {result.verdict} {_outcomes(result)}")
     text = str(result)
-    for snippet in (
-        'not_applicable: exclude_group [group "2019"]',
-        "not_applicable: exclude_group [group null]",
-    ):
-        if snippet not in text:
-            wrong.append(f"text missing {snippet!r}: {text}")
+    line = 'not_applicable: exclude_group [2 groups: "2019"; null]: '
+    if line not in text:
+        wrong.append(f"text missing {line!r}: {text}")
 
     # Schema validation on a result with exclude, override, and unmatched override.
     with_typo = report.check(
@@ -397,7 +394,11 @@ def test_overrides_and_exclude_in_python_and_cli(
         ]
     )
     out_plain, err_plain = capsys.readouterr()
-    if text_code != 0 or out_plain != "" or 'exclude_group [group "2019"]' not in err_plain:
+    if (
+        text_code != 0
+        or out_plain != ""
+        or 'exclude_group [2 groups: "2019"; null]' not in err_plain
+    ):
         wrong.append(f"cli text-only: code={text_code} out={out_plain!r} err={err_plain!r}")
 
     # Bad inputs raise ValueError naming the full path.
@@ -447,3 +448,53 @@ def test_the_command_line_profiles_overrides_whose_bounds_cross(
         (["A"], "passed"),
         (["B"], "failed"),
     ]
+
+
+def test_the_summary_puts_failures_before_excluded_groups(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    excluded = [f"x{n}" for n in range(8)]
+    source = tmp_path / "rows.csv"
+    source.write_text(
+        "g,v\n" + "".join(f"{name},\n" for name in excluded) + "z,\n", encoding="utf-8"
+    )
+    policy: dict[str, Any] = {
+        "groups": {
+            "max_null_count": {"v": 0},
+            "max_date_age": {"v": 1},
+            "exclude": [*excluded, "typo", "gone"],
+        }
+    }
+    path = tmp_path / "policy.json"
+    path.write_text(json.dumps(policy), encoding="utf-8")
+    expected = [
+        'failed: max_null_count [v, group "z"]',
+        'not_evaluated: max_date_age [v, group "z"]',
+        'not_applicable: exclude_group [8 groups: "x0"; "x1"; "x2"; "x3"; "x4"; 3 more]: '
+        "the policy leaves this group out of its rules",
+        'not_applicable: exclude_group [2 groups: "typo"; "gone"]: '
+        "no group in the rows read has this key",
+    ]
+
+    def check_lines(text: str) -> list[str]:
+        return [line.strip() for line in text.splitlines() if ": " in line and "[" in line]
+
+    result = dp.profile(source, group_by="g").check(**policy)
+    texts = {"str": str(result)}
+    flags = ["--group-by", "g", "--policy", str(path)]
+    assert entrypoint.main([str(source), *flags]) == 1
+    texts["one source"] = capsys.readouterr().err
+    other = tmp_path / "other.csv"
+    other.write_bytes(source.read_bytes())
+    entrypoint.main([str(source), str(other), *flags])
+    texts["two sources"] = capsys.readouterr().err
+
+    for form, text in texts.items():
+        lines = check_lines(text)
+        wanted = expected * 2 if form == "two sources" else expected
+        assert len(lines) == len(wanted), (form, text)
+        for line, start in zip(lines, wanted):
+            assert line.startswith(start), (form, text)
+    # The document keeps one check per group, in evaluation order.
+    codes = [check.code for check in result.checks]
+    assert codes.count("exclude_group") == 10

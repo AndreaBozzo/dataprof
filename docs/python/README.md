@@ -2415,7 +2415,8 @@ requires CSV input.
 
 Human summaries go to stderr and include the verdict, checks that did not
 pass with the values they observed and expected, and any schema-change
-diagnostics. With `--json`, a single-source
+diagnostics. Failed checks come first, then the undecided ones. Excluded groups
+share one line that names the first five. The JSON result lists every check. With `--json`, a single-source
 check writes the `QualityGateResult.to_json()` document to stdout. It starts
 with `"schema_version": 1` from 0.15 and follows the
 [gate result schema](../schema/README.md#gate-result-json-schema);
