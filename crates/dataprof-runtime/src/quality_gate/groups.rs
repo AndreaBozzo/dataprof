@@ -755,9 +755,10 @@ impl QualityPolicy {
             check.expected = Expectation::Analyzed;
             check.status = CheckStatus::NotApplicable;
             check.message = if null_group && reads_as_null(report, columns, &excluded.written) {
-                format!("no group in the source has this key; {NULL_KEY}")
+                format!("no group in the rows read has this key; {NULL_KEY}")
             } else {
-                "no group in the source has this key".to_string()
+                // Partial scans read this too, so it does not speak for the source.
+                "no group in the rows read has this key".to_string()
             };
             checks.push(check);
         }

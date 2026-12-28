@@ -1242,7 +1242,7 @@ fn excluded_groups_skip_absolute_change_and_removed_rules_and_stay_visible() {
             let expect_msg = if matches!(key, "2020" | "2022") {
                 "leaves this group out"
             } else {
-                "no group in the source has this key"
+                "no group in the rows read has this key"
             };
             if !check.message.contains(expect_msg) {
                 wrong.push(format!("exclude message for {key}: {}", check.message));
@@ -1379,6 +1379,23 @@ fn unmatched_override_fails_full_scan_and_is_undecided_on_partial_scan() {
             verdict(&partial_res),
             lines(&partial_res)
         ));
+    }
+
+    // An unmatched exclude says what was read, not what the source holds: the
+    // source has EMEA, the two rows read do not.
+    let partial_exclude = gate(&partial, json!({"min_rows": 1, "exclude": ["EMEA"]}));
+    let absent = partial_exclude
+        .checks
+        .iter()
+        .find(|check| check.code == dataprof::CheckCode::ExcludeGroup)
+        .map(|check| (check.status.clone(), check.message.as_str()));
+    if absent
+        != Some((
+            dataprof::CheckStatus::NotApplicable,
+            "no group in the rows read has this key",
+        ))
+    {
+        wrong.push(format!("partial unmatched exclude: {absent:?}"));
     }
 
     // Partial scan under observed: unmatched override fails.
