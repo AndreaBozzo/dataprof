@@ -499,21 +499,6 @@ impl QualityPolicy {
             }
         };
 
-        let mut checks = Vec::new();
-        if !policy.rules.is_empty() {
-            let mut check = self.group_check(CheckCode::GroupsListed, None, scan);
-            check.expected = Expectation::Analyzed;
-            check.observed = Some(MetricValue::Count(items.len()));
-            check.message = "the rules were applied to every group of the source".to_string();
-            if let Some(gap) = self.full_source_gap(scan) {
-                check.status = CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete { gap });
-                check.message = "the rules were applied to every group read, and the rows that \
-                                 were not read may hold another group"
-                    .to_string();
-            }
-            checks.push(check);
-        }
-
         let decimal = columns.first().is_some_and(|name| {
             report
                 .column_profiles
@@ -522,22 +507,6 @@ impl QualityPolicy {
                 .and_then(|profile| profile.native_type.as_ref())
                 .is_some_and(NativeType::declares_decimal)
         });
-        let null_group = items.iter().any(|item| item.key.first() == Some(&None));
-        for named in &policy.require {
-            let found = items
-                .iter()
-                .any(|item| named.matches(&item.key, order, decimal));
-            let wanted = named.resolved_key(order, decimal);
-            let mut check = self.require_group_check(wanted, found, order, scan);
-            if check.status == CheckStatus::Failed
-                && null_group
-                && reads_as_null(report, columns, &named.written)
-            {
-                check.message = NULL_KEY.to_string();
-            }
-            checks.push(check);
-        }
-
         let mut exclude_matched = vec![false; policy.exclude.len()];
         let mut override_matched = vec![false; policy.overrides.len()];
         let mut item_actions = Vec::with_capacity(items.len());
@@ -573,6 +542,50 @@ impl QualityPolicy {
                 ItemAction::Shared
             };
             item_actions.push(action);
+        }
+
+        let mut checks = Vec::new();
+        if !policy.rules.is_empty() {
+            let mut check = self.group_check(CheckCode::GroupsListed, None, scan);
+            check.expected = Expectation::Analyzed;
+            check.observed = Some(MetricValue::Count(items.len()));
+            let skipped = item_actions
+                .iter()
+                .any(|action| matches!(action, ItemAction::Excluded | ItemAction::Conflict(_)));
+            check.message = match (self.full_source_gap(scan), skipped) {
+                (Some(gap), _) => {
+                    check.status =
+                        CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete { gap });
+                    if skipped {
+                        "the rows that were not read may hold another group"
+                    } else {
+                        "the rules were applied to every group read, and the rows that \
+                         were not read may hold another group"
+                    }
+                }
+                (None, false) if scan.gap().is_none() => {
+                    "the rules were applied to every group of the source"
+                }
+                (None, _) => "the report lists every group in the rows read",
+            }
+            .to_string();
+            checks.push(check);
+        }
+
+        let null_group = items.iter().any(|item| item.key.first() == Some(&None));
+        for named in &policy.require {
+            let found = items
+                .iter()
+                .any(|item| named.matches(&item.key, order, decimal));
+            let wanted = named.resolved_key(order, decimal);
+            let mut check = self.require_group_check(wanted, found, order, scan);
+            if check.status == CheckStatus::Failed
+                && null_group
+                && reads_as_null(report, columns, &named.written)
+            {
+                check.message = NULL_KEY.to_string();
+            }
+            checks.push(check);
         }
 
         let side = match baseline {

@@ -260,8 +260,13 @@ fn a_group_a_partial_scan_missed_is_undecided() {
         r#"{"scope": "observed", "groups": {"min_rows": 1, "require": ["EMEA"]}}"#,
     )
     .unwrap();
+    let result = observed.policy().evaluate(&partial).unwrap();
+    assert_eq!(
+        result.checks[0].message,
+        "the report lists every group in the rows read"
+    );
     assert_gate(
-        &observed.policy().evaluate(&partial).unwrap(),
+        &result,
         "fail",
         &[
             "groups_listed passed",
@@ -1314,6 +1319,10 @@ fn excluded_groups_skip_absolute_change_and_removed_rules_and_stay_visible() {
             lines(&result)
         ));
     }
+    assert_eq!(
+        result.checks[0].message,
+        "the report lists every group in the rows read"
+    );
     // Excluded groups are never `passed`, and messages distinguish present vs absent.
     for check in &result.checks {
         if check.code == dataprof::CheckCode::ExcludeGroup {
