@@ -2401,8 +2401,7 @@ impl QualityPolicy {
 
     /// Merge a group override's rules on top of these shared group rules (#1698).
     ///
-    /// Every field of [`QualityPolicy`] is destructured without `..`, so adding
-    /// a rule later forces deciding how it merges.
+    /// The exhaustive initializer makes each new rule choose a merge strategy.
     pub(super) fn merge_override(&self, overrides: &Self) -> Self {
         fn merge_map<V: Clone>(
             base: &BTreeMap<String, V>,
@@ -2418,150 +2417,94 @@ impl QualityPolicy {
             base.union(over).cloned().collect()
         }
 
-        let Self {
-            min_rows,
-            min_quality_score,
-            min_dimension_scores,
-            max_null_percentage,
-            max_null_percentage_any,
-            max_null_count,
-            max_null_count_any,
-            max_invalid_percentage,
-            max_invalid_count,
-            max_duplicate_rows,
-            unique_columns,
-            unique_keys,
-            max_date_age,
-            max_date_gap,
-            min_value,
-            max_value,
-            column_types,
-            allowed_values,
-            require_metrics,
-            max_quality_score_drop,
-            max_dimension_score_drops,
-            max_null_percentage_increase,
-            max_null_percentage_increase_any,
-            max_null_count_increase,
-            max_null_count_increase_any,
-            forbid_value_changes,
-            forbid_new_values,
-            forbid_date_regression,
-            max_date_lag_increase,
-            max_unchanged_days,
-            max_distinct_drop,
-            max_distinct_drop_any,
-            max_row_count_drop,
-            max_row_count_growth,
-            require_columns,
-            exact_columns,
-            forbid_removed_columns,
-            forbid_added_columns,
-            forbid_findings,
-            groups,
-            timeliness_clock,
-            scope,
-        } = self;
-        let Self {
-            min_rows: o_min_rows,
-            min_quality_score: o_min_quality_score,
-            min_dimension_scores: o_min_dimension_scores,
-            max_null_percentage: o_max_null_percentage,
-            max_null_percentage_any: o_max_null_percentage_any,
-            max_null_count: o_max_null_count,
-            max_null_count_any: o_max_null_count_any,
-            max_invalid_percentage: o_max_invalid_percentage,
-            max_invalid_count: o_max_invalid_count,
-            max_duplicate_rows: o_max_duplicate_rows,
-            unique_columns: o_unique_columns,
-            unique_keys: o_unique_keys,
-            max_date_age: o_max_date_age,
-            max_date_gap: o_max_date_gap,
-            min_value: o_min_value,
-            max_value: o_max_value,
-            column_types: o_column_types,
-            allowed_values: o_allowed_values,
-            require_metrics: o_require_metrics,
-            max_quality_score_drop: o_max_quality_score_drop,
-            max_dimension_score_drops: o_max_dimension_score_drops,
-            max_null_percentage_increase: o_max_null_percentage_increase,
-            max_null_percentage_increase_any: o_max_null_percentage_increase_any,
-            max_null_count_increase: o_max_null_count_increase,
-            max_null_count_increase_any: o_max_null_count_increase_any,
-            forbid_value_changes: o_forbid_value_changes,
-            forbid_new_values: o_forbid_new_values,
-            forbid_date_regression: o_forbid_date_regression,
-            max_date_lag_increase: o_max_date_lag_increase,
-            max_unchanged_days: o_max_unchanged_days,
-            max_distinct_drop: o_max_distinct_drop,
-            max_distinct_drop_any: o_max_distinct_drop_any,
-            max_row_count_drop: o_max_row_count_drop,
-            max_row_count_growth: o_max_row_count_growth,
-            require_columns: o_require_columns,
-            exact_columns: o_exact_columns,
-            forbid_removed_columns: o_forbid_removed_columns,
-            forbid_added_columns: o_forbid_added_columns,
-            forbid_findings: o_forbid_findings,
-            groups: o_groups,
-            timeliness_clock: _,
-            scope: _,
-        } = overrides;
-
-        // Whole-table rules are refused in both shared group rules and overrides.
-        let mut merged_require_metrics = require_metrics.clone();
-        merged_require_metrics.extend(o_require_metrics.iter().copied());
-
         Self {
-            min_rows: o_min_rows.or(*min_rows),
-            min_quality_score: o_min_quality_score.or(*min_quality_score),
-            min_dimension_scores: merge_map(min_dimension_scores, o_min_dimension_scores),
-            max_null_percentage: merge_map(max_null_percentage, o_max_null_percentage),
-            max_null_percentage_any: o_max_null_percentage_any.or(*max_null_percentage_any),
-            max_null_count: merge_map(max_null_count, o_max_null_count),
-            max_null_count_any: o_max_null_count_any.or(*max_null_count_any),
-            max_invalid_percentage: merge_map(max_invalid_percentage, o_max_invalid_percentage),
-            max_invalid_count: merge_map(max_invalid_count, o_max_invalid_count),
-            max_duplicate_rows: o_max_duplicate_rows.or(*max_duplicate_rows),
-            unique_columns: merge_set(unique_columns, o_unique_columns),
-            unique_keys: merge_set(unique_keys, o_unique_keys),
-            max_date_age: merge_map(max_date_age, o_max_date_age),
-            max_date_gap: merge_map(max_date_gap, o_max_date_gap),
-            min_value: merge_map(min_value, o_min_value),
-            max_value: merge_map(max_value, o_max_value),
-            column_types: merge_map(column_types, o_column_types),
-            allowed_values: merge_map(allowed_values, o_allowed_values),
-            require_metrics: merged_require_metrics,
-            max_quality_score_drop: o_max_quality_score_drop.or(*max_quality_score_drop),
+            min_rows: overrides.min_rows.or(self.min_rows),
+            min_quality_score: overrides.min_quality_score.or(self.min_quality_score),
+            min_dimension_scores: merge_map(
+                &self.min_dimension_scores,
+                &overrides.min_dimension_scores,
+            ),
+            max_null_percentage: merge_map(
+                &self.max_null_percentage,
+                &overrides.max_null_percentage,
+            ),
+            max_null_percentage_any: overrides
+                .max_null_percentage_any
+                .or(self.max_null_percentage_any),
+            max_null_count: merge_map(&self.max_null_count, &overrides.max_null_count),
+            max_null_count_any: overrides.max_null_count_any.or(self.max_null_count_any),
+            max_invalid_percentage: merge_map(
+                &self.max_invalid_percentage,
+                &overrides.max_invalid_percentage,
+            ),
+            max_invalid_count: merge_map(&self.max_invalid_count, &overrides.max_invalid_count),
+            max_duplicate_rows: overrides.max_duplicate_rows.or(self.max_duplicate_rows),
+            unique_columns: merge_set(&self.unique_columns, &overrides.unique_columns),
+            unique_keys: merge_set(&self.unique_keys, &overrides.unique_keys),
+            max_date_age: merge_map(&self.max_date_age, &overrides.max_date_age),
+            max_date_gap: merge_map(&self.max_date_gap, &overrides.max_date_gap),
+            min_value: merge_map(&self.min_value, &overrides.min_value),
+            max_value: merge_map(&self.max_value, &overrides.max_value),
+            column_types: merge_map(&self.column_types, &overrides.column_types),
+            allowed_values: merge_map(&self.allowed_values, &overrides.allowed_values),
+            require_metrics: self
+                .require_metrics
+                .iter()
+                .chain(&overrides.require_metrics)
+                .copied()
+                .collect(),
+            max_quality_score_drop: overrides
+                .max_quality_score_drop
+                .or(self.max_quality_score_drop),
             max_dimension_score_drops: merge_map(
-                max_dimension_score_drops,
-                o_max_dimension_score_drops,
+                &self.max_dimension_score_drops,
+                &overrides.max_dimension_score_drops,
             ),
             max_null_percentage_increase: merge_map(
-                max_null_percentage_increase,
-                o_max_null_percentage_increase,
+                &self.max_null_percentage_increase,
+                &overrides.max_null_percentage_increase,
             ),
-            max_null_percentage_increase_any: o_max_null_percentage_increase_any
-                .or(*max_null_percentage_increase_any),
-            max_null_count_increase: merge_map(max_null_count_increase, o_max_null_count_increase),
-            max_null_count_increase_any: o_max_null_count_increase_any
-                .or(*max_null_count_increase_any),
-            forbid_value_changes: merge_set(forbid_value_changes, o_forbid_value_changes),
-            forbid_new_values: merge_set(forbid_new_values, o_forbid_new_values),
-            forbid_date_regression: merge_set(forbid_date_regression, o_forbid_date_regression),
-            max_date_lag_increase: merge_map(max_date_lag_increase, o_max_date_lag_increase),
-            max_unchanged_days: o_max_unchanged_days.or(*max_unchanged_days),
-            max_distinct_drop: merge_map(max_distinct_drop, o_max_distinct_drop),
-            max_distinct_drop_any: o_max_distinct_drop_any.or(*max_distinct_drop_any),
-            max_row_count_drop: o_max_row_count_drop.or(*max_row_count_drop),
-            max_row_count_growth: o_max_row_count_growth.or(*max_row_count_growth),
-            require_columns: merge_set(require_columns, o_require_columns),
-            exact_columns: o_exact_columns.clone().or_else(|| exact_columns.clone()),
-            forbid_removed_columns: *forbid_removed_columns || *o_forbid_removed_columns,
-            forbid_added_columns: *forbid_added_columns || *o_forbid_added_columns,
-            forbid_findings: merge_set(forbid_findings, o_forbid_findings),
-            groups: o_groups.clone().or_else(|| groups.clone()),
-            timeliness_clock: *timeliness_clock,
-            scope: *scope,
+            max_null_percentage_increase_any: overrides
+                .max_null_percentage_increase_any
+                .or(self.max_null_percentage_increase_any),
+            max_null_count_increase: merge_map(
+                &self.max_null_count_increase,
+                &overrides.max_null_count_increase,
+            ),
+            max_null_count_increase_any: overrides
+                .max_null_count_increase_any
+                .or(self.max_null_count_increase_any),
+            forbid_value_changes: merge_set(
+                &self.forbid_value_changes,
+                &overrides.forbid_value_changes,
+            ),
+            forbid_new_values: merge_set(&self.forbid_new_values, &overrides.forbid_new_values),
+            forbid_date_regression: merge_set(
+                &self.forbid_date_regression,
+                &overrides.forbid_date_regression,
+            ),
+            max_date_lag_increase: merge_map(
+                &self.max_date_lag_increase,
+                &overrides.max_date_lag_increase,
+            ),
+            max_unchanged_days: overrides.max_unchanged_days.or(self.max_unchanged_days),
+            max_distinct_drop: merge_map(&self.max_distinct_drop, &overrides.max_distinct_drop),
+            max_distinct_drop_any: overrides
+                .max_distinct_drop_any
+                .or(self.max_distinct_drop_any),
+            max_row_count_drop: overrides.max_row_count_drop.or(self.max_row_count_drop),
+            max_row_count_growth: overrides.max_row_count_growth.or(self.max_row_count_growth),
+            require_columns: merge_set(&self.require_columns, &overrides.require_columns),
+            exact_columns: overrides
+                .exact_columns
+                .clone()
+                .or_else(|| self.exact_columns.clone()),
+            forbid_removed_columns: self.forbid_removed_columns || overrides.forbid_removed_columns,
+            forbid_added_columns: self.forbid_added_columns || overrides.forbid_added_columns,
+            forbid_findings: merge_set(&self.forbid_findings, &overrides.forbid_findings),
+            groups: overrides.groups.clone().or_else(|| self.groups.clone()),
+            timeliness_clock: self.timeliness_clock,
+            scope: self.scope,
         }
     }
 
