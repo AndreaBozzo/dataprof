@@ -16,7 +16,8 @@
 use std::ffi::CStr;
 use std::sync::Arc;
 
-use arrow::array::{RecordBatch, StructArray};
+use arrow::array::{ArrayData, OffsetSizeTrait, RecordBatch, StructArray};
+use arrow::buffer::Buffer;
 use arrow::datatypes::{DataType, Schema, SchemaRef};
 use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema};
 use arrow::ffi_stream::FFI_ArrowArrayStream;
@@ -178,26 +179,55 @@ impl ImportedStream {
     }
 }
 
-// arrow-rs checks that each struct child covers offset + length, but slicing
-// the parent can hide a mismatch between siblings. Check before slicing,
-// allowing equally long children to extend past the end of a parent slice.
-fn check_struct_lengths(data: &arrow::array::ArrayData) -> PyResult<()> {
-    let children = data.child_data();
-    if matches!(data.data_type(), DataType::Struct(_))
-        && children
-            .windows(2)
-            .any(|pair| pair[0].len() != pair[1].len())
-    {
-        return Err(PyValueError::new_err(
-            "Arrow stream batch violates the Arrow columnar spec: struct children have different lengths",
-        ));
-    }
-    for child in children {
-        if !child.child_data().is_empty() {
-            check_struct_lengths(child)?;
+/// Drop the child values that no row of `data` refers to. A producer that cuts
+/// one long list column into small batches exports the whole child with each of
+/// them, and validating and sorting it again per batch would be quadratic.
+///
+/// Expects `data.validate()` to have passed, which covers child lengths. The
+/// offsets of the slice are still unchecked, so a list with one out of range is
+/// returned as it came, for `validate_full()` to refuse.
+fn trim_children(data: ArrayData) -> ArrayData {
+    let (offset, len) = (data.offset(), data.len());
+    let trimmed = match data.data_type() {
+        DataType::Struct(_) => {
+            let children = data.child_data().iter();
+            let children = children.map(|child| trim_children(child.slice(offset, len)));
+            let children = children.collect();
+            data.into_builder().offset(0).child_data(children)
         }
+        DataType::FixedSizeList(_, size) => {
+            let size = *size as usize; // `validate()` refuses a negative size
+            let child = data.child_data()[0].slice(offset * size, len * size);
+            let children = vec![trim_children(child)];
+            data.into_builder().offset(0).child_data(children)
+        }
+        DataType::List(_) | DataType::Map(_, _) => return trim_list::<i32>(data),
+        DataType::LargeList(_) => return trim_list::<i64>(data),
+        _ => return data,
+    };
+    // SAFETY: the caller runs `validate_full()` before any typed access.
+    unsafe { trimmed.build_unchecked() }
+}
+
+fn trim_list<O: OffsetSizeTrait>(data: ArrayData) -> ArrayData {
+    if data.is_empty() {
+        return ArrayData::new_empty(data.data_type());
     }
-    Ok(())
+    let offsets = &data.buffer::<O>(0)[..=data.len()];
+    let (first, last) = (offsets[0], offsets[data.len()]);
+    let child = &data.child_data()[0];
+    let (Some(start), Some(end)) = (first.to_usize(), last.to_usize()) else {
+        return data;
+    };
+    if end > child.len() || offsets.iter().any(|o| *o < first || *o > last) {
+        return data;
+    }
+    let child = trim_children(child.slice(start, end - start));
+    let offsets: Buffer = offsets.iter().map(|o| *o - first).collect();
+    let trimmed = data.into_builder().offset(0);
+    let trimmed = trimmed.buffers(vec![offsets]).child_data(vec![child]);
+    // SAFETY: as in `trim_children`.
+    unsafe { trimmed.build_unchecked() }
 }
 
 fn import_ffi_array_to_batch(
@@ -219,15 +249,11 @@ fn import_ffi_array_to_batch(
             "Arrow stream batch violates the Arrow columnar spec: ",
         )
     })?;
-    for column in data.child_data() {
-        if column.data_type().is_nested() {
-            check_struct_lengths(column)?;
-        }
-    }
     let data = match remaining {
         Some(limit) => data.slice(0, limit.min(data.len())),
         None => data,
     };
+    let data = trim_children(data);
     // Value validation is O(n), so only validate the requested row slice.
     data.validate_full().map_err(|error| {
         arrow_error_to_py(

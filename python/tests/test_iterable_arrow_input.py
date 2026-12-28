@@ -760,6 +760,36 @@ def test_nested_batch_boundaries_and_parquet(tmp_path):
     assert not wrong, wrong
 
 
+def test_a_batch_only_reads_the_child_values_its_rows_refer_to():
+    """Slices export the whole child, so reading all of it per batch is quadratic (#1537).
+
+    The value no row refers to is invalid UTF-8, which a full read refuses.
+    """
+    offsets = pa.py_buffer(pa.array([0, 1, 2, 3], pa.int32()).buffers()[1])
+    text = pa.StringArray.from_buffers(3, offsets, pa.py_buffer(b"a\xffa"))
+    items = pa.StructArray.from_arrays([text], names=["x"])
+    numbers = pa.array([1, 2, 1])
+    columns = {
+        "list": pa.ListArray.from_arrays(pa.array([0, 1, 2, 3], pa.int32()), text),
+        "large": pa.LargeListArray.from_arrays(pa.array([0, 1, 2, 3], pa.int64()), items),
+        "fixed": pa.FixedSizeListArray.from_arrays(text, 1),
+        "map": pa.MapArray.from_arrays(pa.array([0, 1, 2, 3], pa.int32()), text, numbers),
+    }
+    columns["struct"] = pa.StructArray.from_arrays([columns["list"]], names=["x"])
+    columns["lists"] = pa.ListArray.from_arrays(pa.array([0, 1, 2, 3], pa.int32()), columns["list"])
+    wrong = []
+    for name, column in columns.items():
+        table = pa.table({"v": column})
+        rows = [table.slice(0, 1), table.slice(2, 1)]
+        clean = pa.table({"v": pa.array([column[0].as_py(), column[2].as_py()], column.type)})
+        actual, expected = _nested_result(rows), _nested_result(clean)
+        if actual != expected:
+            wrong.append((name, actual if not isinstance(actual[0], dict) else "different report"))
+        if _nested_result([table])[0] is not ValueError:
+            wrong.append((name, "accepted the invalid value"))
+    assert not wrong, wrong
+
+
 def test_nested_stream_options():
     table = pa.table({"v": [[1], [], None, [1]], "city": ["NA", "A", "B", "NA"]})
     wrong = []

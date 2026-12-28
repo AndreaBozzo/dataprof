@@ -650,9 +650,13 @@ def test_invalid_nested_c_arrays_raise_value_error():
             return schema, capsule
 
     struct = pa.array([{"x": i, "y": i} for i in range(3)])
+    # Longer children cover every row, so they read as on the Table route.
+    longer = dataprof.profile([Producer(struct.slice(0, 2), "unequal")])
+    expected = dataprof.profile(pa.table({"nested": struct.slice(0, 2)}))
+    assert longer.to_dict()["columns"] == expected.to_dict()["columns"]
+
     cases = [
         (struct, "short"),
-        (struct.slice(0, 2), "unequal"),
         (pa.array([[1, 2], [3, 4]], pa.list_(pa.int64(), 2)), "short"),
     ]
     for kind in (pa.list_(pa.int64()), pa.large_list(pa.int64()), pa.map_(pa.int64(), pa.int64())):
@@ -661,9 +665,12 @@ def test_invalid_nested_c_arrays_raise_value_error():
         cases.extend((pa.array(values, kind), defect) for defect in (-1, 3, 4, "short"))
 
     wrong = []
-    for values, defect in cases:
+    # A row limit can turn a bad interior offset into the last one. Offset 3 is then in range.
+    runs = [(values, defect, None) for values, defect in cases]
+    runs.extend((values, defect, 1) for values, defect in cases if defect != 3)
+    for values, defect, max_rows in runs:
         try:
-            dataprof.profile([Producer(values, defect)])
+            dataprof.profile([Producer(values, defect)], max_rows=max_rows)
         except ValueError:
             continue
         except Exception as exc:
