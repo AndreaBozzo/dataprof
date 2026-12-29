@@ -1583,6 +1583,17 @@
             "null"
           ]
         },
+        "nested_records": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NestedRecords"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Arrays of objects a JSON document holds under its keys, which were not\nread as rows.\n\nAbsent where the question does not arise or was not checked: input that\nis not a JSON document (JSON Lines included), a document left unread\nunder a row cap of zero, and reports written before 0.17."
+        },
         "ragged_row_count": {
           "description": "Number of data rows whose field count differed from the header's.\n\nThese rows were recovered (extra trailing fields dropped, missing\ntrailing fields padded to null) so profiling continued, but each one\nis a structural violation in the source. A nonzero value means the file\ndid not parse cleanly even though a report was produced. `None` means\nthe document did not record the count (for example, a pre-0.10 document\nor one that omitted the field); an explicit `null` is malformed.",
           "format": "uint",
@@ -2092,6 +2103,45 @@
       "required": [
         "system",
         "name"
+      ],
+      "type": "object"
+    },
+    "NestedRecordArray": {
+      "description": "One array of objects inside a JSON document.",
+      "properties": {
+        "pointer": {
+          "description": "Where the array is, as a JSON Pointer (RFC 6901), such as `/records` or\n`/result/records`.",
+          "type": "string"
+        },
+        "records": {
+          "description": "Number of objects in the array.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pointer",
+        "records"
+      ],
+      "type": "object"
+    },
+    "NestedRecords": {
+      "description": "Arrays of objects held under the keys of a JSON document read as one object.\n\nA document such as `{\"meta\": {...}, \"records\": [{...}, {...}]}` is one\nrecord under the JSON grammar, so the objects of `records` are not rows of\nthe report. This says that they are there, and where.",
+      "properties": {
+        "arrays": {
+          "description": "Number of arrays holding at least one object, reached from the document\nthrough objects only. `0` means the document was checked and has none.\nAn array inside another array is not looked into.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "largest": {
+          "$ref": "#/$defs/NestedRecordArray",
+          "description": "The array that holds the most objects, the first in the document when\nseveral hold as many. Absent exactly when `arrays` is `0`."
+        }
+      },
+      "required": [
+        "arrays"
       ],
       "type": "object"
     },
@@ -3268,6 +3318,16 @@
           "type": [
             "number",
             "null"
+          ]
+        },
+        "nested_records": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NestedRecords"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "ragged_row_count": {

@@ -77,6 +77,9 @@ def _caveats(report: Any) -> list[str]:
         if value in (None, False, 0):
             continue
         lines.append(f"  {name}: {value}")
+    nested = getattr(report, "nested_records", None)
+    if nested and nested["arrays"]:
+        lines.append(f"  nested_records: {nested['largest']} (read as one row, not as a table)")
     if not report.source_exhausted:
         lines.append("  source_exhausted: False (the source was not read to the end)")
     return lines

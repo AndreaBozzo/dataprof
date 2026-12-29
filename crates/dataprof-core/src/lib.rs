@@ -49,7 +49,10 @@ pub use analysis_options::{
 pub use classification::{DataType, LexicalClass, PatternCategory, TypeHomogeneity};
 pub use config::{IsoQualityConfig, QualityScoreWeights};
 pub use errors::DataProfilerError;
-pub use execution::{ExecutionMetadata, RecoveryEvent, RecoveryKind, TruncationReason};
+pub use execution::{
+    ExecutionMetadata, NestedRecordArray, NestedRecords, RecoveryEvent, RecoveryKind,
+    TruncationReason,
+};
 #[doc(hidden)]
 pub use io::Utf8BomReader;
 pub use locale::Locale;

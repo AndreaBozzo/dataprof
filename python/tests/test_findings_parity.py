@@ -96,6 +96,7 @@ def test_every_rule_and_reason_is_covered(cases: list[dict[str, Any]]):
         "key_duplicates",
         "locale_numbers",
         "mixed_types",
+        "nested_records",
         "null_heavy",
         "partial_scan",
         "ragged_rows",

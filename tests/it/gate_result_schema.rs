@@ -258,6 +258,7 @@ fn the_schema_keeps_every_published_name() {
                 "key_duplicates",
                 "locale_numbers",
                 "mixed_types",
+                "nested_records",
                 "null_heavy",
                 "numeric_dates",
                 "partial_scan",

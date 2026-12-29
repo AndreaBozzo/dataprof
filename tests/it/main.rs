@@ -110,6 +110,7 @@ mod month_name_dates;
 #[cfg(feature = "parquet")]
 mod nested_columns;
 mod nested_duplicate_rows;
+mod nested_records;
 mod null_count_increase_gate;
 mod null_markers;
 mod null_tokens_reader;

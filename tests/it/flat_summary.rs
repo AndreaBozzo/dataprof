@@ -132,6 +132,7 @@ fn all_readers_agree_across_field_mutation_matrix() {
         &["execution", "error_count"],
         &["execution", "ragged_row_count"],
         &["execution", "unterminated_quote"],
+        &["execution", "nested_records"],
         &["execution", "sampling_applied"],
         &["execution", "sampling_ratio"],
         &["execution", "sampled_row_ranges"],

@@ -906,6 +906,20 @@ class ProfileReport:
         return self._report.unterminated_quote
 
     @property
+    def nested_records(self) -> dict[str, _Any] | None:
+        """Arrays of objects a JSON document holds under its keys.
+
+        A document such as ``{"meta": {...}, "records": [{...}, ...]}`` is one
+        record, so the objects of ``records`` are not rows of this report.
+        ``arrays`` counts such arrays, and ``largest`` gives the one holding
+        the most objects as ``{"pointer": "/records", "records": 100}``.
+        ``{"arrays": 0}`` means the document was checked and has none.
+        ``None`` means it was not checked: input that is not a JSON document
+        (JSON Lines included), or a report written before 0.17.
+        """
+        return self._report.nested_records
+
+    @property
     def _schema_version(self) -> int:
         """The schema version the report was written with; 0 before 0.10.
 
@@ -1088,6 +1102,9 @@ class ProfileReport:
         unterminated_quote = self.unterminated_quote
         if unterminated_quote is not None:
             _cast(dict[str, _Any], document["execution"])["unterminated_quote"] = unterminated_quote
+        nested_records = self.nested_records
+        if nested_records is not None:
+            _cast(dict[str, _Any], document["execution"])["nested_records"] = nested_records
         bindings = self.semantic_hint_bindings
         if bindings:
             document["semantic_hint_bindings"] = bindings
@@ -1607,8 +1624,8 @@ class ProfileReport:
                 One ``forbid_finding`` check per code, in code order,
                 carrying the findings it found. Under ``"full_source"``, a
                 finding about how the source was read (``partial_scan``,
-                ``delimiter_ambiguous``, ``header_not_split``) is decided on
-                any scan; one rows witness (``duplicate_rows``,
+                ``delimiter_ambiguous``, ``header_not_split``,
+                ``nested_records``) is decided on any scan; one rows witness (``duplicate_rows``,
                 ``key_duplicates``, ``future_dates``,
                 ``temporal_order_violations``, ``ragged_rows``,
                 ``records_skipped``, ``unterminated_quote``) fails a partial

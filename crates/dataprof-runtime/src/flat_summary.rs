@@ -11,8 +11,8 @@ use std::fmt;
 
 use dataprof_core::execution::RecoveryEvent;
 use dataprof_core::{
-    ColumnValueCounts, CsvSourceMetadata, DateGap, FileFormat, NativeType, QualityDimension,
-    QualityScoreWeights, SemanticHintBinding, SlashDateOrder, TypeHomogeneity,
+    ColumnValueCounts, CsvSourceMetadata, DateGap, FileFormat, NativeType, NestedRecords,
+    QualityDimension, QualityScoreWeights, SemanticHintBinding, SlashDateOrder, TypeHomogeneity,
 };
 use dataprof_metrics::{
     AccuracyMetrics, ColumnWithoutValueChecks, CompletenessMetrics, ConsistencyMetrics,
@@ -1245,6 +1245,7 @@ pub struct FlatExecution {
     pub error_count: Option<usize>,
     pub ragged_row_count: Option<usize>,
     pub unterminated_quote: Option<bool>,
+    pub nested_records: Option<NestedRecords>,
     pub sampling_applied: Option<bool>,
     pub sampling_ratio: Option<f64>,
     pub sampled_row_ranges: Option<Vec<[u64; 2]>>,
@@ -1595,11 +1596,11 @@ impl FlatSummary {
         self.schema_version_or_zero() != 0 && self.execution.ragged_row_count.is_some()
     }
 
-    /// Whether the summarized source was read as CSV, `None` when unknown
+    /// Whether the summarized source was read as `format`, `None` when unknown
     /// (e.g. a file summary written before 0.14 recorded `source_format`).
-    pub(crate) fn csv_source(&self) -> Option<bool> {
-        if let Some(format) = &self.source_format {
-            return Some(*format == FileFormat::Csv);
+    pub(crate) fn source_reads_as(&self, format: FileFormat) -> Option<bool> {
+        if let Some(source_format) = &self.source_format {
+            return Some(*source_format == format);
         }
         match self.source_type.as_deref() {
             Some("dataframe" | "query") => Some(false),
@@ -1657,6 +1658,7 @@ fn decode_execution(raw: &RawValue) -> Result<FlatExecution, FlatSummaryError> {
         error_count: reader.opt_nullable("error_count", "a non-negative integer or null")?,
         ragged_row_count: reader.opt_present("ragged_row_count", "a non-negative integer")?,
         unterminated_quote: reader.opt_nullable("unterminated_quote", "a boolean or null")?,
+        nested_records: reader.opt_nullable_nested("nested_records", "a mapping or null")?,
         sampling_applied: reader.opt_present("sampling_applied", "a boolean")?,
         sampling_ratio: reader.opt_nullable("sampling_ratio", "a finite number or null")?,
         sampled_row_ranges: reader.opt_nullable(

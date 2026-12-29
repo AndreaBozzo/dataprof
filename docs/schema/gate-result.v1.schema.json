@@ -969,6 +969,11 @@
           "type": "string"
         },
         {
+          "const": "nested_records",
+          "description": "A JSON document read as one object holds arrays of objects under its\nkeys, which were not read as rows.",
+          "type": "string"
+        },
+        {
           "const": "null_heavy",
           "description": "A column's null share is at or above the policy threshold.",
           "type": "string"
@@ -1697,7 +1702,7 @@
           "type": "object"
         },
         {
-          "description": "The report does not record what the rule needs to tell a zero from an\nunmeasured value: a document written before dataprof recorded it\n(ragged rows before 0.10, quality sample coverage before 0.12, how the\nkey column was chosen before 0.13), a flat summary that omits it, or a\nCSV scan that stopped before the end of its source, where the quote\nstate at the end was never checked.",
+          "description": "The report does not record what the rule needs to tell a zero from an\nunmeasured value: a document written before dataprof recorded it\n(ragged rows before 0.10, quality sample coverage before 0.12, how the\nkey column was chosen before 0.13, records under a key of a JSON\ndocument before 0.17), a flat summary that omits it, or a\nCSV scan that stopped before the end of its source, where the quote\nstate at the end was never checked.",
           "properties": {
             "reason": {
               "const": "unrecorded",

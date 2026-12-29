@@ -6,7 +6,8 @@
     "broken.jsonl": "{\"id\": 1, \"kind\": \"a\"}\n{\"id\": 2, \"kind\": \n{\"id\": 3, \"kind\": \"b\"}\n",
     "nested.jsonl": "{\"id\": 1, \"payload\": {\"k\": 1}}\n{\"id\": 2, \"payload\": {\"k\": 2}}\n{\"id\": 3, \"payload\": null}\n",
     "unclosed.csv": "id,text\n1,\"never closed\n2,x\n3,y\n",
-    "locale.csv": "id;prezzo;importo;peso;note\n1;10,50;1.234,56;1.5;consegna rapida\n2;20,00;2.345,67;2.5;1,5\n3;7,25;9.876,54;3,5;fragile\n4;3,10;12.000,00;4.5;ok\n5;1,99;500,00;5.5;da verificare\n6;;1.000.000,01;6.5;urgente\n"
+    "locale.csv": "id;prezzo;importo;peso;note\n1;10,50;1.234,56;1.5;consegna rapida\n2;20,00;2.345,67;2.5;1,5\n3;7,25;9.876,54;3,5;fragile\n4;3,10;12.000,00;4.5;ok\n5;1,99;500,00;5.5;da verificare\n6;;1.000.000,01;6.5;urgente\n",
+    "wrapped.json": "{\"meta\": {\"n\": 2}, \"records\": [{\"id\": 1}, {\"id\": 2}]}\n"
   },
   "cases": [
     {
@@ -1313,6 +1314,75 @@
           {
             "code": "future_dates",
             "reason": "not_assessed"
+          },
+          {
+            "code": "temporal_order_violations",
+            "reason": "not_assessed"
+          }
+        ]
+      }
+    },
+    {
+      "name": "records_under_a_key_are_reported",
+      "why": "The document is one object, so its two records are not rows (#1513).",
+      "options": {
+        "input": "wrapped.json"
+      },
+      "policy": {},
+      "expected": {
+        "findings": [
+          {
+            "code": "nested_records",
+            "severity": "warning",
+            "evidence": {
+              "arrays": 1,
+              "pointer": "/records",
+              "records": 2,
+              "rows_processed": 1
+            },
+            "summary": "the JSON document is one object that holds arrays of objects under its keys, and those objects were not read as rows"
+          }
+        ],
+        "not_evaluated": [
+          {
+            "code": "constant_column",
+            "reason": "not_computed",
+            "columns": [
+              "meta",
+              "records"
+            ]
+          },
+          {
+            "code": "future_dates",
+            "reason": "not_assessed"
+          },
+          {
+            "code": "key_duplicates",
+            "reason": "not_assessed"
+          },
+          {
+            "code": "locale_numbers",
+            "reason": "not_computed",
+            "columns": [
+              "meta",
+              "records"
+            ]
+          },
+          {
+            "code": "mixed_types",
+            "reason": "not_computed",
+            "columns": [
+              "meta",
+              "records"
+            ]
+          },
+          {
+            "code": "sensitive_pattern",
+            "reason": "not_computed",
+            "columns": [
+              "meta",
+              "records"
+            ]
           },
           {
             "code": "temporal_order_violations",
