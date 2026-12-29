@@ -7,7 +7,8 @@
 //! a short, deterministic list of [`Finding`]s.
 //!
 //! Findings are interpretation, not data cleaning: each one names what was
-//! observed and the evidence behind it, and none carries a raw cell value.
+//! observed and the evidence behind it, and none carries a raw cell value,
+//! though the pointer of `nested_records` names keys of the document.
 //!
 //! # Computed, not stored
 //!

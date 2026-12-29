@@ -230,7 +230,8 @@
 //! under [`PolicyScope::FullSource`] depends on what the finding is about:
 //!
 //! - how the source was read (`partial_scan`, `delimiter_ambiguous`,
-//!   `header_not_split`, `nested_records`): decided whatever the scan covered;
+//!   `header_not_split`, `nested_records`): decided whatever the scan covered,
+//!   except `nested_records` on a JSON document left unread under a zero cap;
 //! - something rows witness (`duplicate_rows`, `key_duplicates`, `ragged_rows`,
 //!   `records_skipped`, `unterminated_quote`): a finding fails, and no finding
 //!   passes only a scan that covered the source, as with `max_duplicate_rows`;

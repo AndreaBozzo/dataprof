@@ -224,6 +224,27 @@ fn a_json_report_that_does_not_record_it_is_inconclusive() {
 }
 
 #[test]
+fn a_count_that_disagrees_with_the_largest_array_is_refused() {
+    let (_, report) = routes("json", documents()[0].1).remove(0);
+    let document: Value = serde_json::from_str(&report.to_json().unwrap()).unwrap();
+    let load = |nested: Value| {
+        let mut document = document.clone();
+        document["execution"]["nested_records"] = nested;
+        serde_json::from_value::<ProfileReport>(document)
+    };
+    let largest = json!({"pointer": "/records", "records": 2});
+    for nested in [
+        json!({"arrays": 1}),
+        json!({"arrays": 1, "largest": null}),
+        json!({"arrays": 0, "largest": largest}),
+    ] {
+        let error = load(nested.clone()).expect_err(&nested.to_string());
+        assert!(error.to_string().contains("`largest`"), "{error}");
+    }
+    assert_eq!(verdict(&load(json!({"arrays": 0})).unwrap()), Verdict::Pass);
+}
+
+#[test]
 fn a_row_cap_does_not_hide_the_records() {
     let mut file = tempfile::Builder::new().suffix(".json").tempfile().unwrap();
     file.write_all(documents()[0].1.as_bytes()).unwrap();

@@ -915,7 +915,8 @@ class ProfileReport:
         the most objects as ``{"pointer": "/records", "records": 100}``.
         ``{"arrays": 0}`` means the document was checked and has none.
         ``None`` means it was not checked: input that is not a JSON document
-        (JSON Lines included), or a report written before 0.17.
+        (JSON Lines included), a document left unread under ``max_rows=0``, or
+        a report written before 0.17.
         """
         return self._report.nested_records
 
@@ -1625,7 +1626,9 @@ class ProfileReport:
                 carrying the findings it found. Under ``"full_source"``, a
                 finding about how the source was read (``partial_scan``,
                 ``delimiter_ambiguous``, ``header_not_split``,
-                ``nested_records``) is decided on any scan; one rows witness (``duplicate_rows``,
+                ``nested_records``) is decided on any scan, except
+                ``nested_records`` on a JSON document left unread under
+                ``max_rows=0``; one rows witness (``duplicate_rows``,
                 ``key_duplicates``, ``future_dates``,
                 ``temporal_order_violations``, ``ragged_rows``,
                 ``records_skipped``, ``unterminated_quote``) fails a partial
@@ -1828,7 +1831,8 @@ class ProfileReport:
         Each finding carries a stable ``code``, a ``severity`` (``"warning"``
         or ``"info"``), the ``column`` it concerns when it concerns one, the
         ``evidence`` that caused it, and a fixed ``summary`` sentence. No
-        finding carries a raw cell value. Findings are interpretation, not
+        finding carries a raw cell value, though the pointer of
+        ``nested_records`` names keys of the document. Findings are interpretation, not
         cleaning advice, and they are derived on demand rather than stored, so
         a loaded report yields the same findings as the one that was saved.
 

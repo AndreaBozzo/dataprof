@@ -75,9 +75,7 @@ pub enum TruncationReason {
 /// A document such as `{"meta": {...}, "records": [{...}, {...}]}` is one
 /// record under the JSON grammar, so the objects of `records` are not rows of
 /// the report. This says that they are there, and where.
-#[derive(
-    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
-)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
 #[non_exhaustive]
 pub struct NestedRecords {
     /// Number of arrays holding at least one object, reached from the document
@@ -102,6 +100,29 @@ pub struct NestedRecordArray {
     pub pointer: String,
     /// Number of objects in the array.
     pub records: usize,
+}
+
+/// Rejects a count that disagrees with `largest`. Taken as written, such a
+/// document would hold arrays and raise no finding, and a check would pass it.
+impl<'de> serde::Deserialize<'de> for NestedRecords {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename = "NestedRecords")]
+        struct Raw {
+            arrays: usize,
+            #[serde(default)]
+            largest: Option<NestedRecordArray>,
+        }
+        let Raw { arrays, largest } = Raw::deserialize(deserializer)?;
+        if (arrays > 0) != largest.is_some() {
+            return Err(serde::de::Error::custom(format!(
+                "nested_records: `largest` must be present exactly when `arrays` is above 0, \
+                 found `arrays` {arrays} {} `largest`",
+                if largest.is_some() { "with" } else { "without" }
+            )));
+        }
+        Ok(Self { arrays, largest })
+    }
 }
 
 impl NestedRecords {
