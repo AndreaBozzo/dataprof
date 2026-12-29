@@ -77,6 +77,15 @@ def _caveats(report: Any) -> list[str]:
         if value in (None, False, 0):
             continue
         lines.append(f"  {name}: {value}")
+    nested = getattr(report, "nested_records", None)
+    if nested and nested["arrays"]:
+        # The pointer is left out: its deeper keys come from inside a cell, and
+        # a key can be of any length.
+        lines.append(
+            f"  nested_records: arrays={nested['arrays']}, "
+            f"largest={nested['largest']['records']} objects "
+            "(read as one row; report.nested_records says where they are)"
+        )
     if not report.source_exhausted:
         lines.append("  source_exhausted: False (the source was not read to the end)")
     return lines

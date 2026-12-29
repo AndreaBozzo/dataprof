@@ -489,7 +489,12 @@ asked for.
 **`.json` — a standard JSON document.** Exactly one array of objects
 (`[{...}, {...}]`) or one object (`{...}`) as a single record. Whitespace is
 insignificant, so the document may be pretty-printed across as many lines as
-you like.
+you like. An object that holds its records under a key, such as
+`{"meta": {...}, "records": [{...}, ...]}` or a GeoJSON `FeatureCollection`, is
+still one record: the report has one row, `report.nested_records` says where the
+objects are, and the `nested_records` finding lets a check refuse the file
+(`forbid_findings=["nested_records"]`). To profile those records, load the file
+and pass the list: `dp.profile(json.load(file)["records"])`.
 
 **`.jsonl` — JSON Lines.** One record per physical line. A record may not span
 lines, and a line may not hold more than one value. Blank lines are separators

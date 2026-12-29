@@ -1372,6 +1372,18 @@ impl PyProfileReport {
         self.inner.execution.unterminated_quote
     }
 
+    /// Arrays of objects a JSON document holds under its keys, `None` where it
+    /// was not checked (not a JSON document, an older report).
+    #[getter]
+    fn nested_records<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+        self.inner
+            .execution
+            .nested_records
+            .as_ref()
+            .map(|nested| nested_records_py(py, nested))
+            .transpose()
+    }
+
     /// Version of the report schema the report was written with; `0` for a
     /// document written before schema versioning (a pre-0.10 report).
     #[getter]
@@ -2341,6 +2353,21 @@ pub(crate) fn source_identity_py<'py>(
     }
     if let Some(content_sha256) = &identity.content_sha256 {
         dict.set_item("content_sha256", content_sha256)?;
+    }
+    Ok(dict)
+}
+
+pub(crate) fn nested_records_py<'py>(
+    py: Python<'py>,
+    nested: &dataprof::NestedRecords,
+) -> PyResult<Bound<'py, PyDict>> {
+    let dict = PyDict::new(py);
+    dict.set_item("arrays", nested.arrays)?;
+    if let Some(largest) = &nested.largest {
+        let array = PyDict::new(py);
+        array.set_item("pointer", &largest.pointer)?;
+        array.set_item("records", largest.records)?;
+        dict.set_item("largest", array)?;
     }
     Ok(dict)
 }

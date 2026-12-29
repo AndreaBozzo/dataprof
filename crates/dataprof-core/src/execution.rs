@@ -70,6 +70,87 @@ pub enum TruncationReason {
     Timeout,
 }
 
+/// Arrays of objects held under the keys of a JSON document read as one object.
+///
+/// A document such as `{"meta": {...}, "records": [{...}, {...}]}` is one
+/// record under the JSON grammar, so the objects of `records` are not rows of
+/// the report. This says that they are there, and where.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
+#[non_exhaustive]
+pub struct NestedRecords {
+    /// Number of arrays holding at least one object, reached from the document
+    /// through objects only. `0` means the document was checked and has none.
+    /// An array inside another array is not looked into.
+    pub arrays: usize,
+    /// The array that holds the most objects, the first in the document when
+    /// several hold as many. Absent exactly when `arrays` is `0`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "NestedRecordArray")]
+    pub largest: Option<NestedRecordArray>,
+}
+
+/// One array of objects inside a JSON document.
+#[derive(
+    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[non_exhaustive]
+pub struct NestedRecordArray {
+    /// Where the array is, as a JSON Pointer (RFC 6901), such as `/records` or
+    /// `/result/records`.
+    pub pointer: String,
+    /// Number of objects in the array.
+    pub records: usize,
+}
+
+/// Rejects a count that disagrees with `largest`. Taken as written, such a
+/// document would hold arrays and raise no finding, and a check would pass it.
+impl<'de> serde::Deserialize<'de> for NestedRecords {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename = "NestedRecords")]
+        struct Raw {
+            arrays: usize,
+            #[serde(default)]
+            largest: Option<NestedRecordArray>,
+        }
+        let Raw { arrays, largest } = Raw::deserialize(deserializer)?;
+        if (arrays > 0) != largest.is_some() {
+            return Err(serde::de::Error::custom(format!(
+                "nested_records: `largest` must be present exactly when `arrays` is above 0, \
+                 found `arrays` {arrays} {} `largest`",
+                if largest.is_some() { "with" } else { "without" }
+            )));
+        }
+        Ok(Self { arrays, largest })
+    }
+}
+
+impl NestedRecords {
+    /// A checked document that holds no array of objects.
+    pub fn none() -> Self {
+        Self {
+            arrays: 0,
+            largest: None,
+        }
+    }
+
+    /// Count one more array of `records` objects. `pointer` is only called
+    /// when the array becomes the largest.
+    pub fn add(&mut self, records: usize, pointer: impl FnOnce() -> String) {
+        self.arrays += 1;
+        if self
+            .largest
+            .as_ref()
+            .is_none_or(|largest| records > largest.records)
+        {
+            self.largest = Some(NestedRecordArray {
+                pointer: pointer(),
+                records,
+            });
+        }
+    }
+}
+
 /// Metadata about the profiling execution.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[non_exhaustive]
@@ -124,6 +205,14 @@ pub struct ExecutionMetadata {
     /// source, and reports written before 0.12.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unterminated_quote: Option<bool>,
+    /// Arrays of objects a JSON document holds under its keys, which were not
+    /// read as rows.
+    ///
+    /// Absent where the question does not arise or was not checked: input that
+    /// is not a JSON document (JSON Lines included), a document left unread
+    /// under a row cap of zero, and reports written before 0.17.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nested_records: Option<NestedRecords>,
     /// Whether the entire source was consumed.
     pub source_exhausted: bool,
     /// If the source was not exhausted, why processing stopped.
@@ -171,6 +260,7 @@ impl ExecutionMetadata {
             error_count: 0,
             ragged_row_count: Some(0),
             unterminated_quote: None,
+            nested_records: None,
             source_exhausted: true,
             truncation_reason: None,
             sampling_applied: false,
@@ -226,6 +316,12 @@ impl ExecutionMetadata {
     /// Record whether a checked CSV source ended inside a quoted field.
     pub fn with_unterminated_quote(mut self, ended_inside_quotes: bool) -> Self {
         self.unterminated_quote = Some(ended_inside_quotes);
+        self
+    }
+
+    /// Record the arrays of objects a JSON document holds under its keys.
+    pub fn with_nested_records(mut self, nested: NestedRecords) -> Self {
+        self.nested_records = Some(nested);
         self
     }
 

@@ -26,8 +26,8 @@ pub use dataprof_core::JsonErrorPolicy;
 pub mod record;
 use dataprof_core::ingested::CellTag;
 use dataprof_core::{
-    AnalysisOptions, ColumnProfile, DataProfilerError, DataSource, FileFormat, Utf8BomReader,
-    content_digest::HashingReader,
+    AnalysisOptions, ColumnProfile, DataProfilerError, DataSource, FileFormat, NestedRecords,
+    Utf8BomReader, content_digest::HashingReader,
 };
 use dataprof_runtime::{
     ProfileReport, StreamingColumnCollection,
@@ -252,6 +252,10 @@ pub struct JsonScanSummary {
     /// records is unknown, so the source was not exhausted: reporting it as
     /// read in full let a drained remainder pass as a complete profile (#1106).
     pub unread_after_fault: bool,
+    /// Arrays of objects found under the keys of a single-object document,
+    /// which were not read as records. `None` for JSON Lines, and for a
+    /// document that could not be read or was left unread under a zero cap.
+    pub nested_records: Option<NestedRecords>,
     /// Bytes the scanner took from its reader and left unread, which a caller
     /// counting consumed bytes has to leave out.
     #[doc(hidden)]
@@ -406,6 +410,7 @@ fn scan_json<R: BufRead>(
 
     let mut malformed_lines = 0;
     let mut unread_after_fault = false;
+    let mut nested_records = None;
 
     match format {
         // JSONL is line-delimited: exactly one record per non-blank physical
@@ -466,7 +471,7 @@ fn scan_json<R: BufRead>(
                 // The other shape a standard JSON document takes: a single
                 // object, which is one record. It may be pretty-printed across
                 // lines, which is why this is not the JSONL grammar.
-                malformed_lines = scan_single_json_object(
+                (malformed_lines, nested_records) = scan_single_json_object(
                     &mut reader,
                     config,
                     scan,
@@ -475,6 +480,8 @@ fn scan_json<R: BufRead>(
                     &mut on_object,
                 )?;
             } else {
+                // Its elements are the records, so none is left under a key.
+                nested_records = Some(NestedRecords::none());
                 // The array loop starts after the opening bracket.
                 consume_peeked(&mut reader)?;
 
@@ -630,6 +637,7 @@ fn scan_json<R: BufRead>(
         format,
         truncated: scan.truncated(),
         unread_after_fault,
+        nested_records,
         read_ahead,
     })
 }
@@ -661,7 +669,8 @@ fn next_record_line<R: BufRead>(
 /// Read a whole-input single JSON object as one record.
 ///
 /// `start` is where the document begins, or `None` for an empty input. Returns
-/// the malformed count. Anything that is not exactly one object
+/// the malformed count and the arrays of objects the document holds under its
+/// keys. Anything that is not exactly one object
 /// filling the input is an error under [`JsonErrorPolicy::Strict`] and a counted
 /// malformed record otherwise, so a truncated or concatenated document never
 /// profiles as clean.
@@ -672,16 +681,18 @@ fn scan_single_json_object<R, F>(
     column_root: Option<&mut JsonObject>,
     start: Option<Position>,
     on_object: &mut F,
-) -> Result<usize, DataProfilerError>
+) -> Result<(usize, Option<NestedRecords>), DataProfilerError>
 where
     R: BufRead,
     F: FnMut(&mut Scan, &JsonObject),
 {
     // A zero cap needs no more than the document's first byte, which spares a
     // live source from being read to its end.
-    let Some(start) = start else { return Ok(0) };
+    let Some(start) = start else {
+        return Ok((0, Some(NestedRecords::none())));
+    };
     if column_root.is_none() && scan.stop_before_record() {
-        return Ok(0);
+        return Ok((0, None));
     }
     let mut text = String::new();
     reader
@@ -696,7 +707,7 @@ where
         if !obj.is_empty() && obj.values().all(Value::is_array))
     });
     if columns.is_none() && scan.stop_before_record() {
-        return Ok(0);
+        return Ok((0, None));
     }
     match value {
         Ok(Value::Object(obj)) => match record::object_record_at_depth(
@@ -705,25 +716,32 @@ where
             if columns.is_some() { 2 } else { 1 },
         ) {
             JsonRecord::Object(obj) => {
+                // Several arrays read as columns are the table itself; one
+                // array of objects under a key still holds unread records.
+                let nested = if columns.is_some() && obj.len() > 1 {
+                    NestedRecords::none()
+                } else {
+                    nested_records_of(&obj)
+                };
                 if let Some(root) = columns {
                     *root = obj;
                 } else {
                     on_object(scan, &obj);
                 }
-                Ok(0)
+                Ok((0, Some(nested)))
             }
             _ => {
                 if config.error_policy == JsonErrorPolicy::Strict {
                     return Err(wide_integer_record_error("at position 1"));
                 }
-                Ok(1)
+                Ok((1, None))
             }
         },
         Ok(value) => {
             if config.error_policy == JsonErrorPolicy::Strict {
                 return Err(non_object_record_error(json_value_kind(&value), 1));
             }
-            Ok(1)
+            Ok((1, None))
         }
         Err(err) => {
             if config.error_policy == JsonErrorPolicy::Strict {
@@ -743,9 +761,41 @@ where
                     .fold(start, Position::advance);
                 return Err(json_document_error(err, fault));
             }
-            Ok(1)
+            Ok((1, None))
         }
     }
+}
+
+/// The arrays of objects a document holds under its keys, at any depth of
+/// objects. Arrays are not looked into: what they hold belongs to their
+/// elements, not to the document.
+fn nested_records_of(document: &JsonObject) -> NestedRecords {
+    fn visit<'a>(object: &'a JsonObject, path: &mut Vec<&'a str>, found: &mut NestedRecords) {
+        for (key, value) in object {
+            path.push(key);
+            match value {
+                Value::Array(items) => {
+                    let records = items.iter().filter(|item| item.is_object()).count();
+                    if records > 0 {
+                        found.add(records, || json_pointer(path));
+                    }
+                }
+                Value::Object(inner) => visit(inner, path, found),
+                _ => {}
+            }
+            path.pop();
+        }
+    }
+    let mut found = NestedRecords::none();
+    visit(document, &mut Vec::new(), &mut found);
+    found
+}
+
+/// `path` as a JSON Pointer, with `~` and `/` escaped as RFC 6901 asks.
+fn json_pointer(path: &[&str]) -> String {
+    path.iter()
+        .map(|key| format!("/{}", key.replace('~', "~0").replace('/', "~1")))
+        .collect()
 }
 
 /// Consume the byte [`consume_leading_whitespace`] just reported, along with the
@@ -1090,6 +1140,7 @@ pub fn report_from_reader(
         malformed_lines,
         format,
         unread_after_fault,
+        nested_records,
         read_ahead: scanner_ahead,
         ..
     } = summary;
@@ -1123,6 +1174,9 @@ pub fn report_from_reader(
         .with_bytes_consumed(hashing.bytes_read() - read_ahead);
     if scan.rows() > 0 {
         execution = execution.with_error_count(malformed_lines);
+    }
+    if let Some(nested) = nested_records {
+        execution = execution.with_nested_records(nested);
     }
     if unread_after_fault {
         execution = execution.with_source_exhausted(false);

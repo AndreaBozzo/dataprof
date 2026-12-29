@@ -110,6 +110,7 @@ _MATRIX_FIELDS: tuple[tuple[str | int, ...], ...] = (
     ("execution", "error_count"),
     ("execution", "ragged_row_count"),
     ("execution", "unterminated_quote"),
+    ("execution", "nested_records"),
     ("execution", "sampling_applied"),
     ("execution", "sampling_ratio"),
     ("execution", "sampled_row_ranges"),

@@ -15,8 +15,9 @@ use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString};
 
 use crate::types::{
     analysis_settings_py, columns_without_value_checks_py, composite_keys_py, contributions_list,
-    csv_metadata_py, findings_document, generator_py, metric_semantics_py, recovery_events_py,
-    score_bounds_py, semantic_hint_bindings_py, source_identity_py, timeliness_clock_dict,
+    csv_metadata_py, findings_document, generator_py, metric_semantics_py, nested_records_py,
+    recovery_events_py, score_bounds_py, semantic_hint_bindings_py, source_identity_py,
+    timeliness_clock_dict,
 };
 
 /// A flat summary decoded once by `dataprof_runtime::flat_summary::FlatSummary`.
@@ -62,6 +63,13 @@ impl PyFlatSummary {
         dict.set_item("error_count", e.error_count)?;
         dict.set_item("ragged_row_count", e.ragged_row_count)?;
         dict.set_item("unterminated_quote", e.unterminated_quote)?;
+        dict.set_item(
+            "nested_records",
+            e.nested_records
+                .as_ref()
+                .map(|nested| nested_records_py(py, nested))
+                .transpose()?,
+        )?;
         dict.set_item("sampling_applied", e.sampling_applied.unwrap_or(false))?;
         dict.set_item("sampling_applied_recorded", e.sampling_applied.is_some())?;
         dict.set_item("sampling_ratio", e.sampling_ratio)?;

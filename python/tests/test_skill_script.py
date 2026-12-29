@@ -11,6 +11,7 @@ in front of a user.
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -49,6 +50,19 @@ def test_summary_reports_trust_signals() -> None:
     assert "ragged_row_count: 2" in result.stdout
     assert "caveats" in result.stdout
     assert "future_dates_count" in result.stdout
+
+
+def test_nested_records_are_a_caveat_that_echoes_no_key(tmp_path: Path) -> None:
+    """The keys of a nested object are cell content, of any length."""
+    source = tmp_path / "wrapped.json"
+    key = "alice@example.com" + "x" * 5000
+    source.write_text(json.dumps({"accounts": {key: [{"id": 1}, {"id": 2}]}}), encoding="utf-8")
+
+    result = run(str(source), "--max-tokens", "300")
+
+    assert result.returncode == 0, result.stderr
+    assert "nested_records: arrays=1, largest=2 objects" in result.stdout
+    assert "alice@example.com" not in result.stdout
 
 
 def test_unassessed_dimensions_are_named_not_omitted() -> None:

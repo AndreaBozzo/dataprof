@@ -71,6 +71,7 @@ Read these before reporting any number. See the trust-signal step in SKILL.md.
 | `report.error_count` | rows that failed to parse |
 | `report.ragged_row_count` | rows whose field count did not match the header |
 | `report.unterminated_quote` | `True` when a CSV quote was never closed and the last record swallowed the rows after it; `None` when not checked |
+| `report.nested_records` | arrays of objects a JSON document holds under its keys: `arrays` above 0 means those objects are not rows of the report (from a byte buffer with one key they are the cells of one column); `None` when not a JSON document, or left unread under `max_rows=0` |
 | `report.csv_metadata` | the CSV delimiter used and, when detected, `delimiter_detection`; a `runner_up` or `unlisted_delimiter` there means the columns may be split wrong (`findings()` warns), so set `csv_delimiter` |
 | `report.execution_time_ms` / `report.throughput` / `report.memory_peak_mb` | cost |
 | `report.semantic_hint_bindings` | which columns the semantic policies bound to |

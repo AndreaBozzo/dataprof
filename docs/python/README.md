@@ -435,6 +435,7 @@ Returned by `profile()` and all analysis functions.
 | `source_exhausted` | `bool` | Whether the entire source was read |
 | `ragged_row_count` | `int \| None` | Rows whose field count differed from the header (`0` = no ragged rows). Fresh reports always return an `int`; `None` when a loaded document omits the field. Reported for CSV files and buffers |
 | `unterminated_quote` | `bool \| None` | `True` when a CSV source ended inside a quoted field: a quote was never closed, so the last record holds every row after it. `None` for non-CSV input and for a scan stopped before the end of the source. `csv_flexible=False` refuses such a source on both files and buffers |
+| `nested_records` | `dict \| None` | Arrays of objects a JSON document holds under its keys, whose objects are not rows of the report: `{"arrays": 1, "largest": {"pointer": "/records", "records": 100}}`, with the array that holds the most objects named as a JSON Pointer. `{"arrays": 0}` means none. `None` for input that is not a JSON document (JSON Lines included), for a document left unread under `max_rows=0`, and for reports written before 0.17 |
 | `csv_metadata` | `dict \| None` | How a CSV source was split: `delimiter`, `skip_lines` when `csv_skip_lines` skipped any, and `delimiter_detection` when detection chose it (`header_fields`, plus `runner_up` or `unlisted_delimiter` when the choice was not clear). `None` for other sources and for reports written before 0.14 |
 | `recovery_events` | `list[dict[str, str]] \| None` | Ordered failed attempts and retries; `[]` means no recovery, `None` means history was not recorded |
 | `sampling_applied` | `bool` | Whether sampling was used |
@@ -1055,7 +1056,8 @@ for finding in result:
 Each finding has a stable `code`, a `severity` (`"warning"` or `"info"`), the
 `column` it concerns (`None` for the whole report), the `evidence` that caused
 it, and a fixed `summary` sentence. Evidence is metric values, thresholds, and
-names; no finding carries a raw cell value.
+names; no finding carries a raw cell value, though the pointer of `nested_records` names
+keys of the document.
 
 | Code | Severity | Reported when |
 |---|---|---|
@@ -1073,6 +1075,7 @@ names; no finding carries a raw cell value.
 | `unterminated_quote` | warning | A CSV source ended inside a quoted field, so its last record may hold several source rows |
 | `delimiter_ambiguous` | warning | Delimiter detection found another candidate (`runner_up`) that reads the sampled CSV records as well as the one it chose (`delimiter`). Set `csv_delimiter` to choose |
 | `header_not_split` | warning | No candidate delimiter (comma, semicolon, tab, pipe) splits the CSV header, so the source was read as one column, while another character (`unlisted_delimiter`) splits the header and every sampled record alike. A plain one-column file is not reported |
+| `nested_records` | warning | A JSON document is one object that holds arrays of objects under its keys, such as `{"meta": {...}, "records": [...]}`, so it was read as one row and those objects were not. A byte buffer whose only key holds the array is read as one column instead, with the objects as its cells, and raises it too. `pointer` names the array with the most objects and `records` counts them, leaving out its other elements. `pointer` is made of the document's own keys, so it shows any data used as a key. A single record that really owns a list, such as an order with its lines, raises it too. JSON Lines never does |
 | `records_skipped` | warning | Errors were counted while reading, e.g. JSONL lines skipped under `jsonl_on_error="skip"` |
 | `constant_column` | info | Every non-null value of a column is the same one, seen more than once |
 | `sensitive_pattern` | info | A column confidently matches a contact or financial pattern, a US SSN, or an Italian codice fiscale |
@@ -1110,7 +1113,7 @@ dp.profile("orders.csv", metrics=["schema"]).findings().not_evaluated
 | `not_assessed` | Quality was computed, but the dimension the rule reads had nothing to assess |
 | `estimated` | The rule reads an estimated duplicate or distinct count |
 | `sampled` | The count is zero, but it came from the retained quality sample, so it rules nothing out for the rows the sample left behind. This is the ordinary state for timeliness on a source larger than the sample. A nonzero count is still reported |
-| `unrecorded` | The report does not record what the rule needs. Either the document was written before dataprof recorded it (ragged rows before 0.10, quality sample coverage, locale-formatted numbers and the CSV quote state before 0.12, how the key column was chosen before 0.13), a saved report or flat summary omits it (`ragged_row_count`, `source_exhausted`, `sampling_applied`, `unterminated_quote`), or a CSV scan stopped before the end of its source, where the quote state is checked. A quote check on a source that is not CSV passes instead: it does not apply |
+| `unrecorded` | The report does not record what the rule needs. Either the document was written before dataprof recorded it (ragged rows before 0.10, quality sample coverage, locale-formatted numbers and the CSV quote state before 0.12, how the key column was chosen before 0.13, records under a key of a JSON document before 0.17), a saved report or flat summary omits it (`ragged_row_count`, `source_exhausted`, `sampling_applied`, `unterminated_quote`), or a CSV scan stopped before the end of its source, where the quote state is checked. A quote check on a source that is not CSV passes instead: it does not apply |
 | `not_computed` | The metric was not computed for the listed `columns` (pack not selected, or a nested column) |
 | `no_values` | The listed `columns` had no values to look at |
 
@@ -2158,7 +2161,7 @@ on what the finding is about:
 
 | Finding | On a truncated or sampled scan |
 | --- | --- |
-| How the source was read: `partial_scan`, `delimiter_ambiguous`, `header_not_split` | Decided either way |
+| How the source was read: `partial_scan`, `delimiter_ambiguous`, `header_not_split`, `nested_records` | Decided either way. `nested_records` is inconclusive on a JSON document left unread under `max_rows=0` |
 | Something rows witness: `duplicate_rows`, `key_duplicates`, `future_dates`, `temporal_order_violations`, `ragged_rows`, `records_skipped`, `unterminated_quote` | A finding fails; no finding is `evidence_incomplete` |
 | A share of a column's values: `null_heavy`, `all_null`, `constant_column`, `mixed_types`, `locale_numbers`, `ambiguous_dot_grouping`, `numeric_dates`, `sensitive_pattern` | `evidence_incomplete` either way |
 

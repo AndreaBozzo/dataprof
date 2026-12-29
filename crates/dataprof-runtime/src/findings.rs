@@ -7,7 +7,8 @@
 //! a short, deterministic list of [`Finding`]s.
 //!
 //! Findings are interpretation, not data cleaning: each one names what was
-//! observed and the evidence behind it, and none carries a raw cell value.
+//! observed and the evidence behind it, and none carries a raw cell value,
+//! though the pointer of `nested_records` names keys of the document.
 //!
 //! # Computed, not stored
 //!
@@ -37,7 +38,7 @@ use std::fmt;
 
 use dataprof_core::serde_helpers::rounded_2;
 use dataprof_core::{
-    DataSource, DataType, DelimiterDetection, FileFormat, KeyColumnSource,
+    DataSource, DataType, DelimiterDetection, FileFormat, KeyColumnSource, NestedRecords,
     SENSITIVE_PATTERN_MIN_CONFIDENCE, TypeHomogeneity, ValueFacts, is_sensitive_pattern_name,
 };
 
@@ -117,6 +118,9 @@ pub enum FindingCode {
     LocaleNumbers,
     /// A column's values split across lexical types.
     MixedTypes,
+    /// A JSON document read as one object holds arrays of objects under its
+    /// keys, which were not read as rows.
+    NestedRecords,
     /// A column's null share is at or above the policy threshold.
     NullHeavy,
     /// Every number in a column admits the same compact or epoch date reading.
@@ -139,7 +143,7 @@ impl FindingCode {
     /// Every code, in declared order. A new code is added here too: parsing
     /// a code name, and so `QualityPolicy::forbid_findings` from a binding,
     /// reads this list.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::AllNull,
         Self::AmbiguousDotGrouping,
         Self::ConstantColumn,
@@ -150,6 +154,7 @@ impl FindingCode {
         Self::KeyDuplicates,
         Self::LocaleNumbers,
         Self::MixedTypes,
+        Self::NestedRecords,
         Self::NullHeavy,
         Self::NumericDates,
         Self::PartialScan,
@@ -172,6 +177,7 @@ impl FindingCode {
             | Self::KeyDuplicates
             | Self::LocaleNumbers
             | Self::MixedTypes
+            | Self::NestedRecords
             | Self::NullHeavy
             | Self::NumericDates
             | Self::RaggedRows
@@ -214,6 +220,10 @@ impl FindingCode {
                  decimal comma or digit grouping, so no numeric statistic includes them"
             }
             Self::MixedTypes => "this column's values are split across lexical types",
+            Self::NestedRecords => {
+                "the JSON document is one object that holds arrays of objects under its keys, and \
+                 those objects were not read as rows"
+            }
             Self::NullHeavy => "this column's null share is at or above the threshold",
             Self::NumericDates => "every number in this column could represent a date or timestamp",
             Self::PartialScan => {
@@ -247,6 +257,7 @@ impl fmt::Display for FindingCode {
             Self::KeyDuplicates => "key_duplicates",
             Self::LocaleNumbers => "locale_numbers",
             Self::MixedTypes => "mixed_types",
+            Self::NestedRecords => "nested_records",
             Self::NullHeavy => "null_heavy",
             Self::NumericDates => "numeric_dates",
             Self::PartialScan => "partial_scan",
@@ -340,7 +351,8 @@ pub enum NotEvaluatedReason {
     /// The report does not record what the rule needs to tell a zero from an
     /// unmeasured value: a document written before dataprof recorded it
     /// (ragged rows before 0.10, quality sample coverage before 0.12, how the
-    /// key column was chosen before 0.13), a flat summary that omits it, or a
+    /// key column was chosen before 0.13, records under a key of a JSON
+    /// document before 0.17), a flat summary that omits it, or a
     /// CSV scan that stopped before the end of its source, where the quote
     /// state at the end was never checked.
     Unrecorded,
@@ -423,6 +435,14 @@ pub struct FindingsInput {
     /// CSV, a scan that stopped before the end of its source, or a report
     /// written before 0.12; or where a flat summary omits it.
     unterminated_quote: Option<bool>,
+    /// `None` where the source is not a JSON document, for a document left
+    /// unread, and for a report written before 0.17.
+    #[serde(default)]
+    nested_records: Option<NestedRecords>,
+    /// Whether the source was read as a JSON document, `None` when the report
+    /// does not record the source format.
+    #[serde(default)]
+    json_document_source: Option<bool>,
     /// Whether the source was read as CSV, the only format with quoted
     /// fields. `None` when the report does not record the source format, so
     /// an unchecked quote state cannot be told apart from one that does not
@@ -620,7 +640,9 @@ impl From<&ProfileReport> for FindingsInput {
                 execution.ragged_row_count
             },
             unterminated_quote: execution.unterminated_quote,
-            csv_source: csv_source(&report.data_source),
+            nested_records: execution.nested_records.clone(),
+            json_document_source: source_reads_as(&report.data_source, FileFormat::Json),
+            csv_source: source_reads_as(&report.data_source, FileFormat::Csv),
             error_count: execution.error_count,
             delimiter_detection: report
                 .data_source
@@ -721,7 +743,9 @@ impl TryFrom<&crate::flat_summary::FlatSummary> for FindingsInput {
                 None
             },
             unterminated_quote: execution.unterminated_quote,
-            csv_source: summary.csv_source(),
+            nested_records: execution.nested_records.clone(),
+            json_document_source: summary.source_reads_as(FileFormat::Json),
+            csv_source: summary.source_reads_as(FileFormat::Csv),
             error_count: execution.error_count.unwrap_or(0),
             delimiter_detection: summary
                 .csv_metadata
@@ -1266,6 +1290,26 @@ fn scan_findings(input: &FindingsInput, out: &mut Collector) {
             NotEvaluatedReason::Unrecorded,
         ),
     }
+    match (&input.nested_records, input.json_document_source) {
+        (Some(nested), _) => {
+            if let Some(largest) = &nested.largest {
+                out.report(
+                    FindingCode::NestedRecords,
+                    [
+                        ("arrays", EvidenceValue::Count(nested.arrays)),
+                        ("pointer", EvidenceValue::Text(largest.pointer.clone())),
+                        ("records", EvidenceValue::Count(largest.records)),
+                        ("rows_processed", EvidenceValue::Count(input.rows_processed)),
+                    ],
+                );
+            }
+        }
+        // Not applicable: no other format is one object that wraps records.
+        (None, Some(false)) => {}
+        (None, _) => {
+            out.skip_report(FindingCode::NestedRecords, NotEvaluatedReason::Unrecorded);
+        }
+    }
     if input.error_count > 0 {
         out.report(
             FindingCode::RecordsSkipped,
@@ -1306,13 +1350,13 @@ fn scan_findings(input: &FindingsInput, out: &mut Collector) {
     }
 }
 
-/// Whether `source` was read as CSV, `None` for a stream that records no
+/// Whether `source` was read as `format`, `None` for a stream that records no
 /// format (written before 0.14, #1042). A query or dataframe source has no
-/// text to quote.
-fn csv_source(source: &DataSource) -> Option<bool> {
+/// text format.
+fn source_reads_as(source: &DataSource, format: FileFormat) -> Option<bool> {
     match source {
         DataSource::Stream { format: None, .. } => None,
-        _ => Some(matches!(source.format(), Some(FileFormat::Csv))),
+        _ => Some(source.format() == Some(&format)),
     }
 }
 

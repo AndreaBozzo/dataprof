@@ -2479,6 +2479,33 @@ Vocabulary comparison is three-way (`equal`, `unequal`, `unknown`) per column:
   reports are written; live default reports continue writing
   `"common_markers"` unchanged.
 
+## v1 additive change: `execution.nested_records`
+
+Both dialects carry an optional object `execution.nested_records` for a source
+read as a JSON document (#1513). A document that is one object is one record,
+so objects it holds in a list under a key are not rows of the report. The field
+says that they are there:
+
+- `arrays`: how many arrays hold at least one object, reached from the document
+  through objects only. An array inside another array is not looked into. `0`
+  means the document was checked and has none, as for a document that is itself
+  an array of records.
+- `largest`: the array that holds the most objects, the first when several hold
+  as many: its `pointer`, a JSON Pointer (RFC 6901) such as `/result/records`,
+  and `records`, the number of objects in it. Absent when `arrays` is `0`.
+
+A byte buffer that is an object of several equal-length arrays is read as a
+table of columns, and records `0`.
+
+Absence means the check did not run: input that is not a JSON document (JSON
+Lines included), a document left unread under a row cap of zero, or a report
+written before 0.17. `findings()` and `forbid_findings=["nested_records"]` read
+that absence by the source format: on a JSON document, or where the report
+records no format, the rule is `unrecorded` and the check inconclusive;
+elsewhere the rule does not apply and the check passes.
+
+The field is additive and not `required`, so stored v1 reports remain valid.
+
 ## v1 additive change: `content_seen`
 
 The canonical document records `content_seen`, with two calendar dates:

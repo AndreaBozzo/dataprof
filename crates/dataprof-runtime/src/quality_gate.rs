@@ -230,7 +230,8 @@
 //! under [`PolicyScope::FullSource`] depends on what the finding is about:
 //!
 //! - how the source was read (`partial_scan`, `delimiter_ambiguous`,
-//!   `header_not_split`): decided whatever the scan covered;
+//!   `header_not_split`, `nested_records`): decided whatever the scan covered,
+//!   except `nested_records` on a JSON document left unread under a zero cap;
 //! - something rows witness (`duplicate_rows`, `key_duplicates`, `ragged_rows`,
 //!   `records_skipped`, `unterminated_quote`): a finding fails, and no finding
 //!   passes only a scan that covered the source, as with `max_duplicate_rows`;
@@ -7560,8 +7561,9 @@ const FINDING_NOT_EVALUATED: &str =
 /// Exhaustive on purpose: a new findings code has to say which it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FindingReach {
-    /// How the source was read: the scan itself, or the delimiter detection
-    /// over its first records. Decided whatever part of the source was read.
+    /// How the source was read: the scan itself, the delimiter detection over
+    /// its first records, or the shape of a JSON document. Decided whatever
+    /// part of the source was read.
     Read,
     /// Something rows witness, which more rows cannot retract: duplicates, a
     /// repeated key, a skipped or ragged record. A finding
@@ -7579,7 +7581,8 @@ impl FindingReach {
         match code {
             FindingCode::PartialScan
             | FindingCode::DelimiterAmbiguous
-            | FindingCode::HeaderNotSplit => Self::Read,
+            | FindingCode::HeaderNotSplit
+            | FindingCode::NestedRecords => Self::Read,
             FindingCode::FutureDates | FindingCode::TemporalOrderViolations => Self::DateWitness,
             FindingCode::DuplicateRows
             | FindingCode::KeyDuplicates

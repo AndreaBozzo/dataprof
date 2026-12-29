@@ -365,6 +365,7 @@ class _ReportView(_View):
     error_count = _Field[int]()
     ragged_row_count = _Field[int | None]()
     unterminated_quote = _Field[bool | None]()
+    nested_records = _Field[dict[str, Any] | None]()
     schema_version = _Field[int]()
     sampling_applied = _Field[bool]()
     sampling_ratio = _Field[float | None]()

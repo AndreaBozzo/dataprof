@@ -1427,6 +1427,8 @@ struct PythonExecutionDocument {
     ragged_row_count: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     unterminated_quote: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    nested_records: Option<dataprof_core::NestedRecords>,
     sampling_applied: bool,
     #[serde(serialize_with = "dataprof_core::serde_helpers::round_4_opt")]
     sampling_ratio: Option<f64>,

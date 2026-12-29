@@ -7,9 +7,10 @@ once in Rust and evaluated by the same rules. ``tests/fixtures/findings_parity.j
 states the expected findings, and both layers assert them.
 
 Findings are interpretation, not data cleaning. Each one names what was
-observed and the evidence behind it, and none carries a raw cell value. They
-are derived on demand and are not part of the serialized report, so a report
-loaded from its document yields the same findings as the one that wrote it.
+observed and the evidence behind it, and none carries a raw cell value, though
+the pointer of ``nested_records`` names keys of the document. They are derived
+on demand and are not part of the serialized report, so a report loaded from
+its document yields the same findings as the one that wrote it.
 """
 
 from __future__ import annotations as _annotations
