@@ -47,7 +47,7 @@
               "type": "null"
             }
           ],
-          "description": "The check's `observed` minus the baseline's, at the report's\nserialized precision: in points, or, for a rule on a relative change\nsuch as `max_distinct_drop` and the row count rules, in percent of the\nbaseline's value, or, for `max_null_count_increase`, in nulls, or,\nfor `forbid_date_regression` and `max_date_lag_increase`, in days.\n`None` for `max_unchanged_days`, and when either side has no value or\nthe struct parent-null change makes the values incomparable."
+          "description": "The check's `observed` minus the baseline's, at the report's\nserialized precision: in points, or, for a rule on a relative change\nsuch as `max_distinct_drop`, `max_mean_change` and the row count rules,\nin percent of the baseline's value, or, for `max_null_count_increase`,\nin nulls, or, for `forbid_date_regression` and\n`max_date_lag_increase`, in days. `None` for `max_unchanged_days`, for\na relative change from zero, and when either side has no value or the\nstruct parent-null change makes the values incomparable."
         },
         "evidence": {
           "$ref": "#/$defs/Evidence",
@@ -391,6 +391,11 @@
         {
           "const": "max_distinct_drop",
           "description": "A column's distinct count may fall at most the threshold's percentage\nof the baseline's, unless its distinct share of non-null values held.",
+          "type": "string"
+        },
+        {
+          "const": "max_mean_change",
+          "description": "A numeric column's mean may move, either way, at most the threshold's\npercentage of the baseline's mean.",
           "type": "string"
         },
         {
@@ -800,6 +805,24 @@
             "value": {
               "$ref": "#/$defs/MetricValue",
               "description": "The threshold, in percent of the baseline's value."
+            }
+          },
+          "required": [
+            "comparison",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The change from the baseline as a percentage of the baseline's\nmagnitude, `(observed - baseline) / |baseline| * 100`, must lie between\n`-value` and `value`.",
+          "properties": {
+            "comparison": {
+              "const": "relative_change_within",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/MetricValue",
+              "description": "The threshold, in percent of the baseline's magnitude."
             }
           },
           "required": [
@@ -1224,6 +1247,19 @@
           "properties": {
             "reason": {
               "const": "approximate_count",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The baseline's value is zero at the precision reports are written at,\nand this report's is not, so the change has no size in percent.",
+          "properties": {
+            "reason": {
+              "const": "zero_baseline",
               "type": "string"
             }
           },

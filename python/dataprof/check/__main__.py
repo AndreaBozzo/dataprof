@@ -85,6 +85,7 @@ _POLICY_DEFAULTS: dict[str, Any] = {
     "max_date_lag_increase": None,
     "max_unchanged_days": None,
     "max_distinct_drop": None,
+    "max_mean_change": None,
     "max_row_count_drop": None,
     "max_row_count_growth": None,
     "forbid_removed_columns": False,
@@ -850,6 +851,17 @@ def _parser(argv: list[str] | None = None) -> _CheckArgumentParser:
         ),
     )
     parser.add_argument(
+        "--max-mean-change",
+        dest="max_mean_change",
+        type=_named_percentage,
+        action="append",
+        metavar="COLUMN=PERCENT",
+        help=(
+            "how far a numeric column's mean may move, up or down, in percent of the baseline's "
+            "(0 or more); names its columns, there is no * form; repeatable"
+        ),
+    )
+    parser.add_argument(
         "--forbid-value-change",
         dest="forbid_value_changes",
         action="append",
@@ -940,6 +952,7 @@ def _policy(args: argparse.Namespace) -> dict[str, Any]:
                 "max_null_count_increase",
                 "max_date_lag_increase",
                 "max_distinct_drop",
+                "max_mean_change",
             ):
                 if key == "column_types":
                     # Each flag's name is checked before a later flag for the

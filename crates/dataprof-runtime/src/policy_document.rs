@@ -537,7 +537,7 @@ fn exponent_in_range(number: &str) -> bool {
 
 /// Every key a policy document can hold, in the order they are checked.
 #[doc(hidden)]
-pub const POLICY_KEYS: [&str; 38] = [
+pub const POLICY_KEYS: [&str; 39] = [
     "scope",
     "timeliness_clock",
     "min_rows",
@@ -560,6 +560,7 @@ pub const POLICY_KEYS: [&str; 38] = [
     "max_null_percentage_increase",
     "max_null_count_increase",
     "max_distinct_drop",
+    "max_mean_change",
     "max_row_count_drop",
     "max_row_count_growth",
     "require_columns",
@@ -580,7 +581,7 @@ pub const POLICY_KEYS: [&str; 38] = [
 
 /// The per-group rules accepted directly inside `groups` and inside an entry of
 /// `groups.overrides` (#1154, #1698).
-pub const GROUP_RULE_KEYS: [&str; 20] = [
+pub const GROUP_RULE_KEYS: [&str; 21] = [
     "min_rows",
     "max_null_percentage",
     "max_null_count",
@@ -596,6 +597,7 @@ pub const GROUP_RULE_KEYS: [&str; 20] = [
     "max_null_percentage_increase",
     "max_null_count_increase",
     "max_distinct_drop",
+    "max_mean_change",
     "max_row_count_drop",
     "max_row_count_growth",
     "forbid_value_changes",
@@ -605,7 +607,7 @@ pub const GROUP_RULE_KEYS: [&str; 20] = [
 
 /// The keys of the `groups` object: the rules of [`POLICY_KEYS`] that read one
 /// group's rows, and the four about the list of groups (#1154, #1698).
-pub const GROUP_KEYS: [&str; 24] = [
+pub const GROUP_KEYS: [&str; 25] = [
     "min_rows",
     "max_null_percentage",
     "max_null_count",
@@ -621,6 +623,7 @@ pub const GROUP_KEYS: [&str; 24] = [
     "max_null_percentage_increase",
     "max_null_count_increase",
     "max_distinct_drop",
+    "max_mean_change",
     "max_row_count_drop",
     "max_row_count_growth",
     "forbid_value_changes",
@@ -976,11 +979,18 @@ impl PolicyDocument {
                         };
                     }
                 }
+                "max_mean_change" => {
+                    let limits =
+                        named_columns(key, value, "percentages", "numeric columns", growth)?;
+                    for (column, max) in limits {
+                        p = p.max_mean_change(column, max);
+                    }
+                }
                 "max_row_count_drop" if given => {
                     p = p.max_row_count_drop(percentage(key, None, value)?);
                 }
                 "max_row_count_growth" if given => {
-                    p = p.max_row_count_growth(growth(key, value)?);
+                    p = p.max_row_count_growth(growth(key, None, value)?);
                 }
                 "require_columns" => p = p.require_columns(names(key, value, "column names")?),
                 "exact_columns" if given => {
@@ -1106,13 +1116,17 @@ fn percentage_of(
     }
 }
 
-/// A growth threshold has no upper end: a count can more than double.
-fn growth(key: Key, value: &PolicyValue) -> Result<f64, ErrorKind> {
+/// A growth or mean change threshold has no upper end: a count or a mean can
+/// more than double.
+fn growth(key: Key, subject: Option<&str>, value: &PolicyValue) -> Result<f64, ErrorKind> {
     match finite_number(value) {
         Some(number) if number >= 0.0 => Ok(number),
         _ => refuse(
             key,
-            format!("{key} threshold must be a percentage of at least 0, got {value}"),
+            format!(
+                "{key} threshold{} must be a percentage of at least 0, got {value}",
+                named(subject)
+            ),
         ),
     }
 }

@@ -318,7 +318,7 @@ pub struct StatisticChange {
     pub approximate: Option<Sides<Option<bool>>>,
 }
 
-fn rel_pct_of(a: f64, diff: f64) -> Option<f64> {
+pub(crate) fn rel_pct_of(a: f64, diff: f64) -> Option<f64> {
     if a == 0.0 || !a.is_finite() {
         return None;
     }
@@ -1208,6 +1208,9 @@ pub(crate) struct ColumnSide {
     /// evidence), `None` when non-date or not recorded (such as an older flat
     /// summary).
     pub(crate) date_stats: Option<DateColumnStats>,
+    /// Non-null values the numeric statistics left out because they did not
+    /// parse, `None` when the side did not record the count.
+    pub(crate) invalid_count: Option<usize>,
     /// The column's exact recorded quartiles differ. False when they
     /// coincide, are estimates, or were not recorded.
     pub(crate) quartiles_differ: bool,
@@ -1852,6 +1855,7 @@ fn profile_columns(
             },
             forms: column.type_homogeneity,
             numeric_date_count: column.numeric_date_count,
+            invalid_count: column.invalid_count,
             outside_date_grammar_change: covers_fixed_grammar(
                 column.total_count.checked_sub(column.null_count),
                 column.pattern_values_checked,
@@ -1905,6 +1909,7 @@ fn flat_columns(summary: &FlatSummary, columns: &[FlatColumn]) -> Vec<ColumnSide
             max_text_length: column.stats.as_ref().and_then(|stats| stats.max_length),
             forms,
             numeric_date_count: column.numeric_date_count,
+            invalid_count: column.invalid_count,
             outside_date_grammar_change: covers_fixed_grammar(
                 counts.and_then(|(total, nulls)| total.checked_sub(nulls)),
                 column.pattern_values_checked,

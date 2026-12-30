@@ -48,6 +48,7 @@ fn baseline_policy() -> QualityPolicy {
         .max_quality_score_drop(5.0)
         .max_null_count_increase_any(0)
         .max_distinct_drop("id", 10.0)
+        .max_mean_change("id", 10.0)
         .forbid_value_changes(["amount"])
         .forbid_new_values(["amount"])
         .forbid_removed_columns()
@@ -167,6 +168,7 @@ fn the_schema_keeps_every_published_name() {
                 "max_date_lag_increase",
                 "max_unchanged_days",
                 "max_distinct_drop",
+                "max_mean_change",
                 "require_column",
                 "exact_columns",
                 "forbid_removed_column",
@@ -238,6 +240,7 @@ fn the_schema_keeps_every_published_name() {
                 "change_at_most",
                 "relative_change_at_least",
                 "relative_change_at_most",
+                "relative_change_within",
                 "present",
                 "absent",
                 "in_baseline",
@@ -290,6 +293,7 @@ fn the_schema_keeps_every_published_name() {
                 "evidence_incomplete",
                 "not_in_baseline",
                 "approximate_count",
+                "zero_baseline",
                 "slash_order_conflict",
                 "schema_changed",
                 "dimensions_changed",

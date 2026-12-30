@@ -280,6 +280,7 @@ _CHECK_POLICY_DEFAULTS: dict[str, _Any] = {
     "max_date_lag_increase": None,
     "max_unchanged_days": None,
     "max_distinct_drop": None,
+    "max_mean_change": None,
     "max_row_count_drop": None,
     "max_row_count_growth": None,
     "require_columns": None,
@@ -1315,6 +1316,7 @@ class ProfileReport:
         max_date_lag_increase: _Mapping[str, int] | None = None,
         max_unchanged_days: int | None = None,
         max_distinct_drop: _Mapping[str, float] | float | None = None,
+        max_mean_change: _Mapping[str, float] | None = None,
         max_row_count_drop: float | None = None,
         max_row_count_growth: float | None = None,
         require_columns: _Sequence[str] | None = None,
@@ -1552,6 +1554,16 @@ class ProfileReport:
                 percentage of the baseline's share. Decided on exact counts
                 only, so a count either side estimated, or did not record as
                 exact, leaves it ``approximate_count``.
+            max_mean_change: How far a numeric column's mean may move, up or
+                down, in percent (0 or more) of the baseline's mean, keyed by
+                column name: ``{"amount": 10}``. Catches values that all shrank
+                or grew where nulls, rows and distinct values held. There is
+                no ``"*"`` form, since the mean of an identifier or a counter
+                moves on healthy data. Compares the means as the report shows
+                them. A baseline mean of 0 passes a mean that is still 0 and
+                otherwise leaves the check ``zero_baseline``. A mean that left
+                out values that are not finite numbers, on either side, leaves
+                it ``not_assessed``.
             max_row_count_drop: How far the row count may fall, in percent
                 (0-100) of the baseline's ``rows_processed``, as a truncated
                 extract. A scan that stopped early read a lower bound of its
@@ -1758,6 +1770,7 @@ class ProfileReport:
             "max_date_lag_increase": max_date_lag_increase,
             "max_unchanged_days": max_unchanged_days,
             "max_distinct_drop": max_distinct_drop,
+            "max_mean_change": max_mean_change,
             "max_row_count_drop": max_row_count_drop,
             "max_row_count_growth": max_row_count_growth,
             "require_columns": require_columns,

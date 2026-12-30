@@ -44,6 +44,8 @@ class _RuleCase:
             return {"max_null_count_increase": {column: 0}}
         if self.code == "max_distinct_drop":
             return {"max_distinct_drop": {column: 0.0}}
+        if self.code == "max_mean_change":
+            return {"max_mean_change": {column: 0.0}}
         if self.code == "forbid_date_regression":
             return {"forbid_date_regression": [column]}
         if self.code == "max_date_lag_increase":
@@ -83,6 +85,14 @@ _RULES = (
         cur_name="GDP",
         base_rows="1,a\n2,b\n3,c\n4,d\n",
         cur_rows="1,a\n2,a\n3,a\n4,a\n",
+    ),
+    _RuleCase(
+        label="max_mean_change",
+        code="max_mean_change",
+        base_name="GDP",
+        cur_name="GDP",
+        base_rows="1948,10\n1949,20\n",
+        cur_rows="1948,10\n1949,30\n",
     ),
     _RuleCase(
         label="forbid_date_regression",
@@ -370,8 +380,11 @@ def test_exact_name_keeps_its_pair_and_other_candidate_is_disclosed() -> None:
 def test_single_padded_candidate_on_both_sides() -> None:
     wrong = []
     for rule in _RULES:
-        baseline = dp.profile({" sku": ["2026-01-03", "2026-01-04"]}, reference_date="2026-01-05")
-        current = dp.profile({"sku ": ["2026-01-03", "2026-01-04"]}, reference_date="2026-01-05")
+        values: list[Any] = ["2026-01-03", "2026-01-04"]
+        if rule.code == "max_mean_change":
+            values = [3, 4]
+        baseline = dp.profile({" sku": values}, reference_date="2026-01-05")
+        current = dp.profile({"sku ": values}, reference_date="2026-01-05")
         names = ["sku "]
         if rule.code in {
             "max_null_count_increase",

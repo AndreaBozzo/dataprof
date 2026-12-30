@@ -506,6 +506,7 @@ fn a_group_is_checked_as_a_file_of_its_own_rows() {
         "max_null_percentage_increase": {"*": 5},
         "max_null_count_increase": {"*": 0},
         "max_distinct_drop": {"id": 10},
+        "max_mean_change": {"amount": 10},
         "max_row_count_drop": 10,
         "max_row_count_growth": 10,
         "forbid_value_changes": ["id"],
@@ -996,7 +997,7 @@ fn overrides_merge_every_group_rule_per_rule_and_per_column() {
     ));
     let base = side(&before);
 
-    // Every one of the 20 GROUP_RULE_KEYS works in an override: either loosening
+    // Every one of the 21 GROUP_RULE_KEYS works in an override: either loosening
     // a shared limit so B passes, or adding a rule on B so B fails while A passes.
     let cases: Vec<(&str, &ProfileReport, Value, &str, &str)> = vec![
         (
@@ -1101,6 +1102,13 @@ fn overrides_merge_every_group_rule_per_rule_and_per_column() {
             "max_distinct_drop",
             &after,
             json!({"max_distinct_drop": {"id": 10}, "overrides": [{"group": "B", "max_distinct_drop": {"id": 80}}]}),
+            "fail",
+            "pass",
+        ),
+        (
+            "max_mean_change",
+            &after,
+            json!({"max_mean_change": {"amount": 10}, "overrides": [{"group": "B", "max_mean_change": {"amount": 5000}}]}),
             "fail",
             "pass",
         ),

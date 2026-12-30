@@ -40,7 +40,8 @@
 //! how far the overall score or a dimension score may drop, and how far a
 //! column's null percentage may rise, in points, how far a column's null
 //! count may rise, in nulls (#1346), how far a column's distinct count may
-//! fall, in percent of the baseline's (#1026), and how far
+//! fall, in percent of the baseline's (#1026), how far a numeric column's mean
+//! may move either way, in percent of the baseline's (#1703), and how far
 //! the row count may fall or grow, in percent of the baseline's (#1291). A
 //! relative count limit is compared on exact counts using the shortest
 //! decimal form of the threshold. The reported percentage change is rounded
@@ -55,6 +56,8 @@
 //! - a value the baseline does not carry ([`NotEvaluated::NotInBaseline`]);
 //! - for a distinct count, an estimate on either side, or a count either
 //!   side did not record as exact ([`NotEvaluated::ApproximateCount`]);
+//! - for a mean, a baseline mean of zero, which no percentage measures a
+//!   change from ([`NotEvaluated::ZeroBaseline`]);
 //! - for a score, a different column set
 //!   ([`NotEvaluated::SchemaChanged`]). A score has the columns as its
 //!   subject, so a column that appeared or vanished changes what is
@@ -297,7 +300,7 @@ use crate::profile_report::{
 };
 use crate::report_delta::{
     ColumnSide, ConfigurationComparison, RecordedHints, ReportDelta, ReportPair, ReportSide,
-    SchemaChange, ScoreChange, Sides, date_forms_change, fingerprint_definition,
+    SchemaChange, ScoreChange, Sides, date_forms_change, fingerprint_definition, rel_pct_of,
 };
 
 pub use groups::GroupPolicy;
@@ -733,6 +736,9 @@ pub enum CheckCode {
     /// A column's distinct count may fall at most the threshold's percentage
     /// of the baseline's, unless its distinct share of non-null values held.
     MaxDistinctDrop,
+    /// A numeric column's mean may move, either way, at most the threshold's
+    /// percentage of the baseline's mean.
+    MaxMeanChange,
     /// A named column must be profiled.
     RequireColumn,
     /// The source's column set must match the declared columns exactly (#1675).
@@ -789,6 +795,7 @@ impl fmt::Display for CheckCode {
             Self::MaxDateLagIncrease => write!(f, "max_date_lag_increase"),
             Self::MaxUnchangedDays => write!(f, "max_unchanged_days"),
             Self::MaxDistinctDrop => write!(f, "max_distinct_drop"),
+            Self::MaxMeanChange => write!(f, "max_mean_change"),
             Self::RequireColumn => write!(f, "require_column"),
             Self::ExactColumns => write!(f, "exact_columns"),
             Self::ForbidRemovedColumn => write!(f, "forbid_removed_column"),
@@ -905,6 +912,14 @@ pub enum Expectation {
         /// The threshold, in percent of the baseline's value.
         value: MetricValue,
     },
+    /// The change from the baseline as a percentage of the baseline's
+    /// magnitude, `(observed - baseline) / |baseline| * 100`, must lie between
+    /// `-value` and `value`.
+    #[non_exhaustive]
+    RelativeChangeWithin {
+        /// The threshold, in percent of the baseline's magnitude.
+        value: MetricValue,
+    },
     /// The column must be profiled. No number is compared.
     Present,
     /// The column must not be in the source (outside `exact_columns`, #1675).
@@ -936,6 +951,9 @@ impl fmt::Display for Expectation {
             }
             Self::RelativeChangeAtMost { value } => {
                 write!(f, "a relative change of at most {value}%")
+            }
+            Self::RelativeChangeWithin { value } => {
+                write!(f, "a relative change of at most {value}% either way")
             }
             Self::Present => write!(f, "present"),
             Self::Absent => write!(f, "absent"),
@@ -987,6 +1005,9 @@ pub enum NotEvaluated {
     /// count spilled into a sketch, a key count reached its tracking limit,
     /// or a report did not record whether its distinct count is exact.
     ApproximateCount,
+    /// The baseline's value is zero at the precision reports are written at,
+    /// and this report's is not, so the change has no size in percent.
+    ZeroBaseline,
     /// Columns of a key group hold slash dates that read in either order and
     /// settle on opposite orders, so the group was not counted under both.
     SlashOrderConflict,
@@ -1239,11 +1260,12 @@ pub struct BaselineReading {
     pub evidence: Evidence,
     /// The check's `observed` minus the baseline's, at the report's
     /// serialized precision: in points, or, for a rule on a relative change
-    /// such as `max_distinct_drop` and the row count rules, in percent of the
-    /// baseline's value, or, for `max_null_count_increase`, in nulls, or,
-    /// for `forbid_date_regression` and `max_date_lag_increase`, in days.
-    /// `None` for `max_unchanged_days`, and when either side has no value or
-    /// the struct parent-null change makes the values incomparable.
+    /// such as `max_distinct_drop`, `max_mean_change` and the row count rules,
+    /// in percent of the baseline's value, or, for `max_null_count_increase`,
+    /// in nulls, or, for `forbid_date_regression` and
+    /// `max_date_lag_increase`, in days. `None` for `max_unchanged_days`, for
+    /// a relative change from zero, and when either side has no value or the
+    /// struct parent-null change makes the values incomparable.
     pub change: Option<MetricValue>,
     /// Where the baseline's whole-source score lies, when its score came
     /// from a retained sample and the baseline bounds it, and a full-source
@@ -1584,6 +1606,7 @@ pub struct QualityPolicy {
     max_unchanged_days: Option<u32>,
     max_distinct_drop: BTreeMap<String, f64>,
     max_distinct_drop_any: Option<f64>,
+    max_mean_change: BTreeMap<String, f64>,
     max_row_count_drop: Option<f64>,
     max_row_count_growth: Option<f64>,
     require_columns: BTreeSet<String>,
@@ -1995,6 +2018,27 @@ impl QualityPolicy {
         self
     }
 
+    /// Allow the named numeric column's mean to move, up or down, by at most
+    /// `percent` (0 or more) of the baseline's mean (#1703), so values that
+    /// all shrank or grew fail where nulls, rows and distinct values held.
+    /// Suits a source whose values keep their level, such as one that grows
+    /// slowly or is replaced by a like period. There is no form for every
+    /// column: an identifier's or a counter's mean moves on healthy data.
+    ///
+    /// The two means are compared at the precision a report is written at
+    /// (4 decimals, 12 significant digits), as exact decimals, so a saved
+    /// baseline decides as the live one did. A baseline mean of zero has no
+    /// percentage: a mean still zero passes, and any other is
+    /// [`NotEvaluated::ZeroBaseline`]. A mean near zero is compared as it is,
+    /// so a small move can be a large percentage. A mean that left out values
+    /// that are not finite numbers, on either side, is
+    /// [`NotEvaluated::NotAssessed`]. Needs
+    /// [`evaluate_against`](Self::evaluate_against).
+    pub fn max_mean_change(mut self, column: impl Into<String>, percent: f64) -> Self {
+        self.max_mean_change.insert(column.into(), percent);
+        self
+    }
+
     /// Allow the row count to fall at most `percent` (0..=100) of the
     /// baseline's `rows_processed` (#1291), so a truncated extract that keeps
     /// its header and its shares fails. Compares the exact row counts against
@@ -2336,6 +2380,15 @@ impl QualityPolicy {
         if let Some(percent) = self.max_distinct_drop_any {
             check_percentage(CheckCode::MaxDistinctDrop, None, percent)?;
         }
+        for (column, percent) in &self.max_mean_change {
+            if !(percent.is_finite() && *percent >= 0.0) {
+                return Err(PolicyError::ThresholdOutOfRange {
+                    code: CheckCode::MaxMeanChange,
+                    subject: Some(column.clone()),
+                    value: *percent,
+                });
+            }
+        }
         if let Some(percent) = self.max_row_count_drop {
             check_percentage(CheckCode::MaxRowCountDrop, None, percent)?;
         }
@@ -2493,6 +2546,7 @@ impl QualityPolicy {
             max_distinct_drop_any: overrides
                 .max_distinct_drop_any
                 .or(self.max_distinct_drop_any),
+            max_mean_change: merge_map(&self.max_mean_change, &overrides.max_mean_change),
             max_row_count_drop: overrides.max_row_count_drop.or(self.max_row_count_drop),
             max_row_count_growth: overrides.max_row_count_growth.or(self.max_row_count_growth),
             require_columns: merge_set(&self.require_columns, &overrides.require_columns),
@@ -2551,6 +2605,7 @@ impl QualityPolicy {
             || self.max_unchanged_days.is_some()
             || !self.max_distinct_drop.is_empty()
             || self.max_distinct_drop_any.is_some()
+            || !self.max_mean_change.is_empty()
             || self.max_row_count_drop.is_some()
             || self.max_row_count_growth.is_some()
             || self.forbid_removed_columns
@@ -2776,6 +2831,14 @@ impl QualityPolicy {
                 distinct_drop_expectation(percent),
             );
         }
+        for (column, percent) in &self.max_mean_change {
+            record(
+                CheckCode::MaxMeanChange,
+                Some(column),
+                None,
+                mean_change_expectation(*percent),
+            );
+        }
         if self.forbid_removed_columns {
             record(
                 CheckCode::ForbidRemovedColumn,
@@ -2884,6 +2947,9 @@ impl QualityPolicy {
             checks.push(self.unchanged_days_check(delta, &sides, days));
         }
         checks.extend(self.distinct_drop_checks(delta, baseline, current));
+        for (column, percent) in &self.max_mean_change {
+            checks.push(self.mean_change_check(delta, &sides, column, *percent));
+        }
         // Collected once, so a rule over every column does not rescan the
         // other side's columns for each one.
         let (baseline_names, current_names) = (column_names(baseline), column_names(current));
@@ -6725,6 +6791,140 @@ impl QualityPolicy {
         check
     }
 
+    /// How far a numeric column's mean may move from the baseline's, in
+    /// percent of its magnitude (#1703). A mean covers every scanned row, so
+    /// each side's scan coverage is its evidence, and rows a scan did not read
+    /// could move it either way.
+    fn mean_change_check(
+        &self,
+        delta: &ReportDelta,
+        sides: &Sides<&ReportSide>,
+        column: &str,
+        percent: f64,
+    ) -> Check {
+        let subject = "this column's mean";
+        let mean_of = |side: &ColumnSide| side.numeric_stats.as_ref().and_then(|stats| stats.mean);
+        let baseline_columns = columns_by_name(sides.a);
+        let b = sides.b.columns().iter().find(|side| side.name == column);
+        let after = b.and_then(mean_of);
+        let evidence = Sides {
+            a: delta.reports.a.evidence,
+            b: delta.reports.b.evidence,
+        };
+        let baseline_reading = |mean: Option<f64>, change: Option<f64>| {
+            Some(BaselineReading {
+                observed: mean.map(MetricValue::Value),
+                evidence: evidence.a,
+                change: change.map(MetricValue::Percentage),
+                bounds: None,
+            })
+        };
+        let mut check = Check {
+            code: CheckCode::MaxMeanChange,
+            column: Some(column.to_string()),
+            baseline_column: None,
+            group: None,
+            dimension: None,
+            finding: None,
+            findings: Vec::new(),
+            key: None,
+            unexpected_values: None,
+            violation_count: None,
+            expected: mean_change_expectation(percent),
+            observed: after.map(MetricValue::Value),
+            scope: self.scope,
+            evidence: evidence.b,
+            bounds: None,
+            baseline: baseline_reading(None, None),
+            status: CheckStatus::Passed,
+            message: String::new(),
+        };
+        let Some(b) = b else {
+            let before = baseline_columns.get(column).copied().and_then(mean_of);
+            check.baseline = baseline_reading(before, None);
+            return not_evaluated_change(check, NotEvaluated::ColumnNotProfiled, subject);
+        };
+        let (a, baseline_name) =
+            match find_baseline_column(sides.a, &baseline_columns, sides.b, column) {
+                BaselineColumnMatch::Exact(side) => (side, column),
+                BaselineColumnMatch::Trimmed { column: side, name } => {
+                    check.baseline_column = Some(name.to_string());
+                    (side, name)
+                }
+                BaselineColumnMatch::Ambiguous(candidates) => {
+                    return ambiguous_baseline_check(check, candidates);
+                }
+                BaselineColumnMatch::Missing => {
+                    return not_evaluated_change(check, NotEvaluated::NotInBaseline, subject);
+                }
+            };
+        let before = mean_of(a);
+        let struct_ok = sides
+            .a
+            .struct_parent_nulls_comparable(baseline_name, sides.b, column);
+        let tokens_ok = delta.paired_column_null_tokens_comparable(baseline_name, column);
+        let change = before
+            .zip(after)
+            .filter(|_| struct_ok && tokens_ok)
+            .and_then(|(before, after)| rel_pct_of(before, after - before));
+        check.baseline = baseline_reading(before, change);
+        if !struct_ok {
+            return not_evaluated_change(check, struct_parent_nulls_gap(), subject);
+        }
+        if !tokens_ok {
+            return not_evaluated_change(check, null_tokens_gap(), subject);
+        }
+        let Some(after) = after else {
+            let mut check = not_evaluated_change(check, NotEvaluated::NotAssessed, subject);
+            if b.counts.is_some_and(|(total, nulls)| nulls < total) {
+                check.message = match &b.data_type {
+                    Some(DataType::Integer | DataType::Float) => {
+                        "the report recorded no mean for this column".into()
+                    }
+                    Some(data_type) => {
+                        format!(
+                            "this column is typed as {}, so it has no mean",
+                            data_type.name()
+                        )
+                    }
+                    None => "the report recorded no mean for this column".into(),
+                };
+            }
+            return check;
+        };
+        let Some(before) = before else {
+            return not_evaluated_change(check, NotEvaluated::NotInBaseline, subject);
+        };
+        for (side, invalid) in [
+            ("this report", b.invalid_count),
+            ("the baseline", a.invalid_count),
+        ] {
+            if invalid != Some(0) {
+                check.status = CheckStatus::NotEvaluated(NotEvaluated::NotAssessed);
+                check.message = mean_exclusions_message(side, invalid);
+                return check;
+            }
+        }
+        if before == 0.0 && after != 0.0 {
+            return not_evaluated_change(check, NotEvaluated::ZeroBaseline, subject);
+        }
+        let held = relative_change_within(before, after, percent);
+        check.status = self.decide_change(&evidence, held);
+        check.message = match check.status {
+            CheckStatus::NotApplicable => NO_BASELINE.into(),
+            CheckStatus::Passed => {
+                format!("{subject} moved no more than allowed from the baseline")
+            }
+            CheckStatus::Failed => {
+                let direction = if after < before { "fell" } else { "rose" };
+                format!("{subject} {direction} more than allowed from the baseline")
+            }
+            CheckStatus::NotEvaluated(_) => evidence_message(subject),
+        };
+        check.explain_rounded_failure(change.is_some_and(|shown| shown.abs() <= percent));
+        check
+    }
+
     /// Whether the side without `column` shows its source lacks it: the
     /// side's selection included the column, so it was not in what the side
     /// read, and the side's column set covers the whole source. Under
@@ -7283,6 +7483,31 @@ fn distinct_drop_expectation(percent: f64) -> Expectation {
     }
 }
 
+fn mean_change_expectation(percent: f64) -> Expectation {
+    Expectation::RelativeChangeWithin {
+        value: relative_count_limit(normalize_zero(percent)),
+    }
+}
+
+/// Why a mean that left values out is not compared: they could move it either
+/// way.
+fn mean_exclusions_message(side: &str, invalid: Option<usize>) -> String {
+    match invalid {
+        Some(1) => format!(
+            "1 non-null value of this column is not a finite number in {side}, so its mean \
+             leaves that value out"
+        ),
+        Some(count) => format!(
+            "{count} non-null values of this column are not finite numbers in {side}, so its \
+             mean leaves them out"
+        ),
+        None => format!(
+            "{side} did not record an invalid-value count for this column, so its mean may leave \
+             values out"
+        ),
+    }
+}
+
 /// Keep the usual percentage representation when it already holds the
 /// threshold. A more precise limit still serializes as a number.
 fn relative_count_limit(percent: f64) -> MetricValue {
@@ -7524,6 +7749,30 @@ fn count_change_within_limit(difference: u128, baseline: u128, percent: f64) -> 
         NormalizedDecimal::parse(&format!("{difference}e2")).expect("integer with exponent");
     let limit = NormalizedDecimal::parse(&format!("{percent:e}")).expect("finite percentage");
     change.cmp(&limit.times_count(baseline)).is_le()
+}
+
+/// Compare `|after - before| * 100 <= |before| * percent` exactly, on the
+/// shortest decimal form of each number, so 0.1 to 0.09 is 10% and not the
+/// little more its `f64` difference makes. Policy validation has already
+/// checked that the limit is finite and nonnegative.
+fn relative_change_within(before: f64, after: f64, percent: f64) -> bool {
+    if before == after {
+        return true;
+    }
+    if before == 0.0 || percent == 0.0 {
+        return false;
+    }
+    let decimal = |value: f64| NormalizedDecimal::parse(&format!("{value:e}"));
+    let (before, after, percent) = (
+        decimal(before.abs()).expect("finite mean"),
+        // Mirrored with the baseline's sign, which leaves the distance as is.
+        decimal(if before < 0.0 { -after } else { after }).expect("finite mean"),
+        decimal(percent).expect("finite percentage"),
+    );
+    let mut difference = after.minus(&before).expect("two finite numbers");
+    difference.negative = false;
+    difference.msb_exp += 2;
+    difference.cmp(&percent.times(&before)).is_le()
 }
 
 /// `message`, followed when `estimated` by what would make the report's
@@ -7822,6 +8071,9 @@ fn not_evaluated_change(mut check: Check, reason: NotEvaluated, subject: &str) -
             "{subject} is an estimate on at least one side, or not recorded as exact, and an \
              estimate falling is not a column collapsing"
         ),
+        NotEvaluated::ZeroBaseline => {
+            format!("{subject} was 0 in the baseline, so a change from it has no size in percent")
+        }
         NotEvaluated::SchemaChanged => format!(
             "the two reports profiled different columns, so {subject} has a different subject \
              on each side"
@@ -8416,7 +8668,7 @@ pub(crate) fn normalize_zero(value: f64) -> f64 {
 /// A finite decimal number in canonical normalized scientific form, so two
 /// decimals of any width and scale compare exactly without rounding through
 /// `f64` or overflowing `i128`.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct NormalizedDecimal {
     negative: bool,
     /// Significant ASCII digits with no leading or trailing `'0'`.
@@ -8455,6 +8707,18 @@ impl NormalizedDecimal {
             .expect("nonzero product");
         self.digits = product.into_iter().skip(first).rev().collect();
         self
+    }
+
+    /// The product of two nonzero shortest `f64` decimals, the second
+    /// positive. Its at most 17 digits are the count, and its exponent is
+    /// added back.
+    fn times(self, other: &Self) -> Self {
+        let digits = other.digits.iter().fold(0_u128, |value, &digit| {
+            value * 10 + u128::from(digit - b'0')
+        });
+        let mut product = self.times_count(digits);
+        product.msb_exp += other.msb_exp - (other.digits.len() as i128 - 1);
+        product
     }
 
     pub(crate) fn parse(text: &str) -> Option<Self> {
@@ -8628,21 +8892,55 @@ impl NormalizedDecimal {
         if self.digits.is_empty() {
             return other.to_f64().map(|v| if v == 0.0 { 0.0 } else { -v });
         }
-        let (result_neg, sum, hi, lo) = if self.negative != other.negative {
-            let (hi, lo) = if self.cmp_magnitude(other).is_ge() {
+        let Some((result_neg, sum, hi, lo)) = self.minus_operands(other) else {
+            return Some(0.0);
+        };
+        if hi.msb_exp < -400 {
+            return Some(0.0);
+        }
+        if sum && hi.msb_exp > 309 {
+            return None;
+        }
+        combine_magnitudes(result_neg, sum, hi, lo)?.to_f64()
+    }
+
+    /// `self - other` in full, for two finite `f64` decimals, which never
+    /// reach the digits [`combine_magnitudes`] cuts off.
+    fn minus(&self, other: &Self) -> Option<Self> {
+        if other.digits.is_empty() {
+            return Some(self.clone());
+        }
+        if self.digits.is_empty() {
+            let mut negated = other.clone();
+            negated.negative = !other.negative;
+            return Some(negated);
+        }
+        match self.minus_operands(other) {
+            Some((result_neg, sum, hi, lo)) => combine_magnitudes(result_neg, sum, hi, lo),
+            None => Self::parse("0"),
+        }
+    }
+
+    /// The sign of `self - other` for two nonzero numbers, whether their
+    /// magnitudes add up, and the larger magnitude before the smaller one.
+    /// `None` when the numbers are equal.
+    fn minus_operands<'a>(&'a self, other: &'a Self) -> Option<(bool, bool, &'a Self, &'a Self)> {
+        use std::cmp::Ordering;
+
+        let order = self.cmp_magnitude(other);
+        if self.negative != other.negative {
+            let (hi, lo) = if order.is_ge() {
                 (self, other)
             } else {
                 (other, self)
             };
-            (self.negative, true, hi, lo)
-        } else {
-            match self.cmp_magnitude(other) {
-                std::cmp::Ordering::Equal => return Some(0.0),
-                std::cmp::Ordering::Greater => (self.negative, false, self, other),
-                std::cmp::Ordering::Less => (!self.negative, false, other, self),
-            }
-        };
-        combine_magnitudes_f64(result_neg, sum, hi, lo)
+            return Some((self.negative, true, hi, lo));
+        }
+        match order {
+            Ordering::Equal => None,
+            Ordering::Greater => Some((self.negative, false, self, other)),
+            Ordering::Less => Some((!self.negative, false, other, self)),
+        }
     }
 }
 
@@ -8654,18 +8952,14 @@ fn digit_at(num: &NormalizedDecimal, num_lsb: i128, exp: i128) -> i8 {
     (num.digits[offset] - b'0') as i8
 }
 
-fn combine_magnitudes_f64(
+/// The sum or difference of two magnitudes, `hi` the larger. Digits more than
+/// 800 places below the first are folded into one sticky digit.
+fn combine_magnitudes(
     result_neg: bool,
     sum: bool,
     hi: &NormalizedDecimal,
     lo: &NormalizedDecimal,
-) -> Option<f64> {
-    if hi.msb_exp < -400 {
-        return Some(0.0);
-    }
-    if sum && hi.msb_exp > 309 {
-        return None;
-    }
+) -> Option<NormalizedDecimal> {
     let hi_lsb = hi.msb_exp.checked_sub(hi.digits.len() as i128 - 1)?;
     let lo_lsb = lo.msb_exp.saturating_sub(lo.digits.len() as i128 - 1);
     let span_cap = hi.digits.len().max(lo.digits.len()).max(800) as i128;
@@ -8708,20 +9002,17 @@ fn combine_magnitudes_f64(
     }
     debug_assert_eq!(carry, 0);
     let Some(start) = buf.iter().position(|&b| b != b'0') else {
-        return Some(0.0);
+        return NormalizedDecimal::parse("0");
     };
     let end = buf
         .iter()
         .rposition(|&b| b != b'0')
         .expect("start guarantees non-zero");
-    let trimmed_trailing = len - 1 - end;
-    let lsb_exp = align_bot.checked_add(trimmed_trailing as i128)?;
-    let digits = std::str::from_utf8(&buf[start..=end]).ok()?;
-    let sign = if result_neg { "-" } else { "" };
-    let parsed: f64 = format!("{sign}{digits}e{lsb_exp}").parse().ok()?;
-    parsed
-        .is_finite()
-        .then_some(if parsed == 0.0 { 0.0 } else { parsed })
+    Some(NormalizedDecimal {
+        negative: result_neg,
+        digits: buf[start..=end].to_vec(),
+        msb_exp: top_exp.checked_sub(start as i128)?,
+    })
 }
 
 /// Compare a canonical exact decimal string against a finite `f64` bound
