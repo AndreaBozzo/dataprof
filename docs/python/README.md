@@ -1810,7 +1810,7 @@ unevaluated, with one of these reasons:
   score, `key_column_source` also for uniqueness and the overall score,
   `accuracy_comparison` also for accuracy and the overall score,
   `json_number_reading` also for consistency, precision, uniqueness, accuracy,
-  the overall score and the distinct count, `sampled_score_estimator` also for
+  the overall score, the distinct count and the mean, `sampled_score_estimator` also for
   consistency, accuracy, timeliness, validity, precision and the overall
   score, `date_forms` also for consistency, timeliness and the overall score), when
   the two reports do not both record it identically. A

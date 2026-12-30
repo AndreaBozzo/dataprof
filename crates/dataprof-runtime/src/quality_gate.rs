@@ -418,7 +418,10 @@ impl fmt::Display for PolicyError {
                 if let Some(subject) = subject {
                     write!(f, "for `{subject}` ")?;
                 }
-                if *code == CheckCode::MaxRowCountGrowth {
+                if matches!(
+                    *code,
+                    CheckCode::MaxRowCountGrowth | CheckCode::MaxMeanChange
+                ) {
                     write!(f, "must be a percentage of at least 0, got {value}")
                 } else if matches!(*code, CheckCode::MinValue | CheckCode::MaxValue) {
                     write!(f, "must be a finite number, got {value}")
@@ -2947,9 +2950,7 @@ impl QualityPolicy {
             checks.push(self.unchanged_days_check(delta, &sides, days));
         }
         checks.extend(self.distinct_drop_checks(delta, baseline, current));
-        for (column, percent) in &self.max_mean_change {
-            checks.push(self.mean_change_check(delta, &sides, column, *percent));
-        }
+        checks.extend(self.mean_change_checks(delta, &sides));
         // Collected once, so a rule over every column does not rescan the
         // other side's columns for each one.
         let (baseline_names, current_names) = (column_names(baseline), column_names(current));
@@ -6791,6 +6792,24 @@ impl QualityPolicy {
         check
     }
 
+    /// One check per named column, in name order. The columns are indexed once.
+    fn mean_change_checks(&self, delta: &ReportDelta, sides: &Sides<&ReportSide>) -> Vec<Check> {
+        if self.max_mean_change.is_empty() {
+            return Vec::new();
+        }
+        let columns = Sides {
+            a: columns_by_name(sides.a),
+            b: columns_by_name(sides.b),
+        };
+        let facts = RunFacts::of(sides, None);
+        self.max_mean_change
+            .iter()
+            .map(|(column, percent)| {
+                self.mean_change_check(delta, sides, &columns, &facts, column, *percent)
+            })
+            .collect()
+    }
+
     /// How far a numeric column's mean may move from the baseline's, in
     /// percent of its magnitude (#1703). A mean covers every scanned row, so
     /// each side's scan coverage is its evidence, and rows a scan did not read
@@ -6799,13 +6818,14 @@ impl QualityPolicy {
         &self,
         delta: &ReportDelta,
         sides: &Sides<&ReportSide>,
+        columns: &Sides<HashMap<&str, &ColumnSide>>,
+        facts: &RunFacts,
         column: &str,
         percent: f64,
     ) -> Check {
         let subject = "this column's mean";
         let mean_of = |side: &ColumnSide| side.numeric_stats.as_ref().and_then(|stats| stats.mean);
-        let baseline_columns = columns_by_name(sides.a);
-        let b = sides.b.columns().iter().find(|side| side.name == column);
+        let b = columns.b.get(column).copied();
         let after = b.and_then(mean_of);
         let evidence = Sides {
             a: delta.reports.a.evidence,
@@ -6840,24 +6860,23 @@ impl QualityPolicy {
             message: String::new(),
         };
         let Some(b) = b else {
-            let before = baseline_columns.get(column).copied().and_then(mean_of);
+            let before = columns.a.get(column).copied().and_then(mean_of);
             check.baseline = baseline_reading(before, None);
             return not_evaluated_change(check, NotEvaluated::ColumnNotProfiled, subject);
         };
-        let (a, baseline_name) =
-            match find_baseline_column(sides.a, &baseline_columns, sides.b, column) {
-                BaselineColumnMatch::Exact(side) => (side, column),
-                BaselineColumnMatch::Trimmed { column: side, name } => {
-                    check.baseline_column = Some(name.to_string());
-                    (side, name)
-                }
-                BaselineColumnMatch::Ambiguous(candidates) => {
-                    return ambiguous_baseline_check(check, candidates);
-                }
-                BaselineColumnMatch::Missing => {
-                    return not_evaluated_change(check, NotEvaluated::NotInBaseline, subject);
-                }
-            };
+        let (a, baseline_name) = match find_baseline_column(sides.a, &columns.a, sides.b, column) {
+            BaselineColumnMatch::Exact(side) => (side, column),
+            BaselineColumnMatch::Trimmed { column: side, name } => {
+                check.baseline_column = Some(name.to_string());
+                (side, name)
+            }
+            BaselineColumnMatch::Ambiguous(candidates) => {
+                return ambiguous_baseline_check(check, candidates);
+            }
+            BaselineColumnMatch::Missing => {
+                return not_evaluated_change(check, NotEvaluated::NotInBaseline, subject);
+            }
+        };
         let before = mean_of(a);
         let struct_ok = sides
             .a
@@ -6904,6 +6923,18 @@ impl QualityPolicy {
                 check.message = mean_exclusions_message(side, invalid);
                 return check;
             }
+        }
+        // A JSON number its `f64` does not hold moved a mean when its reading
+        // changed (#1317).
+        if let Some(reason) = definition_gap(
+            delta.metric_semantics.a.as_ref(),
+            delta.metric_semantics.b.as_ref(),
+            true,
+            [Definition::JsonNumberReading]
+                .iter()
+                .filter(|definition| definition.reaches(facts)),
+        ) {
+            return not_evaluated_change(check, reason, subject);
         }
         if before == 0.0 && after != 0.0 {
             return not_evaluated_change(check, NotEvaluated::ZeroBaseline, subject);

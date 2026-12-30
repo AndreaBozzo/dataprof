@@ -307,6 +307,35 @@ fn a_column_that_cannot_be_compared_says_why() {
     );
 }
 
+/// The same bytes gave another mean before `json_number_reading`, so an older
+/// baseline is held only where the source may hold a JSON number.
+#[test]
+fn an_older_reading_of_json_numbers_is_not_compared() {
+    let values = ["1000000000000000.01", "-1000000000000000", "1"];
+    for (report, expected) in [
+        (csv(&values), "passed"),
+        (jsonl(&values), "definition_not_comparable"),
+    ] {
+        let mut document: Value = serde_json::to_value(&report).unwrap();
+        let mut summary: Value = serde_json::from_str(&report.summary_json().unwrap()).unwrap();
+        for form in [&mut document, &mut summary] {
+            form["metric_semantics"]
+                .as_object_mut()
+                .unwrap()
+                .remove("json_number_reading")
+                .expect("reports record json_number_reading");
+        }
+        let document: ProfileReport = serde_json::from_value(document).unwrap();
+        for side in [
+            ReportSide::from_report(&document),
+            ReportSide::from_summary_json(&summary.to_string()).unwrap(),
+        ] {
+            let result = limit(0.0).evaluate_against(&report, &side).unwrap();
+            assert_eq!(status(&result), expected);
+        }
+    }
+}
+
 #[test]
 fn the_rule_needs_a_baseline_and_a_percentage() {
     assert_eq!(
@@ -322,5 +351,8 @@ fn the_rule_needs_a_baseline_and_a_percentage() {
             })
         ));
     }
+    let message = limit(-1.0).validate().unwrap_err().to_string();
+    assert!(message.contains("at least 0"), "{message}");
+    assert!(!message.contains("100"), "{message}");
     assert!(limit(250.0).validate().is_ok());
 }
