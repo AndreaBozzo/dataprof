@@ -1848,7 +1848,14 @@ def test_checkpoint_flags_rejected_for_multi_source_and_directory(
     res = run_check(*args)
     assert res.returncode == 3
     assert "Traceback" not in res.stderr
-    expected_msg = f"{flag} is only supported with a single source file"
+    expected_msg = {
+        "--report": "--report is only supported with a single source file",
+        "--allow-missing-baseline": "--allow-missing-baseline requires --baseline PATH",
+    }.get(
+        flag,
+        f"{flag} needs a directory with several sources or a directory source, to hold "
+        f"one report per source: {extra_path}",
+    )
     if json_output:
         error = json.loads(res.stdout)["error"]
         assert error["kind"] == "argument"
@@ -1860,16 +1867,24 @@ def test_checkpoint_flags_rejected_for_multi_source_and_directory(
 
 
 @pytest.mark.parametrize(
-    "key,value", [("allow_missing_baseline", True), ("promote", "accepted.json")]
+    "key,value,message",
+    [
+        ("allow_missing_baseline", True, "--allow-missing-baseline requires --baseline PATH"),
+        (
+            "promote",
+            "accepted.json",
+            "--promote needs a directory with several sources or a directory source, to hold "
+            "one report per source: accepted.json",
+        ),
+    ],
 )
 def test_checkpoint_policy_options_rejected_for_multiple_sources(
-    source: Path, tmp_path: Path, key: str, value: object
+    source: Path, tmp_path: Path, key: str, value: object, message: str
 ):
     policy = tmp_path / "policy.json"
     policy.write_text(json.dumps({"min_rows": 1, key: value}), encoding="utf-8")
     result = run_check(source, source, "--policy", policy, "--json")
     assert result.returncode == 3
-    message = f"--{key.replace('_', '-')} is only supported with a single source file"
     assert json.loads(result.stdout)["error"] == {"kind": "argument", "message": message}
 
 
@@ -1960,17 +1975,19 @@ def test_directory_reports_an_entry_it_cannot_stat(tmp_path: Path, monkeypatch: 
     assert skipped == []
 
 
-def test_rule_about_change_without_baseline_in_multi_source_run_names_single_source(
+def test_rule_about_change_without_baseline_in_multi_source_run_names_a_directory(
     tmp_path: Path,
 ):
-    """The hint must not send the user to --baseline, which several sources refuse."""
+    """The hint must not send the user to a --baseline file, which several sources refuse."""
     a = _write_csv(tmp_path / "a.csv", "id\n1\n")
     b = _write_csv(tmp_path / "b.csv", "id\n2\n")
     res = run_check(a, b, "--max-quality-drop", "5", "--json")
     assert res.returncode == 3
     error = json.loads(res.stdout)["error"]
     assert error["kind"] == "policy"
-    assert error["message"].endswith(": check one source at a time with --baseline PATH")
+    assert error["message"].endswith(
+        ": pass --baseline DIR, a directory with one report per source"
+    )
 
 
 def test_multi_source_delegates_combined_verdict_to_library(

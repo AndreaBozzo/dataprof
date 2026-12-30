@@ -332,14 +332,14 @@ def test_cli_refuses_multi_source_and_invalid_policy_values(
     # Multi-source refusal with CLI flag (exit 3).
     assert entrypoint.main([str(a), str(b), "--forbid-date-regression", "published_at"]) == 3
     err = capsys.readouterr().err
-    assert "check one source at a time with --baseline PATH" in err
+    assert "pass --baseline DIR, a directory with one report per source" in err
 
     # Multi-source refusal with policy file (exit 3).
     policy = tmp_path / "policy.json"
     policy.write_text(json.dumps({"forbid_date_regression": ["published_at"]}), encoding="utf-8")
     assert entrypoint.main([str(a), str(b), "--policy", str(policy)]) == 3
     err = capsys.readouterr().err
-    assert "check one source at a time with --baseline PATH" in err
+    assert "pass --baseline DIR, a directory with one report per source" in err
 
     # Invalid policy JSON values refused (exit 3).
     baseline = tmp_path / "baseline.json"
