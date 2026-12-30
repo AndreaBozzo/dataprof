@@ -1226,7 +1226,7 @@ def _multi_summary_lines(
     for name, baseline_path in missing:
         lines.append(
             f"  missing: {name.as_posix()}: {baseline_path} is a baseline for a source that is "
-            "not in this run; delete it if the source is retired"
+            "not in this run; delete or move it if the source is retired"
         )
     return lines
 
@@ -1276,10 +1276,11 @@ def _read_baseline(path: Path, *, allow_missing: bool) -> dataprof.ProfileReport
         return dataprof.ProfileReport.load(path)
     except FileNotFoundError:
         if allow_missing:
-            # A dangling symlink occupies the path and must remain an error.
-            try:
-                path.lstat()
-            except FileNotFoundError:
+            # A dangling link occupies the path, or a directory on the way to
+            # it, and must remain an error.
+            if not any(
+                os.path.lexists(part) and not os.path.exists(part) for part in (path, *path.parents)
+            ):
                 return None
         raise
 
@@ -1291,14 +1292,6 @@ def _unusable_as_baseline(report: dataprof.ProfileReport, policy: dict[str, Any]
     without the evidence the rule needs would pass once and leave every later
     run inconclusive.
     """
-    if policy["scope"] == "full_source" and (
-        report.truncation_reason is not None or report.source_exhausted is False
-    ):
-        return (
-            f"the read stopped before the end of the source ({report.truncation_reason}), and "
-            "the full_source scope compares with full reads only. Read the whole source, or "
-            "pass --scope observed"
-        )
     # The report passed, so a check it cannot answer against itself is one that
     # needs evidence the report does not hold as a baseline.
     unusable = report.check(**policy, baseline=report).unevaluated
@@ -1308,7 +1301,13 @@ def _unusable_as_baseline(report: dataprof.ProfileReport, policy: dict[str, Any]
         f"{check.code}{f' on {check.column}' if check.column else ''}: {check.message}"
         for check in unusable
     )
-    return f"later runs could not compare with this report ({details})"
+    hint = (
+        f". The read stopped before the end of the source ({report.truncation_reason}): read "
+        "it all, or pass --scope observed"
+        if policy["scope"] == "full_source" and report.truncation_reason is not None
+        else ""
+    )
+    return f"later runs could not compare with this report ({details}){hint}"
 
 
 def _names_directory(path: Path) -> bool:
@@ -1328,6 +1327,13 @@ def _names_directory(path: Path) -> bool:
 
 def _baseline_path(directory: Path, name: Path) -> Path:
     return directory / name.parent / f"{name.name}.json"
+
+
+def _name_key(name: Path) -> str:
+    """Equal for two names that are one file in a baseline directory."""
+    key = os.path.normcase(name)
+    # The default macOS file system ignores case, and normcase() does not say so.
+    return key.lower() if sys.platform == "darwin" else key
 
 
 def _validate_baseline_directories(
@@ -1364,7 +1370,7 @@ def _validate_baseline_directories(
     for item in items:
         if item.pre_error is not None:
             continue
-        previous = names.setdefault(os.path.normcase(item.name), item.path)
+        previous = names.setdefault(_name_key(item.name), item.path)
         if previous is not item.path:
             if previous == item.path:
                 parser.error(f"{item.path} is given more than once")
@@ -1372,6 +1378,15 @@ def _validate_baseline_directories(
                 f"{previous} and {item.path} would share the baseline {item.name.as_posix()}.json: "
                 "pass their common parent directory with --recursive, or check them separately"
             )
+    reports = {_name_key(_baseline_path(Path(), item.name)): item for item in items}
+    for item in items:
+        for parent in item.name.parents:
+            clash = reports.get(_name_key(parent))
+            if clash is not None:
+                parser.error(
+                    f"the baseline of {clash.path} needs a file named {parent.as_posix()}, and "
+                    f"the baseline of {item.path} a directory of that name"
+                )
 
     if promote_dir is None:
         return
@@ -1380,14 +1395,20 @@ def _validate_baseline_directories(
         found = _identity(other)
         if found is not None:
             protected[found] = other
+    scanned = [Path(os.path.realpath(path)) for path in args.sources if _is_directory(path)]
     destinations: dict[str, Path] = {}
     for item in items:
         target = _baseline_path(promote_dir, item.name)
         found = _identity(target)
         if found is not None and found in protected:
             parser.error(f"--promote would overwrite {protected[found]}: {target}")
-        # Links can lead two names to one file, also while it does not exist.
-        other = destinations.setdefault(os.path.normcase(os.path.realpath(target)), target)
+        # Links can lead a report into the sources, or two names to one file,
+        # also while it does not exist.
+        final = Path(os.path.realpath(target))
+        for directory in scanned:
+            if final.parent == directory or (args.recursive and final.is_relative_to(directory)):
+                parser.error(f"--promote would save {target} among the sources, as {final}")
+        other = destinations.setdefault(_name_key(final), target)
         if other is not target:
             parser.error(f"--promote would save two reports to one file: {other} and {target}")
 
@@ -1402,16 +1423,15 @@ def _identity(path: Path) -> tuple[int, int] | None:
     return None if found is None else (found.st_dev, found.st_ino)
 
 
-def _missing_sources(
-    baseline_dir: Path, items: Sequence[_Source], *, explicit_format: str | None
-) -> list[tuple[Path, Path]]:
+def _missing_sources(baseline_dir: Path, items: Sequence[_Source]) -> list[tuple[Path, Path]]:
     """Return ``(name, baseline path)`` for each baseline whose source is not in the run.
 
-    Without ``explicit_format``, only names a run could have picked up count,
-    so other .json files in the directory are ignored.
+    A name with a data extension always counts. Any other .json file counts
+    only when it holds a report: a run with ``--format`` saves one for every
+    extension, and a policy file may sit beside them.
     """
 
-    present = {os.path.normcase(item.name) for item in items if item.pre_error is None}
+    present = {_name_key(item.name) for item in items}
     missing: list[tuple[Path, Path]] = []
 
     def _walk(directory: Path, above: frozenset[str]) -> None:
@@ -1427,13 +1447,22 @@ def _missing_sources(
             name = path.relative_to(baseline_dir).with_suffix("")
             if path.suffix.lower() != ".json" or _STAGED_NAME.fullmatch(path.name):
                 continue
-            if explicit_format is None and name.suffix.lower() not in _INFERRED_EXTENSIONS:
+            if _name_key(name) in present:
                 continue
-            if os.path.normcase(name) not in present:
-                missing.append((name, path))
+            if name.suffix.lower() not in _INFERRED_EXTENSIONS and not _holds_a_report(path):
+                continue
+            missing.append((name, path))
 
     _walk(baseline_dir, frozenset())
     return sorted(missing)
+
+
+def _holds_a_report(path: Path) -> bool:
+    try:
+        dataprof.ProfileReport.load(path)
+    except (ValueError, TypeError, RuntimeError):
+        return False
+    return True
 
 
 def _save_all(reports: Sequence[tuple[dataprof.ProfileReport, Path]]) -> None:
@@ -1483,7 +1512,11 @@ def _save_all(reports: Sequence[tuple[dataprof.ProfileReport, Path]]) -> None:
     finally:
         for path in leftovers:
             try:
-                path.unlink(missing_ok=True)
+                if path.exists():
+                    # A copy of a read-only baseline is read-only, and Windows
+                    # does not delete such a file.
+                    path.chmod(0o600)
+                    path.unlink()
             except OSError:
                 # A stray staged file is ignored by later runs.
                 pass
@@ -1779,7 +1812,7 @@ def _run_multi(
         _validate_baseline_directories(parser, args, items, baseline_dir, promote_dir)
         if baseline_dir is not None:
             if _is_directory(baseline_dir):
-                missing = _missing_sources(baseline_dir, items, explicit_format=args.format)
+                missing = _missing_sources(baseline_dir, items)
             elif not allow_missing or os.path.lexists(baseline_dir):
                 return _report_error(
                     "baseline",
@@ -1844,7 +1877,10 @@ def _run_multi(
 
     notes: list[str] = []
     if derive:
-        notes.append("policy: derived from the baseline of each source")
+        if first_runs < len(results):
+            notes.append("policy: derived from the baseline of each source")
+        else:
+            notes.append("policy: derived bootstrap (min_rows=1) until baselines exist")
         notes.extend(omissions)
     if first_runs:
         notes.append(f"baseline: {first_runs} source(s) had none; only absolute rules applied")

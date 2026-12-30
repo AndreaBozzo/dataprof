@@ -2413,8 +2413,8 @@ requires CSV input.
 |---|---|---|
 | `0` | Every applicable requirement passed. Also used by `--help` and `--version` | Every source passed (via `combine_verdicts()`) |
 | `1` | The gate found a proven violation, even if other checks are unevaluated | Every source was read and at least one failed |
-| `2` | The gate is inconclusive: a threshold could not be evaluated | Every source was read, none failed, and at least one was inconclusive |
-| `3` | An argument, policy, source, or baseline could not be read or used, or the report could not be written | An argument or policy error occurred, or at least one source or directory could not be read or yielded no supported files |
+| `2` | The gate is inconclusive: a threshold could not be evaluated | Every source was read, none failed, and at least one was inconclusive or a source with a baseline is missing |
+| `3` | An argument, policy, source, or baseline could not be read or used, or a report could not be written or promoted | An argument or policy error occurred, or at least one source or directory could not be read, yielded no supported files or has an unusable baseline, or the promotion failed |
 
 Human summaries go to stderr and include the verdict, checks that did not
 pass with the values they observed and expected, and any schema-change
@@ -2437,8 +2437,7 @@ every flag and code. `--version` prints `dataprof <version>` to stdout and exits
 
 #### Starter policy from a baseline (0.16+)
 
-When `--baseline PATH` is given for a single source without `--policy` or any
-rule flag, `python -m dataprof.check` derives a deterministic starter policy
+When `--baseline PATH` is given without `--policy` or any rule flag, `python -m dataprof.check` derives a deterministic starter policy
 from the baseline report:
 
 ```bash
@@ -2660,11 +2659,11 @@ target. The report is written first, for all three verdicts. Either write
 failing exits `3`, and a failed write leaves the promotion target untouched.
 
 A report that could not serve as the next baseline is not promoted (0.17+). The run
-exits `3`, says why and leaves the target untouched. This covers a read that
-stopped early under the `full_source` scope (such as `--max-rows`), and a report
-without the evidence one of the change rules needs, such as `max_distinct_drop`
-on an estimated distinct count. Earlier versions saved such a report, and every
-later run against it was inconclusive.
+exits `3`, says why and leaves the target untouched. This covers a report
+without the evidence one of the change rules needs: a row count from a read that
+`--max-rows` stopped, under the `full_source` scope, or an estimated distinct
+count for `max_distinct_drop`. Earlier versions saved such a report, and later
+runs of the same rules against it were inconclusive.
 
 Use the same command on the first and subsequent runs.
 
@@ -2700,7 +2699,8 @@ python -m dataprof.check drop/ --max-row-drop 5 --forbid-removed-columns \
   source is an error of kind `baseline`.
 - **Missing sources.** A baseline whose source is not in the run is listed under
   `"missing"` and on stderr, and turns a pass into `inconclusive` (exit `2`).
-  Delete the baseline when the source is retired. To check only some of the
+  Delete the baseline when the source is retired. Other `.json` files in the
+  directory, such as a policy, are ignored unless they hold a report. To check only some of the
   sources, name each baseline file: `drop/orders.csv --baseline baselines/orders.csv.json`.
 - **Promotion.** The reports are saved only when the combined verdict is `pass`.
   Otherwise every baseline stays as it was, also when one of the writes fails or
@@ -2713,7 +2713,7 @@ in this mode and prints the multi-source document. `--one-dataset` takes a
 `.json` file.
 
 The JSON document gains these keys. `"baseline"` is `null` on a source's first
-run. `"missing"` is present with `--baseline`, and `"promotion"` with `--promote`,
+run, and absent for a source with an `"error"`. `"missing"` is present with `--baseline`, and `"promotion"` with `--promote`,
 where `"status"` is `"saved"`, `"withheld"` (the verdict was not `pass`) or
 `"error"`:
 

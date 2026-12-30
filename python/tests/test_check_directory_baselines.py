@@ -318,6 +318,76 @@ def test_links_in_the_baseline_directory(check, layout, tmp_path: Path):
     assert _saved(elsewhere) == before
 
 
+def test_a_capped_read_is_promoted_when_no_rule_needs_the_rest(check, tmp_path: Path):
+    source = _write(tmp_path / "drop" / "orders.csv", 2_000)
+    accepted = tmp_path / "accepted.json"
+    rules = ("--max-rows", "5", "--forbid-removed-columns")
+    codes = [check(source, *_checkpoint(accepted), *rules).code for _ in range(2)]
+    assert codes == [0, 0]
+
+
+def test_a_report_file_and_directory_of_one_name_clash(check, layout):
+    drop, baselines = layout
+    _write(drop / "orders.csv.json" / "x.csv", 3)
+    result = check(drop, "-r", *_checkpoint(baselines))
+    assert result.code == 3
+    assert "a directory of that name" in result.document["error"]["message"]
+    assert not baselines.exists()
+
+
+def test_a_link_cannot_lead_a_report_among_the_sources(check, layout):
+    drop, baselines = layout
+    _write(drop / "it" / "orders.csv", 3)
+    baselines.mkdir()
+    _link_directory(baselines / "it", drop / "it")
+    result = check(drop, "-r", *_checkpoint(baselines))
+    assert result.code == 3
+    assert "among the sources" in result.document["error"]["message"]
+    assert not (drop / "it" / "orders.csv.json").exists()
+
+
+def test_a_dangling_directory_link_is_not_a_first_run(check, layout, tmp_path: Path):
+    drop, baselines = layout
+    _write(drop / "it" / "orders.csv", 3)
+    target = tmp_path / "gone"
+    target.mkdir()
+    baselines.mkdir()
+    _link_directory(baselines / "it", target)
+    target.rmdir()
+    result = check(drop, "-r", *_checkpoint(baselines))
+    assert result.code == 3
+    assert not target.exists()
+
+
+def test_missing_sources_are_told_from_other_json_files(check, layout):
+    """A baseline saved with --format counts later without it; a policy never does."""
+    drop, baselines = layout
+    _write(drop / "extra.dat", 4)
+    assert check(drop, "--format", "csv", *_checkpoint(baselines)).code == 0
+    policy = baselines / "policy.json"
+    policy.write_text('{"min_rows": 1}', encoding="utf-8")
+    kept = check(drop, "--format", "csv", "--policy", policy, *_checkpoint(baselines))
+    assert (kept.code, kept.document["missing"]) == (0, []), kept
+    plain = check(drop, *_checkpoint(baselines))
+    assert plain.code == 2
+    assert [entry["name"] for entry in plain.document["missing"]] == ["extra.dat"]
+
+
+def test_a_failed_promotion_leaves_no_staged_files(check, layout):
+    """A read-only baseline makes its staged copies read-only too."""
+    drop, baselines = layout
+    assert check(drop, *_checkpoint(baselines)).code == 0
+    target = baselines / "orders.csv.json"
+    target.chmod(0o400)
+    before = _saved(baselines)
+    result = check(drop, *_checkpoint(baselines))
+    if sys.platform == "win32":
+        assert result.code == 3
+        assert _saved(baselines) == before
+    assert sorted(_saved(baselines)) == sorted(before)
+    target.chmod(0o600)
+
+
 def test_only_staged_names_are_left_out_of_the_missing_sources(check, layout):
     drop, baselines = layout
     _write(drop / ".orders.tmp", 5)
@@ -334,7 +404,7 @@ def test_only_staged_names_are_left_out_of_the_missing_sources(check, layout):
 @pytest.mark.parametrize(
     "rules,wanted",
     [
-        (("--max-row-drop", "5", "--max-rows", "5"), "stopped before the end"),
+        (("--max-row-drop", "5", "--max-rows", "5"), "The read stopped before the end"),
         (
             ("--max-distinct-drop", "id=10", "--unique-count-exact-limit", "id=3"),
             "max_distinct_drop on id",

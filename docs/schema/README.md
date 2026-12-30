@@ -2556,8 +2556,8 @@ entrypoint also enforces rules that JSON Schema 2020-12 cannot express:
 - Duplicate JSON keys (at top level or inside nested objects) and non-UTF-8
   files are refused before validation.
 - `promote` is a CLI checkpoint option only (Rust's `PolicyDocument::promote`
-  returns the path and saves nothing), must end in `.json` for a single
-  source or name a directory for several sources, and must not alias the source
+  returns the path and saves nothing), names a `.json` file, or a
+  directory that receives one report per source, and must not alias the source
   or another input/output path.
 
 ## Editor association
