@@ -278,6 +278,7 @@ fn every_rule_leaves_a_check_when_there_are_no_columns() {
         max_unchanged_days: _,
         max_distinct_drop: _,
         max_distinct_drop_any: _,
+        max_mean_change: _,
         max_row_count_drop: _,
         max_row_count_growth: _,
         require_columns: _,
@@ -323,6 +324,7 @@ fn every_rule_leaves_a_check_when_there_are_no_columns() {
         new().max_unchanged_days(2),
         new().max_distinct_drop("id", 100.0),
         new().max_distinct_drop_any(100.0),
+        new().max_mean_change("id", 100.0),
         new().max_row_count_drop(100.0),
         new().max_row_count_growth(100.0),
         new().require_columns(["id"]),
@@ -371,6 +373,7 @@ fn first_run_records_every_change_rule_without_deciding_it() {
         .max_unchanged_days(2)
         .max_distinct_drop("id", 9.0)
         .max_distinct_drop_any(10.0)
+        .max_mean_change("id", 11.0)
         .forbid_removed_columns()
         .forbid_added_columns();
     let report = complete_report();
@@ -409,6 +412,7 @@ fn first_run_records_every_change_rule_without_deciding_it() {
             (CheckCode::MaxUnchangedDays, None, None),
             (CheckCode::MaxDistinctDrop, Some("id"), None),
             (CheckCode::MaxDistinctDrop, None, None),
+            (CheckCode::MaxMeanChange, Some("id"), None),
             (CheckCode::ForbidRemovedColumn, None, None),
             (CheckCode::ForbidAddedColumn, None, None),
         ],
@@ -1671,4 +1675,41 @@ fn column_type_unrecorded_classification_is_coverage_unrecorded_under_full_sourc
         .evaluate(&report)
         .unwrap();
     assert_eq!(declared.verdict, Verdict::Pass);
+}
+
+/// Expected values from arbitrary-precision decimals, up to the ends of `f64`
+/// where the difference overflows.
+#[test]
+fn relative_change_is_decided_on_exact_decimals() {
+    let max = f64::MAX;
+    let cases = [
+        (0.1, 0.09, 10.0, true),
+        (0.1, 0.0899, 10.0, false),
+        (-0.1, -0.11, 10.0, true),
+        (-0.1, -0.1101, 10.0, false),
+        (1.1, 1.21, 10.0, true),
+        (3.0, 4.0, 33.333_333_333_333_33, false),
+        (3.0, 4.0, 33.333_333_333_333_34, true),
+        (max, -max, 200.0, true),
+        (max, -max, 199.999_999_999_999_97, false),
+        (0.0001, max, max, false),
+        (0.0001, 1e300, 1e305, false),
+        (0.0001, 1e300, 1e306, true),
+        (max, 0.0001, 100.0, true),
+        (max, 0.0, 100.0, true),
+        (max, 0.0, 99.999_999_999_999_99, false),
+        (max, -0.0001, 100.0, false),
+        (5.0, 5.0, 0.0, true),
+        (5.0, 5.0001, 0.0, false),
+        (0.0, 0.0, 0.0, true),
+        (0.0, 0.0001, max, false),
+    ];
+    let mut wrong = Vec::new();
+    for (before, after, percent, expected) in cases {
+        let got = relative_change_within(before, after, percent);
+        if got != expected {
+            wrong.push(format!("{before:e} -> {after:e} at {percent:e}: {got}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

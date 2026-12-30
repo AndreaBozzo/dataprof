@@ -34,6 +34,7 @@ The workflow above includes fields added in 0.14. Choose explicit checks for the
 | Did a numeric column leave its range or pick up a sentinel value? | `min_value={"value": 0}`, `max_value={"value": 1000}` |
 | Did a numeric or date column hold values that failed to parse as its type? | `max_invalid_count={"votes": 0}` |
 | Does a column match its expected inferred type? | `column_types={"id": "integer", "amount": "float"}` |
+| Did a column's values shrink or grow together? | `baseline=...`, `max_mean_change={"amount": 10}` |
 | Did volume fall or grow? | `baseline=...`, `max_row_count_drop=10`, `max_row_count_growth=20`; `min_rows=1` sets a floor |
 | Did a business key repeat? | Use `unique_columns=["order_id"]` with `max_null_count={"order_id": 0}`, or request `unique_keys=[["order_id", "line_no"]]` when profiling and pass the group to `unique_columns`. `identifier_columns` supplies a single column for the score and `key_duplicates` finding. |
 | Did a reported defect occur? | `forbid_findings=["key_duplicates"]` |

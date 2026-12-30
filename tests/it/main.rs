@@ -100,6 +100,7 @@ mod large_magnitude_parity;
 mod large_spread_variance;
 mod locale_numbers;
 mod locale_tags;
+mod mean_change_gate;
 mod memory_row_limits;
 mod metric_packs_settings;
 mod metrics_request;

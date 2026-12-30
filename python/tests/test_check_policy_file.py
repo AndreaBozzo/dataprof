@@ -292,6 +292,7 @@ def test_parity_with_cli_across_all_policy_files_and_keys(
                     "max_null_percentage_increase": {"*": 10.0, "amount": 5.5},
                     "max_null_count_increase": {"*": 0, "amount": 0},
                     "max_distinct_drop": {"*": 50.0, "category": 10.0},
+                    "max_mean_change": {"amount": 1000.0},
                     "max_row_count_drop": 10.5,
                     "max_row_count_growth": 25.0,
                     "forbid_value_changes": ["id", "category"],

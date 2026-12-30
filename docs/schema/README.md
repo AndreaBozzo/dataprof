@@ -2311,8 +2311,8 @@ already counted as null adds no evidence. Writers omit an empty list.
 
 An older Arrow-capable report without this definition is comparable on the
 shared columns outside this list. On affected columns, the null count and
-percentage increase rules, `max_distinct_drop`, `forbid_value_changes` and
-`forbid_date_regression` return `definition_not_comparable` with
+percentage increase rules, `max_distinct_drop`, `max_mean_change`,
+`forbid_value_changes` and `forbid_date_regression` return `definition_not_comparable` with
 `definition: "struct_parent_nulls"`; `max_date_lag_increase` returns that
 reason only when both reports record a date lag, and `not_in_baseline` against
 an older report without `date_lag_days`. The

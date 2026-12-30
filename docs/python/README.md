@@ -1180,6 +1180,7 @@ if not result.passed:
 | `max_date_lag_increase` | `dict[str, int]` | How many calendar days a date column's lag (`reference_date - max_datetime`) may exceed the baseline's carried lag; no `"*"` form |
 | `max_unchanged_days` | `int` | How many calendar days the whole content may stay the same, counted from when the baseline first saw it. Needs no date column |
 | `max_distinct_drop` | `dict[str, float] \| float` | How far a column's distinct count may fall, in percent (0--100) of the baseline's count; fails only when its distinct share of non-null values fell as far (0.14+). Same shape as `max_null_percentage_increase` |
+| `max_mean_change` | `dict[str, float]` | How far a numeric column's mean may move, up or down, in percent (0 or more) of the baseline's mean: `{"amount": 10}`. Names its columns; there is no `"*"` form (0.17+) |
 | `max_row_count_drop` | `float` | How far the row count may fall, in percent (0--100) of the baseline's `rows_processed` (0.14+) |
 | `max_row_count_growth` | `float` | How far the row count may grow, in percent of the baseline's, 0 or more (0.14+) |
 | `require_columns` | `list[str]` | Columns this report must have; needs no baseline |
@@ -1660,8 +1661,9 @@ for check in result.violations:
   columns), `max_date_age`, `max_date_gap`, `min_value`, `max_value`,
   `column_types`, `allowed_values`, and against a baseline
   `max_null_percentage_increase`, `max_null_count_increase`,
-  `max_distinct_drop`, `max_row_count_drop`, `max_row_count_growth`,
-  `forbid_value_changes`, `forbid_new_values` and `forbid_date_regression`.
+  `max_distinct_drop`, `max_mean_change`, `max_row_count_drop`,
+  `max_row_count_growth`, `forbid_value_changes`, `forbid_new_values` and
+  `forbid_date_regression`.
   Each takes the value it takes outside `groups` and decides as if the group
   were a file of its own. A rule about the whole table, such as a score, a
   finding or the column set, is refused.
@@ -1788,6 +1790,8 @@ unevaluated, with one of these reasons:
 - `approximate_count`, for `max_distinct_drop`, when either side's distinct
   count is an estimate (past a million distinct values the count spills into
   a sketch) or a document does not record whether it is exact;
+- `zero_baseline`, for `max_mean_change`, when the baseline's mean is 0 and
+  this report's is not, so the change has no size in percent;
 - `schema_changed`, for a score, when the two reports profiled different
   columns. A score has the column set as its subject, so a
   column that appeared or vanished changes what is measured. A column's own
@@ -1806,7 +1810,7 @@ unevaluated, with one of these reasons:
   score, `key_column_source` also for uniqueness and the overall score,
   `accuracy_comparison` also for accuracy and the overall score,
   `json_number_reading` also for consistency, precision, uniqueness, accuracy,
-  the overall score and the distinct count, `sampled_score_estimator` also for
+  the overall score, the distinct count and the mean, `sampled_score_estimator` also for
   consistency, accuracy, timeliness, validity, precision and the overall
   score, `date_forms` also for consistency, timeliness and the overall score), when
   the two reports do not both record it identically. A
@@ -1903,6 +1907,42 @@ two decimals (`-90.0` for 100 to 10). A column with no non-null values in this
 report is `not_assessed`. More rows over the same distinct values is not a fall in
 the count, so this rule does not read it.
 
+**Values that shrink or grow together (0.17+).** `max_mean_change={"occupied":
+10}` fails when the column's mean moved, up or down, by more than 10% of the
+baseline's. It catches a file whose rows, nulls and distinct values all look
+healthy while its numbers were cut, summed twice or changed unit:
+
+```python
+before = dp.profile({"day": [1, 2, 3, 4], "occupied": [800, 820, 810, 830]})
+after = dp.profile({"day": [1, 2, 3, 4], "occupied": [330, 340, 335, 345]})
+result = after.check(baseline=before, max_mean_change={"occupied": 10})
+check = result.violations[0]
+print(check.observed, check.baseline["observed"], check.baseline["change"])
+# 337.5 815.0 -58.59
+```
+
+The rule suits a source whose values keep their level, such as a file that is
+replaced by a like period or that grows slowly. A long file dilutes a change in
+its newest rows, so a slow undercount stays inside the limit. Name the columns whose level means something: the mean of an identifier
+or a counter moves on healthy data. For that reason there is no `"*"` form, and
+`starter_policy()` does not include the rule.
+
+Both means are compared as the report shows them (4 decimals, at most 12
+significant digits), so a saved baseline decides as the live one did. Four
+cases have a fixed answer:
+
+- A baseline mean of 0 has no percentage. A mean that is still 0 passes, and
+  any other leaves the rule `zero_baseline`. Bound such a column with
+  `min_value` and `max_value`.
+- A mean near 0, as of a column of gains and losses, is compared as it is, so a
+  small move can be a large percentage.
+- A mean under about 0.01 keeps only one or two digits in the report, so its
+  rounding alone can fail the rule: 0.000149 and 0.000151 are shown as 0.0001
+  and 0.0002, a change of 100%. Profile such a column in a smaller unit.
+- A mean that left out values that are not finite numbers, such as `n.d.` or
+  `inf`, in either report, is `not_assessed`, and the message gives their
+  number. Declare text that stands for a missing value in `null_values`.
+
 **The timeliness clock (0.14+).** Timeliness counts dates later than a
 reference date and dates older than a maximum age, so the same data scores
 differently against another date. `timeliness_clock` declares which
@@ -1934,10 +1974,11 @@ Each such check carries `baseline`, holding the baseline's `observed` value,
 its `evidence`, and `change` (this report minus the baseline, in points), and
 its `expected` is `{"comparison": "change_at_least", "value": -2.0}` for a
 drop or `change_at_most` for an increase. For `max_null_count_increase`,
-`change` and `value` are whole numbers of nulls. `max_distinct_drop` and the row
-count rules are relative instead: `change` is in percent of the baseline's
-count, and `expected` is `{"comparison": "relative_change_at_least", "value":
--10.0}` for a drop or `relative_change_at_most` for growth. The limit in
+`change` and `value` are whole numbers of nulls. `max_distinct_drop`,
+`max_mean_change` and the row count rules are relative instead: `change` is in
+percent of the baseline's value, and `expected` is `{"comparison": "relative_change_at_least", "value":
+-10.0}` for a drop, `relative_change_at_most` for growth, or
+`relative_change_within` for a mean, which may move either way. The limit in
 `expected` keeps its precision. `result.baseline` names both reports
 (`a` is the baseline), the `schema` change between them, and the
 `timeliness_clock` rule the score rules read. The baseline may be
@@ -2609,6 +2650,7 @@ skipped).
 | `--max-null-increase COLUMN=POINTS`, repeatable, `*=POINTS` for every column both reports profiled | `max_null_percentage_increase` |
 | `--max-null-count-increase COLUMN=N`, repeatable, `*=N` for every column both reports profiled (0.14.1+) | `max_null_count_increase` |
 | `--max-distinct-drop COLUMN=PERCENT`, repeatable, `*=PERCENT` for every column both reports profiled | `max_distinct_drop` |
+| `--max-mean-change COLUMN=PERCENT`, repeatable (0.17+) | `max_mean_change` |
 | `--max-row-drop PERCENT` | `max_row_count_drop` |
 | `--max-row-growth PERCENT` | `max_row_count_growth` |
 | `--forbid-removed-columns` | `forbid_removed_columns` |

@@ -84,8 +84,8 @@ class QualityCheck:
     bounds: dict[str, _Any] | None = None
     #: The baseline's side of a rule about change: its ``observed`` value,
     #: its ``evidence``, and ``change``, this check's ``observed`` minus the
-    #: baseline's: in points, or for ``max_distinct_drop`` and the row count
-    #: rules in percent of the baseline's count. A ``full_source`` score drop
+    #: baseline's: in points, or for ``max_distinct_drop``, ``max_mean_change`` and
+    #: the row count rules in percent of the baseline's value. A ``full_source`` score drop
     #: rule decided on a sampled baseline score adds ``bounds``, the
     #: baseline's interval. ``None`` on every other rule.
     baseline: dict[str, _Any] | None = None
@@ -312,6 +312,7 @@ _EXPECTED_WORDING = {
     "change_at_most": "a change of at most {}",
     "relative_change_at_least": "a relative change of at least {}%",
     "relative_change_at_most": "a relative change of at most {}%",
+    "relative_change_within": "a relative change of at most {}% either way",
 }
 
 
@@ -472,6 +473,7 @@ class _Policy:
                 "baseline",
                 "a rule about change (max_quality_score_drop, max_dimension_score_drops, "
                 "max_null_percentage_increase, max_null_count_increase, max_distinct_drop, "
+                "max_mean_change, "
                 "forbid_value_changes, forbid_new_values, forbid_date_regression, "
                 "max_date_lag_increase, max_unchanged_days, max_row_count_drop, "
                 "max_row_count_growth, forbid_removed_columns, forbid_added_columns, "
