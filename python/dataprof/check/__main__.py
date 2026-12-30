@@ -1330,7 +1330,7 @@ def _baseline_path(directory: Path, name: Path) -> Path:
 
 
 def _name_key(name: Path) -> str:
-    """Equal for two names that are one file in a baseline directory."""
+    """Equal for two names that may be one file in a baseline directory."""
     key = os.path.normcase(name)
     # The default macOS file system ignores case, and normcase() does not say so.
     return key.lower() if sys.platform == "darwin" else key
@@ -1431,7 +1431,19 @@ def _missing_sources(baseline_dir: Path, items: Sequence[_Source]) -> list[tuple
     extension, and a policy file may sit beside them.
     """
 
-    present = {_name_key(item.name) for item in items}
+    present = {str(item.name) for item in items}
+    folded = {str(item.name).casefold(): item.name for item in items}
+
+    def _is_present(name: Path, path: Path) -> bool:
+        if str(name) in present:
+            return True
+        # Names that differ in case are one source only where the file system
+        # says they lead to one baseline.
+        other = folded.get(str(name).casefold())
+        return other is not None and _identity(path) == _identity(
+            _baseline_path(baseline_dir, other)
+        )
+
     missing: list[tuple[Path, Path]] = []
 
     def _walk(directory: Path, above: frozenset[str]) -> None:
@@ -1447,7 +1459,7 @@ def _missing_sources(baseline_dir: Path, items: Sequence[_Source]) -> list[tuple
             name = path.relative_to(baseline_dir).with_suffix("")
             if path.suffix.lower() != ".json" or _STAGED_NAME.fullmatch(path.name):
                 continue
-            if _name_key(name) in present:
+            if _is_present(name, path):
                 continue
             if name.suffix.lower() not in _INFERRED_EXTENSIONS and not _holds_a_report(path):
                 continue
@@ -1458,6 +1470,9 @@ def _missing_sources(baseline_dir: Path, items: Sequence[_Source]) -> list[tuple
 
 
 def _holds_a_report(path: Path) -> bool:
+    if not _is_regular_file(path):
+        # Reading a named pipe would block the run.
+        return False
     try:
         dataprof.ProfileReport.load(path)
     except (ValueError, TypeError, RuntimeError):

@@ -304,6 +304,9 @@ def test_links_in_the_baseline_directory(check, layout, tmp_path: Path):
     gone = check(drop, "-r", *_checkpoint(baselines))
     assert gone.code == 2, gone
     assert [entry["name"] for entry in gone.document["missing"]] == ["it/orders.csv"]
+    # rglob() follows a junction on Python 3.11, so the loop goes first.
+    loop = elsewhere / "loop"
+    loop.rmdir() if sys.platform == "win32" else loop.unlink()
 
     # Two names that lead to one file cannot both be saved.
     shared = tmp_path / "shared"
@@ -386,6 +389,29 @@ def test_a_failed_promotion_leaves_no_staged_files(check, layout):
         assert _saved(baselines) == before
     assert sorted(_saved(baselines)) == sorted(before)
     target.chmod(0o600)
+
+
+def test_names_that_differ_in_case_follow_the_file_system(check, layout):
+    drop, baselines = layout
+    assert check(drop, *_checkpoint(baselines)).code == 0
+    (drop / "orders.csv").rename(drop / "renamed.csv")
+    (drop / "renamed.csv").rename(drop / "Orders.csv")
+    one_file = (baselines / "Orders.csv.json").exists()
+    result = check(drop, *_checkpoint(baselines))
+    missing = [entry["name"] for entry in result.document["missing"]]
+    assert missing == ([] if one_file else ["orders.csv"])
+    assert result.code == (0 if one_file else 2)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_a_named_pipe_beside_the_baselines_does_not_block(layout):
+    drop, baselines = layout
+    baselines.mkdir()
+    getattr(os, "mkfifo")(baselines / "notes.json")
+    command = [sys.executable, "-m", "dataprof.check", str(drop)]
+    command += [str(arg) for arg in _checkpoint(baselines)]
+    run = subprocess.run(command, capture_output=True, text=True, timeout=60, check=False)
+    assert run.returncode == 0, run.stderr
 
 
 def test_staged_names_do_not_grow_with_the_source_name(check, layout, monkeypatch):
