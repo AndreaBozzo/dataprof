@@ -8,14 +8,16 @@ import errno
 import json
 import math
 import os
+import shutil
 import stat
 import sys
 import tempfile
+import uuid
 from argparse import ArgumentParser
 from collections.abc import Sequence
 from fractions import Fraction
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, NamedTuple, NoReturn
 
 import dataprof
 from dataprof import profile_file
@@ -48,6 +50,9 @@ _SKIP_REASONS = {
     "format_not_inferred": "format could not be inferred",
     "not_a_regular_file": "not a regular file",
 }
+# Ends the names --promote DIR stages under, so an interrupted run's leftovers
+# are not taken for baselines.
+_STAGED_SUFFIX = ".tmp.json"
 _POLICY_DEFAULTS: dict[str, Any] = {
     "min_rows": None,
     "min_quality_score": None,
@@ -385,7 +390,11 @@ def _parser(argv: list[str] | None = None) -> _CheckArgumentParser:
             "remaining sources, and files whose format cannot be inferred from the "
             "extension (in a directory or among several sources) are reported as skipped. "
             "Rules about change need --baseline. With --allow-missing-baseline, they are "
-            "not applicable when that path is absent (single source file only)."
+            "not applicable to a source whose baseline is absent. For several sources or a "
+            "directory, --baseline and --promote name a directory that holds one report per "
+            "source: the source's path relative to the directory argument, or its file name, "
+            "plus .json. --promote then saves every report, only when every source passed. A "
+            "baseline whose source is not in the run makes a passing run inconclusive."
         ),
     )
     parser.add_argument(
@@ -747,20 +756,24 @@ def _parser(argv: list[str] | None = None) -> _CheckArgumentParser:
         type=Path,
         metavar="PATH",
         help=(
-            "a .json report an earlier run saved to measure change from (single source file only)"
+            "a .json report an earlier run saved to measure change from, or a directory "
+            "of them, one per source"
         ),
     )
     parser.add_argument(
         "--allow-missing-baseline",
         action="store_const",
         const=True,
-        help="allow an absent --baseline file; only absolute rules decide its verdict",
+        help="allow an absent baseline; only absolute rules decide the verdict of that source",
     )
     parser.add_argument(
         "--promote",
         type=Path,
         metavar="PATH",
-        help="atomically save the profile to a .json path only on pass (single source file only)",
+        help=(
+            "save the profile to a .json path only on pass, or one per source to a directory "
+            "only when every source passes; refused when it could not serve as a baseline"
+        ),
     )
     parser.add_argument(
         "--write-policy",
@@ -1030,14 +1043,24 @@ def _expand_directory(
     return items, skipped
 
 
+class _Source(NamedTuple):
+    """One source of a multi-source run, or a path that could not be expanded."""
+
+    path: Path
+    # Where its report sits in a baseline directory, without the .json suffix:
+    # relative to the directory argument, so drop/ and drop/* agree.
+    name: Path
+    pre_error: str | None
+
+
 def _expand_sources(
     sources: Sequence[Path],
     *,
     recursive: bool,
     explicit_format: str | None,
-) -> tuple[list[tuple[Path, str | None]], list[tuple[Path, str]]]:
+) -> tuple[list[_Source], list[tuple[Path, str]]]:
     """Expand positional arguments, turning directory arguments into their files."""
-    items: list[tuple[Path, str | None]] = []
+    items: list[_Source] = []
     skipped: list[tuple[Path, str]] = []
     for source in sources:
         if _is_directory(source):
@@ -1046,7 +1069,9 @@ def _expand_sources(
                 recursive=recursive,
                 explicit_format=explicit_format,
             )
-            items.extend(dir_items)
+            items.extend(
+                _Source(path, path.relative_to(source), error) for path, error in dir_items
+            )
             skipped.extend(dir_skipped)
         elif (
             explicit_format is None
@@ -1057,7 +1082,7 @@ def _expand_sources(
             # A missing or unreadable path is still queued, to report its error.
             skipped.append((source, "format_not_inferred"))
         else:
-            items.append((source, None))
+            items.append(_Source(source, Path(source.name), None))
     return items, skipped
 
 
@@ -1078,9 +1103,8 @@ def _policy_error(
 ) -> int:
     message = str(exc)
     if isinstance(exc, _PolicyFieldError) and exc.key == "baseline":
-        # --baseline is refused with several sources, so do not point there.
         hint = (
-            "check one source at a time with --baseline PATH"
+            "pass --baseline DIR, a directory with one report per source"
             if several_sources
             else "pass --baseline PATH"
         )
@@ -1168,6 +1192,8 @@ def _multi_summary_lines(
     skipped: Sequence[tuple[Path, str]],
     *,
     version: str,
+    missing: Sequence[tuple[Path, Path]] = (),
+    notes: Sequence[str] = (),
 ) -> list[str]:
     """Format the human-readable stderr summary for a multi-source run."""
     passed = sum(1 for _, res, _ in outcomes if res is not None and res.verdict == "pass")
@@ -1178,8 +1204,10 @@ def _multi_summary_lines(
     errors = sum(1 for _, _, err in outcomes if err is not None)
     lines = [
         f"dataprof {version}: {verdict}: {len(outcomes)} sources "
-        f"({passed} passed, {failed} failed, {inconclusive} inconclusive, {errors} errors)"
+        f"({passed} passed, {failed} failed, {inconclusive} inconclusive, {errors} errors"
+        + (f", {len(missing)} missing)" if missing else ")")
     ]
+    lines.extend(f"  {note}" for note in notes)
     for path, result, error_message in outcomes:
         if error_message is not None:
             lines.append(f"  error: {path}: {error_message}")
@@ -1193,6 +1221,11 @@ def _multi_summary_lines(
         lines.extend(f"    {line}" for line in _open_check_lines(result.checks))
     for path, reason in skipped:
         lines.append(f"  skipped: {path}: {_SKIP_REASONS[reason]}")
+    for name, baseline_path in missing:
+        lines.append(
+            f"  missing: {name.as_posix()}: {baseline_path} is a baseline for a source that is "
+            "not in this run; delete it if the source is retired"
+        )
     return lines
 
 
@@ -1247,6 +1280,199 @@ def _read_baseline(path: Path, *, allow_missing: bool) -> dataprof.ProfileReport
             except FileNotFoundError:
                 return None
         raise
+
+
+def _unusable_as_baseline(report: dataprof.ProfileReport, policy: dict[str, Any]) -> str | None:
+    """Why ``report``, which passed ``policy``, cannot serve as its next baseline.
+
+    A first run never reads the baseline side of a change rule, so a report
+    without the evidence the rule needs would pass once and leave every later
+    run inconclusive.
+    """
+    if policy["scope"] == "full_source" and (
+        report.truncation_reason is not None or report.source_exhausted is False
+    ):
+        return (
+            f"the read stopped before the end of the source ({report.truncation_reason}), and "
+            "the full_source scope compares with full reads only. Read the whole source, or "
+            "pass --scope observed"
+        )
+    # The report passed, so a check it cannot answer against itself is one that
+    # needs evidence the report does not hold as a baseline.
+    unusable = report.check(**policy, baseline=report).unevaluated
+    if not unusable:
+        return None
+    details = "; ".join(
+        f"{check.code}{f' on {check.column}' if check.column else ''}: {check.message}"
+        for check in unusable
+    )
+    return f"later runs could not compare with this report ({details})"
+
+
+def _names_directory(path: Path) -> bool:
+    """Whether a --baseline or --promote path means a directory of reports.
+
+    An absent path does when it has no suffix, so that a mistyped file name is
+    not created as a directory.
+    """
+    if path.suffix.lower() == ".json":
+        return False
+    try:
+        present = _stat_if_present(path)
+    except OSError:
+        return False
+    return path.suffix == "" if present is None else stat.S_ISDIR(present.st_mode)
+
+
+def _baseline_path(directory: Path, name: Path) -> Path:
+    return directory / name.parent / f"{name.name}.json"
+
+
+def _validate_baseline_directories(
+    parser: _CheckArgumentParser,
+    args: argparse.Namespace,
+    items: Sequence[_Source],
+    baseline_dir: Path | None,
+    promote_dir: Path | None,
+) -> None:
+    """Refuse a layout where one report would stand for two files."""
+    directories = [
+        (flag, path, path.resolve())
+        for flag, path in (("--baseline", baseline_dir), ("--promote", promote_dir))
+        if path is not None
+    ]
+    if not directories:
+        return
+    for flag, path, resolved in directories:
+        for source in args.sources:
+            other = source.resolve()
+            if other.is_relative_to(resolved) or (
+                args.recursive and _is_directory(source) and resolved.is_relative_to(other)
+            ):
+                parser.error(
+                    f"{flag} directory {path} must be separate from the source {source}: "
+                    "the saved reports would be read as sources"
+                )
+    if len(directories) == 2:
+        first, second = directories[0][2], directories[1][2]
+        if first != second and (first.is_relative_to(second) or second.is_relative_to(first)):
+            parser.error("--baseline and --promote must be the same directory or separate ones")
+
+    names: dict[str, Path] = {}
+    for item in items:
+        if item.pre_error is not None:
+            continue
+        previous = names.setdefault(os.path.normcase(item.name), item.path)
+        if previous is not item.path:
+            if previous == item.path:
+                parser.error(f"{item.path} is given more than once")
+            parser.error(
+                f"{previous} and {item.path} would share the baseline {item.name.as_posix()}.json: "
+                "pass their common parent directory with --recursive, or check them separately"
+            )
+
+    if promote_dir is None:
+        return
+    protected: dict[tuple[int, int], Path] = {}
+    for other in [item.path for item in items] + ([args.policy] if args.policy else []):
+        found = _identity(other)
+        if found is not None:
+            protected[found] = other
+    for item in items:
+        target = _baseline_path(promote_dir, item.name)
+        found = _identity(target)
+        if found is not None and found in protected:
+            parser.error(f"--promote would overwrite {protected[found]}: {target}")
+
+
+def _identity(path: Path) -> tuple[int, int] | None:
+    """The file a path leads to, or None when it cannot be told."""
+    try:
+        found = _stat_if_present(path)
+    except OSError:
+        # Reading or writing the path reports the error.
+        return None
+    return None if found is None else (found.st_dev, found.st_ino)
+
+
+def _missing_sources(
+    baseline_dir: Path, items: Sequence[_Source], *, explicit_format: str | None
+) -> list[tuple[Path, Path]]:
+    """Return ``(name, baseline path)`` for each baseline whose source is not in the run.
+
+    Without ``explicit_format``, only names a run could have picked up count,
+    so other .json files in the directory are ignored.
+    """
+
+    def _raise(exc: OSError) -> NoReturn:
+        raise exc
+
+    present = {os.path.normcase(item.name) for item in items if item.pre_error is None}
+    missing: list[tuple[Path, Path]] = []
+    for current, _, files in os.walk(baseline_dir, onerror=_raise):
+        for file in files:
+            path = Path(current, file)
+            name = path.relative_to(baseline_dir).with_suffix("")
+            if path.suffix.lower() != ".json" or (
+                file.startswith(".") and file.endswith(_STAGED_SUFFIX)
+            ):
+                continue
+            if explicit_format is None and name.suffix.lower() not in _INFERRED_EXTENSIONS:
+                continue
+            if os.path.normcase(name) not in present:
+                missing.append((name, path))
+    return sorted(missing)
+
+
+def _save_all(reports: Sequence[tuple[dataprof.ProfileReport, Path]]) -> None:
+    """Save every report or none: a failure restores the files already replaced."""
+    leftovers: list[Path] = []
+    staged: list[tuple[Path, Path, Path | None]] = []
+    replaced: list[tuple[Path, Path | None]] = []
+
+    def _sibling(target: Path) -> Path:
+        path = target.with_name(f".{target.name}.{uuid.uuid4().hex}{_STAGED_SUFFIX}")
+        leftovers.append(path)
+        return path
+
+    try:
+        for report, path in reports:
+            # Through a symlink, replace the file it leads to, as save() does.
+            target = Path(os.path.realpath(path))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            new = _sibling(target)
+            report.save(new)
+            backup = None
+            if _stat_if_present(target) is not None:
+                backup = _sibling(target)
+                shutil.copy2(target, backup)
+                shutil.copymode(target, new)
+            staged.append((new, target, backup))
+        for new, target, backup in staged:
+            os.replace(new, target)
+            replaced.append((target, backup))
+    except BaseException as exc:
+        for target, backup in reversed(replaced):
+            try:
+                if backup is None:
+                    target.unlink()
+                else:
+                    os.replace(backup, target)
+            except OSError as failure:
+                if backup is not None:
+                    leftovers.remove(backup)
+                raise RuntimeError(
+                    f"{exc}; then could not restore {target}: {failure}"
+                    + (f" (its previous content is in {backup})" if backup is not None else "")
+                ) from exc
+        raise
+    finally:
+        for path in leftovers:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                # A stray staged file is ignored by later runs.
+                pass
 
 
 def _run_single(
@@ -1367,6 +1593,15 @@ def _run_single(
         if path is None:
             continue
         try:
+            if label == "promotion":
+                reason = _unusable_as_baseline(target_report, policy)
+                if reason is not None:
+                    return _report_error(
+                        "output",
+                        f"did not promote to {path}: {reason}",
+                        path=path,
+                        json_output=args.json,
+                    )
             target_report.save(path)
         except (OSError, ValueError, TypeError, RuntimeError, OverflowError) as exc:
             return _report_error(
@@ -1413,69 +1648,228 @@ def _run_single(
     return _EXIT_CODES[result.verdict]
 
 
+class _SourceError(Exception):
+    """An error that stops one source and lets the others continue."""
+
+    def __init__(self, kind: str, message: str) -> None:
+        super().__init__(message)
+        self.kind = kind
+
+
+class _Checked(NamedTuple):
+    """One source of a multi-source run, checked against its own baseline."""
+
+    report: dataprof.ProfileReport
+    result: dataprof.QualityGateResult
+    policy: dict[str, Any]
+    baseline: dataprof.ProfileReport | None
+    # Starter rules left out because the baseline is too old to state them.
+    omitted: dict[str, list[str]]
+
+
+def _check_one_of_several(
+    item: _Source, args: argparse.Namespace, policy: dict[str, Any], baseline_dir: Path | None
+) -> _Checked:
+    omitted: dict[str, list[str]] = {}
+    if item.pre_error is not None:
+        raise _SourceError("input", item.pre_error)
+    baseline = None
+    if baseline_dir is not None:
+        path = _baseline_path(baseline_dir, item.name)
+        allow_missing = policy["allow_missing_baseline"]
+        try:
+            baseline = _read_baseline(path, allow_missing=allow_missing)
+        except (OSError, ValueError, TypeError, RuntimeError) as exc:
+            detail = exc.strerror if isinstance(exc, OSError) and exc.strerror else exc
+            hint = (
+                "; --allow-missing-baseline accepts a source without one"
+                if isinstance(exc, FileNotFoundError) and not allow_missing
+                else ""
+            )
+            raise _SourceError("baseline", f"cannot read baseline {path}: {detail}{hint}") from exc
+        if not _has_explicit_policy(args):
+            derived: dict[str, Any] = {}
+            if baseline is not None:
+                derived, omitted = _starter_policy_with_omissions(baseline)
+            policy = {**policy, **(derived or {"min_rows": 1})}
+    try:
+        validated = _Policy(
+            **policy, baseline=None if baseline is None else baseline._delta_input()
+        )
+    except (OSError, ValueError, RuntimeError) as exc:
+        # The policy itself was validated before the first source.
+        raise _SourceError("baseline", f"cannot use baseline for {item.path}: {exc}") from exc
+    try:
+        report = _profile_for_policy(item.path, args, validated)
+    except (OSError, ValueError, TypeError, RuntimeError, OverflowError) as exc:
+        raise _SourceError("input", str(exc)) from exc
+    try:
+        result = report.check(**policy, baseline=baseline)
+    except (OSError, ValueError, TypeError, RuntimeError, OverflowError) as exc:
+        if baseline is None:
+            raise _SourceError("input", str(exc)) from exc
+        raise _SourceError("baseline", f"cannot compare with baseline {path}: {exc}") from exc
+    return _Checked(report, result, policy, baseline, omitted)
+
+
+def _promote_all(candidates: Sequence[tuple[_Source, _Checked]], directory: Path) -> str | None:
+    """Save every candidate as a baseline, or none and return why."""
+    refused = []
+    reports = []
+    try:
+        for item, checked in candidates:
+            report = checked.report
+            if checked.baseline is not None:
+                # Carry the freshness state forward, as a single run does.
+                report = report.for_promotion(checked.baseline)
+            reports.append((report, _baseline_path(directory, item.name)))
+            reason = _unusable_as_baseline(report, checked.policy)
+            if reason is not None:
+                refused.append(f"{item.path}: {reason}")
+        if refused:
+            return "did not promote any report: " + "; ".join(refused)
+        _save_all(reports)
+    except (OSError, ValueError, TypeError, RuntimeError, OverflowError) as exc:
+        return f"could not write the promotion to {directory}: {exc}"
+    return None
+
+
 def _run_multi(
     parser: _CheckArgumentParser, args: argparse.Namespace, policy: dict[str, Any]
 ) -> int:
-    if policy.pop("promote") is not None:
-        parser.error("--promote is only supported with a single source file")
-    if policy["allow_missing_baseline"]:
-        parser.error("--allow-missing-baseline is only supported with a single source file")
-    validated = _validate_policy(args, policy, baseline=None, several_sources=True)
-    if isinstance(validated, int):
-        return validated
+    promote_dir: Path | None = policy.pop("promote")
+    baseline_dir: Path | None = args.baseline
+    allow_missing = policy["allow_missing_baseline"]
+    if allow_missing and baseline_dir is None:
+        parser.error("--allow-missing-baseline requires --baseline PATH")
+    derive = baseline_dir is not None and not _has_explicit_policy(args)
+    if not derive:
+        # With a baseline directory, whether each baseline is there is decided
+        # per source; every other policy error stops the run here.
+        validated = _validate_policy(
+            args,
+            {**policy, "allow_missing_baseline": baseline_dir is not None},
+            baseline=None,
+            several_sources=True,
+        )
+        if isinstance(validated, int):
+            return validated
 
     items, skipped = _expand_sources(
         args.sources,
         recursive=args.recursive,
         explicit_format=args.format,
     )
+    missing: list[tuple[Path, Path]] = []
+    try:
+        _validate_baseline_directories(parser, args, items, baseline_dir, promote_dir)
+        if baseline_dir is not None:
+            if _is_directory(baseline_dir):
+                missing = _missing_sources(baseline_dir, items, explicit_format=args.format)
+            elif not allow_missing or os.path.lexists(baseline_dir):
+                return _report_error(
+                    "baseline",
+                    f"cannot read baseline directory {baseline_dir}: it does not exist. "
+                    "--allow-missing-baseline accepts a first run without one",
+                    path=baseline_dir,
+                    json_output=args.json,
+                )
+    except (OSError, RuntimeError) as exc:
+        return _report_error(
+            "baseline",
+            f"cannot read the baseline directory: {exc}",
+            path=baseline_dir or promote_dir,
+            json_output=args.json,
+        )
+
     results: list[dataprof.QualityGateResult] = []
     source_documents: list[dict[str, Any]] = []
     outcomes: list[tuple[Path, dataprof.QualityGateResult | None, str | None]] = []
-    error_count = 0
+    candidates: list[tuple[_Source, _Checked]] = []
+    first_runs = 0
+    omissions: list[str] = []
 
-    for path, pre_error in items:
-        if pre_error is not None:
-            source_documents.append(
-                {"path": str(path), "error": {"kind": "input", "message": pre_error}}
-            )
-            outcomes.append((path, None, pre_error))
-            error_count += 1
-            continue
+    for item in items:
+        document: dict[str, Any] = {"path": str(item.path)}
+        source_documents.append(document)
         try:
-            report = _profile_for_policy(path, args, validated)
-            result = report.check(**policy)
-        except (OSError, ValueError, TypeError, RuntimeError, OverflowError) as exc:
-            message = str(exc)
-            source_documents.append(
-                {"path": str(path), "error": {"kind": "input", "message": message}}
-            )
-            outcomes.append((path, None, message))
-            error_count += 1
+            checked = _check_one_of_several(item, args, policy, baseline_dir)
+        except _SourceError as exc:
+            document["error"] = {"kind": exc.kind, "message": str(exc)}
+            outcomes.append((item.path, None, str(exc)))
             continue
+        result = checked.result
         results.append(result)
-        source_documents.append({"path": str(path), "result": result.to_dict()})
-        outcomes.append((path, result, None))
+        document["result"] = result.to_dict()
+        if baseline_dir is not None:
+            document["baseline"] = (
+                None if checked.baseline is None else str(_baseline_path(baseline_dir, item.name))
+            )
+            first_runs += checked.baseline is None
+        if checked.omitted:
+            left_out = "; ".join(
+                f"{rule} for {', '.join(names)}" for rule, names in checked.omitted.items()
+            )
+            omissions.append(
+                f"policy: left out {left_out} in {item.path}: its baseline records an older date "
+                "grammar; the promoted baseline restores them"
+            )
+        outcomes.append((item.path, result, None))
+        if promote_dir is not None and result.passed:
+            candidates.append((item, checked))
 
-    if error_count > 0 or not results:
+    if len(results) < len(items) or not results:
         # No results means every positional source was skipped: nothing was
         # checked, which must not read as a pass.
         verdict = "error"
-        exit_code = _ERROR_EXIT_CODE
     else:
         verdict = dataprof.combine_verdicts(results)
-        exit_code = _EXIT_CODES[verdict]
+        if verdict == "pass" and missing:
+            # Every source here passed, and an expected one was not checked.
+            verdict = "inconclusive"
+
+    notes: list[str] = []
+    if derive:
+        notes.append("policy: derived from the baseline of each source")
+        notes.extend(omissions)
+    if first_runs:
+        notes.append(f"baseline: {first_runs} source(s) had none; only absolute rules applied")
+    promotion: dict[str, Any] | None = None
+    if promote_dir is not None:
+        promotion = {"directory": str(promote_dir)}
+        if verdict != "pass":
+            promotion |= {"status": "withheld", "message": f"the verdict of the run is {verdict}"}
+        else:
+            problem = _promote_all(candidates, promote_dir)
+            if problem is None:
+                promotion |= {
+                    "status": "saved",
+                    "message": f"saved {len(candidates)} report(s) to {promote_dir}",
+                }
+            else:
+                verdict = "error"
+                promotion |= {"status": "error", "message": problem}
+        withheld = "withheld: " if promotion["status"] == "withheld" else ""
+        notes.append(f"promotion: {withheld}{promotion['message']}")
 
     if args.json:
-        document = {
+        output: dict[str, Any] = {
             "verdict": verdict,
             "sources": source_documents,
             "skipped": [{"path": str(path), "reason": reason} for path, reason in skipped],
         }
-        print(json.dumps(document, indent=2))
-    for line in _multi_summary_lines(verdict, outcomes, skipped, version=dataprof.__version__):
+        if baseline_dir is not None:
+            output["missing"] = [
+                {"name": name.as_posix(), "baseline": str(path)} for name, path in missing
+            ]
+        if promotion is not None:
+            output["promotion"] = promotion
+        print(json.dumps(output, indent=2))
+    for line in _multi_summary_lines(
+        verdict, outcomes, skipped, version=dataprof.__version__, missing=missing, notes=notes
+    ):
         print(line, file=sys.stderr)
-    return exit_code
+    return _EXIT_CODES.get(verdict, _ERROR_EXIT_CODE)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1545,7 +1939,7 @@ def main(argv: list[str] | None = None) -> int:
         if error is not None:
             return error
     elif not single:
-        for key in ("promote", "allow_missing_baseline", "baseline", "report", "write_policy"):
+        for key in ("report", "write_policy"):
             if getattr(args, key) is not None:
                 flag = "--" + key.replace("_", "-")
                 parser.error(f"{flag} is only supported with a single source file")
@@ -1558,8 +1952,27 @@ def main(argv: list[str] | None = None) -> int:
             )
     except (OSError, ValueError, RuntimeError) as exc:
         return _policy_error(args, exc, several_sources=not single)
-    if single:
+    checkpoints = (("--baseline", args.baseline), ("--promote", policy["promote"]))
+    if single and (
+        args.one_dataset
+        or not any(path is not None and _names_directory(path) for _, path in checkpoints)
+    ):
         return _run_single(parser, args, args.sources[0], policy)
+    for flag, path in checkpoints:
+        if path is None or _names_directory(path):
+            continue
+        if single:
+            parser.error("--baseline and --promote must both be .json files or both directories")
+        parser.error(
+            f"{flag} needs a directory with several sources or a directory source, to hold "
+            f"one report per source: {path}"
+        )
+    if single:
+        # One file with a directory of baselines, such as a glob that matched
+        # a single file, behaves as a run over several sources.
+        for flag, path in (("--report", args.report), ("--write-policy", args.write_policy)):
+            if path is not None:
+                parser.error(f"{flag} cannot be combined with a directory of baselines")
     return _run_multi(parser, args, policy)
 
 

@@ -2547,7 +2547,7 @@ entrypoint also enforces rules that JSON Schema 2020-12 cannot express:
   requirement (`{}` alone, or only `scope`, `timeliness_clock`,
   `allow_missing_baseline`, `promote`, or empty mappings, exits 3).
 - Any change rule requires `--baseline PATH`, unless `allow_missing_baseline` is
-  `true` (which itself requires `--baseline PATH` and a single source file).
+  `true` (which itself requires `--baseline PATH`).
 - For any column present in both `min_value` and `max_value`,
   `min_value[column] <= max_value[column]` must hold, and each bound must equal
   the shortest decimal form of its IEEE 754 `f64` value.
@@ -2556,9 +2556,9 @@ entrypoint also enforces rules that JSON Schema 2020-12 cannot express:
 - Duplicate JSON keys (at top level or inside nested objects) and non-UTF-8
   files are refused before validation.
 - `promote` is a CLI checkpoint option only (Rust's `PolicyDocument::promote`
-  returns the path and saves nothing), must end in `.json`, must not alias
-  the source or another input/output path, and applies to single-source runs
-  only.
+  returns the path and saves nothing), must end in `.json` for a single
+  source or name a directory for several sources, and must not alias the source
+  or another input/output path.
 
 ## Editor association
 

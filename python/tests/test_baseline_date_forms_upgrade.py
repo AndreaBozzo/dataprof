@@ -185,6 +185,19 @@ def test_cli_names_the_rules_an_older_grammar_left_out(tmp_path: Path):
     assert not wrong, "\n".join(wrong)
 
 
+def test_cli_names_the_left_out_rules_per_source_of_a_directory(tmp_path: Path):
+    name = "baseline-date-forms-clean"
+    (tmp_path / f"{name}.csv.json").write_bytes(_baseline("canonical", name).read_bytes())
+    run = subprocess.run(
+        [sys.executable, "-m", "dataprof.check", str(CORPUS / f"{name}.csv")]
+        + ["--baseline", str(tmp_path), "--reference-date", REFERENCE],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert f"left out forbid_date_regression for created_at in {CORPUS / name}.csv" in run.stderr
+
+
 def test_cli_accepts_and_promotes_both_upgrade_inputs(tmp_path: Path):
     wrong = []
     for form in FORMS:

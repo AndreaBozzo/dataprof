@@ -2532,10 +2532,10 @@ their verdicts with `dp.combine_verdicts()`.
   that source (and therefore the combined verdict, unless another source failed
   or errored) `"inconclusive"`. Use `*=` wildcards or dataset-level rules when
   checking heterogeneous tables under one policy.
-- **Single-source-only options.** `--baseline`, `--report`, `--promote` and
-  `--allow-missing-baseline` are rejected as argument errors (exit `3`) when
-  checking multiple sources or a directory. Enabled checkpoint options in the
-  policy file are rejected too.
+- **Baselines.** `--baseline` and `--promote` take a directory with one report
+  per source: see [Baselines for several sources](#baselines-for-several-sources-017).
+- **Single-source-only options.** `--report` and `--write-policy` are rejected as
+  argument errors (exit `3`) when checking multiple sources or a directory.
   `--source-version` applies to every source in the run.
 
 With `--json`, a multi-source or directory run writes one JSON document to
@@ -2593,7 +2593,8 @@ of `"result"`:
 ```
 
 Top-level `"verdict"` is `"pass"`, `"fail"`, `"inconclusive"`, or `"error"` (when
-at least one source entry holds an `"error"`, or no source was checked), mapping directly to exit codes
+at least one source entry holds an `"error"`, no source was checked, or a requested
+promotion could not be written), mapping directly to exit codes
 `0`, `1`, `2`, and `3`. `"skipped"` is always a list (`[]` when no files were
 skipped).
 
@@ -2657,7 +2658,13 @@ directory. The promotion path can be the baseline path. If you also use
 `--report`, give it a distinct path from both the baseline and the promotion
 target. The report is written first, for all three verdicts. Either write
 failing exits `3`, and a failed write leaves the promotion target untouched.
-Both checkpoint options require a single source file.
+
+A report that could not serve as the next baseline is not promoted (0.17+). The run
+exits `3`, says why and leaves the target untouched. This covers a read that
+stopped early under the `full_source` scope (such as `--max-rows`), and a report
+without the evidence one of the change rules needs, such as `max_distinct_drop`
+on an estimated distinct count. Earlier versions saved such a report, and every
+later run against it was inconclusive.
 
 Use the same command on the first and subsequent runs.
 
@@ -2667,6 +2674,66 @@ python -m dataprof.check orders.csv --min-quality 90 \
   --max-quality-drop 5 --max-null-increase '*=2' --forbid-removed-columns \
   --report candidate.json --json > verdict.json
 ```
+
+#### Baselines for several sources (0.17+)
+
+With several sources or a directory, `--baseline` and `--promote` name a
+directory that holds one report per source. The same command serves the first
+run and the later ones:
+
+```bash
+python -m dataprof.check drop/ --max-row-drop 5 --forbid-removed-columns \
+  --baseline baselines/ --allow-missing-baseline --promote baselines/
+```
+
+- **Names.** The report of a file in a directory argument keeps its relative
+  path: `drop/it/orders.csv` in `drop/` is `baselines/it/orders.csv.json`. A file
+  argument uses its file name, so `drop/*` and `drop/` agree. Two sources that
+  would share a name are an argument error.
+- **Rules.** Each source is compared with its own baseline. Without `--policy` or
+  a rule flag, the [starter policy](#starter-policy-from-a-baseline-016) is
+  derived for each source.
+- **New sources.** With `--allow-missing-baseline`, a source without a baseline
+  is on its first run, and the others are compared as usual. Without it, that
+  source is an error of kind `baseline`.
+- **Missing sources.** A baseline whose source is not in the run is listed under
+  `"missing"` and on stderr, and turns a pass into `inconclusive` (exit `2`).
+  Delete the baseline when the source is retired. To check only some of the
+  sources, name each baseline file: `drop/orders.csv --baseline baselines/orders.csv.json`.
+- **Promotion.** The reports are saved only when the combined verdict is `pass`.
+  Otherwise every baseline stays as it was, also when one of the writes fails or
+  one report could not serve as a baseline.
+
+A path that ends in `.json` always names a file. Any other path names a
+directory if it is one, or if it is absent and has no suffix. The directory must
+be separate from the sources. A single file with a directory baseline is checked
+in this mode and prints the multi-source document. `--one-dataset` takes a
+`.json` file.
+
+The JSON document gains these keys. `"baseline"` is `null` on a source's first
+run. `"missing"` is present with `--baseline`, and `"promotion"` with `--promote`,
+where `"status"` is `"saved"`, `"withheld"` (the verdict was not `pass`) or
+`"error"`:
+
+```json
+{
+  "verdict": "inconclusive",
+  "sources": [
+    {"path": "drop/customers.csv", "baseline": "baselines/customers.csv.json", "result": { ... }}
+  ],
+  "skipped": [],
+  "missing": [
+    {"name": "orders.csv", "baseline": "baselines/orders.csv.json"}
+  ],
+  "promotion": {
+    "directory": "baselines",
+    "status": "withheld",
+    "message": "the verdict of the run is inconclusive"
+  }
+}
+```
+
+#### Checkpoint examples
 
 The [baseline checkpoint example](../../examples/README.md#4-baseline-checkpoint)
 runs this cycle over seven drops, including the ones that must not become the

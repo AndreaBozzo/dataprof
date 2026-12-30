@@ -1,0 +1,357 @@
+"""Baselines and promotion over several sources, one report per source (#1535)."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, NamedTuple
+
+import dataprof as dp
+import pytest
+from dataprof.check import __main__ as entrypoint
+
+
+class Run(NamedTuple):
+    code: int
+    document: dict[str, Any]
+    stderr: str
+
+
+@pytest.fixture
+def check(capsys: pytest.CaptureFixture[str]):
+    def run(*args: str | Path) -> Run:
+        try:
+            code = entrypoint.main([*(str(arg) for arg in args), "--json"])
+        except SystemExit as exc:
+            assert isinstance(exc.code, int)
+            code = exc.code
+        out, err = capsys.readouterr()
+        return Run(code, json.loads(out), err)
+
+    return run
+
+
+@pytest.fixture
+def layout(tmp_path: Path) -> tuple[Path, Path]:
+    """Two sources of ten rows each, and the directory for their baselines."""
+    drop = tmp_path / "drop"
+    _write(drop / "orders.csv", 10)
+    _write(drop / "customers.csv", 10)
+    return drop, tmp_path / "baselines"
+
+
+def _write(path: Path, rows: int) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body = "".join(f"{i},2026-06-{1 + i % 28:02}\n" for i in range(rows))
+    path.write_text(f"id,day\n{body}", encoding="utf-8")
+    return path
+
+
+def _checkpoint(baselines: Path) -> tuple[str | Path, ...]:
+    return ("--baseline", baselines, "--allow-missing-baseline", "--promote", baselines)
+
+
+def _saved(directory: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(directory).as_posix(): path.read_bytes()
+        for path in directory.rglob("*")
+        if path.is_file()
+    }
+
+
+def test_first_run_saves_one_report_per_source_and_the_next_compares(check, layout):
+    drop, baselines = layout
+    rules = (*_checkpoint(baselines), "--max-row-drop", "5")
+    first = check(drop, *rules)
+    assert first.code == 0, first
+    assert sorted(_saved(baselines)) == ["customers.csv.json", "orders.csv.json"]
+    assert [entry["baseline"] for entry in first.document["sources"]] == [None, None]
+    assert first.document["promotion"]["status"] == "saved"
+    assert first.document["missing"] == []
+
+    # Each source is compared with its own baseline.
+    _write(drop / "orders.csv", 12)
+    second = check(drop, *rules)
+    assert second.code == 0, second
+    assert [entry["baseline"] for entry in second.document["sources"]] == [
+        str(baselines / "customers.csv.json"),
+        str(baselines / "orders.csv.json"),
+    ]
+    assert dp.ProfileReport.load(baselines / "orders.csv.json").rows == 12
+    assert dp.ProfileReport.load(baselines / "customers.csv.json").rows == 10
+
+    # Files named one by one find the baselines the directory run saved.
+    third = check(drop / "orders.csv", drop / "customers.csv", *rules)
+    assert third.code == 0, third
+    assert all(entry["baseline"] for entry in third.document["sources"])
+
+
+@pytest.mark.parametrize("problem", ["fail", "inconclusive", "input error", "baseline error"])
+def test_nothing_is_promoted_unless_every_source_passes(check, layout, problem: str):
+    drop, baselines = layout
+    assert check(drop, *_checkpoint(baselines), "--max-row-drop", "5").code == 0
+    _write(drop / "customers.csv", 20)
+    if problem == "fail":
+        _write(drop / "orders.csv", 2)
+    elif problem == "inconclusive":
+        (drop / "orders.csv").write_text("other\n" + "1\n" * 10, encoding="utf-8")
+    elif problem == "input error":
+        (drop / "orders.csv").rename(drop / "orders.parquet")
+        (baselines / "orders.csv.json").rename(baselines / "orders.parquet.json")
+    else:
+        (baselines / "orders.csv.json").write_text("{", encoding="utf-8")
+    before = _saved(baselines)
+
+    result = check(drop, *_checkpoint(baselines), "--max-row-drop", "5", "--max-null", "id=0")
+    want = {"fail": (1, "fail"), "inconclusive": (2, "inconclusive")}.get(problem, (3, "error"))
+    assert (result.code, result.document["verdict"]) == want, result
+    assert result.document["promotion"]["status"] == "withheld"
+    assert _saved(baselines) == before
+    # The other source is still checked.
+    assert result.document["sources"][0]["result"]["verdict"] == "pass"
+    if problem == "baseline error":
+        assert result.document["sources"][1]["error"]["kind"] == "baseline"
+
+
+def test_a_source_without_a_baseline_needs_the_opt_in(check, layout):
+    drop, baselines = layout
+    absent = check(drop, "--baseline", baselines, "--max-row-drop", "5")
+    assert absent.code == 3
+    assert absent.document["error"]["kind"] == "baseline"
+
+    assert check(drop, *_checkpoint(baselines), "--max-row-drop", "5").code == 0
+    _write(drop / "new.csv", 3)
+    strict = check(drop, "--baseline", baselines, "--max-row-drop", "5")
+    assert strict.code == 3
+    by_path = {Path(entry["path"]).name: entry for entry in strict.document["sources"]}
+    assert by_path["new.csv"]["error"]["kind"] == "baseline"
+    assert "--allow-missing-baseline" in by_path["new.csv"]["error"]["message"]
+    assert by_path["orders.csv"]["result"]["verdict"] == "pass"
+
+    # The opt-in covers the new source only: the others are still compared.
+    _write(drop / "orders.csv", 2)
+    opted_in = check(drop, *_checkpoint(baselines), "--max-row-drop", "5")
+    assert opted_in.code == 1
+    by_path = {Path(entry["path"]).name: entry for entry in opted_in.document["sources"]}
+    assert by_path["new.csv"]["result"]["verdict"] == "pass"
+    assert by_path["orders.csv"]["result"]["verdict"] == "fail"
+
+
+def test_a_baseline_whose_source_is_gone_is_not_a_pass(check, layout):
+    drop, baselines = layout
+    assert check(drop, *_checkpoint(baselines), "--max-row-drop", "5").code == 0
+    # Not a baseline of anything a run would pick up.
+    (baselines / "notes.json").write_text("{}", encoding="utf-8")
+    before = _saved(baselines)
+    (drop / "orders.csv").unlink()
+
+    result = check(drop, *_checkpoint(baselines), "--max-row-drop", "5")
+    assert (result.code, result.document["verdict"]) == (2, "inconclusive"), result
+    assert result.document["missing"] == [
+        {"name": "orders.csv", "baseline": str(baselines / "orders.csv.json")}
+    ]
+    assert result.document["promotion"]["status"] == "withheld"
+    assert "missing: orders.csv" in result.stderr
+    assert _saved(baselines) == before
+
+    # A failure outranks it.
+    _write(drop / "customers.csv", 1)
+    assert check(drop, *_checkpoint(baselines), "--max-row-drop", "5").code == 1
+    _write(drop / "customers.csv", 10)
+
+    (baselines / "orders.csv.json").unlink()
+    assert check(drop, *_checkpoint(baselines), "--max-row-drop", "5").code == 0
+
+
+def test_subdirectories_keep_their_relative_path(check, layout):
+    drop, baselines = layout
+    _write(drop / "it" / "orders.csv", 4)
+    assert check(drop, "-r", *_checkpoint(baselines), "--max-row-drop", "5").code == 0
+    assert sorted(_saved(baselines)) == [
+        "customers.csv.json",
+        "it/orders.csv.json",
+        "orders.csv.json",
+    ]
+    # Without --recursive the run no longer reaches that source.
+    flat = check(drop, "--baseline", baselines, "--max-row-drop", "5")
+    assert flat.code == 2
+    assert [entry["name"] for entry in flat.document["missing"]] == ["it/orders.csv"]
+
+
+def test_one_file_with_a_directory_reads_as_several_sources(check, tmp_path: Path):
+    source = _write(tmp_path / "drop" / "orders.csv", 10)
+    result = check(source, *_checkpoint(tmp_path / "baselines"))
+    assert result.code == 0, result
+    assert len(result.document["sources"]) == 1
+    assert list(_saved(tmp_path / "baselines")) == ["orders.csv.json"]
+
+
+def test_the_starter_policy_is_derived_per_source(check, layout):
+    drop, baselines = layout
+    _write(drop / "orders.csv", 100)
+    first = check(drop, *_checkpoint(baselines))
+    assert first.code == 0, first
+    second = check(drop, *_checkpoint(baselines))
+    assert second.code == 0, second
+    rows = {
+        Path(entry["path"]).name: {check["code"] for check in entry["result"]["checks"]}
+        for entry in second.document["sources"]
+    }
+    # `id` has enough distinct rows for a key rule in one source only.
+    assert "max_row_count_drop" in rows["customers.csv"] & rows["orders.csv"]
+    assert "unique_column" in rows["orders.csv"] - rows["customers.csv"]
+
+
+def test_promote_in_the_policy_file_can_name_a_directory(check, layout, tmp_path: Path):
+    drop, baselines = layout
+    policy = tmp_path / "policy.json"
+    policy.write_text(
+        json.dumps(
+            {
+                "max_row_count_drop": 5,
+                "allow_missing_baseline": True,
+                "promote": str(baselines),
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = check(drop, "--policy", policy, "--baseline", baselines)
+    assert result.code == 0, result
+    assert len(_saved(baselines)) == 2
+
+
+def test_a_failed_write_restores_every_baseline(check, layout, monkeypatch: pytest.MonkeyPatch):
+    drop, baselines = layout
+    assert check(drop, *_checkpoint(baselines)).code == 0
+    _write(drop / "new.csv", 5)
+    before = _saved(baselines)
+    real_replace = os.replace
+
+    def fail_on_orders(src: Any, dst: Any) -> None:
+        # The last of three: the other two are already replaced.
+        if Path(dst).name == "orders.csv.json":
+            raise OSError(28, "No space left on device")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", fail_on_orders)
+    for name in ("customers.csv", "orders.csv"):
+        _write(drop / name, 11)
+    result = check(drop, *_checkpoint(baselines))
+    assert (result.code, result.document["verdict"]) == (3, "error"), result
+    assert result.document["promotion"]["status"] == "error"
+    assert "No space left" in result.document["promotion"]["message"]
+    # Including new.csv.json, saved before the failure and removed again.
+    assert _saved(baselines) == before
+
+
+@pytest.mark.parametrize("several", [False, True])
+@pytest.mark.parametrize(
+    "rules,wanted",
+    [
+        (("--max-row-drop", "5", "--max-rows", "5"), "stopped before the end"),
+        (
+            ("--max-distinct-drop", "id=10", "--unique-count-exact-limit", "id=3"),
+            "max_distinct_drop on id",
+        ),
+        (("--forbid-new-values", "id", "--value-counts-limit", "id=2"), "forbid_new_values on id"),
+    ],
+)
+def test_a_report_that_cannot_be_a_baseline_is_not_promoted(
+    check, tmp_path: Path, rules: tuple[str, ...], wanted: str, several: bool
+):
+    """Each of these passed a first run and left every later run inconclusive."""
+    source = _write(tmp_path / "drop" / "orders.csv", 2_000)
+    target = tmp_path / ("baselines" if several else "accepted.json")
+    result = check(source, *_checkpoint(target), "--scope", "full_source", *rules)
+    assert result.code == 3, result
+    message = (
+        result.document["promotion"]["message"] if several else result.document["error"]["message"]
+    )
+    assert wanted in message
+    assert not target.exists()
+
+
+def test_a_capped_read_is_promoted_under_the_observed_scope(check, tmp_path: Path):
+    source = _write(tmp_path / "drop" / "orders.csv", 2_000)
+    accepted = tmp_path / "accepted.json"
+    rules = ("--max-row-drop", "5", "--max-rows", "5", "--scope", "observed")
+    for _ in range(2):
+        result = check(source, *_checkpoint(accepted), *rules)
+        assert result.code == 0, result
+    assert accepted.exists()
+
+
+@pytest.mark.parametrize(
+    "case,wanted",
+    [
+        ("same directory", "must be separate from the source"),
+        ("inside a recursive source", "must be separate from the source"),
+        ("shared name", "would share the baseline orders.csv.json"),
+        ("given twice", "is given more than once"),
+        ("nested directories", "must be the same directory or separate ones"),
+        ("mixed kinds", "must both be .json files or both directories"),
+        ("report", "--report cannot be combined with a directory of baselines"),
+        ("mistyped file", "must end in .json"),
+    ],
+)
+def test_ambiguous_layouts_are_argument_errors(check, layout, case: str, wanted: str):
+    drop, baselines = layout
+    orders = drop / "orders.csv"
+    other = _write(drop.parent / "other" / "orders.csv", 3)
+    args: dict[str, tuple[str | Path, ...]] = {
+        "same directory": (drop, *_checkpoint(drop)),
+        "inside a recursive source": (drop, "-r", *_checkpoint(drop / "baselines")),
+        "shared name": (orders, other, *_checkpoint(baselines)),
+        "given twice": (orders, orders, *_checkpoint(baselines)),
+        "nested directories": (
+            *(drop, "--baseline", baselines, "--allow-missing-baseline"),
+            *("--promote", baselines / "next"),
+        ),
+        "mixed kinds": (
+            *(orders, "--baseline", baselines / "a.json", "--allow-missing-baseline"),
+            *("--promote", baselines),
+        ),
+        "report": (orders, *_checkpoint(baselines), "--report", drop.parent / "r.json"),
+        "mistyped file": (orders, "--min-rows", "1", "--promote", drop.parent / "accepted.jsn"),
+    }
+    before = _saved(drop.parent)
+    result = check(*args[case])
+    assert result.code == 3
+    assert result.document["error"]["kind"] == "argument"
+    assert wanted in result.document["error"]["message"]
+    assert _saved(drop.parent) == before
+
+
+def test_the_module_runs_the_cycle_as_a_process(layout):
+    drop, baselines = layout
+    command = [sys.executable, "-m", "dataprof.check", str(drop)]
+    command += [str(arg) for arg in _checkpoint(baselines)]
+    first = subprocess.run(command, capture_output=True, text=True, timeout=60, check=False)
+    assert first.returncode == 0, first.stderr
+    assert "promotion: saved" in first.stderr
+    (drop / "orders.csv").unlink()
+    second = subprocess.run(command, capture_output=True, text=True, timeout=60, check=False)
+    assert second.returncode == 2, second.stderr
+    assert "1 missing" in second.stderr
+
+
+def test_unchanged_days_add_up_across_promotions_of_a_directory(check, layout):
+    drop, baselines = layout
+    rules = (*_checkpoint(baselines), "--max-unchanged-days", "2", "--reference-date")
+    codes = [check(drop, *rules, f"2026-07-0{day}").code for day in (1, 2, 3)]
+    assert codes == [0, 0, 0]
+    assert check(drop, *rules, "2026-07-04").code == 1
+
+
+def test_promotion_does_not_overwrite_the_policy_file(check, layout):
+    drop, baselines = layout
+    baselines.mkdir()
+    policy = baselines / "orders.csv.json"
+    policy.write_text('{"min_rows": 1}', encoding="utf-8")
+    result = check(drop, "--policy", policy, "--promote", baselines)
+    assert result.code == 3
+    assert "--promote would overwrite" in result.document["error"]["message"]
+    assert policy.read_text(encoding="utf-8") == '{"min_rows": 1}'
