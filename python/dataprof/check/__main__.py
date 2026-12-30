@@ -51,10 +51,10 @@ _SKIP_REASONS = {
     "format_not_inferred": "format could not be inferred",
     "not_a_regular_file": "not a regular file",
 }
-# Ends the names --promote DIR stages under, so an interrupted run's leftovers
-# are not taken for baselines. The unique part keeps a source named .x.tmp apart.
-_STAGED_SUFFIX = ".tmp.json"
-_STAGED_NAME = re.compile(r"\..+\.[0-9a-f]{32}" + re.escape(_STAGED_SUFFIX), re.DOTALL)
+# The names --promote DIR stages under, so an interrupted run's leftovers are not
+# taken for baselines. They do not grow with the name of the source, which may
+# already be close to the longest name the file system takes.
+_STAGED_NAME = re.compile(r"\.dataprof-staged-[0-9a-f]{12}\.json")
 _POLICY_DEFAULTS: dict[str, Any] = {
     "min_rows": None,
     "min_quality_score": None,
@@ -1472,7 +1472,7 @@ def _save_all(reports: Sequence[tuple[dataprof.ProfileReport, Path]]) -> None:
     replaced: list[tuple[Path, Path | None]] = []
 
     def _sibling(target: Path) -> Path:
-        path = target.with_name(f".{target.name}.{uuid.uuid4().hex}{_STAGED_SUFFIX}")
+        path = target.with_name(f".dataprof-staged-{uuid.uuid4().hex[:12]}.json")
         leftovers.append(path)
         return path
 

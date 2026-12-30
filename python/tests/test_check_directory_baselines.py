@@ -388,12 +388,31 @@ def test_a_failed_promotion_leaves_no_staged_files(check, layout):
     target.chmod(0o600)
 
 
+def test_staged_names_do_not_grow_with_the_source_name(check, layout, monkeypatch):
+    """A long name saved as one file must not be too long inside a directory."""
+    drop, baselines = layout
+    _write(drop / f"{'n' * 60}.csv", 3)
+    staged: list[str] = []
+    real_replace = os.replace
+
+    def record(src: Any, dst: Any) -> None:
+        if Path(dst).parent == Path(os.path.realpath(baselines)):
+            staged.append(Path(src).name)
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", record)
+    assert check(drop, *_checkpoint(baselines)).code == 0
+    assert len(_saved(baselines)) == 3
+    assert max(map(len, staged)) < 60, staged
+
+
 def test_only_staged_names_are_left_out_of_the_missing_sources(check, layout):
     drop, baselines = layout
     _write(drop / ".orders.tmp", 5)
     rules = ("--format", "csv", *_checkpoint(baselines))
     assert check(drop, *rules).code == 0
-    (baselines / f".orders.csv.json.{'0' * 32}.tmp.json").write_text("{", encoding="utf-8")
+    leftover = baselines / f".dataprof-staged-{'0' * 12}.json"
+    leftover.write_bytes((baselines / "orders.csv.json").read_bytes())
     assert check(drop, *rules).code == 0
     (drop / ".orders.tmp").unlink()
     result = check(drop, *rules)

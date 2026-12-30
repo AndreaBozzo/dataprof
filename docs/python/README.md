@@ -2699,8 +2699,9 @@ python -m dataprof.check drop/ --max-row-drop 5 --forbid-removed-columns \
   source is an error of kind `baseline`.
 - **Missing sources.** A baseline whose source is not in the run is listed under
   `"missing"` and on stderr, and turns a pass into `inconclusive` (exit `2`).
-  Delete the baseline when the source is retired. Other `.json` files in the
-  directory, such as a policy, are ignored unless they hold a report. To check only some of the
+  Delete the baseline when the source is retired. Another `.json` file
+  in the directory, such as `policy.json`, is ignored unless it holds a report or
+  is named like a baseline (`export.csv.json`). To check only some of the
   sources, name each baseline file: `drop/orders.csv --baseline baselines/orders.csv.json`.
 - **Promotion.** The reports are saved only when the combined verdict is `pass`.
   Otherwise every baseline stays as it was, also when one of the writes fails or
