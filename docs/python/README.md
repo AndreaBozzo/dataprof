@@ -2688,8 +2688,10 @@ python -m dataprof.check drop/ --max-row-drop 5 --forbid-removed-columns \
 
 - **Names.** The report of a file in a directory argument keeps its relative
   path: `drop/it/orders.csv` in `drop/` is `baselines/it/orders.csv.json`. A file
-  argument uses its file name, so `drop/*` and `drop/` agree. Two sources that
-  would share a name are an argument error.
+  argument uses its file name, so `drop/*` and `drop/` agree for the
+  files directly in `drop/`. With `--recursive`, pass `drop/` on every run: `drop/*`
+  makes `drop/it` an argument of its own, whose files are named without `it/`. Two
+  sources that would share a name are an argument error.
 - **Rules.** Each source is compared with its own baseline. Without `--policy` or
   a rule flag, the [starter policy](#starter-policy-from-a-baseline-016) is
   derived for each source.

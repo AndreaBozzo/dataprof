@@ -8,6 +8,7 @@ import errno
 import json
 import math
 import os
+import re
 import shutil
 import stat
 import sys
@@ -51,8 +52,9 @@ _SKIP_REASONS = {
     "not_a_regular_file": "not a regular file",
 }
 # Ends the names --promote DIR stages under, so an interrupted run's leftovers
-# are not taken for baselines.
+# are not taken for baselines. The unique part keeps a source named .x.tmp apart.
 _STAGED_SUFFIX = ".tmp.json"
+_STAGED_NAME = re.compile(r"\..+\.[0-9a-f]{32}" + re.escape(_STAGED_SUFFIX), re.DOTALL)
 _POLICY_DEFAULTS: dict[str, Any] = {
     "min_rows": None,
     "min_quality_score": None,
@@ -1378,11 +1380,16 @@ def _validate_baseline_directories(
         found = _identity(other)
         if found is not None:
             protected[found] = other
+    destinations: dict[str, Path] = {}
     for item in items:
         target = _baseline_path(promote_dir, item.name)
         found = _identity(target)
         if found is not None and found in protected:
             parser.error(f"--promote would overwrite {protected[found]}: {target}")
+        # Links can lead two names to one file, also while it does not exist.
+        other = destinations.setdefault(os.path.normcase(os.path.realpath(target)), target)
+        if other is not target:
+            parser.error(f"--promote would save two reports to one file: {other} and {target}")
 
 
 def _identity(path: Path) -> tuple[int, int] | None:
@@ -1404,23 +1411,28 @@ def _missing_sources(
     so other .json files in the directory are ignored.
     """
 
-    def _raise(exc: OSError) -> NoReturn:
-        raise exc
-
     present = {os.path.normcase(item.name) for item in items if item.pre_error is None}
     missing: list[tuple[Path, Path]] = []
-    for current, _, files in os.walk(baseline_dir, onerror=_raise):
-        for file in files:
-            path = Path(current, file)
+
+    def _walk(directory: Path, above: frozenset[str]) -> None:
+        # Loading a baseline follows links to directories, so this does too. A
+        # link back to a directory being walked would never end.
+        real = os.path.normcase(os.path.realpath(directory))
+        if real in above:
+            return
+        for path in directory.iterdir():
+            if _is_directory(path):
+                _walk(path, above | {real})
+                continue
             name = path.relative_to(baseline_dir).with_suffix("")
-            if path.suffix.lower() != ".json" or (
-                file.startswith(".") and file.endswith(_STAGED_SUFFIX)
-            ):
+            if path.suffix.lower() != ".json" or _STAGED_NAME.fullmatch(path.name):
                 continue
             if explicit_format is None and name.suffix.lower() not in _INFERRED_EXTENSIONS:
                 continue
             if os.path.normcase(name) not in present:
                 missing.append((name, path))
+
+    _walk(baseline_dir, frozenset())
     return sorted(missing)
 
 
@@ -1452,6 +1464,7 @@ def _save_all(reports: Sequence[tuple[dataprof.ProfileReport, Path]]) -> None:
             os.replace(new, target)
             replaced.append((target, backup))
     except BaseException as exc:
+        unrestored: list[str] = []
         for target, backup in reversed(replaced):
             try:
                 if backup is None:
@@ -1459,12 +1472,13 @@ def _save_all(reports: Sequence[tuple[dataprof.ProfileReport, Path]]) -> None:
                 else:
                     os.replace(backup, target)
             except OSError as failure:
+                kept = ""
                 if backup is not None:
                     leftovers.remove(backup)
-                raise RuntimeError(
-                    f"{exc}; then could not restore {target}: {failure}"
-                    + (f" (its previous content is in {backup})" if backup is not None else "")
-                ) from exc
+                    kept = f" (its previous content is in {backup})"
+                unrestored.append(f"{target}: {failure}{kept}")
+        if unrestored:
+            raise RuntimeError(f"{exc}; then could not restore {'; '.join(unrestored)}") from exc
         raise
     finally:
         for path in leftovers:

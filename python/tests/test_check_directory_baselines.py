@@ -50,6 +50,16 @@ def _write(path: Path, rows: int) -> Path:
     return path
 
 
+def _link_directory(link: Path, target: Path) -> None:
+    if sys.platform == "win32":
+        # A junction needs no privilege, unlike a symlink.
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
 def _checkpoint(baselines: Path) -> tuple[str | Path, ...]:
     return ("--baseline", baselines, "--allow-missing-baseline", "--promote", baselines)
 
@@ -245,6 +255,79 @@ def test_a_failed_write_restores_every_baseline(check, layout, monkeypatch: pyte
     assert "No space left" in result.document["promotion"]["message"]
     # Including new.csv.json, saved before the failure and removed again.
     assert _saved(baselines) == before
+
+
+def test_a_failed_restore_does_not_stop_the_others(check, layout, monkeypatch: pytest.MonkeyPatch):
+    """customers and new are replaced, orders fails, then new cannot be restored."""
+    drop, baselines = layout
+    _write(drop / "new.csv", 10)
+    assert check(drop, *_checkpoint(baselines)).code == 0
+    before = _saved(baselines)
+    real_replace = os.replace
+    calls: list[str] = []
+
+    def fail(src: Any, dst: Any) -> None:
+        name = Path(dst).name
+        calls.append(name)
+        if name == "orders.csv.json" or (name == "new.csv.json" and calls.count(name) > 1):
+            raise OSError(5, "Input/output error")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", fail)
+    for name in ("customers.csv", "new.csv", "orders.csv"):
+        _write(drop / name, 11)
+    result = check(drop, *_checkpoint(baselines))
+    assert result.code == 3
+    after = _saved(baselines)
+    assert after["customers.csv.json"] == before["customers.csv.json"]
+    kept = [name for name in after if name not in before]
+    assert len(kept) == 1, kept
+    assert after[kept[0]] == before["new.csv.json"]
+    assert kept[0] in result.document["promotion"]["message"]
+
+
+def test_links_in_the_baseline_directory(check, layout, tmp_path: Path):
+    drop, baselines = layout
+    _write(drop / "it" / "orders.csv", 10)
+    _write(drop / "fr" / "orders.csv", 12)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    baselines.mkdir()
+    _link_directory(baselines / "it", elsewhere)
+    assert check(drop, "-r", *_checkpoint(baselines)).code == 0
+    assert list(_saved(elsewhere)) == ["orders.csv.json"]
+
+    # A source whose baseline sits behind the link can go missing, and a link
+    # back to the top does not trap the search.
+    _link_directory(elsewhere / "loop", baselines)
+    (drop / "it" / "orders.csv").unlink()
+    gone = check(drop, "-r", *_checkpoint(baselines))
+    assert gone.code == 2, gone
+    assert [entry["name"] for entry in gone.document["missing"]] == ["it/orders.csv"]
+
+    # Two names that lead to one file cannot both be saved.
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    _link_directory(shared / "it", elsewhere)
+    _link_directory(shared / "fr", elsewhere)
+    _write(drop / "it" / "orders.csv", 10)
+    before = _saved(elsewhere)
+    result = check(drop, "-r", "--min-rows", "1", "--promote", shared)
+    assert result.code == 3
+    assert "would save two reports to one file" in result.document["error"]["message"]
+    assert _saved(elsewhere) == before
+
+
+def test_only_staged_names_are_left_out_of_the_missing_sources(check, layout):
+    drop, baselines = layout
+    _write(drop / ".orders.tmp", 5)
+    rules = ("--format", "csv", *_checkpoint(baselines))
+    assert check(drop, *rules).code == 0
+    (baselines / f".orders.csv.json.{'0' * 32}.tmp.json").write_text("{", encoding="utf-8")
+    assert check(drop, *rules).code == 0
+    (drop / ".orders.tmp").unlink()
+    result = check(drop, *rules)
+    assert [entry["name"] for entry in result.document["missing"]] == [".orders.tmp"]
 
 
 @pytest.mark.parametrize("several", [False, True])
