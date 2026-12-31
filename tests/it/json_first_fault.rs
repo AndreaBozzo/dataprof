@@ -262,3 +262,20 @@ fn a_later_row_still_profiles() {
         }
     }
 }
+
+/// No column was read, so an option that names one must not take the blame.
+#[test]
+fn a_named_column_does_not_hide_the_fault() {
+    for (input, format, place) in [
+        (&b"\n\n7\n"[..], FileFormat::Jsonl, "on line 3"),
+        (b"[7]", FileFormat::Json, "at position 1"),
+    ] {
+        let profiler = Profiler::new().columns(vec!["a".to_string()]);
+        let error = profiler.analyze_bytes(input.to_vec(), format, "x");
+        let error = message(error);
+        assert!(
+            error.contains(&format!("First fault: non-object JSON record {place}")),
+            "{error}"
+        );
+    }
+}

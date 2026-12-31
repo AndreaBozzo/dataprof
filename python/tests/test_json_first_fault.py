@@ -63,3 +63,28 @@ def test_invalid_utf8_names_its_line(tmp_path, policy):
     for source in _sources(tmp_path, b'{"id":1}\n\n{"id":"\xff"}\n'):
         with pytest.raises(OSError, match="valid UTF-8 on line 3, column 8"):
             dataprof.profile(source, format="jsonl", jsonl_on_error=policy)
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        {"columns": ["a"]},
+        {"group_by": "a"},
+        {"unique_keys": [["a"]]},
+        {"value_counts": ["a"]},
+        {"unchanged_ignore_columns": ["a"]},
+        {"unique_count_exact_limits": {"a": 5}},
+    ],
+    ids=lambda option: next(iter(option)),
+)
+def test_an_option_that_names_a_column_does_not_hide_the_fault(tmp_path, option):
+    for source in _sources(tmp_path, b'\n\n"s3cret"\n4\n'):
+        with pytest.raises(ValueError, match="First fault: non-object JSON record on line 3"):
+            dataprof.profile(source, format="jsonl", **option)
+    with pytest.raises(
+        ValueError, match="First fault: malformed JSON record: .* at line 1 column 3"
+    ):
+        dataprof.profile(b"[{x}]", format="json", **option)
+    # With a row, a wrong name is still refused.
+    with pytest.raises(ValueError, match="a"):
+        dataprof.profile(b'{"b":1}\n', format="jsonl", **option)

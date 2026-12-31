@@ -1012,7 +1012,9 @@ pub fn analyze_json_from_reader_with_options<R: BufRead>(
     DataProfilerError,
 > {
     options.null_values().validate()?;
-    let (stats, scan, summary, _) = analyze_json_from_reader_full(reader, config, options, false)?;
+    let (mut stats, scan, summary, _) =
+        analyze_json_from_reader_full(reader, config, options, false)?;
+    select_columns(&mut stats, options)?;
     Ok((
         reader_profiles(&stats, options),
         stats,
@@ -1088,16 +1090,24 @@ fn analyze_json_from_reader_full<R: BufRead>(
         }
     }
 
-    if let Some(indices) = options.column_indices(&column_stats.column_names())? {
-        let available = column_stats.column_names();
+    Ok((column_stats, scan, summary, first_refused))
+}
+
+/// Check the options that name columns against the columns read, and keep the
+/// selected ones.
+fn select_columns(
+    column_stats: &mut StreamingColumnCollection,
+    options: &AnalysisOptions,
+) -> Result<(), DataProfilerError> {
+    let available = column_stats.column_names();
+    if let Some(indices) = options.column_indices(&available)? {
         let selected = indices
             .into_iter()
             .map(|index| available[index].clone())
             .collect::<Vec<_>>();
         column_stats.retain_columns(&selected);
     }
-
-    Ok((column_stats, scan, summary, first_refused))
+    Ok(())
 }
 
 /// Analyze a JSON or JSONL file, returning a full [`ProfileReport`].
@@ -1191,8 +1201,16 @@ pub fn report_from_reader(
 ) -> Result<ProfileReport, DataProfilerError> {
     let mut hashing = HashingReader::new(reader, config.content_digest);
     let mut buf_reader = std::io::BufReader::new(&mut hashing);
-    let (column_stats, scan, summary, first_refused) =
+    let (mut column_stats, scan, summary, first_refused) =
         analyze_json_from_reader_full(&mut buf_reader, config, options, allow_columns)?;
+    // Before the options that name columns: no column was read, so they would
+    // be blamed for a fault in the data.
+    if scan.rows() == 0
+        && let Some(error) = first_refused
+    {
+        return Err(no_records_error(error, summary.format == FileFormat::Json));
+    }
+    select_columns(&mut column_stats, options)?;
     // Bytes buffered past a row cap were read ahead, not consumed.
     let buffered = buf_reader.buffer().len();
     let JsonScanSummary {
@@ -1204,12 +1222,8 @@ pub fn report_from_reader(
         ..
     } = summary;
     let read_ahead = (buffered + scanner_ahead) as u64;
-    let read_as_json_document = format == FileFormat::Json;
     let file_source = source(format);
     let finished = if scan.rows() == 0 && column_stats.column_names().is_empty() {
-        if let Some(error) = first_refused {
-            return Err(no_records_error(error, read_as_json_document));
-        }
         FinishedEvidence::empty()
     } else {
         FinishedEvidence::new(column_stats.finish_with_options(options)?, true)
