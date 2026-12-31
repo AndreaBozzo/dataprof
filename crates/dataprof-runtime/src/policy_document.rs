@@ -203,7 +203,14 @@ impl fmt::Display for PolicyDocumentError {
                 "{name} must contain a JSON object of check() keywords and checkpoint options"
             ),
             ErrorKind::UnknownKeys(keys) => {
-                write!(f, "{name} has unknown policy keys: {}", keys.join(", "))
+                let shown: Vec<String> = keys
+                    .iter()
+                    .map(|key| match policy_key_hint(key) {
+                        Some(hint) => format!("{key} (use {hint})"),
+                        None => key.clone(),
+                    })
+                    .collect();
+                write!(f, "{name} has unknown policy keys: {}", shown.join(", "))
             }
             ErrorKind::Field { message, .. } => write!(f, "{prefix}{message}"),
             ErrorKind::Policy(error) => write!(f, "{prefix}{error}"),
@@ -578,6 +585,37 @@ pub const POLICY_KEYS: [&str; 39] = [
     "require_metrics",
     "promote",
 ];
+
+/// Flags of `python -m dataprof.check` named differently from their policy key
+/// by more than a final `s`, and the key each one stands for.
+const FLAG_SPELLINGS: [(&str, &str); 9] = [
+    (
+        "unique_key",
+        r#"unique_columns, with [["a", "b"]] for a key of several columns"#,
+    ),
+    ("min_quality", "min_quality_score"),
+    ("min_dimension", "min_dimension_scores"),
+    ("max_null", "max_null_percentage"),
+    ("max_quality_drop", "max_quality_score_drop"),
+    ("max_dimension_drop", "max_dimension_score_drops"),
+    ("max_row_drop", "max_row_count_drop"),
+    ("max_row_growth", "max_row_count_growth"),
+    ("max_null_increase", "max_null_percentage_increase"),
+];
+
+/// The policy key an unknown one most likely meant: the same name with dashes
+/// or another number, or the spelling of a flag. `None` for anything else.
+fn policy_key_hint(unknown: &str) -> Option<&'static str> {
+    let name = unknown.trim_start_matches('-').replace('-', "_");
+    let singular = |name: &str| name.strip_suffix('s').unwrap_or(name).to_string();
+    let wanted = singular(&name);
+    POLICY_KEYS
+        .iter()
+        .map(|key| (*key, *key))
+        .chain(FLAG_SPELLINGS)
+        .find(|(spelling, _)| singular(spelling) == wanted)
+        .map(|(_, hint)| hint)
+}
 
 /// The per-group rules accepted directly inside `groups` and inside an entry of
 /// `groups.overrides` (#1154, #1698).
@@ -1613,6 +1651,12 @@ mod tests {
             (
                 r#"{"b": 1, "a": 2, "min_rows": -1}"#,
                 "policy document has unknown policy keys: a, b",
+            ),
+            (
+                r#"{"typo": 1, "unique_keys": [["a", "b"]], "max-null-count": {}}"#,
+                "policy document has unknown policy keys: max-null-count (use max_null_count), \
+                 typo, unique_keys (use unique_columns, with [[\"a\", \"b\"]] for a key of \
+                 several columns)",
             ),
             (
                 r#"{"min_rows": 1, "min_rows": 2}"#,
