@@ -152,9 +152,12 @@ For a key spanning several columns, request `unique_keys=[["order_id", "line_no"
 when profiling and use `check(unique_columns=[["order_id", "line_no"]])`.
 To gate on the key selected by `identifier_columns`, use
 `check(forbid_findings=["key_duplicates"])`.
-`check()` has no rule for per-column value bounds, allowed-value sets or declared
-column types. Use a validation tool for those requirements. `max_duplicate_rows`
-checks repeated whole rows, which does not establish that a business key is unique.
+`min_value` / `max_value`, `allowed_values` and `column_types` set per-column bounds,
+allowed-value sets and expected types. Beyond the date order that `temporal_pairs`
+measures, a rule relating two columns of a row, a regular
+expression over values or a lookup in another table needs a validation tool.
+`max_duplicate_rows` checks repeated whole rows, which does not establish that a
+business key is unique.
 
 ## Rule of thumb
 
