@@ -1787,7 +1787,7 @@
       "name": "unknown_key",
       "text": "{\"min_row\": 1}",
       "key": null,
-      "error": "unknown policy keys: min_row"
+      "error": "unknown policy keys: min_row (use min_rows)"
     },
     {
       "name": "duplicate_key",

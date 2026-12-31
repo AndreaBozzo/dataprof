@@ -549,6 +549,26 @@ def test_policy_accepts_str_path_pathlike_and_non_utf8_filename(
         report.check(policy=odd_path)
 
 
+def test_a_flag_name_used_as_a_policy_key_is_answered_with_the_key(tmp_path: Path) -> None:
+    """The parser stores a rule flag under its policy key, so it is the oracle."""
+    flags = {
+        option.removeprefix("--").replace("-", "_"): action.dest
+        for action in entrypoint._parser([])._actions  # ty: ignore[missing-attribute]
+        for option in action.option_strings
+        if action.dest in entrypoint._POLICY_DEFAULTS  # ty: ignore[missing-attribute]
+    }
+    flags["unique_key"] = "unique_columns"
+    renamed = {flag: key for flag, key in flags.items() if flag != key}
+    assert {"min_quality", "max_row_drop", "column_type"} <= renamed.keys()
+
+    path = tmp_path / "policy.json"
+    for flag, key in renamed.items():
+        path.write_text(json.dumps({flag: 1}), encoding="utf-8")
+        with pytest.raises(ValueError) as refused:
+            dp.profile({"a": [1]}).check(policy=path)
+        assert f"unknown policy keys: {flag} (use {key}" in str(refused.value)
+
+
 def test_promote_in_policy_file_is_refused_in_python_but_accepted_by_cli(
     sample_csv: Path,
     tmp_path: Path,
