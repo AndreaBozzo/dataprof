@@ -326,8 +326,10 @@ only JSON value with named fields to become columns. A record that is valid JSON
 but not an object (a scalar, an array, `null`) is never silently dropped: with
 `jsonl_on_error="skip"` (the default) it is counted in `error_count` and the
 records after it still profile, and with `jsonl_on_error="strict"` the first one
-raises `ValueError` naming its position and JSON kind. Input whose every record
-is non-object fails, exactly as all-malformed input does. File and byte
+raises `ValueError` naming its JSON kind and its line in JSON Lines, or its
+position in an array. Input whose every record is non-object fails, exactly as
+all-malformed input does, and under `"skip"` too the error names the first
+fault, with its line in JSON Lines. File and byte
 transports apply this identically.
 
 **Records with no fields.** A JSON object with no fields (`{}`) is a record: it

@@ -88,6 +88,7 @@ mod grouped_profile;
 mod invalid_percentage_gate;
 mod json_array_fault_drain;
 mod json_fieldless_rows;
+mod json_first_fault;
 mod json_float_digits;
 mod json_number_reading;
 mod json_unicode_whitespace;
