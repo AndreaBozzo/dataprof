@@ -152,7 +152,7 @@ For a key spanning several columns, request `unique_keys=[["order_id", "line_no"
 when profiling and use `check(unique_columns=[["order_id", "line_no"]])`.
 To gate on the key selected by `identifier_columns`, use
 `check(forbid_findings=["key_duplicates"])`.
-`min_value` / `max_value`, `allowed_values` and `column_types` set per-column bounds,
+`min_value` / `max_value`, `allowed_values` (0.17+) and `column_types` set per-column bounds,
 allowed-value sets and expected types. Beyond the date order that `temporal_pairs`
 measures, a rule relating two columns of a row, a regular
 expression over values or a lookup in another table needs a validation tool.
