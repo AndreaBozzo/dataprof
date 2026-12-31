@@ -402,23 +402,27 @@ const JSONL_BOUNDARY_RULE: &str = "a JSONL record must be one complete JSON valu
 /// line break cuts short (#1143). The column counts characters of the line as
 /// the source has it, the white space [`read_jsonl_line`] trims included, where
 /// serde counts bytes of the trimmed text; a record that ends early is located
-/// just past its last character. The record's text is never included.
+/// just past its last character. `skipped` counts the characters of the line
+/// that were consumed before `line` was read. The record's text is never
+/// included.
 pub fn malformed_jsonl_record_error(
     line_number: usize,
+    skipped: usize,
     line: &str,
     err: serde_json::Error,
 ) -> DataProfilerError {
-    let message = malformed_jsonl_record_message(line_number, line, &err);
+    let message = malformed_jsonl_record_message(line_number, skipped, line, &err);
     DataProfilerError::json_parsing_with_source(message, err)
 }
 
 fn malformed_jsonl_record_message(
     line_number: usize,
+    skipped: usize,
     line: &str,
     err: &serde_json::Error,
 ) -> String {
     let record = line.trim();
-    let leading = line[..line.len() - line.trim_start().len()].chars().count();
+    let leading = skipped + line[..line.len() - line.trim_start().len()].chars().count();
     let rendered = err.to_string();
     let position = format!(" at line {} column {}", err.line(), err.column());
     let reason = rendered.strip_suffix(&position).unwrap_or(&rendered);
@@ -579,12 +583,13 @@ pub fn json_value_kind(value: &Value) -> &'static str {
 
 /// Build a strict-mode error for valid JSON that is not a row object. This is a
 /// distinct category from a syntax failure: the document parsed, it just does
-/// not hold records. `position` is 1-based over the records scanned so far.
-pub fn non_object_record_error(kind: &str, position: usize) -> DataProfilerError {
+/// not hold records. `location` names the record, as in
+/// [`wide_integer_record_error`].
+pub fn non_object_record_error(kind: &str, location: &str) -> DataProfilerError {
     // No source: the document parsed cleanly, it simply does not hold records,
     // so there is no decoder error underneath to retain.
     DataProfilerError::json_parsing_error(&format!(
-        "non-object JSON record at position {position}: \
+        "non-object JSON record {location}: \
          expected an object with fields to profile, found {kind}"
     ))
 }
@@ -595,7 +600,30 @@ pub fn malformed_array_error(message: &str) -> DataProfilerError {
     DataProfilerError::json_parsing_error(&format!("malformed JSON array: {message}"))
 }
 
-/// Build a strict-mode error for a standard JSON document that is not exactly
+/// What the JSON grammar reads, and the option that reads JSON Lines.
+pub(crate) const JSON_DOCUMENT_RULE: &str = "A JSON source must hold exactly one array or object; for one record per line use format=\"jsonl\"";
+
+/// Build the error for text that is not valid UTF-8, read from `start` on. It
+/// stays the `InvalidData` I/O error that `read_line` gives, with the position
+/// of the first bad byte. `err` is not retained: it owns the input's bytes, and
+/// its `Debug` form prints them.
+pub(crate) fn invalid_utf8_error(
+    err: std::string::FromUtf8Error,
+    start: Position,
+) -> DataProfilerError {
+    let valid = err.utf8_error().valid_up_to();
+    let at = start.advance(&err.as_bytes()[..valid]);
+    DataProfilerError::from(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        format!(
+            "stream did not contain valid UTF-8 on line {}, column {}",
+            at.line,
+            at.column + 1
+        ),
+    ))
+}
+
+/// Build the error for a standard JSON document that is not exactly
 /// one value.
 ///
 /// The most common cause is JSONL read with the JSON grammar — several objects
@@ -603,12 +631,7 @@ pub fn malformed_array_error(message: &str) -> DataProfilerError {
 /// names the option that would read it correctly.
 pub(crate) fn json_document_error(err: serde_json::Error, at: Position) -> DataProfilerError {
     let err_text = at.describe(&err);
-    let message = format!(
-        // One source line on purpose: rustfmt may join a `\`-continued
-        // literal and leave its indentation inside the string, which silently
-        // corrupted this very message once.
-        "malformed JSON document: {err_text}. A JSON source must hold exactly one array or object; for one record per line use format=\"jsonl\""
-    );
+    let message = format!("malformed JSON document: {err_text}. {JSON_DOCUMENT_RULE}");
     DataProfilerError::json_parsing_with_source(message, err)
 }
 
@@ -647,17 +670,18 @@ impl Position {
     }
 }
 
-/// A reader that keeps the position of what was read, when it is asked for.
+/// A reader that keeps the position of what was read, while `locate` is set.
 pub(crate) struct PositionReader<'a, R> {
     pub inner: R,
-    pub at: Option<&'a std::cell::Cell<Position>>,
+    pub at: &'a std::cell::Cell<Position>,
+    pub locate: &'a std::cell::Cell<bool>,
 }
 
 impl<R: Read> Read for PositionReader<'_, R> {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         let read = self.inner.read(buffer)?;
-        if let Some(at) = self.at {
-            at.set(at.get().advance(&buffer[..read]));
+        if self.locate.get() {
+            self.at.set(self.at.get().advance(&buffer[..read]));
         }
         Ok(read)
     }
@@ -670,11 +694,11 @@ impl<R: BufRead> BufRead for PositionReader<'_, R> {
 
     fn consume(&mut self, amount: usize) {
         // The bytes are the ones `fill_buf` returned, so this reads nothing.
-        if let Some(at) = self.at
+        if self.locate.get()
             && amount > 0
             && let Ok(buffer) = self.inner.fill_buf()
         {
-            at.set(at.get().advance(&buffer[..amount]));
+            self.at.set(self.at.get().advance(&buffer[..amount]));
         }
         self.inner.consume(amount);
     }

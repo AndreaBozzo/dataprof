@@ -34,10 +34,10 @@ use dataprof_runtime::{
     scan::{FinishedEvidence, Scan, reader_profiles},
 };
 use record::{
-    JsonRecord, Position, PositionReader, drain_to_end, json_document_error, json_value_cell,
-    json_value_kind, malformed_array_error, non_object_record_error, read_json_record,
-    read_jsonl_line, rest_is_white_space, skip_ascii_whitespace, skip_leading_white_space,
-    wide_integer_record_error,
+    JSON_DOCUMENT_RULE, JsonRecord, Position, PositionReader, drain_to_end, invalid_utf8_error,
+    json_document_error, json_value_cell, json_value_kind, malformed_array_error,
+    non_object_record_error, read_json_record, read_jsonl_line, rest_is_white_space,
+    skip_ascii_whitespace, skip_leading_white_space, wide_integer_record_error,
 };
 use serde_json::Value;
 
@@ -365,20 +365,66 @@ where
             scan.advance(1);
         },
     )
+    .map(|(summary, _)| summary)
 }
 
+/// The records a scan refused, under either error policy.
+struct Refusals<'a> {
+    strict: bool,
+    count: usize,
+    /// The error for the first refused record, when no row came before it. An
+    /// input with nothing to profile fails with it (#1536).
+    first: Option<DataProfilerError>,
+    /// Whether the reader still has to count positions.
+    locate: &'a Cell<bool>,
+}
+
+impl Refusals<'_> {
+    /// Fail the scan under the strict policy, or count the record and go on.
+    /// `error` takes the record's 1-based position among the records, and runs
+    /// only for an error that is returned or kept.
+    fn refuse(
+        &mut self,
+        scan: &Scan,
+        error: impl FnOnce(usize) -> DataProfilerError,
+    ) -> Result<(), DataProfilerError> {
+        let record = scan.rows() + self.count + 1;
+        if self.strict {
+            return Err(error(record));
+        }
+        if record == 1 {
+            self.first = Some(error(record));
+        }
+        self.count += 1;
+        self.locate.set(false);
+        Ok(())
+    }
+
+    /// A record was read as a row, so the skip policy has no more use for
+    /// positions.
+    fn accepted(&self) {
+        if !self.strict {
+            self.locate.set(false);
+        }
+    }
+}
+
+/// Returns the summary, and the first refused record's error when no row came
+/// before it.
 fn scan_json<R: BufRead>(
     reader: R,
     config: &JsonParserConfig,
     scan: &mut Scan,
     column_root: Option<&mut JsonObject>,
     mut on_object: impl FnMut(&mut Scan, &JsonObject),
-) -> Result<JsonScanSummary, DataProfilerError> {
-    // Only a strict error names a position in the document (#1228).
+) -> Result<(JsonScanSummary, Option<DataProfilerError>), DataProfilerError> {
+    // Counted only while an error could still name it (#1228, #1536).
     let position = Cell::new(Position::START);
+    let locate = Cell::new(true);
     let mut reader = PositionReader {
         inner: Utf8BomReader::new(reader).map_err(DataProfilerError::from)?,
-        at: (config.error_policy == JsonErrorPolicy::Strict).then_some(&position),
+        at: &position,
+        locate: &locate,
     };
     // The Unicode White_Space before a document is skipped, so detection
     // and the array branch see past it as the object and JSONL readers'
@@ -393,10 +439,8 @@ fn scan_json<R: BufRead>(
     // character was held back to chain in front of the reader.
     let pending = leading.map(|leading| leading.pending).unwrap_or_default();
     let mut start = position.get();
-    if reader.at.is_some() {
-        // The character held back was counted when it was read, and is read again.
-        start.column -= Position::START.advance(&pending).column;
-    }
+    // The character held back was counted when it was read, and is read again.
+    start.column -= Position::START.advance(&pending).column;
     let mut reader = std::io::Cursor::new(pending).chain(reader);
     let format = match config.format {
         Some(JsonFormat::Json) => FileFormat::Json,
@@ -408,7 +452,12 @@ fn scan_json<R: BufRead>(
         None => FileFormat::Jsonl,
     };
 
-    let mut malformed_lines = 0;
+    let mut refusals = Refusals {
+        strict: config.error_policy == JsonErrorPolicy::Strict,
+        count: 0,
+        first: None,
+        locate: &locate,
+    };
     let mut unread_after_fault = false;
     let mut nested_records = None;
 
@@ -419,45 +468,33 @@ fn scan_json<R: BufRead>(
         // profile as two clean rows, which is precisely the corruption a
         // profiler exists to surface.
         FileFormat::Jsonl => {
-            let mut line = String::new();
-            let mut line_number = 0;
+            // Lines are counted here, not by the reader.
+            locate.set(false);
+            let mut line = JsonlLine::starting_at(start);
             // Only a nonblank line is evidence of another record.
-            while next_record_line(&mut reader, &mut line, &mut line_number)? {
+            while line.read_next(&mut reader)? {
                 if scan.stop_before_record() {
                     break;
                 }
 
-                match read_jsonl_line(&line) {
+                match read_jsonl_line(&line.text) {
                     JsonRecord::Object(obj) => {
                         on_object(scan, &obj);
                     }
-                    JsonRecord::NonObject(kind) => {
-                        if config.error_policy == JsonErrorPolicy::Strict {
-                            return Err(non_object_record_error(
-                                kind,
-                                scan.rows() + malformed_lines + 1,
-                            ));
-                        }
-                        malformed_lines += 1;
-                    }
-                    JsonRecord::Malformed(err) => {
-                        if config.error_policy == JsonErrorPolicy::Strict {
-                            return Err(record::malformed_jsonl_record_error(
-                                line_number,
-                                &line,
-                                err,
-                            ));
-                        }
-                        malformed_lines += 1;
-                    }
-                    JsonRecord::WideInteger => {
-                        if config.error_policy == JsonErrorPolicy::Strict {
-                            return Err(wide_integer_record_error(&format!(
-                                "on line {line_number}"
-                            )));
-                        }
-                        malformed_lines += 1;
-                    }
+                    JsonRecord::NonObject(kind) => refusals.refuse(scan, |_| {
+                        non_object_record_error(kind, &format!("on line {}", line.number))
+                    })?,
+                    JsonRecord::Malformed(err) => refusals.refuse(scan, |_| {
+                        record::malformed_jsonl_record_error(
+                            line.number,
+                            line.skipped(),
+                            &line.text,
+                            err,
+                        )
+                    })?,
+                    JsonRecord::WideInteger => refusals.refuse(scan, |_| {
+                        wide_integer_record_error(&format!("on line {}", line.number))
+                    })?,
                 }
             }
         }
@@ -471,9 +508,11 @@ fn scan_json<R: BufRead>(
                 // The other shape a standard JSON document takes: a single
                 // object, which is one record. It may be pretty-printed across
                 // lines, which is why this is not the JSONL grammar.
-                (malformed_lines, nested_records) = scan_single_json_object(
+                // It is read whole, so its text gives the position of a fault.
+                locate.set(false);
+                nested_records = scan_single_json_object(
                     &mut reader,
-                    config,
+                    &mut refusals,
                     scan,
                     column_root,
                     first.map(|_| start),
@@ -492,12 +531,9 @@ fn scan_json<R: BufRead>(
 
                 loop {
                     let Some(next) = consume_leading_whitespace(&mut reader)? else {
-                        if config.error_policy == JsonErrorPolicy::Strict {
-                            return Err(malformed_array_error(
-                                "unexpected end of input before closing ']'",
-                            ));
-                        }
-                        malformed_lines += 1;
+                        refusals.refuse(scan, |_| {
+                            malformed_array_error("unexpected end of input before closing ']'")
+                        })?;
                         drain_remainder = true;
                         break;
                     };
@@ -505,12 +541,9 @@ fn scan_json<R: BufRead>(
                     if expect_value {
                         if next == b']' {
                             if !allow_end {
-                                if config.error_policy == JsonErrorPolicy::Strict {
-                                    return Err(malformed_array_error(
-                                        "trailing comma before closing ']'",
-                                    ));
-                                }
-                                malformed_lines += 1;
+                                refusals.refuse(scan, |_| {
+                                    malformed_array_error("trailing comma before closing ']'")
+                                })?;
                                 drain_remainder = true;
                                 break;
                             }
@@ -525,12 +558,11 @@ fn scan_json<R: BufRead>(
                         }
 
                         if next == b',' {
-                            if config.error_policy == JsonErrorPolicy::Strict {
-                                return Err(malformed_array_error(
+                            refusals.refuse(scan, |_| {
+                                malformed_array_error(
                                     "unexpected comma where an array value was required",
-                                ));
-                            }
-                            malformed_lines += 1;
+                                )
+                            })?;
                             drain_remainder = true;
                             break;
                         }
@@ -544,43 +576,31 @@ fn scan_json<R: BufRead>(
                         match read_json_record(&mut reader, next)? {
                             JsonRecord::Object(obj) => {
                                 on_object(scan, &obj);
+                                refusals.accepted();
                             }
-                            JsonRecord::NonObject(kind) => {
-                                if config.error_policy == JsonErrorPolicy::Strict {
-                                    return Err(non_object_record_error(
-                                        kind,
-                                        scan.rows() + malformed_lines + 1,
-                                    ));
-                                }
-                                // The element was consumed in full, so the array
-                                // grammar is still intact and the objects after
-                                // it are still profileable.
-                                malformed_lines += 1;
-                            }
+                            // The element was consumed in full, so the array
+                            // grammar is still intact and the objects after
+                            // it are still profileable.
+                            JsonRecord::NonObject(kind) => refusals.refuse(scan, |record| {
+                                non_object_record_error(kind, &format!("at position {record}"))
+                            })?,
                             JsonRecord::Malformed(err) => {
-                                if config.error_policy == JsonErrorPolicy::Strict {
+                                refusals.refuse(scan, |_| {
                                     // serde reads a byte at a time, so the
                                     // reader stopped at the fault.
                                     let mut at = position.get();
                                     if number {
                                         at.column = start.column + err.column();
                                     }
-                                    return Err(malformed_record_error(err, at));
-                                }
-                                malformed_lines += 1;
+                                    malformed_record_error(err, at)
+                                })?;
                                 drain_remainder = true;
                                 break;
                             }
-                            JsonRecord::WideInteger => {
-                                if config.error_policy == JsonErrorPolicy::Strict {
-                                    return Err(wide_integer_record_error(&format!(
-                                        "at position {}",
-                                        scan.rows() + malformed_lines + 1
-                                    )));
-                                }
-                                // Read in full: the array grammar is intact.
-                                malformed_lines += 1;
-                            }
+                            // Read in full: the array grammar is intact.
+                            JsonRecord::WideInteger => refusals.refuse(scan, |record| {
+                                wide_integer_record_error(&format!("at position {record}"))
+                            })?,
                         }
                         expect_value = false;
                     } else {
@@ -596,12 +616,11 @@ fn scan_json<R: BufRead>(
                                 break;
                             }
                             _ => {
-                                if config.error_policy == JsonErrorPolicy::Strict {
-                                    return Err(malformed_array_error(
+                                refusals.refuse(scan, |_| {
+                                    malformed_array_error(
                                         "expected ',' or ']' after an array value",
-                                    ));
-                                }
-                                malformed_lines += 1;
+                                    )
+                                })?;
                                 drain_remainder = true;
                                 break;
                             }
@@ -615,12 +634,9 @@ fn scan_json<R: BufRead>(
                     unread_after_fault = !rest_is_white_space(&mut reader)?.0;
                     drain_to_end(&mut reader)?;
                 } else if array_closed && !rest_is_white_space(&mut reader)?.0 {
-                    if config.error_policy == JsonErrorPolicy::Strict {
-                        return Err(malformed_array_error(
-                            "non-whitespace content follows the closing ']'",
-                        ));
-                    }
-                    malformed_lines += 1;
+                    refusals.refuse(scan, |_| {
+                        malformed_array_error("non-whitespace content follows the closing ']'")
+                    })?;
                     drain_to_end(&mut reader)?;
                 }
             }
@@ -631,37 +647,73 @@ fn scan_json<R: BufRead>(
     let (pending, reader) = reader.into_inner();
     let read_ahead = pending.get_ref().len() - pending.position() as usize + reader.inner.unread();
 
-    Ok(JsonScanSummary {
+    let summary = JsonScanSummary {
         rows_read: scan.rows(),
-        malformed_lines,
+        malformed_lines: refusals.count,
         format,
         truncated: scan.truncated(),
         unread_after_fault,
         nested_records,
         read_ahead,
-    })
+    };
+    Ok((summary, refusals.first))
 }
 
-/// Read the next line that holds a record into `line`, skipping blank ones.
-///
-/// Returns whether a record line was found. Blank lines are separators, not
-/// records: they are skipped without counting as rows or as errors. `line_number`
-/// counts every physical line read, blank ones included, so a diagnostic points
-/// at the line the user would open the file to.
-fn next_record_line<R: BufRead>(
-    reader: &mut R,
-    line: &mut String,
-    line_number: &mut usize,
-) -> Result<bool, DataProfilerError> {
-    loop {
-        line.clear();
-        let read = reader.read_line(line).map_err(DataProfilerError::from)?;
-        if read == 0 {
-            return Ok(false);
+/// The line of a JSONL source being read.
+struct JsonlLine {
+    text: String,
+    /// 1-based over every physical line, blank ones included, so a diagnostic
+    /// points at the line the user would open the file to.
+    number: usize,
+    /// Where the first line read starts: past the white space that detecting
+    /// the grammar consumed.
+    start: Position,
+}
+
+impl JsonlLine {
+    fn starting_at(start: Position) -> Self {
+        Self {
+            text: String::new(),
+            number: start.line - 1,
+            start,
         }
-        *line_number += 1;
-        if !line.trim().is_empty() {
-            return Ok(true);
+    }
+
+    /// Characters of the current line consumed before it was read.
+    fn skipped(&self) -> usize {
+        if self.number == self.start.line {
+            self.start.column
+        } else {
+            0
+        }
+    }
+
+    /// Read the next line that holds a record, skipping blank ones.
+    ///
+    /// Returns whether a record line was found. Blank lines are separators, not
+    /// records: they are skipped without counting as rows or as errors.
+    fn read_next<R: BufRead>(&mut self, reader: &mut R) -> Result<bool, DataProfilerError> {
+        loop {
+            // The allocation is reused from line to line.
+            let mut bytes = std::mem::take(&mut self.text).into_bytes();
+            bytes.clear();
+            let read = reader
+                .read_until(b'\n', &mut bytes)
+                .map_err(DataProfilerError::from)?;
+            if read == 0 {
+                return Ok(false);
+            }
+            self.number += 1;
+            self.text = String::from_utf8(bytes).map_err(|err| {
+                let line_start = Position {
+                    line: self.number,
+                    column: self.skipped(),
+                };
+                invalid_utf8_error(err, line_start)
+            })?;
+            if !self.text.trim().is_empty() {
+                return Ok(true);
+            }
         }
     }
 }
@@ -669,19 +721,17 @@ fn next_record_line<R: BufRead>(
 /// Read a whole-input single JSON object as one record.
 ///
 /// `start` is where the document begins, or `None` for an empty input. Returns
-/// the malformed count and the arrays of objects the document holds under its
-/// keys. Anything that is not exactly one object
-/// filling the input is an error under [`JsonErrorPolicy::Strict`] and a counted
-/// malformed record otherwise, so a truncated or concatenated document never
-/// profiles as clean.
+/// the arrays of objects the document holds under its keys. Anything that is not
+/// exactly one object filling the input is refused, so a truncated or
+/// concatenated document never profiles as clean.
 fn scan_single_json_object<R, F>(
     reader: &mut R,
-    config: &JsonParserConfig,
+    refusals: &mut Refusals,
     scan: &mut Scan,
     column_root: Option<&mut JsonObject>,
     start: Option<Position>,
     on_object: &mut F,
-) -> Result<(usize, Option<NestedRecords>), DataProfilerError>
+) -> Result<Option<NestedRecords>, DataProfilerError>
 where
     R: BufRead,
     F: FnMut(&mut Scan, &JsonObject),
@@ -689,15 +739,16 @@ where
     // A zero cap needs no more than the document's first byte, which spares a
     // live source from being read to its end.
     let Some(start) = start else {
-        return Ok((0, Some(NestedRecords::none())));
+        return Ok(Some(NestedRecords::none()));
     };
     if column_root.is_none() && scan.stop_before_record() {
-        return Ok((0, None));
+        return Ok(None);
     }
-    let mut text = String::new();
+    let mut bytes = Vec::new();
     reader
-        .read_to_string(&mut text)
+        .read_to_end(&mut bytes)
         .map_err(DataProfilerError::from)?;
+    let text = String::from_utf8(bytes).map_err(|err| invalid_utf8_error(err, start))?;
 
     let value = serde_json::from_str::<Value>(text.trim());
     // Byte buffers also accept a column-oriented root. Decide here, where
@@ -707,7 +758,7 @@ where
         if !obj.is_empty() && obj.values().all(Value::is_array))
     });
     if columns.is_none() && scan.stop_before_record() {
-        return Ok((0, None));
+        return Ok(None);
     }
     match value {
         Ok(Value::Object(obj)) => match record::object_record_at_depth(
@@ -728,26 +779,26 @@ where
                 } else {
                     on_object(scan, &obj);
                 }
-                Ok((0, Some(nested)))
+                Ok(Some(nested))
             }
             _ => {
-                if config.error_policy == JsonErrorPolicy::Strict {
-                    return Err(wide_integer_record_error("at position 1"));
-                }
-                Ok((1, None))
+                refusals.refuse(scan, |record| {
+                    wide_integer_record_error(&format!("at position {record}"))
+                })?;
+                Ok(None)
             }
         },
         Ok(value) => {
-            if config.error_policy == JsonErrorPolicy::Strict {
-                return Err(non_object_record_error(json_value_kind(&value), 1));
-            }
-            Ok((1, None))
+            refusals.refuse(scan, |record| {
+                non_object_record_error(json_value_kind(&value), &format!("at position {record}"))
+            })?;
+            Ok(None)
         }
         Err(err) => {
-            if config.error_policy == JsonErrorPolicy::Strict {
+            refusals.refuse(scan, |_| {
                 if err.classify() == serde_json::error::Category::Eof {
                     let end = start.advance(text.as_bytes());
-                    return Err(json_document_error(err, end));
+                    return json_document_error(err, end);
                 }
                 let fault = text
                     .trim()
@@ -759,9 +810,9 @@ where
                         false => text.as_bytes(),
                     })
                     .fold(start, Position::advance);
-                return Err(json_document_error(err, fault));
-            }
-            Ok((1, None))
+                json_document_error(err, fault)
+            })?;
+            Ok(None)
         }
     }
 }
@@ -961,7 +1012,7 @@ pub fn analyze_json_from_reader_with_options<R: BufRead>(
     DataProfilerError,
 > {
     options.null_values().validate()?;
-    let (stats, scan, summary) = analyze_json_from_reader_full(reader, config, options, false)?;
+    let (stats, scan, summary, _) = analyze_json_from_reader_full(reader, config, options, false)?;
     Ok((
         reader_profiles(&stats, options),
         stats,
@@ -976,14 +1027,22 @@ fn analyze_json_from_reader_full<R: BufRead>(
     config: &JsonParserConfig,
     options: &AnalysisOptions,
     allow_columns: bool,
-) -> Result<(StreamingColumnCollection, Scan, JsonScanSummary), DataProfilerError> {
+) -> Result<
+    (
+        StreamingColumnCollection,
+        Scan,
+        JsonScanSummary,
+        Option<DataProfilerError>,
+    ),
+    DataProfilerError,
+> {
     let mut scan = Scan::new(config.max_rows);
     let mut column_stats = StreamingColumnCollection::from_options(options);
     let mut known_columns = Vec::new();
     let mut known_columns_set = HashSet::new();
     let mut row_buffer = Vec::new();
     let mut root = JsonObject::new();
-    let summary = scan_json(
+    let (summary, first_refused) = scan_json(
         reader,
         config,
         &mut scan,
@@ -1038,7 +1097,7 @@ fn analyze_json_from_reader_full<R: BufRead>(
         column_stats.retain_columns(&selected);
     }
 
-    Ok((column_stats, scan, summary))
+    Ok((column_stats, scan, summary, first_refused))
 }
 
 /// Analyze a JSON or JSONL file, returning a full [`ProfileReport`].
@@ -1132,7 +1191,7 @@ pub fn report_from_reader(
 ) -> Result<ProfileReport, DataProfilerError> {
     let mut hashing = HashingReader::new(reader, config.content_digest);
     let mut buf_reader = std::io::BufReader::new(&mut hashing);
-    let (column_stats, scan, summary) =
+    let (column_stats, scan, summary, first_refused) =
         analyze_json_from_reader_full(&mut buf_reader, config, options, allow_columns)?;
     // Bytes buffered past a row cap were read ahead, not consumed.
     let buffered = buf_reader.buffer().len();
@@ -1148,21 +1207,8 @@ pub fn report_from_reader(
     let read_as_json_document = format == FileFormat::Json;
     let file_source = source(format);
     let finished = if scan.rows() == 0 && column_stats.column_names().is_empty() {
-        if malformed_lines > 0 {
-            // Nothing parsed under the JSON grammar most often means the source
-            // is JSONL, so say so here too: under the default skip policy this
-            // is the only error the caller sees.
-            let hint = if read_as_json_document {
-                ". A JSON source must hold exactly one array or object; for one record per line use format=\"jsonl\""
-            } else {
-                ""
-            };
-            // Aggregate over many discarded records: no single decoder error
-            // is the cause, so none is retained.
-            return Err(DataProfilerError::json_parsing_error(&format!(
-                "No valid JSON records found in file \
-                 (every record was malformed, not a JSON object, or held an integer outside the 64-bit range){hint}"
-            )));
+        if let Some(error) = first_refused {
+            return Err(no_records_error(error, read_as_json_document));
         }
         FinishedEvidence::empty()
     } else {
@@ -1182,6 +1228,27 @@ pub fn report_from_reader(
         execution = execution.with_source_exhausted(false);
     }
     Ok(finished.report(file_source, execution, options, hashing.outcome().at_end()))
+}
+
+/// The error for an input whose every record was refused. It names the first
+/// one, because under the default skip policy this is the only error the caller
+/// sees (#1536), and keeps that record's decoder error as its source.
+fn no_records_error(mut first: DataProfilerError, json_document: bool) -> DataProfilerError {
+    if let DataProfilerError::JsonParsingError { message, .. } = &mut first {
+        // Nothing parsed under the JSON grammar most often means the source is
+        // JSONL, so say so when the first error does not already.
+        let rule = if json_document && !message.contains(JSON_DOCUMENT_RULE) {
+            format!(". {JSON_DOCUMENT_RULE}")
+        } else {
+            String::new()
+        };
+        *message = format!(
+            "No valid JSON records found in file \
+             (every record was malformed, not a JSON object, or held an integer outside the 64-bit range). \
+             First fault: {message}{rule}"
+        );
+    }
+    first
 }
 
 /// The grammar a file name advertises, if it advertises one.
@@ -1502,14 +1569,16 @@ mod tests {
     #[test]
     fn test_strict_policy_rejects_the_first_non_object_record() {
         for (kind, value) in NON_OBJECT_VALUES {
-            for (config, data) in [
+            for (config, data, place) in [
                 (
                     JsonParserConfig::jsonl(),
                     format!("{{\"id\":1}}\n{value}\n{{\"id\":2}}\n"),
+                    "on line 2",
                 ),
                 (
                     JsonParserConfig::json_document(),
                     format!("[{{\"id\":1}}, {value}, {{\"id\":2}}]"),
+                    "at position 2",
                 ),
             ] {
                 let config = config.with_error_policy(JsonErrorPolicy::Strict);
@@ -1518,7 +1587,7 @@ mod tests {
 
                 let message = err.to_string();
                 assert!(message.contains("non-object JSON record"), "{message}");
-                assert!(message.contains("at position 2"), "{message}");
+                assert!(message.contains(place), "{message}");
                 assert!(message.contains(&format!("found {kind}")), "{message}");
             }
         }
