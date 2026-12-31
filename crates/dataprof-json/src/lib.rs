@@ -430,17 +430,23 @@ fn scan_json<R: BufRead>(
     // and the array branch see past it as the object and JSONL readers'
     // `trim` does (#1146). An explicit JSONL source is read from its first
     // byte, as before, so its line numbers count every line.
+    let held_from = Cell::new(Position::START);
     let leading = match config.format {
         Some(JsonFormat::Jsonl) => None,
-        _ => Some(skip_leading_white_space(&mut reader)?),
+        _ => Some(skip_leading_white_space(&mut reader, || {
+            held_from.set(position.get());
+        })?),
     };
     let first = leading.as_ref().and_then(|leading| leading.first);
     // decode-audit: no-data — an explicit JSONL source skips nothing, so no
     // character was held back to chain in front of the reader.
     let pending = leading.map(|leading| leading.pending).unwrap_or_default();
-    let mut start = position.get();
-    // The character held back was counted when it was read, and is read again.
-    start.column -= Position::START.advance(&pending).column;
+    // The bytes held back were counted when they were read, and are read again.
+    let start = if pending.is_empty() {
+        position.get()
+    } else {
+        held_from.get()
+    };
     let mut reader = std::io::Cursor::new(pending).chain(reader);
     let format = match config.format {
         Some(JsonFormat::Json) => FileFormat::Json,

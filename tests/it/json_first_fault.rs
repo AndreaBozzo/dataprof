@@ -191,11 +191,23 @@ fn a_detected_grammar_keeps_the_line_and_column() {
         (&b"\n\n  {bad}\n"[..], "line 3, column 4"),
         (b"\n\n  {\"a\":1}\n {bad}\n", "line 4, column 3"),
         (b"\n  {\"a\":\"\xff\"}\n", "line 2, column 9"),
+        // The start of a longer character, held back with the line end after it.
+        (b"\n  \xf0\n", "line 2, column 3"),
+        (b"\n  \xf0", "line 2, column 3"),
+        (b"\n \xe2\x80", "line 2, column 2"),
     ] {
         let path = file("", input);
-        let config = JsonParserConfig::default().with_error_policy(JsonErrorPolicy::Strict);
-        let error = analyze_json_file(path.path(), &config).unwrap_err();
-        assert!(error.to_string().contains(place), "{place}: {error}");
+        for policy in [JsonErrorPolicy::Skip, JsonErrorPolicy::Strict] {
+            for config in [JsonParserConfig::default(), JsonParserConfig::jsonl()] {
+                let config = config.with_error_policy(policy);
+                // The skip policy goes on to a readable record.
+                if policy == JsonErrorPolicy::Skip && input.windows(4).any(|w| w == b"{\"a\"") {
+                    continue;
+                }
+                let error = analyze_json_file(path.path(), &config).unwrap_err();
+                assert!(error.to_string().contains(place), "{place}: {error}");
+            }
+        }
     }
 }
 
@@ -213,6 +225,8 @@ fn invalid_utf8_names_its_line() {
             b"\n {\n\"\xc3\xa9\":\"s3cret\xff\"}",
             "line 3, column 12",
         ),
+        (FileFormat::Jsonl, b"\n  \xf0\n", "line 2, column 3"),
+        (FileFormat::Json, b"\n  \xf0\n", "line 2, column 3"),
     ] {
         for policy in [JsonErrorPolicy::Skip, JsonErrorPolicy::Strict] {
             for (route, outcome) in routes(input, format.clone(), policy) {

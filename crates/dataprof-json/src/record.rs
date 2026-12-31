@@ -819,9 +819,11 @@ fn finish_pending<R: BufRead>(
 ///
 /// Memory stays bounded: white space is consumed as it is read, and only a
 /// character split across two reads is held, at most three bytes, until the
-/// next read decides it. Nothing after the white space is copied.
+/// next read decides it. Nothing after the white space is copied. `on_hold`
+/// runs when the bytes before such a character are consumed and its own are not.
 pub fn skip_leading_white_space<R: BufRead>(
     reader: &mut R,
+    mut on_hold: impl FnMut(),
 ) -> Result<LeadingWhiteSpace, DataProfilerError> {
     let mut pending = Vec::new();
     let mut skipped = 0;
@@ -877,8 +879,9 @@ pub fn skip_leading_white_space<R: BufRead>(
             }
             WhiteSpaceRun::Partial(len) => {
                 pending = buf[len..].to_vec();
-                let read = buf.len();
-                reader.consume(read);
+                reader.consume(len);
+                on_hold();
+                reader.consume(pending.len());
                 skipped += len;
             }
             WhiteSpaceRun::All => {
@@ -897,7 +900,7 @@ pub fn skip_leading_white_space<R: BufRead>(
 /// draining the input counts the rest itself. Memory stays bounded as in
 /// [`skip_leading_white_space`].
 pub fn rest_is_white_space<R: BufRead>(reader: &mut R) -> Result<(bool, usize), DataProfilerError> {
-    let leading = skip_leading_white_space(reader)?;
+    let leading = skip_leading_white_space(reader, || {})?;
     let consumed = leading.skipped + leading.pending.len();
     Ok((leading.first.is_none(), consumed))
 }
@@ -943,7 +946,7 @@ mod tests {
         for capacity in [1, 2, 64] {
             for (case, input, skipped, first) in leading {
                 let mut reader = BufReader::with_capacity(capacity, input.as_bytes());
-                let read = skip_leading_white_space(&mut reader).unwrap();
+                let read = skip_leading_white_space(&mut reader, || {}).unwrap();
                 let mut rest = Vec::new();
                 reader.read_to_end(&mut rest).unwrap();
                 // Nothing is lost: what was skipped, what was held back and
