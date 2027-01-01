@@ -741,6 +741,31 @@ def test_unreadable_directories_do_not_claim_checkpoint_names(
     assert not (tmp_path / "next").exists()
 
 
+@pytest.mark.parametrize("error", [FileNotFoundError, NotADirectoryError])
+def test_a_baseline_path_through_a_file_is_an_absent_baseline(
+    check, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: type[OSError]
+):
+    nested = _write(tmp_path / "drop" / "orders.json" / "nested.csv", 2)
+    baselines = tmp_path / "baselines"
+    baselines.mkdir()
+    dp.profile_file(nested).save(baselines / "orders.json")
+
+    # Windows raises the first error for such a path, other systems the second.
+    load_report = dp.ProfileReport.load
+
+    def load(path: Path):
+        if path.name == "nested.csv.json":
+            raise error(2, "no such baseline", str(path))
+        return load_report(path)
+
+    monkeypatch.setattr(dp.ProfileReport, "load", load)
+    args = (tmp_path / "drop", "--recursive", "--min-rows", "1", "--baseline", baselines)
+    (refused,) = check(*args).document["sources"]
+    assert "--allow-missing-baseline accepts" in refused["error"]["message"]
+    (accepted,) = check(*args, "--allow-missing-baseline").document["sources"]
+    assert accepted["result"]["verdict"] == "pass"
+
+
 @pytest.mark.parametrize("flag", ["--baseline", "--promote"])
 @pytest.mark.parametrize("name", ["baselines.v1", "baselines.json"])
 @pytest.mark.parametrize("exists", [False, True])

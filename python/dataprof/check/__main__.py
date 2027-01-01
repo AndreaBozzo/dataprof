@@ -1302,10 +1302,15 @@ def _validate_output(
     return None
 
 
+# A path that runs through a regular file is "not found" on Windows and "not a
+# directory" elsewhere. Either way there is no baseline at it.
+_ABSENT_ERRORS = (FileNotFoundError, NotADirectoryError)
+
+
 def _read_baseline(path: Path, *, allow_missing: bool) -> dataprof.ProfileReport | None:
     try:
         return dataprof.ProfileReport.load(path)
-    except FileNotFoundError:
+    except _ABSENT_ERRORS:
         if allow_missing:
             # A dangling link occupies the path, or a directory on the way to
             # it, and must remain an error.
@@ -1776,7 +1781,7 @@ def _check_one_of_several(
             detail = exc.strerror if isinstance(exc, OSError) and exc.strerror else exc
             hint = (
                 "; --allow-missing-baseline accepts a source without one"
-                if isinstance(exc, FileNotFoundError) and not allow_missing
+                if isinstance(exc, _ABSENT_ERRORS) and not allow_missing
                 else ""
             )
             raise _SourceError("baseline", f"cannot read baseline {path}: {detail}{hint}") from exc
