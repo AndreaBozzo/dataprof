@@ -111,6 +111,31 @@ def test_benchmark_build_uses_the_pinned_maturin():
     )
 
 
+def test_development_builds_use_the_pinned_maturin():
+    """Dependabot can move `uv.lock` alone, and CI runs `maturin develop` from it."""
+    lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
+    locked = [pkg["version"] for pkg in lock["package"] if pkg["name"] == "maturin"]
+    pinned = _pinned_maturin()
+    assert locked == [pinned], (
+        f"uv.lock holds maturin {locked}, the release build pins {pinned}; bump both, the "
+        "lock with `uv lock --upgrade-package maturin==<version>`"
+    )
+
+
+def test_sdist_install_builds_with_the_pinned_maturin():
+    lines = [line.strip() for line in _workflow().splitlines()]
+    installs = [i for i, line in enumerate(lines) if line.endswith("pip install dist/*.tar.gz")]
+    assert len(installs) == 1, "expected one step that ends in `pip install dist/*.tar.gz`"
+    install = installs[0]
+    constraint = '"$RUNNER_TEMP/build-constraint.txt"'
+    # The two variables and the command are one continued shell line.
+    assert lines[install - 2 : install] == [
+        f"PIP_CONSTRAINT={constraint} \\",
+        f"PIP_BUILD_CONSTRAINT={constraint} \\",
+    ], "pip builds the sdist with the newest maturin unless both variables name the constraint"
+    assert lines[install - 3] == f'echo "maturin==$MATURIN_VERSION" > {constraint}'
+
+
 def test_linux_build_images_are_pinned_by_digest():
     env = _workflow_env()
     for key in IMAGE_KEYS:
