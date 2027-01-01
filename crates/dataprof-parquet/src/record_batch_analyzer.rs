@@ -1391,6 +1391,12 @@ impl RecordBatchAnalyzer {
             })?;
             jobs.push(BatchJob::Column(index, analyzer));
         }
+        if let Some(name) = analyzers.keys().min() {
+            return Err(DataProfilerError::invalid_config(
+                &format!("the batch has no column {name:?}, which the first batch had"),
+                "Give every batch of one source the same columns.",
+            ));
+        }
 
         let ignored_for_row_fp: Vec<bool> = schema
             .fields()
@@ -2804,6 +2810,23 @@ mod tests {
     use arrow::record_batch::RecordBatch;
     use dataprof_core::ColumnStats;
     use std::sync::Arc;
+
+    /// A column a later batch leaves out would count fewer rows than the source.
+    #[test]
+    fn a_batch_without_a_column_of_the_first_is_refused() {
+        let ids = || Arc::new(Int64Array::from(vec![1, 2])) as arrow::array::ArrayRef;
+        for threads in [1, 3] {
+            let options = AnalysisOptions::default().with_threads(Some(threads));
+            let mut analyzer = RecordBatchAnalyzer::new().with_analysis_options(&options);
+            analyzer
+                .process_batch(&RecordBatch::try_from_iter([("a", ids()), ("b", ids())]).unwrap())
+                .unwrap();
+            let error = analyzer
+                .process_batch(&RecordBatch::try_from_iter([("a", ids())]).unwrap())
+                .unwrap_err();
+            assert!(error.to_string().contains("no column \"b\""), "{error}");
+        }
+    }
 
     /// The analyzer uses the threads the options allow, and one is serial.
     #[test]

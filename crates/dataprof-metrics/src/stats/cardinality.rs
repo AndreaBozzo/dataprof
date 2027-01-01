@@ -316,14 +316,19 @@ impl CardinalityEstimator {
             .distinct_lower_bound()
             .max(other.distinct_lower_bound());
         match (&mut self.count, &other.count) {
-            (DistinctCount::DefaultWidth(mine, _), DistinctCount::DefaultWidth(theirs, _)) => {
+            (
+                DistinctCount::DefaultWidth(mine, limit),
+                DistinctCount::DefaultWidth(theirs, other_limit),
+            ) if limit == other_limit => {
                 mine.extend(theirs.iter().copied());
             }
-            (DistinctCount::Wide(mine, _), DistinctCount::Wide(theirs, _)) => {
+            (DistinctCount::Wide(mine, limit), DistinctCount::Wide(theirs, other_limit))
+                if limit == other_limit =>
+            {
                 mine.extend(theirs.iter().copied());
             }
-            // A spilled side or a different hash width cannot contribute to
-            // an exact union. The merged HLL still has both inputs.
+            // A spilled side, a different hash width or a different limit cannot
+            // contribute to an exact union. The merged HLL still has both inputs.
             _ => self.count = DistinctCount::Spilled(floor),
         }
         self.spill_if_over_budget();
@@ -515,6 +520,27 @@ mod tests {
 
         // Exact: the count itself.
         assert_eq!(estimator_over(77).distinct_lower_bound(), 77);
+    }
+
+    /// Keeping the limit of whichever side merges would make the answer depend
+    /// on the order.
+    #[test]
+    fn a_merge_of_different_limits_is_approximate_in_both_orders() {
+        let widths: [fn(usize) -> CardinalityEstimator; 2] =
+            [CardinalityEstimator::with_threshold, |limit| {
+                CardinalityEstimator::with_exact_limit(Some(limit))
+            }];
+        for (width, with_limit) in widths.into_iter().enumerate() {
+            for (own, other) in [(10, 3), (3, 10)] {
+                let mut left = with_limit(own);
+                let mut right = with_limit(other);
+                left.insert("a");
+                right.insert("b");
+                left.merge(&right);
+                assert!(left.is_approximate(), "{width}: {own} then {other}");
+                assert_eq!(left.estimate(), 2, "{width}: {own} then {other}");
+            }
+        }
     }
 
     #[test]

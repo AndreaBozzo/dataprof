@@ -237,6 +237,23 @@ def test_repeated_path_unknown_column_and_extension_case(tmp_path):
     assert dp.profile(directory).rows == 3
 
 
+def test_an_option_the_schema_cannot_serve_blames_no_part(tmp_path):
+    table = pa.table({"id": [1, 2], "nested": [[1], [2]]})
+    directory = tmp_path / "parts"
+    directory.mkdir()
+    pq.write_table(table, directory / "part-0.parquet")
+    pq.write_table(table, tmp_path / "one.parquet")
+    requests: list[dict[str, Any]] = [{"group_by": "nested"}, {"value_counts": ["nested"]}]
+    for options in requests:
+        errors = []
+        for source in (directory, tmp_path / "one.parquet"):
+            with pytest.raises(ValueError) as exc:
+                dp.profile(source, **options)
+            errors.append((str(exc.value), exc.value.__cause__))
+        assert errors[0] == errors[1]
+        assert "part-0" not in errors[0][0]
+
+
 def test_symlinks(tmp_path):
     directory, single = dataset(tmp_path, ([1],))
     link = tmp_path / "linked"

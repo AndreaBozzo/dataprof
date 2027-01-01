@@ -311,3 +311,17 @@ def test_profiler_encoding_reads_a_windows_1252_csv(tmp_path):
         dataprof.profile(path, encoding="windows-1252").to_dict()["columns"]
         == report.to_dict()["columns"]
     )
+
+
+@pytest.mark.parametrize("option", ["threads", "csv_skip_lines"])
+@pytest.mark.parametrize("value", [True, False])
+def test_a_bool_is_no_number_of_threads_or_lines(option, value, tmp_path):
+    path = tmp_path / "data.csv"
+    path.write_text("a\n1\n2\n", encoding="utf-8")
+    for call in (
+        lambda: dataprof.profile(path, **{option: value}),
+        lambda: dataprof.profile_file(path, **{option: value}),
+        lambda: getattr(dataprof.Profiler(), option)(value).profile(path),
+    ):
+        with pytest.raises(TypeError, match=rf"^{option} must be an integer .*, got bool\.$"):
+            call()

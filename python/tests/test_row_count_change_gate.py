@@ -311,3 +311,16 @@ def test_cli_explains_a_failure_with_a_rounded_zero_change(tmp_path: Path):
             if phrase not in run.stderr:
                 wrong.append(f"{args}: missing {phrase!r} in {run.stderr}")
     assert not wrong, "\n".join(wrong)
+
+
+def test_a_change_that_rounds_to_zero_has_no_sign():
+    """99,999 rows after 100,000 is a fall of 0.001%, shown as 0 and not -0."""
+    baseline = dp.profile({"a": list(range(100_000))}, metrics=["schema"])
+    current = dp.profile({"a": list(range(99_999))}, metrics=["schema"])
+    result = current.check(baseline=baseline, max_row_count_drop=0.0)
+    check = result.checks[0]
+    assert check.status == "failed"
+    assert check.baseline is not None
+    assert str(check.baseline["change"]) == "0.0"
+    assert "-0.0" not in json.dumps(result.to_dict())
+    assert "-0.0" not in str(check.message)
