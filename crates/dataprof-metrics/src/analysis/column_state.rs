@@ -89,6 +89,9 @@ pub struct ColumnPlan {
     pub include_statistics: bool,
     pub include_patterns: bool,
     pub include_value_quality: bool,
+    /// Record pattern tallies even when `include_patterns` is false, so
+    /// withholding outputs can decide whole-column sensitivity (#1711).
+    pub(crate) track_sensitivity: bool,
     pub locale: Option<Locale>,
     pub identifier: bool,
     pub timeliness_window: Option<TimelinessWindow>,
@@ -112,6 +115,7 @@ impl ColumnPlan {
             include_statistics: true,
             include_patterns: true,
             include_value_quality: true,
+            track_sensitivity: false,
             locale: None,
             identifier: false,
             timeliness_window: None,
@@ -135,6 +139,7 @@ impl ColumnPlan {
             include_statistics: options.include_statistics(),
             include_patterns: options.include_patterns(),
             include_value_quality: quality || !options.semantic_hints().positive_columns.is_empty(),
+            track_sensitivity: options.needs_sensitivity_check(&name),
             locale: options.locale(),
             identifier: options.semantic_hints().is_identifier_column(&name),
             retention: ColumnRetention::bounded(options.unique_count_exact_limit(&name)),
@@ -208,6 +213,26 @@ impl ColumnPlan {
         self
     }
 
+    #[doc(hidden)]
+    pub fn with_track_sensitivity(mut self, track_sensitivity: bool) -> Self {
+        self.track_sensitivity = track_sensitivity;
+        self
+    }
+
+    /// Whether an output that withholds sensitive values reads this column.
+    #[inline]
+    fn decides_sensitivity(&self) -> bool {
+        !self.encoded_bytes
+            && (self.track_sensitivity
+                || self.value_counts_limit.is_some()
+                || self.value_bounds.is_some())
+    }
+
+    #[inline]
+    fn record_patterns(&self) -> bool {
+        (self.include_patterns && !self.encoded_bytes) || self.decides_sensitivity()
+    }
+
     pub fn with_locale(mut self, locale: Option<Locale>) -> Self {
         self.locale = locale;
         self
@@ -273,6 +298,12 @@ impl ColumnPlan {
         if self.include_value_quality != other.include_value_quality {
             return Err(ColumnStateMergeError::IncompatiblePlan {
                 field: "include_value_quality",
+            });
+        }
+        // The flag changes nothing in a plan that decides for another reason.
+        if self.decides_sensitivity() != other.decides_sensitivity() {
+            return Err(ColumnStateMergeError::IncompatiblePlan {
+                field: "track_sensitivity",
             });
         }
         if self.locale != other.locale {
@@ -443,13 +474,10 @@ impl ColumnState {
         }
     }
 
-    fn attach_bounds(&self, mut profile: ColumnProfile) -> ColumnProfile {
-        if let (Some(bounds), Some(counts), dataprof_core::ColumnStats::Numeric(stats)) =
-            (self.plan.value_bounds, &self.bound_counts, &profile.stats)
-            && !matches!(
-                profile.value_counts,
-                Some(dataprof_core::ColumnValueCounts::Withheld { .. })
-            )
+    fn attach_bounds(&self, mut profile: ColumnProfile, sensitive: bool) -> ColumnProfile {
+        if !sensitive
+            && let (Some(bounds), Some(counts), dataprof_core::ColumnStats::Numeric(stats)) =
+                (self.plan.value_bounds, &self.bound_counts, &profile.stats)
         {
             let [below_min, above_max] = if stats.exact.is_some() {
                 counts.exact
@@ -461,6 +489,19 @@ impl ColumnState {
             ));
         }
         profile
+    }
+
+    /// Highest-confidence sensitive pattern matched over every value scanned
+    /// for this column, using the same predicate as the `sensitive_pattern`
+    /// finding (#1711). Returns `None` for binary and pure-container columns.
+    pub fn sensitive_pattern(&self, locale: Option<Locale>) -> Option<String> {
+        if self.plan.encoded_bytes
+            || self.counters.is_pure_container()
+            || self.plan.declared_type == Some(DataType::Nested)
+        {
+            return None;
+        }
+        self.lexical.sensitive_pattern(locale)
     }
 
     /// Freeze `plan` and allocate accumulators for a new column.
@@ -621,10 +662,14 @@ impl ColumnState {
         self.text_lengths.update(char_len(rendered));
         let classified = self.lexical.record_present_for_packs_classified(
             rendered,
-            self.plan.include_patterns,
+            self.plan.record_patterns(),
             self.plan.include_value_quality,
             false,
         );
+        if self.plan.decides_sensitivity() {
+            self.lexical
+                .record_whole_float(rendered, classified.numeric);
+        }
         self.dates
             .update_present_classified_returning_date(rendered, classified.class);
         if let Some(number) = numeric {
@@ -654,7 +699,7 @@ impl ColumnState {
         }
         let classified = self.lexical.record_present_for_packs_classified(
             sample_placeholder,
-            self.plan.include_patterns,
+            self.plan.record_patterns(),
             self.plan.include_value_quality,
             false,
         );
@@ -815,10 +860,13 @@ impl ColumnState {
         // accumulators reuse the class and parsed numeric token (#1564).
         let classified = self.lexical.record_present_for_packs_classified(
             value,
-            self.plan.include_patterns,
+            self.plan.record_patterns(),
             self.plan.include_value_quality,
             written_as_text,
         );
+        if self.plan.decides_sensitivity() {
+            self.lexical.record_whole_float(value, classified.numeric);
+        }
 
         let parsed_date = if is_bounded || self.plan.timeliness_window.is_some() {
             self.dates
@@ -840,7 +888,7 @@ impl ColumnState {
                 self.fingerprint.update_classified_cell(value, classified);
             }
             if let Some(vc) = &mut self.value_counts {
-                vc.observe_classified_cell(
+                vc.observe_classified_cell_without_patterns(
                     value,
                     classified,
                     self.plan.decimal_values,
@@ -1267,39 +1315,48 @@ impl ColumnState {
         let text_stats = self.text_length_stats();
         let encoded_bytes = self.plan.encoded_bytes;
 
-        self.attach_bounds(build_column_profile(ColumnProfileView {
-            name: name.to_string(),
-            data_type: data_type.clone(),
-            total_count: self.counters.count,
-            null_count: self.counters.null_count,
-            unique_count: Some(distinct.estimate()),
-            unique_count_is_approximate: Some(distinct.is_approximate()),
-            unique_count_lower_bound: Some(distinct.distinct_lower_bound()),
-            sample_values: SampleSlice::Owned(self.sample_values()),
-            text_lengths: Some(TextLengths {
-                min_length: text_stats.min_length,
-                max_length: text_stats.max_length,
-                avg_length: text_stats.avg_length,
+        let sensitive = self.sensitive_pattern(locale);
+        let value_counts = self
+            .value_counts
+            .as_ref()
+            .map(|vc| vc.finish_with_sensitive(locale, sensitive.as_deref()));
+
+        self.attach_bounds(
+            build_column_profile(ColumnProfileView {
+                name: name.to_string(),
+                data_type: data_type.clone(),
+                total_count: self.counters.count,
+                null_count: self.counters.null_count,
+                unique_count: Some(distinct.estimate()),
+                unique_count_is_approximate: Some(distinct.is_approximate()),
+                unique_count_lower_bound: Some(distinct.distinct_lower_bound()),
+                sample_values: SampleSlice::Owned(self.sample_values()),
+                text_lengths: Some(TextLengths {
+                    min_length: text_stats.min_length,
+                    max_length: text_stats.max_length,
+                    avg_length: text_stats.avg_length,
+                }),
+                boolean_counts: None,
+                skip_statistics: skip_statistics || encoded_bytes,
+                // A scan the plan left out stays "not analyzed", whatever the
+                // caller asks for at finish.
+                skip_patterns: skip_patterns || !self.plan.include_patterns || encoded_bytes,
+                locale,
+                exact_numeric: self.exact_numeric_aggregates(),
+                exact_date_matches: Some(if encoded_bytes {
+                    0
+                } else {
+                    self.date_match_count()
+                }),
+                exact_dates: Some(&self.dates),
+                exact_lexical: Some(&self.lexical),
+                decimal_values: self.plan.decimal_values && data_type == DataType::Float,
+                fingerprint: self.fingerprint(),
+                native_type: self.plan.native_type.clone(),
+                value_counts,
             }),
-            boolean_counts: None,
-            skip_statistics: skip_statistics || encoded_bytes,
-            // A scan the plan left out stays "not analyzed", whatever the
-            // caller asks for at finish.
-            skip_patterns: skip_patterns || !self.plan.include_patterns || encoded_bytes,
-            locale,
-            exact_numeric: self.exact_numeric_aggregates(),
-            exact_date_matches: Some(if encoded_bytes {
-                0
-            } else {
-                self.date_match_count()
-            }),
-            exact_dates: Some(&self.dates),
-            exact_lexical: Some(&self.lexical),
-            decimal_values: self.plan.decimal_values && data_type == DataType::Float,
-            fingerprint: self.fingerprint(),
-            native_type: self.plan.native_type.clone(),
-            value_counts: self.value_counts.as_ref().map(|vc| vc.finish(locale)),
-        }))
+            sensitive.is_some(),
+        )
     }
 
     /// Consuming finish using the frozen plan, moving samples, lexical tally
@@ -1403,32 +1460,38 @@ impl ColumnState {
             None
         };
 
-        self.attach_bounds(build_column_profile(ColumnProfileView {
-            name: self.plan.name.clone(),
-            data_type: data_type.clone(),
-            total_count: self.counters.count,
-            null_count: self.counters.null_count,
-            unique_count,
-            unique_count_is_approximate,
-            unique_count_lower_bound,
-            sample_values: SampleSlice::Borrowed(present),
-            text_lengths: None,
-            boolean_counts: None,
-            skip_statistics,
-            skip_patterns,
-            locale: self.plan.locale,
-            exact_numeric: None,
-            exact_date_matches,
-            exact_dates,
-            exact_lexical: Some(&self.lexical),
-            decimal_values: self.plan.decimal_values && data_type == DataType::Float,
-            fingerprint: self.fingerprint(),
-            native_type: self.plan.native_type.clone(),
-            value_counts: self
-                .value_counts
-                .as_ref()
-                .map(|vc| vc.finish(self.plan.locale)),
-        }))
+        let sensitive = self.sensitive_pattern(self.plan.locale);
+        let value_counts = self
+            .value_counts
+            .as_ref()
+            .map(|vc| vc.finish_with_sensitive(self.plan.locale, sensitive.as_deref()));
+
+        self.attach_bounds(
+            build_column_profile(ColumnProfileView {
+                name: self.plan.name.clone(),
+                data_type: data_type.clone(),
+                total_count: self.counters.count,
+                null_count: self.counters.null_count,
+                unique_count,
+                unique_count_is_approximate,
+                unique_count_lower_bound,
+                sample_values: SampleSlice::Borrowed(present),
+                text_lengths: None,
+                boolean_counts: None,
+                skip_statistics,
+                skip_patterns,
+                locale: self.plan.locale,
+                exact_numeric: None,
+                exact_date_matches,
+                exact_dates,
+                exact_lexical: Some(&self.lexical),
+                decimal_values: self.plan.decimal_values && data_type == DataType::Float,
+                fingerprint: self.fingerprint(),
+                native_type: self.plan.native_type.clone(),
+                value_counts,
+            }),
+            sensitive.is_some(),
+        )
     }
 }
 
@@ -1513,6 +1576,28 @@ mod tests {
             Err(ColumnStateMergeError::CounterOverflow)
         );
         assert_eq!(left.total_count(), 1);
+    }
+
+    #[test]
+    fn try_merge_accepts_plans_that_decide_sensitivity_for_different_reasons() {
+        let plan = ColumnPlan::for_text("c").with_value_counts_limit(Some(8));
+        let mut left = ColumnState::bind(plan.clone());
+        let mut right = ColumnState::bind(plan.with_track_sensitivity(true));
+        left.observe_value("a");
+        right.observe_value("b");
+        left.try_merge(&right).unwrap();
+
+        // With nothing else to decide for, the flag does change the evidence.
+        let mut plain = ColumnState::bind(ColumnPlan::for_text("c"));
+        let mut tracked = ColumnState::bind(ColumnPlan::for_text("c").with_track_sensitivity(true));
+        plain.observe_value("a");
+        tracked.observe_value("b");
+        assert!(matches!(
+            plain.try_merge(&tracked),
+            Err(ColumnStateMergeError::IncompatiblePlan {
+                field: "track_sensitivity"
+            })
+        ));
     }
 
     #[test]

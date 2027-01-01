@@ -266,8 +266,12 @@ impl FinishedStreamingCollection {
         let capacity = if retain_quality { count } else { 0 };
         let mut samples = HashMap::with_capacity(capacity);
         let mut tallies = HashMap::with_capacity(capacity);
+        let mut sensitive_columns = HashMap::new();
         timeliness.columns.reserve(capacity);
         for (name, state) in states {
+            if let Some(reason) = state.sensitive_pattern(locale) {
+                sensitive_columns.insert(name.clone(), reason);
+            }
             let dataprof_metrics::FinishedColumn {
                 profile,
                 samples: values,
@@ -298,6 +302,7 @@ impl FinishedStreamingCollection {
             row_completeness: completeness,
             composite_keys: keys,
             groups: None,
+            sensitive_columns,
         }
     }
 }
@@ -350,7 +355,8 @@ impl FinishedEvidence {
                 .with_row_duplicates(c.row_duplicates)
                 .with_composite_keys(c.composite_keys)
                 .with_groups(c.groups)
-                .with_row_completeness(c.row_completeness);
+                .with_row_completeness(c.row_completeness)
+                .with_sensitive_columns(c.sensitive_columns);
             if self.include_quality {
                 assembler = assembler
                     .with_quality_data(c.samples)

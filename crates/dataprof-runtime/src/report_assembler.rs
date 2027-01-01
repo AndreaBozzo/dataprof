@@ -58,6 +58,8 @@ pub struct ReportAssembler {
     /// date statistics an engine kept for the quality pass are dropped once
     /// quality is computed (#1305).
     include_statistics: bool,
+    /// Columns whose whole-table scan matched a sensitive pattern (#1711).
+    sensitive_columns: HashMap<String, String>,
     /// Identity of the profiled data (e.g. HTTP validators from a remote read).
     source_identity: Option<SourceIdentity>,
     /// Test seam for the failure branch. No input path can currently make
@@ -95,6 +97,7 @@ impl ReportAssembler {
             reference_date: None,
             pattern_locale: None,
             include_statistics: true,
+            sensitive_columns: HashMap::new(),
             source_identity: None,
             #[cfg(test)]
             forced_quality_failure: None,
@@ -290,16 +293,49 @@ impl ReportAssembler {
         self
     }
 
-    // A group or a sample can contain too few matches to detect a pattern
-    // already found across the column. Never publish those values again.
+    /// Supply whole-table column sensitivity decisions from the scan (#1711).
+    ///
+    /// Computed once per column over every scanned non-null value, independent
+    /// of `value_counts` limits, `patterns` pack selection, or thread count.
+    #[doc(hidden)]
+    pub fn with_sensitive_columns(mut self, sensitive: HashMap<String, String>) -> Self {
+        self.sensitive_columns = sensitive;
+        self
+    }
+
+    // Decide sensitivity on the whole table, then apply that decision to every
+    // output that withholds values (#1711). A group or a sample can hold too
+    // few matches to detect a pattern already found across the column, and a
+    // whole-table value_counts past its limit no longer carries Withheld.
     fn withhold_sensitive_values(&mut self) {
-        if self.groups.is_none() && self.composite_keys.is_none() {
-            return;
+        let mut whole_table = self.sensitive_columns.clone();
+        if let Some(tallies) = &self.lexical_tallies {
+            for (name, tally) in tallies {
+                if !whole_table.contains_key(name)
+                    && let Some(reason) = tally.sensitive_pattern(self.pattern_locale)
+                {
+                    whole_table.insert(name.clone(), reason);
+                }
+            }
         }
-        let mut withheld = HashMap::new();
         for column in &self.columns {
-            if let Some(ColumnValueCounts::Withheld { reason, .. }) = &column.value_counts {
-                withheld.insert(column.name.clone(), reason.clone());
+            if !whole_table.contains_key(column.name.as_str())
+                && let Some(patterns) = &column.patterns
+                && let Some(reason) = dataprof_metrics::sensitive_pattern_name(patterns)
+            {
+                whole_table.insert(column.name.clone(), reason);
+            }
+        }
+
+        // Columns withheld by distinct-value share in value_counts/groups also
+        // suppress raw values in composite keys and groups, while value_bounds
+        // follows whole_table alone so it never depends on value_counts.
+        let mut value_withheld = whole_table.clone();
+        for column in &self.columns {
+            if !value_withheld.contains_key(column.name.as_str())
+                && let Some(ColumnValueCounts::Withheld { reason, .. }) = &column.value_counts
+            {
+                value_withheld.insert(column.name.clone(), reason.clone());
             }
         }
         if let Some(ProfileGroups::Withheld {
@@ -307,28 +343,47 @@ impl ReportAssembler {
         }) = &self.groups
         {
             for name in columns {
-                withheld.insert(name.clone(), reason.clone());
+                value_withheld
+                    .entry(name.clone())
+                    .or_insert_with(|| reason.clone());
             }
         }
-        if withheld.is_empty() {
+
+        if whole_table.is_empty() && value_withheld.is_empty() {
             return;
         }
         for column in &mut self.columns {
-            if withheld.contains_key(column.name.as_str()) {
+            if whole_table.contains_key(column.name.as_str()) {
                 column.value_bounds = None;
+            }
+            if let Some(reason) = whole_table.get(column.name.as_str())
+                && let Some(ColumnValueCounts::Complete { limit, .. }) = &column.value_counts
+            {
+                column.value_counts = Some(ColumnValueCounts::withheld(*limit, reason));
             }
         }
         for key in self.composite_keys.iter_mut().flatten() {
-            key.withhold_samples(&withheld);
+            key.withhold_samples(&value_withheld);
+        }
+        if let Some(ProfileGroups::Complete { columns, limit, .. }) = &self.groups
+            && let Some(reason) = columns
+                .iter()
+                .find_map(|name| whole_table.get(name.as_str()))
+        {
+            self.groups = Some(ProfileGroups::withheld(
+                columns.clone(),
+                *limit,
+                reason.clone(),
+            ));
         }
         if let Some(ProfileGroups::Complete { items, .. }) = &mut self.groups {
             for group in items {
                 for column in &mut group.column_profiles {
-                    if withheld.contains_key(column.name.as_str()) {
+                    if whole_table.contains_key(column.name.as_str()) {
                         column.value_bounds = None;
                     }
                     if let Some(ColumnValueCounts::Complete { limit, .. }) = &column.value_counts
-                        && let Some(reason) = withheld.get(column.name.as_str())
+                        && let Some(reason) = value_withheld.get(column.name.as_str())
                     {
                         column.value_counts = Some(ColumnValueCounts::withheld(*limit, reason));
                     }

@@ -80,7 +80,7 @@ pub struct CompositeKeySummary {
 impl CompositeKeySummary {
     #[doc(hidden)]
     pub fn withhold_samples(&mut self, withheld: &HashMap<String, String>) {
-        if self.sample_repeated_keys.is_empty() {
+        if self.repeated_rows == 0 {
             return;
         }
         for column in &self.columns {

@@ -17,8 +17,6 @@ pub mod serde_helpers;
 pub mod stats;
 pub mod types;
 
-#[doc(hidden)]
-pub use analysis::analyze_declared_ingested_column;
 pub use analysis::{
     BifurcatedResult, CellObservation, ClassifiedCell, ColumnCounters, ColumnPlan,
     ColumnProfileInput, ColumnProfileView, ColumnRetention, ColumnState, ColumnStateMergeError,
@@ -30,6 +28,8 @@ pub use analysis::{
     detect_patterns, infer_type, is_accuracy_ruled_column, is_null_like_token, lexical_class,
     list_patterns, mark_container_columns, nested_column_profile, value_matches_hint,
 };
+#[doc(hidden)]
+pub use analysis::{analyze_declared_ingested_column, sensitive_pattern_name};
 pub use quality::{
     AccuracyMetrics, ColumnWithoutValueChecks, CompletenessMetrics, ConsistencyMetrics,
     ContributionCoverage, ContributionRuleValue, MetricConfidence, PrecisionMetrics,

@@ -1,4 +1,4 @@
-use dataprof_core::ColumnNullMatcher;
+use dataprof_core::{ColumnNullMatcher, SENSITIVE_PATTERN_MIN_CONFIDENCE, is_sensitive_pattern};
 use regex::{Regex, RegexSet};
 use std::sync::LazyLock;
 
@@ -733,6 +733,10 @@ impl PatternTallies {
             + self.overlaps.capacity() * size_of::<(usize, usize)>()
     }
 
+    pub(crate) fn sensitive_pattern(&self, n: usize, locale: Option<Locale>) -> Option<String> {
+        sensitive_pattern_name(&self.detect(n, locale))
+    }
+
     fn overlap(&self, a: &PatternMatch, b: &PatternMatch) -> usize {
         if a.index == b.index {
             return a.match_count;
@@ -770,6 +774,30 @@ fn validate_printed_iban(value: &str) -> bool {
 
 fn validate_iso_datetime(value: &str) -> bool {
     crate::value_matches_hint(value, dataprof_core::SemanticHintKind::Temporal)
+}
+
+/// Highest-confidence sensitive pattern in `patterns`, using the same
+/// predicate as the `sensitive_pattern` finding (#1711).
+#[doc(hidden)]
+pub fn sensitive_pattern_name(patterns: &[Pattern]) -> Option<String> {
+    let mut best: Option<&Pattern> = None;
+    for pattern in patterns {
+        if pattern.confidence < SENSITIVE_PATTERN_MIN_CONFIDENCE
+            || !is_sensitive_pattern(&pattern.category, &pattern.name)
+        {
+            continue;
+        }
+        if best.is_none_or(|current| {
+            pattern
+                .confidence
+                .total_cmp(&current.confidence)
+                .then_with(|| current.name.cmp(&pattern.name))
+                .is_gt()
+        }) {
+            best = Some(pattern);
+        }
+    }
+    best.map(|pattern| pattern.name.clone())
 }
 
 /// List supported pattern detectors in detector order.

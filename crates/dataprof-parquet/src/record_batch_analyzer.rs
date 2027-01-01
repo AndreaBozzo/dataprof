@@ -963,9 +963,9 @@ impl RecordBatchAnalyzer {
         self.track_rows = options.include_quality();
         self.row_tracker = BatchRowTracker::with_exact_limit(options.duplicate_rows_exact_limit());
         self.key_tracker = dataprof_runtime::CompositeKeyTracker::new(options);
-        self.groups = options
-            .group_by()
-            .map(|column| GroupTracker::new(column, options.group_limit()));
+        self.groups = options.group_by().map(|column| {
+            GroupTracker::new(column, options.group_limit()).without_written_patterns()
+        });
         self.timeliness_window = window;
         self.timeliness_clock_mode = mode;
         self.temporal_pairs = TemporalPairTracker::new(&options.semantic_hints().temporal_pairs);
@@ -1045,24 +1045,33 @@ impl RecordBatchAnalyzer {
             let skip_patterns = !self.options.include_patterns();
             let locale = self.options.locale();
             let hints = self.options.semantic_hints();
-            Some(groups.finish(locale, BatchGroupState::merge_from, |group| {
-                let profiles = column_order
-                    .iter()
-                    .zip(group.columns)
-                    .map(|(name, state)| {
-                        state
-                            .finish_with(
-                                name,
-                                skip_statistics,
-                                skip_patterns,
-                                locale,
-                                hints.is_identifier_column(name),
-                            )
-                            .profile
-                    })
-                    .collect();
-                (group.rows, profiles)
-            })?)
+            let group_sensitive = self
+                .column_analyzers
+                .get(groups.column())
+                .and_then(|analyzer| analyzer.state.sensitive_pattern(locale));
+            Some(groups.finish_with_sensitive(
+                locale,
+                group_sensitive.as_deref(),
+                BatchGroupState::merge_from,
+                |group| {
+                    let profiles = column_order
+                        .iter()
+                        .zip(group.columns)
+                        .map(|(name, state)| {
+                            state
+                                .finish_with(
+                                    name,
+                                    skip_statistics,
+                                    skip_patterns,
+                                    locale,
+                                    hints.is_identifier_column(name),
+                                )
+                                .profile
+                        })
+                        .collect();
+                    (group.rows, profiles)
+                },
+            )?)
         } else {
             None
         };
@@ -1153,6 +1162,7 @@ impl RecordBatchAnalyzer {
             let exact_limit = self.options.unique_count_exact_limit(&column_name);
             let value_counts_limit = self.options.value_counts_limit(&column_name);
             let bounds = self.options.value_bounds().get(&column_name).copied();
+            let track_sensitivity = self.options.needs_sensitivity_check(&column_name);
             let matcher = self.options.null_values().for_column(&column_name).clone();
             if let Entry::Vacant(entry) = self.column_analyzers.entry(column_name.clone()) {
                 self.column_order.push(column_name.clone());
@@ -1167,6 +1177,7 @@ impl RecordBatchAnalyzer {
                     exact_limit,
                     value_counts_limit,
                     bounds,
+                    track_sensitivity,
                     self.timeliness_window,
                     Some(NativeType::new(NativeType::ARROW, arrow_type_name(field))),
                 );
@@ -2161,6 +2172,7 @@ impl ColumnAnalyzer {
             None,
             None,
             None,
+            false,
             TimelinessWindow::from_config(&IsoQualityConfig::default(), None).0,
             None,
         )
@@ -2183,6 +2195,7 @@ impl ColumnAnalyzer {
             options.unique_count_exact_limit(name),
             options.value_counts_limit(name),
             options.value_bounds().get(name).copied(),
+            options.needs_sensitivity_check(name),
             TimelinessWindow::from_config(&IsoQualityConfig::default(), options.reference_date()).0,
             None,
         ))
@@ -2196,6 +2209,7 @@ impl ColumnAnalyzer {
         exact_limit: Option<usize>,
         value_counts_limit: Option<usize>,
         bounds: Option<dataprof_core::ValueBounds>,
+        track_sensitivity: bool,
         timeliness_window: TimelinessWindow,
         native_type: Option<NativeType>,
     ) -> Self {
@@ -2216,7 +2230,8 @@ impl ColumnAnalyzer {
             .with_timeliness_window(Some(timeliness_window))
             .with_retention(ColumnRetention::bounded(exact_limit))
             .with_value_bounds(bounds)
-            .with_value_counts_limit(value_counts_limit);
+            .with_value_counts_limit(value_counts_limit)
+            .with_track_sensitivity(track_sensitivity);
         let mut state = ColumnState::bind(plan);
         if !supports_arrow_type(&data_type) {
             state.withhold_fingerprint();
@@ -2248,6 +2263,7 @@ impl ColumnAnalyzer {
         plan.include_statistics = include_statistics;
         plan.include_patterns = include_patterns;
         plan.include_value_quality = false;
+        plan = plan.with_track_sensitivity(false);
         plan.retention = ColumnRetention::bounded(Some(exact_limit));
         let mut state = ColumnState::bind(plan);
         if !dataprof_metrics::stats::canonical_value::supports_arrow_type(&self.data_type) {

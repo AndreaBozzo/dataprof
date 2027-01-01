@@ -163,6 +163,8 @@ mod score_drop_intervals;
 mod score_weights_recorded;
 mod semantic_hint_duplicates;
 mod semantic_hints;
+#[cfg(feature = "parquet")]
+mod sensitive_withholding;
 mod shrunk_score_bounds;
 mod single_digit_dates;
 mod slash_date_order;

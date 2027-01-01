@@ -25,6 +25,8 @@ pub use metrics::{
     TemporalPairTracker, TimelinessTallies, compute_value_hint_bindings,
     compute_value_hint_bindings_from_tallies, is_accuracy_ruled_column, value_matches_hint,
 };
+#[doc(hidden)]
+pub use patterns::sensitive_pattern_name;
 pub use patterns::{PatternMetadata, detect_patterns, list_patterns};
 pub use profile_builder::{
     ColumnProfileInput, ColumnProfileView, ExactNumericAggregates, TextLengths,
