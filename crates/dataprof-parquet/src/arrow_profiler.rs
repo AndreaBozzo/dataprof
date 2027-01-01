@@ -10,8 +10,8 @@ use dataprof_core::{
     content_digest::HashingReader,
 };
 use dataprof_csv::{
-    CsvEncoding, CsvParserConfig, CsvTextReader, SkippedLines, csv_error_after,
-    raw_csv_byte_offset, skip_lines, validate_csv_syntax,
+    CsvEncoding, CsvParserConfig, CsvTextReader, SkippedLines, csv_error_after, prepare_csv,
+    raw_csv_byte_offset, validate_csv_syntax,
 };
 use dataprof_runtime::{ProfileReport, scan::Scan};
 use std::fs::File;
@@ -187,11 +187,19 @@ impl<'a> From<CsvData<'a>> for CsvInput<'a> {
 
 impl<'a> CsvInput<'a> {
     /// `data`, read from past its first `lines` lines.
-    fn after_lines(data: CsvData<'a>, lines: u64) -> std::io::Result<Self> {
+    fn after_lines(
+        data: CsvData<'a>,
+        lines: u64,
+        encoding: Option<CsvEncoding>,
+    ) -> Result<Self, DataProfilerError> {
         let mut input = Self::from(data);
-        if lines > 0 {
-            input.skipped = skip_lines(&mut BufReader::new(input.whole()?), lines)?;
-        }
+        let (_, skipped) = prepare_csv(
+            input.whole()?,
+            lines,
+            encoding,
+            &input.label().to_string_lossy(),
+        )?;
+        input.skipped = skipped;
         Ok(input)
     }
 
@@ -1062,7 +1070,7 @@ impl ArrowProfiler {
             .csv_config
             .as_ref()
             .map_or(0, |config| config.skip_lines);
-        let file = CsvInput::after_lines(data, skip)?;
+        let file = CsvInput::after_lines(data, skip, self.csv_encoding)?;
         // Only the header is needed up front. What the body looks like comes
         // from the decoder, and from `pre_scan` only when Arrow cannot say.
         let headers = self.read_headers(file)?;
@@ -1256,11 +1264,7 @@ fn map_arrow_csv_error(file: CsvInput<'_>, error: arrow::error::ArrowError) -> D
                 dataprof_csv::diagnose_byte(data.get(offset as usize).copied(), offset)
             }
         };
-        return DataProfilerError::EncodingError {
-            path: file_path.display().to_string(),
-            detail: diagnostic.detail(),
-            guess: diagnostic.guess.to_string(),
-        };
+        return diagnostic.into_error(&file_path.to_string_lossy());
     }
     let message = error.to_string();
 
@@ -2273,7 +2277,7 @@ mod tests {
         body.push_str("1,2,3,4,5\n");
         let title = [b"\xe9".repeat(500), b"\n".to_vec()].concat();
         let data = [title.as_slice(), body.as_bytes()].concat();
-        let input = CsvInput::after_lines(CsvData::Bytes(&data, "b"), 1).unwrap();
+        let input = CsvInput::after_lines(CsvData::Bytes(&data, "b"), 1, None).unwrap();
         for encoding in [None, Some(CsvEncoding::Latin1)] {
             let mut profiler = ArrowProfiler::new()
                 .batch_size(10)

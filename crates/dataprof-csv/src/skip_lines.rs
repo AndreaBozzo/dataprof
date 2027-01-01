@@ -41,7 +41,7 @@ pub fn skip_lines(reader: &mut impl BufRead, count: u64) -> io::Result<SkippedLi
                 continue;
             }
             // The LF of a CRLF can be in the next buffer.
-            if carriage_return && reader.fill_buf()?.first() == Some(&b'\n') {
+            if carriage_return && next_byte(reader)? == Some(b'\n') {
                 reader.consume(1);
                 line_bytes += 1;
             }
@@ -51,6 +51,16 @@ pub fn skip_lines(reader: &mut impl BufRead, count: u64) -> io::Result<SkippedLi
         skipped.bytes += line_bytes;
     }
     Ok(skipped)
+}
+
+fn next_byte(reader: &mut impl BufRead) -> io::Result<Option<u8>> {
+    loop {
+        match reader.fill_buf() {
+            Ok(buffer) => return Ok(buffer.first().copied()),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// Convert a parser error, placing it in the source the caller handed over

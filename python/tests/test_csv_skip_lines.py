@@ -7,8 +7,12 @@ column with another name every hour, and only row counts could be checked
 
 from __future__ import annotations
 
+import codecs
 import json
+import subprocess
+import sys
 from io import BytesIO
+from itertools import product
 from pathlib import Path
 
 import dataprof as dp
@@ -82,3 +86,101 @@ def test_the_command_checks_a_changing_preamble_against_a_baseline(
     assert json.loads(capsys.readouterr().out)["verdict"] == "pass"
     # Without the option the header is another one on every export.
     assert main([str(export), "--json", "--baseline", str(baseline)]) == 1
+
+
+MARKS = (
+    ("utf-16le", codecs.BOM_UTF16_LE, 0),
+    ("utf-16be", codecs.BOM_UTF16_BE, 0),
+    ("utf-32le", codecs.BOM_UTF32_LE, 0),
+    ("utf-32be", codecs.BOM_UTF32_BE, 2),
+)
+
+
+def test_marked_csv_is_refused_before_skipping(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The Python API and check command agree on the source's encoding (#1712)."""
+    path = tmp_path / "marked.csv"
+    wrong = []
+    for (encoding, mark, offset), end in product(MARKS, ("\n", "\r\n", "\r")):
+        text = end.join(("# export", "# date", "id,amount", "1,100", "2,200", ""))
+        data = mark + text.encode(encoding)
+        path.write_bytes(data)
+        expected = f"looks like {encoding}; first invalid UTF-8 byte at offset {offset}"
+        for threads, skip in product((1, 3), (None, 1, 2, 20)):
+            case = f"{encoding} {end!r}, threads {threads}, skip {skip}"
+            sources = (("file", path), ("bytes", data), ("BytesIO", BytesIO(data)))
+            for (route, source), metrics in product(sources, (None, ["schema"])):
+                try:
+                    dp.profile(
+                        source, format="csv", threads=threads, csv_skip_lines=skip, metrics=metrics
+                    )
+                except Exception as exc:
+                    if type(exc) is not ValueError or expected not in str(exc):
+                        wrong.append(f"{case}, {route}, {metrics}: {exc!r}")
+                else:
+                    wrong.append(f"{case}, {route}, {metrics}: returned a report")
+
+            args = [str(path), "--json", "--min-rows", "1", "--threads", str(threads)]
+            if skip is not None:
+                args.extend(("--csv-skip-lines", str(skip)))
+            code = main(args)
+            output = capsys.readouterr().out
+            error = json.loads(output).get("error", {})
+            if (
+                code != 3
+                or error.get("kind") != "input"
+                or expected not in error.get("message", "")
+            ):
+                wrong.append(f"{case}, check: exit {code}, {output}")
+
+    assert not wrong, "\n".join(wrong)
+
+
+def test_module_entrypoint_refuses_utf16_with_skipped_lines(tmp_path: Path) -> None:
+    path = tmp_path / "marked.csv"
+    path.write_bytes(codecs.BOM_UTF16_LE + "# export\r\nid,amount\r\n1,100\r\n".encode("utf-16le"))
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "dataprof.check",
+            str(path),
+            "--json",
+            "--min-rows",
+            "1",
+            "--csv-skip-lines",
+            "1",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 3, (result.stdout, result.stderr)
+    error = json.loads(result.stdout)["error"]
+    assert error["kind"] == "input"
+    assert "looks like utf-16le; first invalid UTF-8 byte at offset 0" in error["message"]
+
+
+def test_skipped_preamble_and_csv_encoding_keep_their_meaning(tmp_path: Path) -> None:
+    path = tmp_path / "export.csv"
+    cases = (
+        ("UTF-8 BOM", codecs.BOM_UTF8 + b"# title\r\nid,amount\r\n1,100\r\n", None, "id"),
+        ("Latin-1 preamble", b"caf\xe9\nid,amount\n1,100\n", None, "id"),
+        ("declared Latin-1", b"\xff\xfe title\rcaf\xe9,amount\r1,100\r", "latin-1", "café"),
+        ("UTF-8 with NUL", b"\0 title\r\ni\0d,amount\r\n1,100\r\n", "utf-8", "i\0d"),
+    )
+    wrong = []
+    for case, data, encoding, name in cases:
+        path.write_bytes(data)
+        for source in (path, data, BytesIO(data)):
+            try:
+                report = dp.profile(source, format="csv", csv_skip_lines=1, encoding=encoding)
+            except Exception as exc:
+                wrong.append(f"{case}, {type(source).__name__}: {exc!r}")
+                continue
+            if list(report) != [name, "amount"] or report.rows != 1:
+                wrong.append(f"{case}, {type(source).__name__}: {list(report)}, {report.rows} rows")
+    assert not wrong, "\n".join(wrong)

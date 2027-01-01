@@ -32,7 +32,7 @@ mod skip_lines;
 pub use dataprof_core::CsvEncoding;
 pub use encoding::{
     CsvTextReader, EncodingDiagnostic, diagnose_byte, diagnose_non_utf8, diagnose_non_utf8_at,
-    diagnose_reader, diagnose_reader_after, raw_csv_byte_offset, validate_csv_syntax,
+    diagnose_reader, diagnose_reader_after, prepare_csv, raw_csv_byte_offset, validate_csv_syntax,
 };
 pub use quote_state::{QuoteOutcome, QuoteTrackingReader, unterminated_quote_error};
 pub use skip_lines::{SkippedLines, csv_error_after, skip_lines};
@@ -534,7 +534,7 @@ pub fn analyze_csv_from_reader_with_options<R: Read>(
     DataProfilerError,
 > {
     options.null_values().validate()?;
-    let scan = scan_csv(reader, config, options)?;
+    let scan = scan_csv(reader, config, options, None, "<reader>")?;
     let profiles = reader_profiles(&scan.column_stats, options);
 
     Ok((
@@ -564,6 +564,8 @@ fn scan_csv<R: Read>(
     reader: R,
     config: &CsvParserConfig,
     options: &AnalysisOptions,
+    encoding: Option<CsvEncoding>,
+    label: &str,
 ) -> Result<CsvScan, DataProfilerError> {
     let mut csv_builder = ReaderBuilder::new();
     csv_builder.has_headers(config.has_header);
@@ -572,9 +574,7 @@ fn scan_csv<R: Read>(
     if config.trim_whitespace {
         csv_builder.trim(csv::Trim::All);
     }
-    // A buffer in front of the skip keeps what it read past the last line.
-    let mut reader = std::io::BufReader::new(reader);
-    let skipped = skip_lines(&mut reader, config.skip_lines)?;
+    let (reader, skipped) = prepare_csv(reader, config.skip_lines, encoding, label)?;
     // The byte is kept as it was given: the metadata holds it as a character,
     // and a configured byte above 0x7F would not read back as itself.
     let (boxed_reader, csv_metadata, delimiter): (Box<dyn std::io::Read + '_>, _, _) = match config
@@ -737,7 +737,13 @@ pub fn report_from_reader(
 ) -> Result<ProfileReport, DataProfilerError> {
     let mut hashing = HashingReader::new(reader, config.content_digest);
     let text = CsvTextReader::new(&mut hashing, encoding);
-    let scan = scan_csv(text, config, options)?;
+    let label = match &source {
+        DataSource::File { path, .. } => path,
+        DataSource::Bytes { name, .. } => name,
+        DataSource::Stream { topic, .. } => topic,
+        _ => "<reader>",
+    };
+    let scan = scan_csv(text, config, options, encoding, label)?;
     let finished = FinishedEvidence::new(scan.column_stats.finish_with_options(options)?, true);
     let file_source = source.with_csv_metadata(scan.csv_metadata.with_encoding(encoding));
 
