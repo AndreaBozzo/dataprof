@@ -2246,7 +2246,8 @@ impl QualityPolicy {
     }
 
     /// Fail on even one date written in a format absent from the baseline (0.17+).
-    /// Padding is immaterial. Slash order must be demonstrated by the values.
+    /// Padding is immaterial. Slash order must be demonstrated by the values: if
+    /// the baseline proves none, either order alone passes.
     pub fn forbid_date_format_changes<I, S>(mut self, columns: I) -> Self
     where
         I: IntoIterator<Item = S>,

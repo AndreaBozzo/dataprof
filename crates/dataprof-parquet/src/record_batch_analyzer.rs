@@ -1333,9 +1333,18 @@ impl RecordBatchAnalyzer {
         }
         self.scan.advance(batch.num_rows());
 
-        // Typed scalars, like typed numbers, were not written as text.
+        // Typed scalars, like typed numbers, were not written as text. Nor were
+        // the dates of a batch that is cast to the text type an earlier one fixed.
+        let schema = batch.schema();
         let non_text: Vec<Option<Vec<bool>>> = (0..batch.num_columns())
             .map(|index| {
+                let column = &classified[index];
+                if logical_arrow_type(column.data_type()).is_temporal()
+                    && self.column_analyzers[schema.field(index).name()].data_type
+                        != *column.data_type()
+                {
+                    return Some(vec![true; column.len()]);
+                }
                 let of = |layout: &[Option<&'_ [bool]>]| {
                     layout.get(index).copied().flatten().map(<[bool]>::to_vec)
                 };

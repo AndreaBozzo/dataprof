@@ -129,3 +129,60 @@ fn incomplete_evidence() {
         "failed"
     );
 }
+
+/// The first batch fixes a text column, so the typed dates of the next are cast.
+#[cfg(feature = "arrow")]
+#[test]
+fn typed_dates_after_a_text_batch_stay_marked() {
+    use arrow::array::{ArrayRef, Date32Array, DictionaryArray, Int32Array, StringArray};
+    use arrow::record_batch::RecordBatch;
+    use dataprof::AnalysisOptions;
+    use std::sync::Arc;
+
+    let batch = |dates: ArrayRef| {
+        let keys: ArrayRef = Arc::new(StringArray::from(vec!["a", "b"]));
+        RecordBatch::try_from_iter_with_nullable([("key", keys, true), ("date", dates, true)])
+            .unwrap()
+    };
+    let text = || Arc::new(StringArray::from(vec!["2026-01-16", "2026-01-17"])) as ArrayRef;
+    let typed = || Date32Array::from(vec![Some(20_470), Some(20_471)]);
+    let dictionary = DictionaryArray::new(Int32Array::from(vec![0, 1]), Arc::new(typed()));
+    let mut wrong = Vec::new();
+    for (name, second, native) in [
+        ("text", text(), false),
+        ("date32", Arc::new(typed()) as ArrayRef, true),
+        ("dictionary", Arc::new(dictionary) as ArrayRef, true),
+    ] {
+        let options = AnalysisOptions::default().with_group_by(Some("key".into()));
+        let mut analyzer =
+            dataprof_parquet::RecordBatchAnalyzer::new().with_analysis_options(&options);
+        analyzer.process_batch(&batch(text())).unwrap();
+        analyzer.process_batch(&batch(second)).unwrap();
+        let source = dataprof::DataSource::File {
+            path: "dates".into(),
+            format: dataprof::FileFormat::Parquet,
+            size_bytes: 0,
+            modified_at: None,
+            parquet_metadata: None,
+            csv_metadata: None,
+        };
+        let execution = dataprof::ExecutionMetadata::new(4, 2, 0);
+        let report = analyzer
+            .finish(true)
+            .unwrap()
+            .1
+            .report(source, execution, &options, None);
+        let Some(dataprof::ProfileGroups::Complete { items, .. }) = &report.groups else {
+            panic!("expected every group");
+        };
+        for (scope, column, dates) in std::iter::once(("table", &report.column_profiles[1], 4))
+            .chain(items.iter().map(|g| ("group", &g.column_profiles[1], 2)))
+        {
+            let counted = column.date_formats.as_ref().unwrap().get("YYYY-MM-DD");
+            if column.has_native_dates != native || counted != Some(&dates) {
+                wrong.push((name, scope, counted.copied(), column.has_native_dates));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}

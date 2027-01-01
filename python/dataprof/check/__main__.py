@@ -881,7 +881,8 @@ def _parser(argv: list[str] | None = None) -> _CheckArgumentParser:
         dest="forbid_date_format_changes",
         action="append",
         metavar="COLUMN",
-        help="fail on any date format absent from the baseline (repeatable, 0.17+)",
+        help="fail on any date format absent from the baseline; slash dates may take "
+        "either order while the baseline proves none (repeatable, 0.17+)",
     )
     parser.add_argument(
         "--forbid-date-regression",

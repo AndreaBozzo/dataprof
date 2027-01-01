@@ -1180,7 +1180,7 @@ if not result.passed:
 | `max_null_count_increase` | `dict[str, int] \| int` | How many nulls a column may gain over the baseline's, decided on the exact `null_count` of both sides (0.14.1+). Same shape as `max_null_percentage_increase` |
 | `forbid_value_changes` | `list[str]` | Columns whose canonical values must match the baseline |
 | `forbid_new_values` | `list[str]` | Columns that must not hold non-null values absent from the baseline's complete full-scan `value_counts` map; disappearing values pass |
-| `forbid_date_format_changes` | `list[str]` | Fail when one value has a date format the baseline does not hold. Names its columns; there is no `"*"` form (0.17+) |
+| `forbid_date_format_changes` | `list[str]` | Fail when one value has a date format the baseline does not hold. Slash dates may take either order while the baseline proves none. Names its columns; there is no `"*"` form (0.17+) |
 | `forbid_date_regression` | `list[str]` | Date columns whose newest date (`max_datetime`) must not move earlier than the baseline's (0.15.1) |
 | `max_date_lag_increase` | `dict[str, int]` | How many calendar days a date column's lag (`reference_date - max_datetime`) may exceed the baseline's carried lag; no `"*"` form |
 | `max_unchanged_days` | `int` | How many calendar days the whole content may stay the same, counted from when the baseline first saw it. Needs no date column |

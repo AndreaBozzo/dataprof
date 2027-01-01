@@ -1586,6 +1586,8 @@ class ProfileReport:
                 from complete reads on both sides. It detects accidental changes.
             forbid_date_format_changes: Date columns that must keep to the baseline's
                 text formats (0.17+). One value in a new format fails. Padding is ignored.
+                If the baseline's slash dates prove no day and month order, either
+                order alone passes.
             forbid_date_regression: Literal date column names whose newest date
                 (``max_datetime``) must not move earlier than the baseline's.
                 Equal and later dates pass; an earlier date fails with the
