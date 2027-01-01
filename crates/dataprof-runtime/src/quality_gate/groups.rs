@@ -13,7 +13,8 @@ use super::{
 };
 use crate::profile_report::ProfileReport;
 use crate::report_delta::{
-    GroupKey, GroupsSide, KeyGap, ReportDelta, ReportSide, is_date_key, key_gap, same_grouping,
+    GroupKey, GroupsSide, KeyGap, ReportDelta, ReportSide, is_date_key, keeps_every_digit, key_gap,
+    same_grouping,
 };
 use dataprof_core::{NativeType, ProfileGroups, SlashDateOrder};
 
@@ -550,7 +551,7 @@ impl QualityPolicy {
                 .find(|profile| &profile.name == name)
                 .and_then(|profile| profile.native_type.as_ref())
                 .is_some_and(NativeType::declares_decimal)
-        });
+        }) || items.iter().any(|item| keeps_every_digit(&item.key));
         let side = match baseline {
             GroupBaseline::Side(side) if policy.has_change_rules() => Some(side),
             _ => None,

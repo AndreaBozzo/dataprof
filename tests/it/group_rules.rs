@@ -2089,3 +2089,50 @@ fn a_group_required_under_two_spellings_is_checked_once() {
         ],
     );
 }
+
+/// The first batch fixes the column as an integer, so an object in a later one
+/// is read as a null and is no value of the group (#1716).
+#[cfg(feature = "arrow")]
+#[test]
+fn a_container_read_as_null_leaves_a_group_its_type() {
+    use arrow::array::{ArrayRef, Int64Array, StringArray};
+    use arrow::record_batch::RecordBatch;
+    use std::sync::Arc;
+
+    let batch = |keys: Vec<&str>, values: ArrayRef| {
+        let keys: ArrayRef = Arc::new(StringArray::from(keys));
+        RecordBatch::try_from_iter_with_nullable([("k", keys, true), ("v", values, true)]).unwrap()
+    };
+    // The group fills the batch, then shares it with another.
+    for (keys, text, marked) in [
+        (vec!["A"], vec!["{}"], vec![true]),
+        (vec!["A", "B"], vec!["{}", "2"], vec![true, false]),
+    ] {
+        let options = dataprof::AnalysisOptions::default().with_group_by(Some("k".into()));
+        let mut analyzer =
+            dataprof_parquet::RecordBatchAnalyzer::new().with_analysis_options(&options);
+        let first: ArrayRef = Arc::new(Int64Array::from(vec![1]));
+        analyzer.process_batch(&batch(vec!["A"], first)).unwrap();
+        let second: ArrayRef = Arc::new(StringArray::from(text));
+        analyzer
+            .process_batch_with_container_markers(&batch(keys, second), &[None, Some(&marked)])
+            .unwrap();
+        let source = dataprof::DataSource::File {
+            path: "mixed".into(),
+            format: FileFormat::Parquet,
+            size_bytes: 0,
+            modified_at: None,
+            parquet_metadata: None,
+            csv_metadata: None,
+        };
+        let execution = dataprof::ExecutionMetadata::new(1 + marked.len(), 2, 0);
+        let evidence = analyzer.finish(true).unwrap().1;
+        let report = evidence.report(source, execution, &options, None);
+        let Some(dataprof::ProfileGroups::Complete { items, .. }) = &report.groups else {
+            panic!("expected every group");
+        };
+        let value = &items[0].column_profiles[1];
+        assert_eq!(value.data_type, dataprof::DataType::Integer, "{marked:?}");
+        assert_eq!(value.null_count, 1, "{marked:?}");
+    }
+}

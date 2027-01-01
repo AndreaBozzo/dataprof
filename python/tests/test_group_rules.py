@@ -534,6 +534,18 @@ def test_an_excluded_decimal_is_the_group_a_float_baseline_names() -> None:
     assert removed == [("0.3",)]
 
 
+def test_a_long_decimal_in_an_object_column_names_one_group() -> None:
+    """A pandas object column of decimals declares no decimal type."""
+    long = "0.29999999999999999"
+    keys = [Decimal(long), Decimal("0.3"), Decimal("2")]
+    both = dp.profile(pd.DataFrame({"k": keys, "v": [1, 2, 3]}, dtype=object), group_by="k")
+    one = dp.profile(pd.DataFrame({"k": [Decimal("2")], "v": [1]}, dtype=object), group_by="k")
+    removed = one.check(baseline=both, groups={"forbid_removed": True, "exclude": [long]})
+    assert [check.group for check in removed.violations] == [("0.3",)]
+    small = both.check(groups={"min_rows": 2, "exclude": [long]})
+    assert [check.group for check in small.violations] == [("0.3",), ("2",)]
+
+
 def test_a_required_long_number_names_the_group_it_matches() -> None:
     long = "0.29999999999999999"
     frame = pd.DataFrame({"k": [Decimal(long), Decimal("2")], "v": [1, 2]}, dtype=object)

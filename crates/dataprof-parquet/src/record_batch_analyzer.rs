@@ -1626,7 +1626,16 @@ impl RecordBatchAnalyzer {
                             });
                     if containers > 0 {
                         // A mixed column can hold containers alone in one group.
-                        state.add_containers(containers);
+                        // A column whose first batch fixed another type reads
+                        // them as nulls, so they are no values there.
+                        if matches!(
+                            analyzer.data_type,
+                            arrow::datatypes::DataType::Utf8
+                                | arrow::datatypes::DataType::LargeUtf8
+                                | arrow::datatypes::DataType::Utf8View
+                        ) {
+                            state.add_containers(containers);
+                        }
                         state.withhold_fingerprint();
                         state.mark_value_counts_unsupported();
                     }
