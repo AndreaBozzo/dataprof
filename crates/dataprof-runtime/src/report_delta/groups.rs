@@ -1,6 +1,6 @@
 //! Groups of a grouped profile, paired by key across two reports (#1154).
 
-use dataprof_core::{ProfileGroups, SlashDateOrder};
+use dataprof_core::{NativeType, ProfileGroups, SlashDateOrder};
 
 use super::{ColumnChange, ColumnSide, ReportDelta, ReportSide, Sides};
 use crate::flat_summary::FlatGroups;
@@ -114,7 +114,7 @@ impl GroupsSide {
         }
     }
 
-    fn slash_date_order(&self) -> Option<SlashDateOrder> {
+    pub(crate) fn slash_date_order(&self) -> Option<SlashDateOrder> {
         match self {
             Self::Listed {
                 slash_date_order, ..
@@ -295,6 +295,19 @@ impl GroupsDelta {
 impl ReportSide {
     pub(crate) fn groups(&self) -> Option<&GroupsSide> {
         self.groups.as_deref()
+    }
+
+    /// Whether the grouping column declares a decimal, whose keys keep every
+    /// digit.
+    pub(crate) fn groups_by_decimal(&self) -> bool {
+        let Some(name) = self.groups().and_then(|groups| groups.columns().first()) else {
+            return false;
+        };
+        self.columns
+            .iter()
+            .find(|column| &column.name == name)
+            .and_then(|column| column.native_type.as_ref())
+            .is_some_and(NativeType::declares_decimal)
     }
 
     /// Whether the scan covered the whole source.

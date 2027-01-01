@@ -1722,6 +1722,11 @@ for check in result.violations:
   to name one group when the report is read (such as an ambiguous slash date and
   its ISO form) leave that group `not_evaluated` (`group_key_conflict`) rather
   than picking by list order.
+- **Slash dates in names.** A name such as `01/02/2026` is read in the day and
+  month order of the report it is matched with: the new data for `require` and
+  the per-group rules, the baseline for `forbid_removed`. With a rule about
+  change, a report with no slash dates in the grouping column takes the order of
+  the other report. Names in `require` that turn out to be one group give one check.
 - **Groups that were not seen.** The `groups_listed` check says whether the
   report lists every group in scope. Its count includes excluded groups.
   Under `scope="full_source"`, a partial scan leaves it, and any missing

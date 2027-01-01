@@ -107,9 +107,8 @@ use crate::quality_gate::{
 
 mod groups;
 
-use groups::GroupsSide;
 pub use groups::{GroupChange, GroupsDelta};
-pub(crate) use groups::{GroupKey, KeyGap, is_date_key, key_gap, same_grouping};
+pub(crate) use groups::{GroupKey, GroupsSide, KeyGap, is_date_key, key_gap, same_grouping};
 
 /// The same fact about each side of a comparison.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
