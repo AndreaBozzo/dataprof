@@ -1887,8 +1887,15 @@ def test_checkpoint_flags_rejected_for_multi_source_and_directory(
     ],
 )
 def test_checkpoint_policy_options_rejected_for_multiple_sources(
-    source: Path, tmp_path: Path, key: str, value: object, message: str
+    source: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    key: str,
+    value: object,
+    message: str,
 ):
+    # The relative path is looked up from the working directory.
+    monkeypatch.chdir(tmp_path)
     policy = tmp_path / "policy.json"
     policy.write_text(json.dumps({"min_rows": 1, key: value}), encoding="utf-8")
     result = run_check(source, source, "--policy", policy, "--json")
