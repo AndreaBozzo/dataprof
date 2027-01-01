@@ -827,7 +827,7 @@ pub enum MetricValue {
     /// A count of rows or values.
     Count(usize),
     /// A 0..=100 percentage or score, or a change in one, in points.
-    Percentage(#[serde(serialize_with = "dataprof_core::serde_helpers::round_2")] f64),
+    Percentage(#[serde(serialize_with = "serialize_percentage")] f64),
     /// A number of whole days. An age is negative when the date lies after
     /// the reference date.
     Days(i64),
@@ -845,13 +845,29 @@ pub enum MetricValue {
     Date(#[schemars(schema_with = "date_value_schema")] chrono::NaiveDate),
 }
 
+/// A percentage that rounds to zero is zero, without the sign of a small fall.
+fn unsigned_zero(percentage: f64) -> f64 {
+    if rounded_2(percentage) == 0.0 {
+        0.0
+    } else {
+        percentage
+    }
+}
+
+fn serialize_percentage<S: serde::Serializer>(
+    percentage: &f64,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    dataprof_core::serde_helpers::round_2(&unsigned_zero(*percentage), serializer)
+}
+
 impl fmt::Display for MetricValue {
     /// For logs and messages, not for the serialized contract: percentages
     /// print at the report's 2dp convention, counts as whole numbers.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Count(count) => write!(f, "{count}"),
-            Self::Percentage(value) => write!(f, "{value:.2}"),
+            Self::Percentage(value) => write!(f, "{:.2}", unsigned_zero(*value)),
             Self::Days(days) => write!(f, "{days}"),
             Self::CountChange(change) => write!(f, "{change}"),
             Self::Value(value) => write!(f, "{value}"),

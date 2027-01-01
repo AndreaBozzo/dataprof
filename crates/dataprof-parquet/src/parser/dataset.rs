@@ -258,8 +258,11 @@ fn read_checked(
             part.path.display()
         )));
     }
-    read_part(builder, config, options, selection, analyzer, initialize)
-        .map_err(|e| part_error(&part.path, e))
+    read_part(builder, config, options, selection, analyzer, initialize).map_err(|e| match e {
+        // An option this schema cannot serve is no fault of the part.
+        DataProfilerError::InvalidConfiguration { .. } => e,
+        e => part_error(&part.path, e),
+    })
 }
 
 #[cfg(test)]

@@ -685,7 +685,8 @@ class TestOptionErrors:
                 with pytest.raises(TypeError) as caught:
                     dataprof.profile(source, **{option: value}, **extra)  # ty: ignore[invalid-argument-type]
                 message = str(caught.value)
-                assert message.startswith(f"{option} must be an integer between 0 and ")
+                lowest = 1 if option == "threads" else 0
+                assert message.startswith(f"{option} must be an integer between {lowest} and ")
                 assert message.endswith(", got float.")
             if option == "max_rows":
                 with pytest.raises(

@@ -47,6 +47,9 @@ _UNSIGNED_LIMITS = {
     "csv_skip_lines": _U64_MAX,
 }
 
+# Integer options that refuse a bool: True would skip one line, or use one thread.
+_NO_BOOL = ("threads", "csv_skip_lines")
+
 #: Default of an option removed in 0.16, to tell "not passed" from any value.
 _REMOVED: _Any = object()
 
@@ -90,11 +93,13 @@ def _check_unsigned(name: str, value: _Any) -> None:
         return
     limit = _UNSIGNED_LIMITS[name]
     # A bool is an int. True and False stay on the integer path, as they do
-    # when the native conversion accepts them. A float, including 2.0, is the
-    # wrong type. The constructors raise TypeError and name that type.
-    if isinstance(value, float):
+    # when the native conversion accepts them, except for the options added
+    # after 0.16. A float, including 2.0, is the wrong type. The constructors
+    # raise TypeError and name that type.
+    if isinstance(value, float) or (isinstance(value, bool) and name in _NO_BOOL):
+        lowest = 1 if name == "threads" else 0
         raise TypeError(
-            f"{name} must be an integer between 0 and {limit}, got {type(value).__name__}."
+            f"{name} must be an integer between {lowest} and {limit}, got {type(value).__name__}."
         )
     if not isinstance(value, int):
         return
