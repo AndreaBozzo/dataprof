@@ -507,7 +507,13 @@ jobs:
     - name: Build, install and smoke-test the sdist
       run: |
         python -m venv "$RUNNER_TEMP/venv"
-        "$RUNNER_TEMP/venv/bin/python" -m pip install dist/*.tar.gz
+        # pip builds in an isolated environment, where it would take the newest
+        # maturin. It reads PIP_BUILD_CONSTRAINT there since 25.3, and
+        # PIP_CONSTRAINT before that.
+        echo "maturin==$MATURIN_VERSION" > "$RUNNER_TEMP/build-constraint.txt"
+        PIP_CONSTRAINT="$RUNNER_TEMP/build-constraint.txt" \
+          PIP_BUILD_CONSTRAINT="$RUNNER_TEMP/build-constraint.txt" \
+          "$RUNNER_TEMP/venv/bin/python" -m pip install dist/*.tar.gz
         cp .github/scripts/wheel_smoke.py "$RUNNER_TEMP/wheel_smoke.py"
         cd "$RUNNER_TEMP"
         "$RUNNER_TEMP/venv/bin/python" wheel_smoke.py

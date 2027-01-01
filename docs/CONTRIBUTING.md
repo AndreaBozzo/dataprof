@@ -202,13 +202,15 @@ tagging as well.
 
 The maturin version and the two Linux build images are pinned in the `env:`
 block at the top of `python-dist.yml`, so each bump is a pull request that runs
-the rehearsal. Dependabot tracks neither, so bump them by hand:
+the rehearsal. Bump them by hand: Dependabot does not track the images, and it can
+move maturin in `uv.lock` alone, which the pin test refuses:
 
 - **maturin**: set `MATURIN_VERSION` to a release from
   [the maturin releases](https://github.com/PyO3/maturin/releases), and raise
   the floor of `[build-system] requires` in `pyproject.toml` and the
   `build-constraint-dependencies` pin in `benches/pyproject.toml` to the same
-  version, then run `uv lock` in `benches/`.
+  version, then run `uv lock` in `benches/` and
+  `uv lock --upgrade-package maturin==<version>` in the root.
   `python/tests/test_release_build_pins.py` fails if they disagree.
 - **x86_64 image** (`MANYLINUX_X86_64_IMAGE`): pick a dated tag of
   `quay.io/pypa/manylinux2014_x86_64` and keep the tag with its digest, which is
