@@ -206,8 +206,9 @@ Datasets refuse `content_digest=True` and `--content-digest`.
 
 `python -m dataprof.check release/ --min-rows 100` checks each file separately.
 Add `--one-dataset` to check the total with one result. This takes one
-directory without `--recursive`. Keep `--baseline`, `--promote` and `--report`
-files outside that directory.
+directory without `--recursive`. Keep `--baseline` outside that directory.
+`--promote`, `--report` and `--write-policy` must write outside it, including
+when a link leads to the destination.
 
 **Source types:**
 
@@ -2786,11 +2787,12 @@ python -m dataprof.check drop/ --max-row-drop 5 --forbid-removed-columns \
   Otherwise every baseline stays as it was, also when one of the writes fails or
   one report could not serve as a baseline.
 
-A path that ends in `.json` always names a file. Any other path names a
-directory if it is one, or if it is absent and has no suffix. The directory must
-be separate from the sources. A single file with a directory baseline is checked
-in this mode and prints the multi-source document. `--one-dataset` takes a
-`.json` file.
+An existing directory can have any name, including one ending in `.json`.
+Create a new baseline or promotion directory whose name has a suffix before
+running the check. Promotion can create a new directory without a suffix.
+The directory must be separate from the sources. A single file with a directory
+baseline is checked in this mode and prints the multi-source document.
+`--one-dataset` takes a `.json` file.
 
 The JSON document gains these keys. `"baseline"` is `null` on a source's first
 run, and absent for a source with an `"error"`. `"missing"` is present with `--baseline`, and `"promotion"` with `--promote`,

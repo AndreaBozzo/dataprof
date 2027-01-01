@@ -1265,6 +1265,15 @@ def _validate_output(
     # Older Python versions raise RuntimeError on a symlink loop in resolve().
     try:
         target = path.resolve()
+        if args.one_dataset:
+            source = args.sources[0]
+            source_id = _identity(source)
+            # A policy write replaces a final symlink in place, so check the
+            # directory entry as well as the resolved target.
+            entry_parent = path.parent.resolve()
+            parents = (*target.parents, entry_parent, *entry_parent.parents)
+            if source_id is not None and any(_identity(parent) == source_id for parent in parents):
+                parser.error(f"{flag} must be outside the --one-dataset directory {source}: {path}")
         target_stat = _stat_if_present(target)
     except (OSError, ValueError, RuntimeError) as exc:
         return _report_error(
@@ -1293,10 +1302,15 @@ def _validate_output(
     return None
 
 
+# A path that runs through a regular file is "not found" on Windows and "not a
+# directory" elsewhere. Either way there is no baseline at it.
+_ABSENT_ERRORS = (FileNotFoundError, NotADirectoryError)
+
+
 def _read_baseline(path: Path, *, allow_missing: bool) -> dataprof.ProfileReport | None:
     try:
         return dataprof.ProfileReport.load(path)
-    except FileNotFoundError:
+    except _ABSENT_ERRORS:
         if allow_missing:
             # A dangling link occupies the path, or a directory on the way to
             # it, and must remain an error.
@@ -1338,8 +1352,6 @@ def _names_directory(path: Path) -> bool:
     An absent path does when it has no suffix, so that a mistyped file name is
     not created as a directory.
     """
-    if path.suffix.lower() == ".json":
-        return False
     try:
         present = _stat_if_present(path)
     except OSError:
@@ -1388,10 +1400,10 @@ def _validate_baseline_directories(
         if first != second and (first.is_relative_to(second) or second.is_relative_to(first)):
             parser.error("--baseline and --promote must be the same directory or separate ones")
 
+    # Expansion errors have no report names. Keep them in the run's outcomes.
+    named_items = [item for item in items if item.pre_error is None]
     names: dict[str, Path] = {}
-    for item in items:
-        if item.pre_error is not None:
-            continue
+    for item in named_items:
         previous = names.setdefault(_name_key(item.name), item.path)
         if previous is not item.path:
             if previous == item.path:
@@ -1400,8 +1412,8 @@ def _validate_baseline_directories(
                 f"{previous} and {item.path} would share the baseline {item.name.as_posix()}.json: "
                 "pass their common parent directory with --recursive, or check them separately"
             )
-    reports = {_name_key(_baseline_path(Path(), item.name)): item for item in items}
-    for item in items:
+    reports = {_name_key(_baseline_path(Path(), item.name)): item for item in named_items}
+    for item in named_items:
         for parent in item.name.parents:
             clash = reports.get(_name_key(parent))
             if clash is not None:
@@ -1419,7 +1431,7 @@ def _validate_baseline_directories(
             protected[found] = other
     scanned = [Path(os.path.realpath(path)) for path in args.sources if _is_directory(path)]
     destinations: dict[str, Path] = {}
-    for item in items:
+    for item in named_items:
         target = _baseline_path(promote_dir, item.name)
         found = _identity(target)
         if found is not None and found in protected:
@@ -1453,6 +1465,7 @@ def _missing_sources(baseline_dir: Path, items: Sequence[_Source]) -> list[tuple
     extension, and a policy file may sit beside them.
     """
 
+    # A source that could not be read is in the run, with its error.
     present = {str(item.name) for item in items}
     folded = {str(item.name).casefold(): item.name for item in items}
 
@@ -1462,9 +1475,10 @@ def _missing_sources(baseline_dir: Path, items: Sequence[_Source]) -> list[tuple
         # Names that differ in case are one source only where the file system
         # says they lead to one baseline.
         other = folded.get(str(name).casefold())
-        return other is not None and _identity(path) == _identity(
-            _baseline_path(baseline_dir, other)
-        )
+        if other is None:
+            return False
+        found = _identity(path)
+        return found is not None and found == _identity(_baseline_path(baseline_dir, other))
 
     missing: list[tuple[Path, Path]] = []
 
@@ -1767,7 +1781,7 @@ def _check_one_of_several(
             detail = exc.strerror if isinstance(exc, OSError) and exc.strerror else exc
             hint = (
                 "; --allow-missing-baseline accepts a source without one"
-                if isinstance(exc, FileNotFoundError) and not allow_missing
+                if isinstance(exc, _ABSENT_ERRORS) and not allow_missing
                 else ""
             )
             raise _SourceError("baseline", f"cannot read baseline {path}: {detail}{hint}") from exc
@@ -2048,11 +2062,16 @@ def main(argv: list[str] | None = None) -> int:
     for flag, path in checkpoints:
         if path is None or _names_directory(path):
             continue
+        hint = ""
+        if path.suffix and not os.path.lexists(path):
+            hint = ". Create a new directory with a dot in its name first"
         if single:
-            parser.error("--baseline and --promote must both be .json files or both directories")
+            parser.error(
+                f"--baseline and --promote must both be .json files or both directories{hint}"
+            )
         parser.error(
             f"{flag} needs a directory with several sources or a directory source, to hold "
-            f"one report per source: {path}"
+            f"one report per source: {path}{hint}"
         )
     if single:
         # One file with a directory of baselines, such as a glob that matched
