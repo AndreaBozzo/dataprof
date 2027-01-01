@@ -13,7 +13,8 @@ use super::{
 };
 use crate::profile_report::ProfileReport;
 use crate::report_delta::{
-    GroupKey, KeyGap, ReportDelta, ReportSide, is_date_key, key_gap, same_grouping,
+    GroupKey, GroupsSide, KeyGap, ReportDelta, ReportSide, is_date_key, keeps_every_digit, key_gap,
+    same_grouping,
 };
 use dataprof_core::{NativeType, ProfileGroups, SlashDateOrder};
 
@@ -550,7 +551,19 @@ impl QualityPolicy {
                 .find(|profile| &profile.name == name)
                 .and_then(|profile| profile.native_type.as_ref())
                 .is_some_and(NativeType::declares_decimal)
-        });
+        }) || items.iter().any(|item| keeps_every_digit(&item.key));
+        let side = match baseline {
+            GroupBaseline::Side(side) if policy.has_change_rules() => Some(side),
+            _ => None,
+        };
+        let baseline_unlisted = side.and_then(|side| baseline_gap(side, columns));
+        // A report without slash dates gives no order to read a name in. The
+        // other report's order then keeps a name on one group in both.
+        let baseline_order = side
+            .filter(|_| baseline_unlisted.is_none())
+            .and_then(|side| side.groups())
+            .and_then(GroupsSide::slash_date_order);
+        let name_order = order.or(baseline_order);
         let mut exclude_matched = vec![false; policy.exclude.len()];
         let mut override_matched = vec![false; policy.overrides.len()];
         let item_actions: Vec<_> = items
@@ -558,7 +571,7 @@ impl QualityPolicy {
             .map(|item| {
                 policy.item_action(
                     &item.key,
-                    order,
+                    name_order,
                     decimal,
                     &mut exclude_matched,
                     &mut override_matched,
@@ -595,26 +608,33 @@ impl QualityPolicy {
         }
 
         let null_group = items.iter().any(|item| item.key.first() == Some(&None));
+        // Two spellings can name one group under this report's date order.
+        let mut required: Vec<(GroupKey, bool, bool)> = Vec::new();
         for named in &policy.require {
-            let found = items
+            // A long number can match a group by its exact digits, which the
+            // resolved key rounds: name the group it matched.
+            let listed = items
                 .iter()
-                .any(|item| named.matches(&item.key, order, decimal));
-            let wanted = named.resolved_key(order, decimal);
+                .find(|item| named.matches(&item.key, name_order, decimal));
+            let found = listed.is_some();
+            let wanted = listed.map_or_else(
+                || named.resolved_key(name_order, decimal),
+                |item| item.key.clone(),
+            );
+            let as_null = null_group && reads_as_null(report, columns, &named.written);
+            match required.iter_mut().find(|(key, _, _)| *key == wanted) {
+                Some((_, _, any_null)) => *any_null |= as_null,
+                None => required.push((wanted, found, as_null)),
+            }
+        }
+        for (wanted, found, as_null) in required {
             let mut check = self.require_group_check(wanted, found, order, scan);
-            if check.status == CheckStatus::Failed
-                && null_group
-                && reads_as_null(report, columns, &named.written)
-            {
+            if check.status == CheckStatus::Failed && as_null {
                 check.message = NULL_KEY.to_string();
             }
             checks.push(check);
         }
 
-        let side = match baseline {
-            GroupBaseline::Side(side) if policy.has_change_rules() => Some(side),
-            _ => None,
-        };
-        let baseline_unlisted = side.and_then(|side| baseline_gap(side, columns));
         let current = side.map(|_| ReportSide::from_report(report));
         if policy.forbid_removed {
             match (side, &current, &baseline_unlisted) {
@@ -628,9 +648,13 @@ impl QualityPolicy {
                     ));
                 }
                 (Some(side), Some(current), None) => {
-                    checks.extend(
-                        self.removed_group_checks(side, current, scan, policy, order, decimal),
-                    );
+                    checks.extend(self.removed_group_checks(
+                        side,
+                        current,
+                        scan,
+                        policy,
+                        baseline_order.or(order),
+                    ));
                 }
                 _ => checks.push(self.no_baseline_check(scan)),
             }
@@ -762,7 +786,7 @@ impl QualityPolicy {
         let mut counts = BTreeMap::<_, usize>::new();
         for (entry, matched) in policy.overrides.iter().zip(override_matched) {
             if !matched {
-                let key = entry.target.resolved_key(order, decimal);
+                let key = entry.target.resolved_key(name_order, decimal);
                 *counts.entry(key.clone()).or_insert(0) += 1;
                 overrides.push((&entry.target, key));
             }
@@ -772,7 +796,7 @@ impl QualityPolicy {
             if matched {
                 continue;
             }
-            let resolved = excluded.resolved_key(order, decimal);
+            let resolved = excluded.resolved_key(name_order, decimal);
             if !exclusions.insert(resolved.clone()) || counts.contains_key(&resolved) {
                 continue;
             }
@@ -850,6 +874,8 @@ impl QualityPolicy {
         rules.record_undecided_changes(checks, scan, &undecided.0, undecided.1);
     }
 
+    /// `order` is the one the baseline's keys were read in: the names in the
+    /// policy are matched with those keys.
     fn removed_group_checks(
         &self,
         baseline: &ReportSide,
@@ -857,8 +883,8 @@ impl QualityPolicy {
         scan: Evidence,
         policy: &GroupPolicy,
         order: Option<SlashDateOrder>,
-        decimal: bool,
     ) -> Vec<Check> {
+        let decimal = baseline.groups_by_decimal();
         let listed = baseline.groups().map_or(&[][..], |groups| groups.items());
         if listed.is_empty() {
             let mut check = self.group_check(CheckCode::ForbidRemovedGroup, None, scan);

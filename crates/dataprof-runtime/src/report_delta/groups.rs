@@ -1,6 +1,6 @@
 //! Groups of a grouped profile, paired by key across two reports (#1154).
 
-use dataprof_core::{ProfileGroups, SlashDateOrder};
+use dataprof_core::{NativeType, ProfileGroups, SlashDateOrder};
 
 use super::{ColumnChange, ColumnSide, ReportDelta, ReportSide, Sides};
 use crate::flat_summary::FlatGroups;
@@ -114,7 +114,7 @@ impl GroupsSide {
         }
     }
 
-    fn slash_date_order(&self) -> Option<SlashDateOrder> {
+    pub(crate) fn slash_date_order(&self) -> Option<SlashDateOrder> {
         match self {
             Self::Listed {
                 slash_date_order, ..
@@ -140,6 +140,16 @@ pub(crate) enum KeyGap {
     NullRules,
     /// Rows a side did not read may change the order its dates are read in.
     Unsettled(EvidenceGap),
+}
+
+/// Whether a key holds more digits than a float keeps. A pandas `object` column
+/// of decimals lists such keys without declaring a decimal type.
+pub(crate) fn keeps_every_digit(key: &GroupKey) -> bool {
+    use dataprof_metrics::stats::canonical_value;
+    key.iter().flatten().any(|value| {
+        canonical_value::canonicalize_present_text(value)
+            != canonical_value::canonicalize_exact_text(value)
+    })
 }
 
 /// Whether a key is a date or timestamp as a whole: `2026-01-01 copy` is text,
@@ -295,6 +305,25 @@ impl GroupsDelta {
 impl ReportSide {
     pub(crate) fn groups(&self) -> Option<&GroupsSide> {
         self.groups.as_deref()
+    }
+
+    /// Whether the keys keep every digit: the grouping column declares a
+    /// decimal, or a key shows it.
+    pub(crate) fn groups_by_decimal(&self) -> bool {
+        let Some(name) = self.groups().and_then(|groups| groups.columns().first()) else {
+            return false;
+        };
+        self.columns
+            .iter()
+            .find(|column| &column.name == name)
+            .and_then(|column| column.native_type.as_ref())
+            .is_some_and(NativeType::declares_decimal)
+            || self.groups().is_some_and(|groups| {
+                groups
+                    .items()
+                    .iter()
+                    .any(|item| keeps_every_digit(&item.key))
+            })
     }
 
     /// Whether the scan covered the whole source.

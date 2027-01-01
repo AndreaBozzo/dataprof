@@ -721,6 +721,14 @@ impl ColumnState {
         self.fingerprint.withhold();
     }
 
+    /// Record that `count` of the observed values were an object or an array,
+    /// for a route that observes them as text. A column of containers alone is
+    /// nested.
+    #[doc(hidden)]
+    pub fn add_containers(&mut self, count: usize) {
+        self.counters.container_count += count;
+    }
+
     /// Feed a decoded Arrow array into the canonical column fingerprint (#886).
     #[cfg(feature = "arrow")]
     #[doc(hidden)]

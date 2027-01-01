@@ -1951,3 +1951,188 @@ fn conflicts_and_bad_inputs_are_refused_and_runtime_slash_conflicts_are_order_in
 
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// A name in the policy is the same group on both sides, whichever of them
+/// shows the order its slash dates are in (#1716).
+#[test]
+fn a_named_date_is_read_in_the_order_of_each_side() {
+    const MONTH: &str = "region,v\n01/15/2026,1\n01/02/2026,1\n";
+    const DAY: &str = "region,v\n15/01/2026,1\n01/02/2026,1\n";
+    const KEPT: &str = "region,v\n2026-01-15,1\n";
+    let names = json!({"min_rows": 1, "forbid_removed": true, "exclude": ["01/02/2026"]});
+    let iso = json!({"min_rows": 1, "forbid_removed": true, "exclude": ["2026-01-02"]});
+    let mut wrong = Vec::new();
+    for (label, baseline, current, policy, removed, excluded) in [
+        // The new data has no slash dates of its own.
+        (
+            "month then none",
+            MONTH,
+            KEPT,
+            &names,
+            vec!["2026-01-15"],
+            "2026-01-02",
+        ),
+        (
+            "day then none",
+            DAY,
+            KEPT,
+            &names,
+            vec!["2026-01-15"],
+            "2026-02-01",
+        ),
+        (
+            "month then none, ISO name",
+            MONTH,
+            KEPT,
+            &iso,
+            vec!["2026-01-15"],
+            "2026-01-02",
+        ),
+        // The baseline has none, so the new data's order reads the name.
+        (
+            "none then month",
+            "region,v\n2026-01-15,1\n2026-01-02,1\n",
+            "region,v\n01/15/2026,1\n",
+            &names,
+            vec!["2026-01-15"],
+            "2026-01-02",
+        ),
+        // Two settled orders: the baseline's group is named in its own order.
+        (
+            "month then day",
+            MONTH,
+            "region,v\n15/01/2026,1\n",
+            &names,
+            vec!["2026-01-15"],
+            "2026-02-01",
+        ),
+        // Neither side has slash dates: day first, as without a baseline.
+        (
+            "none then none",
+            "region,v\n2026-01-15,1\n2026-02-01,1\n",
+            KEPT,
+            &names,
+            vec!["2026-01-15"],
+            "2026-02-01",
+        ),
+    ] {
+        let baseline = grouped(baseline);
+        let summary = ReportSide::from_summary_json(&baseline.summary_json().unwrap()).unwrap();
+        for (form, baseline) in [("live", side(&baseline)), ("summary", summary)] {
+            let result = gate_against(&grouped(current), &baseline, policy.clone());
+            let got = lines(&result);
+            let mut expected = vec!["groups_listed passed".to_string()];
+            expected.extend(
+                removed
+                    .iter()
+                    .map(|key| format!(r#"forbid_removed_group ["{key}"] passed"#)),
+            );
+            expected.push(r#"min_rows ["2026-01-15"] passed"#.to_string());
+            expected.push(format!(r#"exclude_group ["{excluded}"] not_applicable"#));
+            if got != expected {
+                wrong.push(format!("{label}/{form}: {got:?}, expected {expected:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+
+    // An override meets the group the baseline's order names.
+    let result = gate_against(
+        &grouped("region,v\n2026-01-02,1\n"),
+        &side(&grouped(MONTH)),
+        json!({
+            "max_row_count_drop": 0,
+            "overrides": [{"group": "01/02/2026", "min_rows": 2}]
+        }),
+    );
+    assert!(
+        lines(&result).contains(&r#"min_rows ["2026-01-02"] failed"#.to_string()),
+        "{:?}",
+        lines(&result)
+    );
+    // So does a required group.
+    let result = gate_against(
+        &grouped("region,v\n2026-01-02,1\n"),
+        &side(&grouped(MONTH)),
+        json!({"max_row_count_drop": 0, "require": ["01/02/2026"]}),
+    );
+    assert!(
+        lines(&result).contains(&r#"require_group ["2026-01-02"] passed"#.to_string()),
+        "{:?}",
+        lines(&result)
+    );
+}
+
+/// Spellings that name one group give one check (#1716).
+#[test]
+fn a_group_required_under_two_spellings_is_checked_once() {
+    let month = grouped("region,v\n01/15/2026,1\n01/02/2026,1\n");
+    assert_gate(
+        &gate(
+            &month,
+            json!({"require": ["01/02/2026", "2026-01-02", "2026-03-04", "03/04/2026"]}),
+        ),
+        "fail",
+        &[
+            r#"require_group ["2026-01-02"] passed"#,
+            r#"require_group ["2026-03-04"] failed"#,
+        ],
+    );
+    // Day first, the two are two groups.
+    let day = grouped("region,v\n15/01/2026,1\n01/02/2026,1\n");
+    assert_gate(
+        &gate(&day, json!({"require": ["01/02/2026", "2026-01-02"]})),
+        "fail",
+        &[
+            r#"require_group ["2026-02-01"] passed"#,
+            r#"require_group ["2026-01-02"] failed"#,
+        ],
+    );
+}
+
+/// The first batch fixes the column as an integer, so an object in a later one
+/// is read as a null and is no value of the group (#1716).
+#[cfg(feature = "arrow")]
+#[test]
+fn a_container_read_as_null_leaves_a_group_its_type() {
+    use arrow::array::{ArrayRef, Int64Array, StringArray};
+    use arrow::record_batch::RecordBatch;
+    use std::sync::Arc;
+
+    let batch = |keys: Vec<&str>, values: ArrayRef| {
+        let keys: ArrayRef = Arc::new(StringArray::from(keys));
+        RecordBatch::try_from_iter_with_nullable([("k", keys, true), ("v", values, true)]).unwrap()
+    };
+    // The group fills the batch, then shares it with another.
+    for (keys, text, marked) in [
+        (vec!["A"], vec!["{}"], vec![true]),
+        (vec!["A", "B"], vec!["{}", "2"], vec![true, false]),
+    ] {
+        let options = dataprof::AnalysisOptions::default().with_group_by(Some("k".into()));
+        let mut analyzer =
+            dataprof_parquet::RecordBatchAnalyzer::new().with_analysis_options(&options);
+        let first: ArrayRef = Arc::new(Int64Array::from(vec![1]));
+        analyzer.process_batch(&batch(vec!["A"], first)).unwrap();
+        let second: ArrayRef = Arc::new(StringArray::from(text));
+        analyzer
+            .process_batch_with_container_markers(&batch(keys, second), &[None, Some(&marked)])
+            .unwrap();
+        let source = dataprof::DataSource::File {
+            path: "mixed".into(),
+            format: FileFormat::Parquet,
+            size_bytes: 0,
+            modified_at: None,
+            parquet_metadata: None,
+            csv_metadata: None,
+        };
+        let execution = dataprof::ExecutionMetadata::new(1 + marked.len(), 2, 0);
+        let evidence = analyzer.finish(true).unwrap().1;
+        let report = evidence.report(source, execution, &options, None);
+        let Some(dataprof::ProfileGroups::Complete { items, .. }) = &report.groups else {
+            panic!("expected every group");
+        };
+        let value = &items[0].column_profiles[1];
+        assert_eq!(value.data_type, dataprof::DataType::Integer, "{marked:?}");
+        assert_eq!(value.null_count, 1, "{marked:?}");
+    }
+}

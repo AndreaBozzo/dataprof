@@ -7,11 +7,13 @@ layer adds: the keyword, the result fields, the command line and the outputs.
 from __future__ import annotations
 
 import json
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import dataprof as dp
 import jsonschema
+import pandas as pd
 import pyarrow as pa
 import pytest
 from dataprof.check import __main__ as entrypoint
@@ -498,3 +500,113 @@ def test_the_summary_puts_failures_before_excluded_groups(
     # The document keeps one check per group, in evaluation order.
     codes = [check.code for check in result.checks]
     assert codes.count("exclude_group") == 10
+
+
+def test_an_excluded_date_is_the_group_the_baseline_names(tmp_path: Path) -> None:
+    """#1716: the new data holds no slash dates, so it shows no order."""
+    old = dp.profile({"d": ["01/15/2026", "01/02/2026"], "v": [1, 2]}, group_by="d")
+    new = dp.profile({"d": ["2026-01-15"], "v": [1]}, group_by="d")
+    rules = {"min_rows": 1, "forbid_removed": True, "exclude": ["01/02/2026"]}
+    old.save(tmp_path / "old.json")
+    for baseline in (old, dp.ProfileReport.load(tmp_path / "old.json")):
+        result = new.check(baseline=baseline, groups=rules)
+        assert result.verdict == "pass"
+        excluded = [check.group for check in result.checks if check.code == "exclude_group"]
+        assert excluded == [("2026-01-02",)]
+
+
+def test_an_excluded_decimal_is_the_group_a_float_baseline_names() -> None:
+    """A decimal column keeps every digit and a float column does not."""
+    long = "0.299999999999999990"
+    old = dp.profile(pa.table({"k": [float(long), 2.0], "v": [1, 2]}), group_by="k")
+    keys = pa.array([Decimal("2")], pa.decimal128(30, 20))
+    new = dp.profile(pa.table({"k": keys, "v": [1]}), group_by="k")
+    result = new.check(baseline=old, groups={"forbid_removed": True, "exclude": [long]})
+    removed = [check.group for check in result.checks if check.code == "forbid_removed_group"]
+    assert removed == [("2",)]
+
+    # The decimal baseline holds the long number and 0.3 as two groups.
+    keys = pa.array([Decimal(long), Decimal("0.3")], pa.decimal128(30, 20))
+    old = dp.profile(pa.table({"k": keys, "v": [1, 2]}), group_by="k")
+    new = dp.profile(pa.table({"k": [2.0], "v": [1]}), group_by="k")
+    result = new.check(baseline=old, groups={"forbid_removed": True, "exclude": [long]})
+    removed = [check.group for check in result.checks if check.code == "forbid_removed_group"]
+    assert removed == [("0.3",)]
+
+
+def test_a_long_decimal_in_an_object_column_names_one_group() -> None:
+    """A pandas object column of decimals declares no decimal type."""
+    long = "0.29999999999999999"
+    keys = [Decimal(long), Decimal("0.3"), Decimal("2")]
+    both = dp.profile(pd.DataFrame({"k": keys, "v": [1, 2, 3]}, dtype=object), group_by="k")
+    one = dp.profile(pd.DataFrame({"k": [Decimal("2")], "v": [1]}, dtype=object), group_by="k")
+    removed = one.check(baseline=both, groups={"forbid_removed": True, "exclude": [long]})
+    assert [check.group for check in removed.violations] == [("0.3",)]
+    small = both.check(groups={"min_rows": 2, "exclude": [long]})
+    assert [check.group for check in small.violations] == [("0.3",), ("2",)]
+
+
+def test_a_required_long_number_names_the_group_it_matches() -> None:
+    long = "0.29999999999999999"
+    frame = pd.DataFrame({"k": [Decimal(long), Decimal("2")], "v": [1, 2]}, dtype=object)
+    result = dp.profile(frame, group_by="k").check(groups={"require": [long, "0.3"]})
+    found = [
+        (check.group, check.status) for check in result.checks if check.code == "require_group"
+    ]
+    assert found == [((long,), "passed"), (("0.3",), "failed")]
+
+
+def test_a_group_of_containers_is_nested_on_every_input(tmp_path: Path) -> None:
+    """#1716: a column that mixes objects and text, read group by group."""
+    records = [
+        {"region": "A", "meta": {"x": 1}},
+        {"region": "B", "meta": "plain"},
+        {"region": "A", "meta": [2]},
+        {"region": "C", "meta": {"x": 1}},
+        {"region": "C", "meta": "both"},
+        {"region": "D", "meta": None},
+        {"region": "A", "meta": None},
+    ]
+    lines = "\n".join(json.dumps(record) for record in records).encode()
+    frame = pd.DataFrame(records)
+    wrong = []
+    for threads in (1, 3):
+        reports = {
+            "jsonl": dp.profile(lines, format="jsonl", group_by="region", threads=threads),
+            "json": dp.profile(
+                json.dumps(records).encode(), format="json", group_by="region", threads=threads
+            ),
+            "pandas": dp.profile(frame, group_by="region", threads=threads),
+            "records": dp.profile(records, group_by="region", threads=threads),
+            "columns": dp.profile(
+                {name: [record[name] for record in records] for name in records[0]},
+                group_by="region",
+                threads=threads,
+            ),
+        }
+        columns = {
+            route: {
+                item["key"][0]: {
+                    key: value
+                    for key, value in item["column_profiles"][1].items()
+                    if key not in ("native_type", "declared_type")
+                }
+                for item in json.loads(report.to_json())["groups"]["items"]
+            }
+            for route, report in reports.items()
+        }
+        types = {key: column["data_type"] for key, column in columns["jsonl"].items()}
+        assert types == {"A": "Nested", "B": "String", "C": "String", "D": "String"}
+        wrong += [
+            (threads, route, key, column, columns["jsonl"][key])
+            for route, groups in columns.items()
+            for key, column in groups.items()
+            if column != columns["jsonl"][key]
+        ]
+    assert not wrong
+
+    # A first batch that is one group, then text in another.
+    alone = dp.profile(pd.DataFrame(records[:1]), group_by="region")
+    assert json.loads(alone.to_json())["groups"]["items"][0]["column_profiles"][1]["data_type"] == (
+        "Nested"
+    )

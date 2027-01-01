@@ -1624,21 +1624,29 @@ impl RecordBatchAnalyzer {
                     let col_containers = container_markers.get(batch_col_idx).copied().flatten();
                     let col_numbers = number_markers.get(batch_col_idx).copied().flatten();
 
-                    if !self.csv_text
-                        && col_containers.is_some_and(|markers| {
-                            if whole_batch {
-                                markers
-                                    .iter()
-                                    .enumerate()
-                                    .any(|(r, &marked)| marked && column.is_valid(r))
-                            } else {
-                                row_indices.iter().any(|&r| {
-                                    let r = r as usize;
-                                    markers[r] && column.is_valid(r)
-                                })
-                            }
-                        })
-                    {
+                    let containers =
+                        col_containers
+                            .filter(|_| !self.csv_text)
+                            .map_or(0, |markers| {
+                                let marked = |r: usize| markers[r] && column.is_valid(r);
+                                if whole_batch {
+                                    (0..num_rows).filter(|&r| marked(r)).count()
+                                } else {
+                                    row_indices.iter().filter(|&&r| marked(r as usize)).count()
+                                }
+                            });
+                    if containers > 0 {
+                        // A mixed column can hold containers alone in one group.
+                        // A column whose first batch fixed another type reads
+                        // them as nulls, so they are no values there.
+                        if matches!(
+                            analyzer.data_type,
+                            arrow::datatypes::DataType::Utf8
+                                | arrow::datatypes::DataType::LargeUtf8
+                                | arrow::datatypes::DataType::Utf8View
+                        ) {
+                            state.add_containers(containers);
+                        }
                         state.withhold_fingerprint();
                         state.mark_value_counts_unsupported();
                     }
