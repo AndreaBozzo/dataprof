@@ -2033,8 +2033,10 @@ Two format names hold several spellings, so a change inside them passes:
 lists format names and counts. Promote a new baseline if the old one lacks
 `date_formats` (`not_in_baseline`). A baseline with no dates also gives
 `not_in_baseline`. A native date on either side, an all-null current column or
-a current column no longer typed `date` gives `not_assessed`. Pair with
-`column_types` to catch a type change. Different `date_forms` definitions
+a current column no longer typed `date` gives `not_assessed`. Native dates are
+looked for first, so they give `not_assessed` whatever the other side holds. Pair with
+`column_types` to catch a type change. The baseline column may be text: the
+formats of the dates it holds are the ones compared. Different `date_forms` definitions
 give `definition_not_comparable`. Under `full_source`, unread baseline rows
 can prevent a failure and unread current rows can prevent a pass
 (`evidence_incomplete`). Unread baseline rows also prevent a pass that rests

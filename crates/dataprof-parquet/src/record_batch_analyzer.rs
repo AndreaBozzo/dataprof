@@ -1339,9 +1339,12 @@ impl RecordBatchAnalyzer {
         let non_text: Vec<Option<Vec<bool>>> = (0..batch.num_columns())
             .map(|index| {
                 let column = &classified[index];
+                // An unknown column has no analyzer and is refused below.
                 if logical_arrow_type(column.data_type()).is_temporal()
-                    && self.column_analyzers[schema.field(index).name()].data_type
-                        != *column.data_type()
+                    && self
+                        .column_analyzers
+                        .get(schema.field(index).name())
+                        .is_some_and(|analyzer| analyzer.data_type != *column.data_type())
                 {
                     return Some(vec![true; column.len()]);
                 }
