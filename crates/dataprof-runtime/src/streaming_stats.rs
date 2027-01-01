@@ -697,7 +697,13 @@ impl StreamingColumnCollection {
         self.group_value_bounds
             .clone_from(options.group_value_bounds());
         self.groups = options.group_by().map(|column| {
-            GroupTracker::new(column, options.group_limit()).without_written_patterns()
+            let tracker = GroupTracker::new(column, options.group_limit());
+            if self.columns.contains_key(column) {
+                // The column's plan is set, and may record no patterns.
+                tracker
+            } else {
+                tracker.without_written_patterns()
+            }
         });
         self
     }
@@ -1975,6 +1981,34 @@ mod tests {
         tracker.observe_buffer(&mut signature);
         assert!(signature.buffer.capacity() <= RowSignature::RETAINED_CAPACITY);
         assert_eq!(tracker.rows_seen(), 2);
+    }
+
+    #[test]
+    fn a_grouping_column_registered_first_still_withholds_written_patterns() {
+        // Canonical keys lose the `+` that makes these phone numbers.
+        let options = AnalysisOptions::default()
+            .with_metric_packs(Some(vec![dataprof_core::MetricPack::Schema]))
+            .with_group_by(Some("phone".into()));
+        let headers = vec!["phone".to_string()];
+        for columns_first in [false, true] {
+            let mut collection = StreamingColumnCollection::new().with_metric_packs(&options);
+            if columns_first {
+                collection.init_columns(&headers);
+                collection = collection.with_group_by(&options);
+            } else {
+                collection = collection.with_group_by(&options);
+                collection.init_columns(&headers);
+            }
+            for i in 0..20 {
+                collection.process_record(&headers, [format!("+39333123{i:04}")]);
+            }
+            let finished = collection.finish_with_options(&options).unwrap();
+            assert!(
+                matches!(finished.groups, Some(ProfileGroups::Withheld { .. })),
+                "columns first: {columns_first}, {:?}",
+                finished.groups
+            );
+        }
     }
 
     #[test]

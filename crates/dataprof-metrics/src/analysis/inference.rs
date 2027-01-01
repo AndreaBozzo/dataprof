@@ -789,12 +789,14 @@ impl LexicalTally {
     }
 
     /// Record the patterns of a whole number held as a float, as the integer
-    /// it is. See [`Self::sensitive_pattern`].
-    pub(crate) fn record_whole_float(&mut self, numeric: NumericToken) {
+    /// it is. See [`Self::sensitive_pattern`]. `text` is the number as it was
+    /// written: an `f64` rounds a long one to a whole number.
+    pub(crate) fn record_whole_float(&mut self, text: &str, numeric: NumericToken) {
         // Past 2^53 a float no longer tells neighbouring integers apart.
         if let NumericToken::Float(value) = numeric
             && value.fract() == 0.0
             && value.abs() <= 9_007_199_254_740_992.0
+            && is_written_whole(text)
         {
             self.whole_floats
                 .record(&(value as i64).to_string(), true, None);
@@ -1475,8 +1477,45 @@ pub fn count_locale_numbers_with_matcher<S: AsRef<str>>(
         .count()
 }
 
+/// Whether a decimal literal names a whole number: no digit but zero is left
+/// of its fraction once the exponent has moved the point.
+fn is_written_whole(text: &str) -> bool {
+    let (mantissa, exponent) = match text.trim().split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => match exponent.parse::<i64>() {
+            Ok(exponent) => (mantissa, exponent),
+            Err(_) => return false,
+        },
+        None => (text.trim(), 0),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let fraction = fraction.trim_end_matches('0');
+    if exponent >= 0 || !fraction.is_empty() {
+        return fraction.len() as i64 <= exponent;
+    }
+    let zeros = whole.len() - whole.trim_end_matches('0').len();
+    zeros as i64 >= exponent.saturating_neg()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_rounded_fraction_is_not_a_whole_number() {
+        for (text, whole) in [
+            ("4111111111111111.0", true),
+            ("4111111111111111.", true),
+            ("4111111111111111.000", true),
+            ("4111111111111111.1", false),
+            ("4.111111111111111e15", true),
+            ("4.1111111111111111e15", false),
+            ("41111111111111110e-1", true),
+            ("41111111111111111e-1", false),
+            ("41111111111111110.1e-1", false),
+            ("1e99999999999999999999", false),
+        ] {
+            assert_eq!(super::is_written_whole(text), whole, "{text}");
+        }
+    }
+
     use super::*;
     use std::collections::BTreeSet;
 

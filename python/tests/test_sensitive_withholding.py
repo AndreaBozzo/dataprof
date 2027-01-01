@@ -388,6 +388,12 @@ def test_card_numbers_held_as_floats_are_withheld(tmp_path: Path) -> None:
     )
     assert (plain["n"].value_counts or {})["state"] == "complete"
     assert plain["n"].value_bounds is not None
+    # Nor is a card number with a fraction that a float cannot hold.
+    near = dp.profile(
+        {"n": [f"{card}.1" for card in cards]}, value_counts={"n": 100}, value_bounds={"n": (0, 10)}
+    )
+    assert (near["n"].value_counts or {})["state"] == "complete"
+    assert near["n"].value_bounds is not None
     assert not wrong
 
 

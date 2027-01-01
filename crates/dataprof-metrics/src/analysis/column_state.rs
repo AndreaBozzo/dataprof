@@ -667,7 +667,8 @@ impl ColumnState {
             false,
         );
         if self.plan.decides_sensitivity() {
-            self.lexical.record_whole_float(classified.numeric);
+            self.lexical
+                .record_whole_float(rendered, classified.numeric);
         }
         self.dates
             .update_present_classified_returning_date(rendered, classified.class);
@@ -864,7 +865,7 @@ impl ColumnState {
             written_as_text,
         );
         if self.plan.decides_sensitivity() {
-            self.lexical.record_whole_float(classified.numeric);
+            self.lexical.record_whole_float(value, classified.numeric);
         }
 
         let parsed_date = if is_bounded || self.plan.timeliness_window.is_some() {
