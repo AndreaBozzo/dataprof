@@ -126,6 +126,10 @@ def column_to_dict(col: ColumnProfile | _NativeColumn) -> dict[str, _Any]:
         col_data["zero_padded_count"] = col.zero_padded_count
     if col.dot_grouped_count is not None:
         col_data["dot_grouped_count"] = col.dot_grouped_count
+    if col.date_formats is not None:
+        col_data["date_formats"] = col.date_formats
+    if col.has_native_dates:
+        col_data["has_native_dates"] = True
     if col.numeric_date_count is not None:
         col_data["numeric_date_count"] = col.numeric_date_count
     if col.numeric_date_form is not None:

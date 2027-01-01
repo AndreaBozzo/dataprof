@@ -1297,6 +1297,10 @@ pub struct FlatColumn {
     pub locale_number_count: Option<usize>,
     pub zero_padded_count: Option<usize>,
     pub dot_grouped_count: Option<usize>,
+
+    pub date_formats: Option<std::collections::BTreeMap<String, usize>>,
+
+    pub has_native_dates: bool,
     pub numeric_date_count: Option<usize>,
     pub numeric_date_form: Option<dataprof_core::NumericDateForm>,
     pub pattern_values_checked: Option<usize>,
@@ -1813,6 +1817,10 @@ fn decode_column(raw: &RawValue, path: &str) -> Result<FlatColumn, FlatSummaryEr
         reader.opt_nullable("zero_padded_count", "a non-negative integer or null")?;
     let dot_grouped_count: Option<usize> =
         reader.opt_nullable("dot_grouped_count", "a non-negative integer or null")?;
+    let date_formats = reader.opt_nullable("date_formats", "a map of date formats to counts")?;
+    let has_native_dates = reader
+        .opt_nullable("has_native_dates", "a boolean")?
+        .unwrap_or(false);
     let numeric_date_count =
         reader.opt_nullable("numeric_date_count", "a non-negative integer or null")?;
     let numeric_date_form =
@@ -1852,6 +1860,8 @@ fn decode_column(raw: &RawValue, path: &str) -> Result<FlatColumn, FlatSummaryEr
         locale_number_count,
         zero_padded_count,
         dot_grouped_count,
+        date_formats,
+        has_native_dates,
         numeric_date_count,
         numeric_date_form,
         pattern_values_checked,

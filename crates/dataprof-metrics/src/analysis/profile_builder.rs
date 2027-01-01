@@ -337,6 +337,8 @@ pub fn build_column_profile<'a>(input: impl Into<ColumnProfileView<'a>>) -> Colu
         locale_number_count,
         zero_padded_count,
         dot_grouped_count,
+        date_formats,
+        has_native_dates,
         numeric_dates,
         pattern_values_checked,
         stats,
@@ -352,6 +354,8 @@ pub fn build_column_profile<'a>(input: impl Into<ColumnProfileView<'a>>) -> Colu
             None,
             None,
             None,
+            None,
+            false,
             None,
             None,
             ColumnStats::None,
@@ -543,6 +547,8 @@ pub fn build_column_profile<'a>(input: impl Into<ColumnProfileView<'a>>) -> Colu
                     lexical.dot_grouped_count()
                 },
             ),
+            Some(lexical.recorded_date_formats()),
+            lexical.has_native_dates,
             dataprof_core::NumericDateForm::applies_to(
                 &input.data_type,
                 Some(lexical.type_homogeneity()),
@@ -572,6 +578,8 @@ pub fn build_column_profile<'a>(input: impl Into<ColumnProfileView<'a>>) -> Colu
     profile.locale_number_count = locale_number_count;
     profile.zero_padded_count = zero_padded_count;
     profile.dot_grouped_count = dot_grouped_count;
+    profile.date_formats = date_formats;
+    profile.has_native_dates = has_native_dates;
     if let Some((count, form)) = numeric_dates {
         profile.numeric_date_count = Some(count);
         profile.numeric_date_form = form;
@@ -714,6 +722,11 @@ mod tests {
             })
         };
 
+        let mut with_date = every_value.clone();
+        with_date.record("1/16/2026");
+        let dates = build(Some(&with_date)).date_formats.unwrap();
+        assert_eq!(dates.get("MM/DD/YYYY"), Some(&1));
+        assert!(build(None).date_formats.unwrap().is_empty());
         let streamed = build(Some(&every_value));
         let counts = streamed.type_homogeneity.expect("classified");
         assert_eq!((counts.numeric, counts.text), (4, 2));

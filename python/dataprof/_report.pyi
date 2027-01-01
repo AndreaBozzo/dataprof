@@ -203,6 +203,7 @@ class ProfileReport:
         max_null_count_increase: Mapping[str, int] | int | None = ...,
         forbid_value_changes: Sequence[str] | None = ...,
         forbid_new_values: Sequence[str] | None = ...,
+        forbid_date_format_changes: Sequence[str] | None = ...,
         forbid_date_regression: Sequence[str] | None = ...,
         max_date_lag_increase: Mapping[str, int] | None = ...,
         max_unchanged_days: int | None = ...,

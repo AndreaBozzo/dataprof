@@ -1478,6 +1478,10 @@ struct PythonColumnDocument {
     #[serde(skip_serializing_if = "Option::is_none")]
     dot_grouped_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    date_formats: Option<std::collections::BTreeMap<String, usize>>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    has_native_dates: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     numeric_date_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     numeric_date_form: Option<dataprof_core::NumericDateForm>,
@@ -1850,6 +1854,8 @@ fn python_column_document(column: &ColumnProfile) -> serde_json::Result<PythonCo
         locale_number_count: column.locale_number_count,
         zero_padded_count: column.zero_padded_count,
         dot_grouped_count: column.dot_grouped_count,
+        date_formats: column.date_formats.clone(),
+        has_native_dates: column.has_native_dates,
         numeric_date_count: column.numeric_date_count,
         numeric_date_form: column.numeric_date_form,
         pattern_values_checked: column.pattern_values_checked,

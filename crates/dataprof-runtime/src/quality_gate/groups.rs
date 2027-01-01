@@ -410,6 +410,10 @@ impl GroupPolicy {
                 !rules.max_date_lag_increase.is_empty(),
                 "max_date_lag_increase",
             ),
+            (
+                !rules.forbid_date_format_changes.is_empty(),
+                "forbid_date_format_changes",
+            ),
             (rules.max_unchanged_days.is_some(), "max_unchanged_days"),
             (!rules.require_columns.is_empty(), "require_columns"),
             (rules.exact_columns.is_some(), "exact_columns"),

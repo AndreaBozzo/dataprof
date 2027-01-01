@@ -26,6 +26,7 @@ def _write(path: Path, text: str) -> Path:
 def _strip_native_type(col: dict[str, Any]) -> dict[str, Any]:
     out = dict(col)
     out.pop("native_type", None)
+    out.pop("has_native_dates", None)
     return out
 
 

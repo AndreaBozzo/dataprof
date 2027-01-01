@@ -1333,6 +1333,35 @@ impl RecordBatchAnalyzer {
         }
         self.scan.advance(batch.num_rows());
 
+        // Typed scalars, like typed numbers, were not written as text. Nor were
+        // the dates of a batch that is cast to the text type an earlier one fixed.
+        let schema = batch.schema();
+        let non_text: Vec<Option<Vec<bool>>> = (0..batch.num_columns())
+            .map(|index| {
+                let column = &classified[index];
+                if logical_arrow_type(column.data_type()).is_temporal()
+                    && self.column_analyzers[schema.field(index).name()].data_type
+                        != *column.data_type()
+                {
+                    return Some(vec![true; column.len()]);
+                }
+                let of = |layout: &[Option<&'_ [bool]>]| {
+                    layout.get(index).copied().flatten().map(<[bool]>::to_vec)
+                };
+                match (of(scalar_markers), of(number_markers)) {
+                    (Some(scalars), Some(numbers)) => Some(
+                        scalars
+                            .iter()
+                            .zip(numbers)
+                            .map(|(&scalar, number)| scalar || number)
+                            .collect(),
+                    ),
+                    (flags, None) | (None, flags) => flags,
+                }
+            })
+            .collect();
+        let non_text: Vec<Option<&[bool]>> = non_text.iter().map(Option::as_deref).collect();
+
         // The longest work first, so no thread starts it when the rest is done.
         let mut jobs = Vec::with_capacity(classified.len() + 2);
         if let Some(work) = alongside {
@@ -1390,7 +1419,7 @@ impl RecordBatchAnalyzer {
             }
             // A later batch may carry a column in another type; profile it in
             // the type the first batch fixed, as `process_array` does.
-            let non_text = number_markers.get(column_index).copied().flatten();
+            let non_text = non_text[column_index];
             if column.data_type() != &analyzer.data_type {
                 let decoded = arrow::compute::cast(column.as_ref(), &analyzer.data_type)?;
                 observe_decoded_array(
@@ -1462,13 +1491,7 @@ impl RecordBatchAnalyzer {
             self.row_fingerprint.observe(row);
         }
         if self.groups.is_some() {
-            self.observe_groups_batch(
-                batch,
-                &classified,
-                &missing,
-                container_markers,
-                number_markers,
-            )?;
+            self.observe_groups_batch(batch, &classified, &missing, container_markers, &non_text)?;
         }
 
         let held: usize = self

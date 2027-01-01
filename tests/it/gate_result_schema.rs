@@ -165,6 +165,7 @@ fn the_schema_keeps_every_published_name() {
                 "forbid_value_changes",
                 "forbid_new_values",
                 "forbid_date_regression",
+                "forbid_date_format_changes",
                 "max_date_lag_increase",
                 "max_unchanged_days",
                 "max_distinct_drop",
@@ -470,6 +471,7 @@ fn results_with_and_without_a_baseline_validate() {
     let date_base = profile("id,amount,d\n1,10,2026-06-05\n");
     let date_next = profile("id,amount,d\n1,10,2026-06-01\n");
     let date_result = QualityPolicy::new()
+        .forbid_date_format_changes(["d"])
         .forbid_date_regression(["d"])
         .max_date_lag_increase("d", 2)
         .max_unchanged_days(2)

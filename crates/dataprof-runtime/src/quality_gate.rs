@@ -730,6 +730,8 @@ pub enum CheckCode {
     ForbidNewValues,
     /// A date column's newest date must not move earlier than the baseline's.
     ForbidDateRegression,
+    /// No new text date format may appear in a named column (0.17+).
+    ForbidDateFormatChanges,
     /// A date column's lag behind the timeliness reference date may exceed the
     /// baseline's carried lag by at most the threshold's number of days.
     MaxDateLagIncrease,
@@ -795,6 +797,7 @@ impl fmt::Display for CheckCode {
             Self::ForbidValueChanges => write!(f, "forbid_value_changes"),
             Self::ForbidNewValues => write!(f, "forbid_new_values"),
             Self::ForbidDateRegression => write!(f, "forbid_date_regression"),
+            Self::ForbidDateFormatChanges => write!(f, "forbid_date_format_changes"),
             Self::MaxDateLagIncrease => write!(f, "max_date_lag_increase"),
             Self::MaxUnchangedDays => write!(f, "max_unchanged_days"),
             Self::MaxDistinctDrop => write!(f, "max_distinct_drop"),
@@ -1212,7 +1215,8 @@ pub struct Check {
     #[schemars(with = "UniqueKeyEvidence")]
     pub key: Option<UniqueKeyEvidence>,
     /// Unexpected-value evidence for a failed `allowed_values` or
-    /// `forbid_new_values` check (#1067).
+    /// `forbid_new_values` check (#1067), or format names and counts for
+    /// `forbid_date_format_changes` (0.17+).
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "UnexpectedValuesEvidence")]
     pub unexpected_values: Option<UnexpectedValuesEvidence>,
@@ -1605,6 +1609,7 @@ pub struct QualityPolicy {
     forbid_value_changes: BTreeSet<String>,
     forbid_new_values: BTreeSet<String>,
     forbid_date_regression: BTreeSet<String>,
+    forbid_date_format_changes: BTreeSet<String>,
     max_date_lag_increase: BTreeMap<String, u32>,
     max_unchanged_days: Option<u32>,
     max_distinct_drop: BTreeMap<String, f64>,
@@ -2240,6 +2245,19 @@ impl QualityPolicy {
         self
     }
 
+    /// Fail on even one date written in a format absent from the baseline (0.17+).
+    /// Padding is immaterial. Slash order must be demonstrated by the values: if
+    /// the baseline proves none, either order alone passes.
+    pub fn forbid_date_format_changes<I, S>(mut self, columns: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.forbid_date_format_changes
+            .extend(columns.into_iter().map(Into::into));
+        self
+    }
+
     /// Fail when a named date column's lag behind the timeliness reference date
     /// (`reference_date - max_datetime`) exceeds the baseline's carried lag by
     /// more than `max_days` calendar days (#1533). Needs
@@ -2540,6 +2558,10 @@ impl QualityPolicy {
                 &self.forbid_date_regression,
                 &overrides.forbid_date_regression,
             ),
+            forbid_date_format_changes: merge_set(
+                &self.forbid_date_format_changes,
+                &overrides.forbid_date_format_changes,
+            ),
             max_date_lag_increase: merge_map(
                 &self.max_date_lag_increase,
                 &overrides.max_date_lag_increase,
@@ -2604,6 +2626,7 @@ impl QualityPolicy {
             || !self.forbid_value_changes.is_empty()
             || !self.forbid_new_values.is_empty()
             || !self.forbid_date_regression.is_empty()
+            || !self.forbid_date_format_changes.is_empty()
             || !self.max_date_lag_increase.is_empty()
             || self.max_unchanged_days.is_some()
             || !self.max_distinct_drop.is_empty()
@@ -2802,6 +2825,14 @@ impl QualityPolicy {
                 date_regression_expectation(),
             );
         }
+        for column in &self.forbid_date_format_changes {
+            record(
+                CheckCode::ForbidDateFormatChanges,
+                Some(column),
+                None,
+                Expectation::InBaseline,
+            );
+        }
         for (column, days) in &self.max_date_lag_increase {
             record(
                 CheckCode::MaxDateLagIncrease,
@@ -2945,6 +2976,7 @@ impl QualityPolicy {
         checks.extend(self.fingerprint_checks(delta, &sides));
         checks.extend(self.forbid_new_values_checks(delta, &sides));
         checks.extend(self.date_regression_checks(delta, &sides));
+        checks.extend(self.forbid_date_format_changes_checks(delta, &sides));
         checks.extend(self.date_lag_increase_checks(report, delta, &sides));
         if let Some(days) = self.max_unchanged_days {
             checks.push(self.unchanged_days_check(delta, &sides, days));
@@ -3079,6 +3111,125 @@ impl QualityPolicy {
                 }
                 let reason = fingerprint_gap(delta, sides, baseline_name, name, a, b);
                 not_evaluated_change(check, reason, subject)
+            })
+            .collect()
+    }
+
+    fn forbid_date_format_changes_checks(
+        &self,
+        delta: &ReportDelta,
+        sides: &Sides<&ReportSide>,
+    ) -> Vec<Check> {
+        if self.forbid_date_format_changes.is_empty() {
+            return Vec::new();
+        }
+        let baseline = columns_by_name(sides.a);
+        let current = columns_by_name(sides.b);
+        self.forbid_date_format_changes
+            .iter()
+            .map(|column| {
+                let name = column.as_str();
+                let mut check = Check {
+                    code: CheckCode::ForbidDateFormatChanges,
+                    column: Some(column.clone()),
+                    baseline_column: None,
+                    group: None,
+                    dimension: None,
+                    finding: None,
+                    findings: Vec::new(),
+                    key: None,
+                    unexpected_values: None,
+                    violation_count: None,
+                    expected: Expectation::InBaseline,
+                    observed: None,
+                    scope: self.scope,
+                    evidence: delta.reports.b.evidence,
+                    bounds: None,
+                    baseline: Some(BaselineReading {
+                        observed: None,
+                        evidence: delta.reports.a.evidence,
+                        change: None,
+                        bounds: None,
+                    }),
+                    status: CheckStatus::Passed,
+                    message: String::new(),
+                };
+                let subject = "this column's date formats";
+                let Some(b) = current.get(name).copied() else {
+                    return not_evaluated_change(check, NotEvaluated::ColumnNotProfiled, subject);
+                };
+                let (a, baseline_name) =
+                    match find_baseline_column(sides.a, &baseline, sides.b, name) {
+                        BaselineColumnMatch::Exact(col) => (col, name),
+                        BaselineColumnMatch::Trimmed {
+                            column: col,
+                            name: matched,
+                        } => {
+                            check.baseline_column = Some(matched.to_string());
+                            (col, matched)
+                        }
+                        BaselineColumnMatch::Ambiguous(candidates) => {
+                            return ambiguous_baseline_check(check, candidates);
+                        }
+                        BaselineColumnMatch::Missing => {
+                            return not_evaluated_change(
+                                check,
+                                NotEvaluated::NotInBaseline,
+                                subject,
+                            );
+                        }
+                    };
+                if !sides
+                    .a
+                    .struct_parent_nulls_comparable(baseline_name, sides.b, name)
+                {
+                    return not_evaluated_change(check, struct_parent_nulls_gap(), subject);
+                }
+                if !delta.paired_column_null_tokens_comparable(baseline_name, name) {
+                    return not_evaluated_change(check, null_tokens_gap(), subject);
+                }
+
+                let Some(old) = &a.date_formats else {
+                    check.status = CheckStatus::NotEvaluated(NotEvaluated::NotInBaseline);
+                    check.message =
+                        "the baseline did not record date formats. Promote a new baseline".into();
+                    return check;
+                };
+                if old.is_empty() {
+                    return not_evaluated_change(check, NotEvaluated::NotInBaseline, subject);
+                }
+                if [a, b].iter().any(|side| {
+                    side.has_native_dates
+                        || side
+                            .native_type
+                            .as_ref()
+                            .is_some_and(NativeType::declares_date)
+                }) {
+                    check.status = CheckStatus::NotEvaluated(NotEvaluated::NotAssessed);
+                    check.message = "native dates have no text format to compare".into();
+                    return check;
+                }
+                let Some(new) = b
+                    .date_formats
+                    .as_ref()
+                    .filter(|formats| !formats.is_empty() && b.data_type == Some(DataType::Date))
+                else {
+                    check.status = CheckStatus::NotEvaluated(NotEvaluated::NotAssessed);
+                    check.message =
+                        "this column has no recorded formats or is no longer typed as a date"
+                            .into();
+                    return check;
+                };
+                if sides.a.date_forms().is_none() || sides.a.date_forms() != sides.b.date_forms() {
+                    return not_evaluated_change(
+                        check,
+                        NotEvaluated::DefinitionNotComparable {
+                            definition: "date_forms".into(),
+                        },
+                        subject,
+                    );
+                }
+                compare_date_formats(check, old, new, delta.reports.a.evidence)
             })
             .collect()
     }
@@ -9457,11 +9608,95 @@ fn date_finding_survives_slash_order(report: &ProfileReport, code: FindingCode) 
     })
 }
 
-/// Whether the scan left rows of the source unread, so a type inferred from
-/// the rows read may not be the whole source's (#1333). Records skipped
-/// because they could not be turned into rows are skipped on every scan of
-/// that source, so they leave no row of it unread, and a coverage the
-/// report does not record is not taken for a complete one.
+// Compare slash orders within a single year width and time precision.
+// An undecided baseline admits either forced order alone, never both.
+fn compare_date_formats(
+    mut check: Check,
+    old: &BTreeMap<String, usize>,
+    new: &BTreeMap<String, usize>,
+    baseline: Evidence,
+) -> Check {
+    let mut unexpected = Vec::new();
+    let mut undecided = false;
+    // A pass that rests on the baseline never proving an order needs all its rows.
+    let mut rests_on_baseline = false;
+    for (name, &count) in new {
+        let known = if let Some((prefix, suffix)) = name.split_once('/')
+            && matches!(prefix, "MM" | "DD" | "NN")
+            && let Some((_, suffix)) = suffix.split_once('/')
+        {
+            let month = format!("MM/DD/{suffix}");
+            let day = format!("DD/MM/{suffix}");
+            let neutral = format!("NN/NN/{suffix}");
+            let forced = |formats: &BTreeMap<String, usize>| {
+                formats.contains_key(&month) || formats.contains_key(&day)
+            };
+            let comparable = forced(old) && forced(new);
+            undecided |= !comparable;
+            let either_order = !forced(old)
+                && old.contains_key(&neutral)
+                && !(new.contains_key(&month) && new.contains_key(&day));
+            rests_on_baseline |= prefix != "NN" && either_order;
+            old.contains_key(name) || (prefix == "NN" && forced(old)) || either_order
+        } else {
+            old.contains_key(name)
+        };
+        if !known {
+            unexpected.push(dataprof_core::ValueCountItem::new(name, count));
+        }
+    }
+    let rows = unexpected.iter().map(|item| item.count).sum::<usize>();
+    check.observed = Some(MetricValue::Count(rows));
+    if check.scope == PolicyScope::FullSource
+        && let Some(gap) = if rows > 0 {
+            baseline.gap()
+        } else {
+            check
+                .evidence
+                .gap()
+                .or_else(|| rests_on_baseline.then(|| baseline.gap()).flatten())
+        }
+    {
+        check.status = CheckStatus::NotEvaluated(NotEvaluated::EvidenceIncomplete { gap });
+        check.message = if rows > 0 {
+            "unread baseline rows may hold the observed formats"
+        } else if check.evidence.gap().is_some() {
+            "unread rows may hold a new date format"
+        } else {
+            "unread baseline rows may prove another day and month order"
+        }
+        .into();
+    } else if rows > 0 {
+        unexpected.sort_by(|a, b| b.count.cmp(&a.count).then(a.value.cmp(&b.value)));
+        check.status = CheckStatus::Failed;
+        let names = unexpected
+            .iter()
+            .map(|item| item.value.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let previous = old.keys().cloned().collect::<Vec<_>>().join(", ");
+        check.message = format!(
+            "{rows} of {} dates use new formats ({names}). Baseline formats were {previous}",
+            new.values().sum::<usize>()
+        );
+        check.unexpected_values = Some(UnexpectedValuesEvidence {
+            distinct_unexpected: Some(unexpected.len()),
+            unexpected_rows: Some(rows),
+            samples: unexpected.into_iter().take(5).collect(),
+            allowed_count: old.len(),
+            limit: None,
+        });
+    } else {
+        check.message = if undecided {
+            "no new date format was observed. Slash order could not be compared"
+        } else {
+            "all observed date formats were in the baseline"
+        }
+        .into();
+    }
+    check
+}
+
 fn date_regression_expectation() -> Expectation {
     Expectation::ChangeAtLeast {
         value: MetricValue::Days(0),
@@ -9504,6 +9739,11 @@ fn date_type_settled(
     }
 }
 
+/// Whether the scan left rows of the source unread, so a type inferred from
+/// the rows read may not be the whole source's (#1333). Records skipped
+/// because they could not be turned into rows are skipped on every scan of
+/// that source, so they leave no row of it unread, and a coverage the
+/// report does not record is not taken for a complete one.
 fn scan_left_rows_out(scan: Evidence) -> bool {
     matches!(
         scan.gap(),

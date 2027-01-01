@@ -109,6 +109,10 @@ pub struct PyColumnProfile {
     #[pyo3(get)]
     pub dot_grouped_count: Option<usize>,
     #[pyo3(get)]
+    pub date_formats: Option<std::collections::BTreeMap<String, usize>>,
+    #[pyo3(get)]
+    pub has_native_dates: bool,
+    #[pyo3(get)]
     pub numeric_date_count: Option<usize>,
     #[pyo3(get)]
     pub numeric_date_form: Option<String>,
@@ -379,6 +383,8 @@ impl From<&ColumnProfile> for PyColumnProfile {
             locale_number_count: profile.locale_number_count,
             zero_padded_count: profile.zero_padded_count,
             dot_grouped_count: profile.dot_grouped_count,
+            date_formats: profile.date_formats.clone(),
+            has_native_dates: profile.has_native_dates,
             numeric_date_count: profile.numeric_date_count,
             numeric_date_form: profile.numeric_date_form.map(|form| form.name().to_owned()),
             pattern_values_checked: profile.pattern_values_checked,

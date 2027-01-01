@@ -81,6 +81,7 @@ _POLICY_DEFAULTS: dict[str, Any] = {
     "max_null_count_increase": None,
     "forbid_value_changes": None,
     "forbid_new_values": None,
+    "forbid_date_format_changes": None,
     "forbid_date_regression": None,
     "max_date_lag_increase": None,
     "max_unchanged_days": None,
@@ -874,6 +875,14 @@ def _parser(argv: list[str] | None = None) -> _CheckArgumentParser:
         action="append",
         metavar="COLUMN",
         help="fail when a column holds a non-null value absent from the baseline; repeatable",
+    )
+    parser.add_argument(
+        "--forbid-date-format-change",
+        dest="forbid_date_format_changes",
+        action="append",
+        metavar="COLUMN",
+        help="fail on any date format absent from the baseline; slash dates may take "
+        "either order while the baseline proves none (repeatable, 0.17+)",
     )
     parser.add_argument(
         "--forbid-date-regression",

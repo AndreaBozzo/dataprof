@@ -35,6 +35,7 @@ fn committed_schema() -> Value {
 fn strip_native_type(col: &mut Value) {
     if let Some(obj) = col.as_object_mut() {
         obj.remove("native_type");
+        obj.remove("has_native_dates");
     }
 }
 

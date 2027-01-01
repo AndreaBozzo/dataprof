@@ -593,6 +593,8 @@ Per-column profiling statistics.
 | `locale_number_count` | `int \| None` | Of the `text` values in `type_homogeneity`, how many are numbers written with a decimal comma or digit-group separators (`10,50`, `1.234,56`, `1,234.56`, `1'234.56`, `1 234,56`). dataprof does not parse them as numbers, so they are in no numeric statistic: a column of them is typed `string`, and a numeric column counts them in `invalid_count`. `None` = the count did not run (a `nested` column, or a report saved before 0.12); `0` = none found |
 | `zero_padded_count` | `int \| None` | Of the `numeric` values in `type_homogeneity`, how many keep a leading zero (`007`, `08001`). At least 1% of them types the column as digit codes, so `string` with no mean; fewer leave it numeric, read as the numbers they spell. `None` = the count did not run (a `nested` column, or a report saved before 0.15); `0` = none found |
 | `dot_grouped_count` | `int \| None` | Of the `numeric` values in `type_homogeneity`, how many are written as one dot group: an optional sign, one to three digits without a leading zero, a dot and three digits (`27.977`, `-1.500`; not `0.500`). They are read as decimals; where a dot groups thousands, each is a thousand times larger. When every numeric value of a `float` column has this form, the `ambiguous_dot_grouping` finding names it. `0` for a column whose source declared a type other than text (an Arrow `double`, a pandas `float64`); a pandas `object` or `category` column declares none. Values read from a typed array, such as a pandas `object` column of floats, are not counted. `None` = the count did not run (a `nested` column, or a report saved before 0.16) |
+| `date_formats` | `dict[str, int] \| None` | Counts by date spelling, independent of metric selection. `{}` means no dates and `None` means unrecorded (0.17+) |
+| `has_native_dates` | `bool` | The count includes dates rendered from typed values (0.17+) |
 | `numeric_date_count` | `int \| None` | Numbers matching any compact or epoch form, including mixed forms. Assessed on strings, integers and floats with mixed lexical classes. `None` means unmeasured or absent from an older report |
 | `numeric_date_form` | `str \| None` | Shared candidate behind `numeric_dates`, recorded only when every value is a number; absent when no warning applies |
 | `pattern_values_checked` | `int \| None` | How many non-null values `patterns` were detected over: every value read, on every route. Short of `total_count - null_count`, the patterns and their `match_count` describe a sample. `None` = detection did not run, or a report saved before 0.15 |
@@ -1178,6 +1180,7 @@ if not result.passed:
 | `max_null_count_increase` | `dict[str, int] \| int` | How many nulls a column may gain over the baseline's, decided on the exact `null_count` of both sides (0.14.1+). Same shape as `max_null_percentage_increase` |
 | `forbid_value_changes` | `list[str]` | Columns whose canonical values must match the baseline |
 | `forbid_new_values` | `list[str]` | Columns that must not hold non-null values absent from the baseline's complete full-scan `value_counts` map; disappearing values pass |
+| `forbid_date_format_changes` | `list[str]` | Fail when one value has a date format the baseline does not hold. Slash dates may take either order while the baseline proves none. Names its columns; there is no `"*"` form (0.17+) |
 | `forbid_date_regression` | `list[str]` | Date columns whose newest date (`max_datetime`) must not move earlier than the baseline's (0.15.1) |
 | `max_date_lag_increase` | `dict[str, int]` | How many calendar days a date column's lag (`reference_date - max_datetime`) may exceed the baseline's carried lag; no `"*"` form |
 | `max_unchanged_days` | `int` | How many calendar days the whole content may stay the same, counted from when the baseline first saw it. Needs no date column |
@@ -2009,6 +2012,35 @@ with different grammars, since a value read as a date encodes as one.
 The gate is `inconclusive` if no other check fails. On a first run with
 `allow_missing_baseline=True`, the rule is `not_applicable`.
 
+**Date formats against a baseline (0.17+).** A reader expecting ISO dates
+may break on the first `1/16/2026` even when the underlying day is unchanged.
+
+```python
+result = after.check(baseline=before, forbid_date_format_changes=["date"])
+```
+
+The rule compares each format in `date_formats` with the baseline. Removing
+a format or changing the shares passes. Padding, offsets, time precision
+and a space versus `T` are ignored. Adding a time or changing year width
+counts. Slash order matters when the values prove it. An ambiguous baseline
+allows either order alone. Seeing both orders against it fails.
+
+Two format names hold several spellings, so a change inside them passes:
+`month_name` (`15-Jan-26`, `January 15, 2026`) and `year_month` (`2026-01`,
+`01/2026`). The day and month order of dashed and dotted dates is not compared.
+
+`observed` counts dates in new formats. On failure, `unexpected_values.samples`
+lists format names and counts. Promote a new baseline if the old one lacks
+`date_formats` (`not_in_baseline`). A baseline with no dates also gives
+`not_in_baseline`. A native date on either side, an all-null current column or
+a current column no longer typed `date` gives `not_assessed`. Pair with
+`column_types` to catch a type change. Different `date_forms` definitions
+give `definition_not_comparable`. Under `full_source`, unread baseline rows
+can prevent a failure and unread current rows can prevent a pass
+(`evidence_incomplete`). Unread baseline rows also prevent a pass that rests
+on the baseline never proving a slash order. A new format seen against a complete baseline
+still fails. This rule applies to the table only.
+
 **No date regression against a baseline.** Use
 `report.check(baseline=baseline, forbid_date_regression=["published_at"])` to
 fail whenever a named date column's newest date (`max_datetime`) moves earlier
@@ -2659,6 +2691,7 @@ skipped).
 | `--forbid-added-columns` | `forbid_added_columns` |
 | `--forbid-value-change COLUMN` (repeatable) | `forbid_value_changes` |
 | `--forbid-new-values COLUMN` (repeatable) | `forbid_new_values` |
+| `--forbid-date-format-change COLUMN` (repeatable, 0.17+) | `forbid_date_format_changes` |
 | `--forbid-date-regression COLUMN` (repeatable, 0.15.1) | `forbid_date_regression` |
 | `--max-date-lag-increase COLUMN=DAYS` (repeatable) | `max_date_lag_increase` |
 | `--max-unchanged-days DAYS` | `max_unchanged_days` |
