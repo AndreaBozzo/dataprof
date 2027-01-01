@@ -186,3 +186,26 @@ fn typed_dates_after_a_text_batch_stay_marked() {
     }
     assert!(wrong.is_empty(), "{wrong:?}");
 }
+
+/// A temporal column the first batch did not have is refused, as any other is.
+#[cfg(feature = "arrow")]
+#[test]
+fn an_unknown_typed_date_column_is_refused() {
+    use arrow::array::{ArrayRef, Date32Array, Int64Array};
+    use arrow::record_batch::RecordBatch;
+    use std::sync::Arc;
+
+    let id = || Arc::new(Int64Array::from(vec![1])) as ArrayRef;
+    let date = Arc::new(Date32Array::from(vec![20_470])) as ArrayRef;
+    let mut analyzer = dataprof_parquet::RecordBatchAnalyzer::new();
+    analyzer
+        .process_batch(&RecordBatch::try_from_iter([("id", id())]).unwrap())
+        .unwrap();
+    let error = analyzer
+        .process_batch(&RecordBatch::try_from_iter([("id", id()), ("date", date)]).unwrap())
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("was not in the first batch"),
+        "{error}"
+    );
+}

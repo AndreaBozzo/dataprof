@@ -3189,15 +3189,8 @@ impl QualityPolicy {
                     return not_evaluated_change(check, null_tokens_gap(), subject);
                 }
 
-                let Some(old) = &a.date_formats else {
-                    check.status = CheckStatus::NotEvaluated(NotEvaluated::NotInBaseline);
-                    check.message =
-                        "the baseline did not record date formats. Promote a new baseline".into();
-                    return check;
-                };
-                if old.is_empty() {
-                    return not_evaluated_change(check, NotEvaluated::NotInBaseline, subject);
-                }
+                // Before the baseline's formats: native dates have none to
+                // compare, whether or not the baseline recorded any.
                 if [a, b].iter().any(|side| {
                     side.has_native_dates
                         || side
@@ -3208,6 +3201,15 @@ impl QualityPolicy {
                     check.status = CheckStatus::NotEvaluated(NotEvaluated::NotAssessed);
                     check.message = "native dates have no text format to compare".into();
                     return check;
+                }
+                let Some(old) = &a.date_formats else {
+                    check.status = CheckStatus::NotEvaluated(NotEvaluated::NotInBaseline);
+                    check.message =
+                        "the baseline did not record date formats. Promote a new baseline".into();
+                    return check;
+                };
+                if old.is_empty() {
+                    return not_evaluated_change(check, NotEvaluated::NotInBaseline, subject);
                 }
                 let Some(new) = b
                     .date_formats

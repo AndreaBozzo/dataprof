@@ -304,6 +304,47 @@ def test_missing_evidence():
     assert not wrong, wrong
 
 
+def test_native_dates_come_before_missing_formats():
+    pa = pytest.importorskip("pyarrow")
+    native = dp.profile(pa.table({"date": pa.array([dt.date(2026, 1, 16)], pa.date32())}))
+    empty = dp.profile(pa.table({"date": pa.array([None], pa.date32())}))
+    wrong = []
+    for name, report in [("dates", native), ("all null", empty)]:
+        for recorded in [True, False]:
+            doc = json.loads(report.to_json())
+            if not recorded:
+                # As 0.16 saved it.
+                del doc["column_profiles"][0]["date_formats"]
+                doc["column_profiles"][0].pop("has_native_dates", None)
+            base = dp.ProfileReport.from_dict(doc)
+            check = (
+                dp.profile({"date": [ISO]})
+                .check(baseline=base, forbid_date_format_changes=["date"])
+                .checks[0]
+            )
+            if not check.reason or check.reason["reason"] != "not_assessed":
+                wrong.append((name, recorded, check.reason, check.message))
+    for name, values in [("text", ["unknown"]), ("nulls", [None])]:
+        base = dp.profile({"date": values})
+        check = native.check(baseline=base, forbid_date_format_changes=["date"]).checks[0]
+        if not check.reason or check.reason["reason"] != "not_assessed":
+            wrong.append((name, check.reason, check.message))
+    assert not wrong, wrong
+
+
+def test_a_text_baseline_compares_the_dates_it_holds():
+    base = dp.profile({"date": ["unknown", "n/a", ISO]})
+    assert base["date"].data_type == "string"
+    statuses = [
+        dp.profile({"date": [value]})
+        .check(baseline=base, forbid_date_format_changes=["date"])
+        .checks[0]
+        .status
+        for value in [ISO, D]
+    ]
+    assert statuses == ["passed", "failed"]
+
+
 @pytest.mark.parametrize("route", ["flag", "policy file"])
 def test_the_command_line_takes_the_rule(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], route: str
