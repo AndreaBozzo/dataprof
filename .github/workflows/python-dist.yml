@@ -26,7 +26,7 @@ env:
   # changes the build only through a pull request, which runs the release
   # rehearsal. `[build-system] requires` in pyproject.toml starts at this
   # maturin version. How to bump each: docs/CONTRIBUTING.md (#1076).
-  MATURIN_VERSION: 1.16.0
+  MATURIN_VERSION: 1.17.3
   MANYLINUX_X86_64_IMAGE: quay.io/pypa/manylinux2014_x86_64:2026.11.14-1@sha256:e6a785657009c612fe2a85fa933051d03a50ba62b1c5e47d62abcab546a2e423
   MANYLINUX_AARCH64_IMAGE: ghcr.io/rust-cross/manylinux_2_28-cross:aarch64@sha256:ca53fa07ecf1c3e6408c51fbca64c036d9d29af832d3f8bb954910e89097f275
 
