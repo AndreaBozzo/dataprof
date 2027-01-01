@@ -1,9 +1,10 @@
-"""Baselines and promotion over several sources, one report per source (#1535)."""
+"""Checkpoint layout and output validation for several sources and datasets (#1535, #1715)."""
 
 from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -191,12 +192,32 @@ def test_subdirectories_keep_their_relative_path(check, layout):
     assert [entry["name"] for entry in flat.document["missing"]] == ["it/orders.csv"]
 
 
-def test_one_file_with_a_directory_reads_as_several_sources(check, tmp_path: Path):
+@pytest.mark.parametrize("name", ["baselines", "baselines.json"])
+def test_one_file_with_a_directory_reads_as_several_sources(check, tmp_path: Path, name: str):
     source = _write(tmp_path / "drop" / "orders.csv", 10)
-    result = check(source, *_checkpoint(tmp_path / "baselines"))
+    baselines = tmp_path / name
+    baselines.mkdir()
+    result = check(source, *_checkpoint(baselines))
     assert result.code == 0, result
     assert len(result.document["sources"]) == 1
-    assert list(_saved(tmp_path / "baselines")) == ["orders.csv.json"]
+    assert list(_saved(baselines)) == ["orders.csv.json"]
+
+
+def test_flat_scan_can_promote_to_an_unscanned_subdirectory(check, layout):
+    drop, _ = layout
+    baselines = drop / "baselines"
+    args = (drop, "--min-rows", "1", "--promote", baselines)
+    first = check(*args)
+    assert first.code == 0, first
+    before = _saved(baselines)
+    assert sorted(before) == ["customers.csv.json", "orders.csv.json"]
+    flat = check(*args)
+    assert flat.code == 0, flat
+    recursive = check(*args, "--recursive")
+    assert recursive.code == 3
+    assert recursive.document["error"]["kind"] == "argument"
+    assert "must be separate" in recursive.document["error"]["message"]
+    assert sorted(_saved(baselines)) == sorted(before)
 
 
 def test_the_starter_policy_is_derived_per_source(check, layout):
@@ -553,3 +574,228 @@ def test_promotion_does_not_overwrite_the_policy_file(check, layout):
     assert result.code == 3
     assert "--promote would overwrite" in result.document["error"]["message"]
     assert policy.read_text(encoding="utf-8") == '{"min_rows": 1}'
+
+
+@pytest.mark.parametrize("flag", ["--promote", "--report", "--write-policy"])
+@pytest.mark.parametrize(
+    "route",
+    [
+        "absolute",
+        "relative",
+        "case",
+        "source link",
+        "parent link",
+        "file link",
+        "outward link",
+        "unreadable output",
+    ],
+)
+def test_dataset_output_is_refused_before_profiling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, flag: str, route: str
+):
+    parts = tmp_path / "parts"
+    parts.mkdir()
+    fixture = Path(__file__).resolve().parents[2] / "examples" / "test_data" / "simple.parquet"
+    shutil.copyfile(fixture, parts / "part.parquet")
+    baseline = tmp_path / "baseline.json"
+    dp.profile_file(parts).save(baseline)
+    source: str | Path = parts
+    target = parts / "saved.json"
+    output = target
+    if route == "relative":
+        monkeypatch.chdir(tmp_path)
+        source = "parts/"
+        output = Path("parts/../parts/saved.json")
+    elif route == "case":
+        output = tmp_path / "PARTS" / target.name
+        if not output.parent.is_dir():
+            pytest.skip("needs a case-insensitive directory")
+    elif route == "source link":
+        source = tmp_path / "link"
+        _link_directory(source, parts)
+    elif route == "parent link":
+        link = tmp_path / "link"
+        _link_directory(link, parts)
+        output = link / target.name
+    elif route in {"file link", "outward link"}:
+        outside = tmp_path / "outside.json"
+        link, destination = (outside, target) if route == "file link" else (target, outside)
+        try:
+            link.symlink_to(destination)
+        except OSError:
+            pytest.skip("symlink creation unavailable")
+        output = link
+    elif route == "unreadable output":
+        stat_if_present = entrypoint._stat_if_present  # ty: ignore[missing-attribute]
+
+        def stat_destination(path: Path):
+            if path == target:
+                raise PermissionError(13, "Permission denied", str(path))
+            return stat_if_present(path)
+
+        monkeypatch.setattr(entrypoint, "_stat_if_present", stat_destination)
+
+    def unexpected_profile(*args, **kwargs):
+        pytest.fail("the check started profiling before validating its output")
+
+    monkeypatch.setattr(entrypoint, "_profile_for_policy", unexpected_profile)
+    args = [str(source), "--one-dataset", "--baseline", str(baseline), flag, str(output)]
+    for mode in (["--json"], []):
+        with pytest.raises(SystemExit) as exc:
+            entrypoint.main([*args, *mode])
+        assert exc.value.code == 3
+        out, err = capsys.readouterr()
+        expected = f"{flag} must be outside the --one-dataset directory"
+        if mode:
+            assert err == ""
+            error = json.loads(out)["error"]
+            assert error["kind"] == "argument"
+            assert expected in error["message"]
+        else:
+            assert out == ""
+            assert expected in err
+        assert not output.exists()
+        assert not target.exists()
+        if route in {"file link", "outward link"}:
+            assert output.is_symlink()
+
+
+def test_empty_directories_leave_the_other_sources_checked(check, tmp_path: Path):
+    good = _write(tmp_path / "good.csv", 2)
+    empty = [tmp_path / name for name in ("empty1", "empty2")]
+    for directory in empty:
+        directory.mkdir()
+    baselines = tmp_path / "baselines"
+    args = (good, *empty, "--min-rows", "1")
+    plain = check(*args)
+    promoted = check(*args, "--promote", baselines)
+    assert plain.code == promoted.code == 3
+    assert promoted.document.pop("promotion")["status"] == "withheld"
+    assert promoted.document == plain.document
+    assert promoted.document["verdict"] == "error"
+    good_doc, *empty_docs = promoted.document["sources"]
+    assert good_doc["result"]["verdict"] == "pass"
+    for entry, directory in zip(empty_docs, empty, strict=True):
+        assert entry["path"] == str(directory)
+        assert entry["error"]["kind"] == "input"
+        assert "no supported files" in entry["error"]["message"]
+    assert "1 passed, 0 failed, 0 inconclusive, 2 errors" in promoted.stderr
+    assert not baselines.exists()
+
+
+@pytest.mark.parametrize("use_baseline", [False, True])
+def test_unreadable_directories_do_not_claim_checkpoint_names(
+    check, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_baseline: bool
+):
+    drop = tmp_path / "drop"
+    good = _write(drop / "orders.csv", 2)
+    nested = _write(drop / "locked.json" / "nested.csv", 2)
+    # One error would reserve a report that collides with a valid report's
+    # directory. The other would need a directory named like a valid report.
+    unreadable = {drop / "locked", drop / "orders.csv.json" / "blocked"}
+    for directory in unreadable:
+        directory.mkdir(parents=True)
+    baselines = tmp_path / "baselines"
+    baselines.mkdir()
+    baseline = baselines / "locked.json"
+    dp.profile_file(good).save(baseline)
+    before = _saved(baselines)
+    iterdir = Path.iterdir
+
+    def list_directory(path: Path):
+        if path in unreadable:
+            raise PermissionError(13, "Permission denied", str(path))
+        return iterdir(path)
+
+    monkeypatch.setattr(Path, "iterdir", list_directory)
+    args = [drop, "--recursive", "--min-rows", "1", "--promote", baselines]
+    if use_baseline:
+        # Use a separate promotion directory so a real baseline file named
+        # locked.json doesn't get in the way of the valid nested output.
+        args = [
+            drop,
+            "--recursive",
+            "--min-rows",
+            "1",
+            "--baseline",
+            baselines,
+            "--allow-missing-baseline",
+            "--promote",
+            tmp_path / "next",
+        ]
+    result = check(*args)
+    assert result.code == 3
+    assert result.document["verdict"] == "error"
+    assert result.document["promotion"]["status"] == "withheld"
+    sources = {Path(entry["path"]): entry for entry in result.document["sources"]}
+    for directory in unreadable:
+        assert sources[directory]["error"]["kind"] == "input"
+        assert "Permission denied" in sources[directory]["error"]["message"]
+    for path in (good, nested):
+        assert sources[path]["result"]["verdict"] == "pass"
+    if use_baseline:
+        # "locked" is in the run with an error, so its baseline lacks no source.
+        assert result.document["missing"] == []
+    assert "2 passed, 0 failed, 0 inconclusive, 2 errors" in result.stderr
+    assert _saved(baselines) == before
+    assert not (tmp_path / "next").exists()
+
+
+@pytest.mark.parametrize("flag", ["--baseline", "--promote"])
+@pytest.mark.parametrize("name", ["baselines.v1", "baselines.json"])
+@pytest.mark.parametrize("exists", [False, True])
+def test_dotted_checkpoint_directory_must_exist(check, layout, flag: str, name: str, exists: bool):
+    drop, baselines = layout
+    directory = baselines.with_name(name)
+    args = (drop, "--min-rows", "1", flag, directory)
+    if not exists:
+        result = check(*args)
+        assert result.code == 3
+        error = result.document["error"]
+        assert error["kind"] == "argument"
+        assert flag in error["message"]
+        assert "Create a new directory with a dot in its name first" in error["message"]
+        assert not directory.exists()
+        return
+
+    directory.mkdir()
+    if flag == "--baseline":
+        for source in drop.iterdir():
+            dp.profile_file(source).save(directory / f"{source.name}.json")
+    second = check(*args)
+    assert second.code == 0, second
+    if flag == "--baseline":
+        assert all(
+            Path(entry["baseline"]).parent == directory for entry in second.document["sources"]
+        )
+    else:
+        assert second.document["promotion"]["status"] == "saved"
+        assert sorted(_saved(directory)) == ["customers.csv.json", "orders.csv.json"]
+
+
+def test_case_variant_baseline_with_unknown_id_is_missing(
+    check, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    source = _write(tmp_path / "orders.csv", 2)
+    baselines = tmp_path / "baselines"
+    baselines.mkdir()
+    other = baselines / "Orders.csv.json"
+    dp.profile_file(source).save(other)
+    monkeypatch.setattr(entrypoint, "_identity", lambda path: None)
+    result = check(source, "--baseline", baselines, "--allow-missing-baseline", "--min-rows", "1")
+    assert result.code == 2, result
+    assert result.document["sources"][0]["result"]["verdict"] == "pass"
+    assert result.document["missing"] == [{"name": "Orders.csv", "baseline": str(other)}]
+
+
+def test_broken_case_variant_baseline_link_is_missing(check, tmp_path: Path):
+    source = _write(tmp_path / "orders.csv", 2)
+    baselines = tmp_path / "baselines"
+    baselines.mkdir()
+    other = baselines / "Orders.csv.json"
+    try:
+        other.symlink_to(tmp_path / "absent.json")
+    except OSError:
+        pytest.skip("symlink creation unavailable")
+    result = check(source, "--baseline", baselines, "--allow-missing-baseline", "--min-rows", "1")
+    assert result.document["missing"] == [{"name": "Orders.csv", "baseline": str(other)}]

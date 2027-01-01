@@ -996,7 +996,12 @@ def test_missing_baseline_opt_in_does_not_hide_an_existing_path(
         "--json",
     )
     assert result.returncode == 3, result.stdout + result.stderr
-    assert json.loads(result.stdout)["error"]["kind"] == "baseline"
+    error = json.loads(result.stdout)["error"]
+    if kind == "directory":
+        assert error["kind"] == "argument"
+        assert "must both be .json files or both directories" in error["message"]
+    else:
+        assert error["kind"] == "baseline"
     assert not target.exists()
     assert not list(tmp_path.glob(".*.tmp*"))
 
@@ -1856,6 +1861,8 @@ def test_checkpoint_flags_rejected_for_multi_source_and_directory(
         f"{flag} needs a directory with several sources or a directory source, to hold "
         f"one report per source: {extra_path}",
     )
+    if flag == "--promote":
+        expected_msg += ". Create a new directory with a dot in its name first"
     if json_output:
         error = json.loads(res.stdout)["error"]
         assert error["kind"] == "argument"
@@ -1874,7 +1881,8 @@ def test_checkpoint_flags_rejected_for_multi_source_and_directory(
             "promote",
             "accepted.json",
             "--promote needs a directory with several sources or a directory source, to hold "
-            "one report per source: accepted.json",
+            "one report per source: accepted.json. "
+            "Create a new directory with a dot in its name first",
         ),
     ],
 )
