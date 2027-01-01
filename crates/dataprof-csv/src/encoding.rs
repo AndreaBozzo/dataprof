@@ -1,8 +1,10 @@
 //! Explicit CSV decoding and diagnosis for text that failed UTF-8 decoding.
 
 use dataprof_core::{CsvEncoding, DataProfilerError};
-use std::io::{self, BufRead, Read};
+use std::io::{self, BufRead, BufReader, Cursor, Read};
 use std::path::Path;
+
+use crate::{SkippedLines, skip_lines};
 
 /// A byte-oriented CSV parser needs syntax bytes that survive decoding.
 pub fn validate_csv_syntax(
@@ -151,6 +153,62 @@ impl EncodingDiagnostic {
             ),
         }
     }
+
+    #[doc(hidden)]
+    pub fn into_error(self, path: &str) -> DataProfilerError {
+        DataProfilerError::EncodingError {
+            path: path.into(),
+            detail: self.detail(),
+            guess: self.guess.into(),
+        }
+    }
+}
+
+fn bom_diagnostic(prefix: &[u8]) -> Option<EncodingDiagnostic> {
+    let (guess, offset) = match prefix {
+        [0xFF, 0xFE, 0, 0, ..] => ("utf-32le", 0),
+        [0, 0, 0xFE, 0xFF, ..] => ("utf-32be", 2),
+        [0xFF, 0xFE, ..] => ("utf-16le", 0),
+        [0xFE, 0xFF, ..] => ("utf-16be", 0),
+        _ => return None,
+    };
+    Some(EncodingDiagnostic {
+        guess,
+        first_invalid_byte: Some(offset),
+    })
+}
+
+/// Check the source's byte order mark before removing any preamble. An
+/// explicit legacy encoding interprets the same bytes as single-byte text.
+#[doc(hidden)]
+pub fn prepare_csv<R: Read>(
+    reader: R,
+    lines: u64,
+    encoding: Option<CsvEncoding>,
+    label: &str,
+) -> Result<(impl BufRead + use<R>, SkippedLines), DataProfilerError> {
+    let mut reader = BufReader::new(reader);
+    let mut prefix = Vec::new();
+    if !encoding.is_some_and(CsvEncoding::is_legacy) {
+        let diagnostic = loop {
+            match reader.fill_buf() {
+                Ok(head) if head.len() < 4 && matches!(head.first(), Some(0 | 0xFE | 0xFF)) => {
+                    // A forward-only reader can split the mark across reads.
+                    reader.by_ref().take(4).read_to_end(&mut prefix)?;
+                    break bom_diagnostic(&prefix);
+                }
+                Ok(head) => break bom_diagnostic(head),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error.into()),
+            }
+        };
+        if let Some(diagnostic) = diagnostic {
+            return Err(diagnostic.into_error(label));
+        }
+    }
+    let mut reader = Cursor::new(prefix).chain(reader);
+    let skipped = skip_lines(&mut reader, lines)?;
+    Ok((reader, skipped))
 }
 
 /// Prefix budget for [`diagnose_non_utf8`]. Up to three additional bytes finish
@@ -160,8 +218,8 @@ const ENCODING_SNIFF_LIMIT: usize = 1 << 20; // 1 MiB
 /// Inspect a file that failed UTF-8 decoding and guess its encoding.
 ///
 /// Returns `None` when the sampled prefix is valid UTF-8 (so a failure that is
-/// *not* an encoding problem is never mislabeled as one). BOM-prefixed UTF-16 is
-/// reported directly; otherwise a byte in `0x80..=0x9F` points at windows-1252
+/// *not* an encoding problem is never mislabeled as one). A UTF-16 or UTF-32
+/// BOM is reported directly; otherwise a byte in `0x80..=0x9F` points at windows-1252
 /// and anything else at latin-1 — a best-effort guess, not a definitive verdict.
 pub fn diagnose_non_utf8(path: &Path) -> Option<EncodingDiagnostic> {
     // decode-audit: unknown — this runs only to enrich an error the caller
@@ -179,7 +237,7 @@ pub fn diagnose_reader_after(source: impl Read, lines: u64) -> Option<EncodingDi
     // decode-audit: unknown -- a read failure abandons the guess and preserves
     // the caller's original error, as in `diagnose_reader`.
     let head = source.fill_buf().ok()?;
-    if lines == 0 || head.starts_with(&[0xFF, 0xFE]) || head.starts_with(&[0xFE, 0xFF]) {
+    if lines == 0 || bom_diagnostic(head).is_some() {
         return diagnose_reader(source);
     }
     // decode-audit: unknown -- as above.
@@ -201,17 +259,8 @@ pub fn diagnose_reader(mut file: impl Read) -> Option<EncodingDiagnostic> {
         .read_to_end(&mut sample)
         .ok()?;
 
-    if sample.starts_with(&[0xFF, 0xFE]) {
-        return Some(EncodingDiagnostic {
-            guess: "utf-16le",
-            first_invalid_byte: Some(0),
-        });
-    }
-    if sample.starts_with(&[0xFE, 0xFF]) {
-        return Some(EncodingDiagnostic {
-            guess: "utf-16be",
-            first_invalid_byte: Some(0),
-        });
+    if let Some(diagnostic) = bom_diagnostic(&sample) {
+        return Some(diagnostic);
     }
 
     // A valid-UTF-8 prefix means the fault, if any, is beyond the sample — do not

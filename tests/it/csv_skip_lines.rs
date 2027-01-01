@@ -4,11 +4,11 @@
 //!
 //! `python/tests/test_csv_skip_lines.py` is the Python twin.
 
-use std::io::{Cursor, Write};
+use std::io::{self, Cursor, Read, Write};
 
 use dataprof::{
-    CsvEncoding, CsvParserConfig, DataProfilerError, FileFormat, NullValues, ProfileReport,
-    Profiler, StopCondition, analyze_csv_file,
+    CsvEncoding, CsvParserConfig, DataProfilerError, FileFormat, MetricPack, NullValues,
+    ProfileReport, Profiler, StopCondition, analyze_csv_file,
 };
 use tempfile::NamedTempFile;
 
@@ -282,4 +282,166 @@ fn input_that_is_not_csv_refuses_the_option() {
         let error = outcome.unwrap_err().to_string();
         assert!(error.contains("csv_skip_lines"), "{error}");
     }
+}
+
+fn marked_text(text: &str, encoding: &str) -> Vec<u8> {
+    let text = format!("\u{feff}{text}");
+    match encoding {
+        "utf-16le" => text.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+        "utf-16be" => text.encode_utf16().flat_map(u16::to_be_bytes).collect(),
+        "utf-32le" => text
+            .chars()
+            .map(u32::from)
+            .flat_map(u32::to_le_bytes)
+            .collect(),
+        "utf-32be" => text
+            .chars()
+            .map(u32::from)
+            .flat_map(u32::to_be_bytes)
+            .collect(),
+        _ => unreachable!("{encoding}"),
+    }
+}
+
+#[test]
+fn marked_csv_is_refused_before_skipping() {
+    let mut wrong = Vec::new();
+    for (encoding, offset) in [
+        ("utf-16le", 0),
+        ("utf-16be", 0),
+        ("utf-32le", 0),
+        ("utf-32be", 2),
+    ] {
+        let expected =
+            format!("looks like {encoding}; first invalid UTF-8 byte at offset {offset}");
+        for end in ["\n", "\r\n", "\r"] {
+            let text = ["# export", "# date", "id,amount", "1,100", "2,200", ""].join(end);
+            let data = marked_text(&text, encoding);
+            let source = file(&data);
+            let label = source.path().to_str().unwrap();
+            let mut check = |route, skip, threads, schema_only, outcome: Outcome| {
+                let observed = match outcome {
+                    Err(DataProfilerError::EncodingError {
+                        path,
+                        detail,
+                        guess,
+                    }) if path == label && detail == expected && guess == encoding => return,
+                    Err(error) => format!("{error:?}"),
+                    Ok(report) => format!("profiled {} rows", report.execution.rows_processed),
+                };
+                wrong.push(format!(
+                    "{encoding} {end:?}, {route}, skip {skip}, threads {threads}, schema only {schema_only}: {observed}"
+                ));
+            };
+            for skip in [0, 1, 2, 20] {
+                check(
+                    "csv crate file",
+                    skip,
+                    1,
+                    false,
+                    analyze_csv_file(source.path(), &CsvParserConfig::default().skip_lines(skip)),
+                );
+                for threads in [1, 3] {
+                    for schema_only in [false, true] {
+                        let mut profiler = Profiler::new().threads(threads);
+                        if schema_only {
+                            profiler = profiler.metric_packs(vec![MetricPack::Schema]);
+                        }
+                        if skip > 0 {
+                            profiler = profiler.csv_skip_lines(skip);
+                        }
+                        check(
+                            "file",
+                            skip,
+                            threads,
+                            schema_only,
+                            profiler.analyze_file(source.path()),
+                        );
+                        check(
+                            "bytes",
+                            skip,
+                            threads,
+                            schema_only,
+                            profiler.analyze_bytes(data.clone(), FileFormat::Csv, label),
+                        );
+                        let reader = ShortReader {
+                            inner: Cursor::new(data.as_slice()),
+                            interrupt_at: None,
+                        };
+                        check(
+                            "reader",
+                            skip,
+                            threads,
+                            schema_only,
+                            profiler.analyze_reader(reader, FileFormat::Csv, label),
+                        );
+                    }
+                }
+            }
+            check(
+                "configured delimiter",
+                1,
+                1,
+                false,
+                Profiler::new()
+                    .csv_delimiter(b',')
+                    .csv_encoding(CsvEncoding::Utf8)
+                    .csv_skip_lines(1)
+                    .analyze_reader(data.as_slice(), FileFormat::Csv, label),
+            );
+            check(
+                "configured file delimiter",
+                1,
+                1,
+                false,
+                Profiler::new()
+                    .csv_delimiter(b',')
+                    .csv_skip_lines(1)
+                    .analyze_file(source.path()),
+            );
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+struct ShortReader<'a> {
+    inner: Cursor<&'a [u8]>,
+    interrupt_at: Option<u64>,
+}
+
+impl Read for ShortReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.interrupt_at == Some(self.inner.position()) {
+            self.interrupt_at = None;
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let len = buf.len().min(1);
+        self.inner.read(&mut buf[..len])
+    }
+}
+
+#[test]
+fn an_interruption_before_the_lf_of_a_skipped_crlf_is_retried() {
+    let reader = ShortReader {
+        inner: Cursor::new(b"# title\r\nid,amount\n1,100\n"),
+        interrupt_at: Some(b"# title\r".len() as u64),
+    };
+    let report = Profiler::new()
+        .csv_skip_lines(1)
+        .analyze_reader(reader, FileFormat::Csv, "interrupted")
+        .unwrap();
+    assert_eq!(report.execution.rows_processed, 1);
+    assert_eq!(report.column_profiles[0].name, "id");
+    // The following line starts past the LF, including in the byte position.
+    let data = b"# title\r\nid,amount\n1,100\n2\n";
+    let reader = ShortReader {
+        inner: Cursor::new(data),
+        interrupt_at: Some(8),
+    };
+    let error = Profiler::new()
+        .csv_skip_lines(1)
+        .csv_flexible(false)
+        .analyze_reader(reader, FileFormat::Csv, "interrupted")
+        .unwrap_err();
+    assert!(error.to_string().contains("line 4, byte: 25"), "{error}");
 }

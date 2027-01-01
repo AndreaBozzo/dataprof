@@ -778,7 +778,7 @@ impl Profiler {
                 #[cfg(feature = "arrow")]
                 FileFormat::Csv => {
                     let bytes = data.as_ref();
-                    self.columnar_csv(Cursor::new(bytes), options, |engine, _| {
+                    self.columnar_csv(Cursor::new(bytes), Path::new(name), options, |engine, _| {
                         engine.analyze_csv_bytes(bytes, name)
                     })
                     .map_err(|e| {
@@ -1323,7 +1323,7 @@ impl Profiler {
     ) -> Result<ProfileReport, DataProfilerError> {
         use std::io::Seek;
         (&file).rewind()?;
-        self.columnar_csv(file, options, |engine, file| {
+        self.columnar_csv(file, file_path, options, |engine, file| {
             engine.analyze_csv_opened_file(file, file_path)
         })
     }
@@ -1332,6 +1332,7 @@ impl Profiler {
     fn columnar_csv<R: Read>(
         &self,
         mut reader: R,
+        label: &Path,
         options: &AnalysisOptions,
         run: impl FnOnce(dataprof_parquet::ArrowProfiler, R) -> Result<ProfileReport, DataProfilerError>,
     ) -> Result<ProfileReport, DataProfilerError> {
@@ -1341,8 +1342,12 @@ impl Profiler {
                 CsvSourceMetadata::configured(delimiter),
             ),
             None => {
-                let mut reader = std::io::BufReader::new(&mut reader);
-                dataprof_csv::skip_lines(&mut reader, self.lines_to_skip())?;
+                let (reader, _) = dataprof_csv::prepare_csv(
+                    &mut reader,
+                    self.lines_to_skip(),
+                    self.config.csv_encoding,
+                    &label.to_string_lossy(),
+                )?;
                 let mut reader = CsvTextReader::new(reader, self.config.csv_encoding);
                 let (detection, _) =
                     dataprof_csv::detect_delimiter_detailed_with_head(&mut reader)?;
@@ -1431,15 +1436,15 @@ fn map_csv_encoding_error(
     err: DataProfilerError,
     diagnose: impl FnOnce() -> Option<dataprof_csv::EncodingDiagnostic>,
 ) -> DataProfilerError {
-    if !is_utf8_error(&err) {
+    // A BOM already identified an unsupported encoding on the opened source.
+    // Only the single-byte guesses still benefit from sniffing the full sample.
+    if matches!(&err, DataProfilerError::EncodingError { guess, .. } if guess.parse::<CsvEncoding>().is_err())
+        || !is_utf8_error(&err)
+    {
         return err;
     }
     match diagnose() {
-        Some(diagnostic) => DataProfilerError::EncodingError {
-            path: file_path.display().to_string(),
-            detail: diagnostic.detail(),
-            guess: diagnostic.guess.to_string(),
-        },
+        Some(diagnostic) => diagnostic.into_error(&file_path.to_string_lossy()),
         // The bytes turned out to be valid UTF-8 (fault beyond the sniff window,
         // or a mislabeled failure) — keep the original error rather than guess.
         None => err,
