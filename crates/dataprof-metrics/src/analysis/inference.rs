@@ -499,6 +499,10 @@ impl ValueQualityCounters {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LexicalTally {
     patterns: super::patterns::PatternTallies,
+    /// Patterns of whole numbers held as floats, without the `.0`: a column of
+    /// card numbers with a null is a float column in pandas. Recorded for
+    /// [`Self::sensitive_pattern`] alone, so reports name no new pattern.
+    whole_floats: super::patterns::PatternTallies,
     /// Each value's [`LexicalClass`]: the `type_homogeneity` a profile reports.
     forms: TypeHomogeneity,
     true_count: usize,
@@ -750,6 +754,7 @@ impl LexicalTally {
         self.locale_numbers += other.locale_numbers;
         self.quality.merge(&other.quality);
         self.patterns.merge(&other.patterns);
+        self.whole_floats.merge(&other.whole_floats);
     }
 
     /// Counts of true and false tokens over every value recorded.
@@ -759,7 +764,7 @@ impl LexicalTally {
 
     /// Heap memory held by decimal-scale and pattern counters.
     pub fn heap_bytes(&self) -> usize {
-        self.quality.heap_bytes() + self.patterns.heap_bytes()
+        self.quality.heap_bytes() + self.patterns.heap_bytes() + self.whole_floats.heap_bytes()
     }
 
     /// The patterns among every value recorded, ranked for `locale` as
@@ -770,6 +775,30 @@ impl LexicalTally {
         locale: Option<crate::types::Locale>,
     ) -> Vec<crate::types::Pattern> {
         self.patterns.detect(self.values_checked(), locale)
+    }
+
+    /// The highest-confidence sensitive pattern matched over every value
+    /// recorded in this tally, using the same predicate as the
+    /// `sensitive_pattern` finding (#1711).
+    pub fn sensitive_pattern(&self, locale: Option<crate::types::Locale>) -> Option<String> {
+        // A column can hold both forms of a number. No pattern matches a value
+        // with its `.0` and without it, so the sum counts each value once.
+        let mut patterns = self.patterns.clone();
+        patterns.merge(&self.whole_floats);
+        patterns.sensitive_pattern(self.values_checked(), locale)
+    }
+
+    /// Record the patterns of a whole number held as a float, as the integer
+    /// it is. See [`Self::sensitive_pattern`].
+    pub(crate) fn record_whole_float(&mut self, numeric: NumericToken) {
+        // Past 2^53 a float no longer tells neighbouring integers apart.
+        if let NumericToken::Float(value) = numeric
+            && value.fract() == 0.0
+            && value.abs() <= 9_007_199_254_740_992.0
+        {
+            self.whole_floats
+                .record(&(value as i64).to_string(), true, None);
+        }
     }
 
     /// Non-null values recorded in this tally: the denominator of every

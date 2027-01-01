@@ -118,8 +118,11 @@ pub struct GroupTracker<G> {
     slash: SlashTally,
     /// Patterns over the grouping column's text rows as written, matching
     /// `ValueCountsAccumulator` (canonicalization drops a leading `+`).
+    /// Skipped when the caller passes the whole-column decision from
+    /// `ColumnState::sensitive_pattern` (#1711).
     written: PatternTallies,
     written_rows: usize,
+    track_written: bool,
     unsupported: bool,
     buckets: Vec<BucketEntry<G>>,
     /// Fast zero-allocation lookup for keys with `month_first == None`.
@@ -141,6 +144,7 @@ impl<G> GroupTracker<G> {
             slash: SlashTally::default(),
             written: PatternTallies::default(),
             written_rows: 0,
+            track_written: true,
             unsupported: false,
             buckets: Vec::new(),
             plain_index: HashMap::new(),
@@ -148,6 +152,15 @@ impl<G> GroupTracker<G> {
             buf: Vec::new(),
             month_buf: Vec::new(),
         }
+    }
+
+    /// Skip per-row pattern tallying on the grouping column when the caller
+    /// already scans it in a whole-table `ColumnState` and supplies that
+    /// decision to [`Self::finish_with_sensitive`] (#1711).
+    #[doc(hidden)]
+    pub fn without_written_patterns(mut self) -> Self {
+        self.track_written = false;
+        self
     }
 
     /// Name of the grouping column.
@@ -249,12 +262,14 @@ impl<G> GroupTracker<G> {
             return self.observe_null(new_group);
         }
 
-        let parsed_integer = matches!(
-            cell.numeric,
-            NumericToken::IntegerI64 { .. } | NumericToken::IntegerU64(_)
-        );
-        self.written.record(cell.trimmed, parsed_integer, None);
-        self.written_rows += 1;
+        if self.track_written {
+            let parsed_integer = matches!(
+                cell.numeric,
+                NumericToken::IntegerI64 { .. } | NumericToken::IntegerU64(_)
+            );
+            self.written.record(cell.trimmed, parsed_integer, None);
+            self.written_rows += 1;
+        }
 
         if !float32_values && cell.trimmed.contains('/') {
             let reading = slash_reading(cell.trimmed);
@@ -430,8 +445,21 @@ impl<G> GroupTracker<G> {
     /// buckets that map to the same canonical key under the final order, run
     /// the sensitivity check, and sort groups deterministically by key.
     pub fn finish(
+        self,
+        locale: Option<Locale>,
+        merge_group: impl FnMut(&mut G, G),
+        finish_group: impl FnMut(G) -> (usize, Vec<ColumnProfile>),
+    ) -> Result<ProfileGroups, DataProfilerError> {
+        self.finish_with_sensitive(locale, None, merge_group, finish_group)
+    }
+
+    /// Like [`Self::finish`], applying a pre-computed whole-table sensitive
+    /// pattern decision for the grouping column (#1711).
+    #[doc(hidden)]
+    pub fn finish_with_sensitive(
         mut self,
         locale: Option<Locale>,
+        column_sensitive: Option<&str>,
         mut merge_group: impl FnMut(&mut G, G),
         mut finish_group: impl FnMut(G) -> (usize, Vec<ColumnProfile>),
     ) -> Result<ProfileGroups, DataProfilerError> {
@@ -456,6 +484,10 @@ impl<G> GroupTracker<G> {
                 None
             };
             return Ok(ProfileGroups::exceeded(columns, self.limit, slash_order));
+        }
+
+        if let Some(reason) = column_sensitive {
+            return Ok(ProfileGroups::withheld(columns, self.limit, reason));
         }
 
         // Fold buckets under the winning day/month reading. Without ambiguous

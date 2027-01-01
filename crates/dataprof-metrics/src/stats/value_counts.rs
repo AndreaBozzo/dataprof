@@ -15,10 +15,7 @@ use std::collections::HashMap;
 
 #[cfg(feature = "arrow")]
 use arrow_array::{Array, cast::AsArray};
-use dataprof_core::{
-    ColumnValueCounts, DataProfilerError, Locale, SENSITIVE_PATTERN_MIN_CONFIDENCE, ValueCountItem,
-    is_sensitive_pattern,
-};
+use dataprof_core::{ColumnValueCounts, DataProfilerError, Locale, ValueCountItem};
 
 use super::canonical_value::{
     NULL_TAG, encode_text_month_first, encode_tracked_cell, sample_value,
@@ -190,6 +187,30 @@ impl ValueCountsAccumulator {
         declared_decimal: bool,
         float32_values: bool,
     ) {
+        self.observe_classified_cell_inner(raw, cell, declared_decimal, float32_values, true);
+    }
+
+    /// Like [`Self::observe_classified_cell`], skipping the redundant written-row
+    /// pattern tally when the owning [`ColumnState`](crate::ColumnState) already
+    /// records every cell in its `LexicalTally` (#1711).
+    pub(crate) fn observe_classified_cell_without_patterns(
+        &mut self,
+        raw: &str,
+        cell: ClassifiedCell<'_>,
+        declared_decimal: bool,
+        float32_values: bool,
+    ) {
+        self.observe_classified_cell_inner(raw, cell, declared_decimal, float32_values, false);
+    }
+
+    fn observe_classified_cell_inner(
+        &mut self,
+        raw: &str,
+        cell: ClassifiedCell<'_>,
+        declared_decimal: bool,
+        float32_values: bool,
+        record_written_patterns: bool,
+    ) {
         if self.unsupported || self.is_exceeded() {
             return;
         }
@@ -198,12 +219,14 @@ impl ValueCountsAccumulator {
             return;
         }
 
-        let parsed_integer = matches!(
-            cell.numeric,
-            NumericToken::IntegerI64 { .. } | NumericToken::IntegerU64(_)
-        );
-        self.written.record(cell.trimmed, parsed_integer, None);
-        self.written_rows += 1;
+        if record_written_patterns {
+            let parsed_integer = matches!(
+                cell.numeric,
+                NumericToken::IntegerI64 { .. } | NumericToken::IntegerU64(_)
+            );
+            self.written.record(cell.trimmed, parsed_integer, None);
+            self.written_rows += 1;
+        }
 
         if !float32_values && cell.trimmed.contains('/') {
             let reading = slash_reading(cell.trimmed);
@@ -339,6 +362,16 @@ impl ValueCountsAccumulator {
     /// Finalize into the report representation, applying the sensitivity check
     /// over the rows and over the held distinct values.
     pub fn finish(&self, locale: Option<Locale>) -> ColumnValueCounts {
+        self.finish_with_sensitive(locale, None)
+    }
+
+    /// Finalize using a pre-computed whole-column sensitive pattern decision
+    /// from `ColumnState::sensitive_pattern` when available (#1711).
+    pub(crate) fn finish_with_sensitive(
+        &self,
+        locale: Option<Locale>,
+        sensitive: Option<&str>,
+    ) -> ColumnValueCounts {
         let active = match &self.month_first {
             Some(month_first) if reads_month_first(self.slash.order()) => month_first,
             _ => &self.day_first,
@@ -352,6 +385,10 @@ impl ValueCountsAccumulator {
                 ColumnValueCounts::exceeded(self.limit)
             };
         };
+
+        if let Some(pattern_name) = sensitive {
+            return ColumnValueCounts::withheld(self.limit, pattern_name);
+        }
 
         let mut values: Vec<ValueCountItem> = map
             .iter()
@@ -380,7 +417,8 @@ pub(crate) fn detect_sensitive_value_pattern(
     values: &[ValueCountItem],
     locale: Option<Locale>,
 ) -> Option<String> {
-    sensitive_pattern(written, written_rows, locale)
+    written
+        .sensitive_pattern(written_rows, locale)
         .or_else(|| sensitive_value_pattern(values, locale))
 }
 
@@ -397,31 +435,9 @@ fn sensitive_value_pattern(values: &[ValueCountItem], locale: Option<Locale>) ->
         by_value.record(value, false, locale);
         rows += item.count;
     }
-    sensitive_pattern(&by_row, rows, locale)
-        .or_else(|| sensitive_pattern(&by_value, values.len(), locale))
-}
-
-/// The highest-confidence pattern of `tallies` that the `sensitive_pattern`
-/// finding reports, if any.
-fn sensitive_pattern(
-    tallies: &PatternTallies,
-    total: usize,
-    locale: Option<Locale>,
-) -> Option<String> {
-    let mut sensitive: Vec<_> = tallies
-        .detect(total, locale)
-        .into_iter()
-        .filter(|pattern| {
-            pattern.confidence >= SENSITIVE_PATTERN_MIN_CONFIDENCE
-                && is_sensitive_pattern(&pattern.category, &pattern.name)
-        })
-        .collect();
-    sensitive.sort_by(|a, b| {
-        b.confidence
-            .total_cmp(&a.confidence)
-            .then_with(|| a.name.cmp(&b.name))
-    });
-    sensitive.into_iter().next().map(|pattern| pattern.name)
+    by_row
+        .sensitive_pattern(rows, locale)
+        .or_else(|| by_value.sensitive_pattern(values.len(), locale))
 }
 
 #[cfg(test)]

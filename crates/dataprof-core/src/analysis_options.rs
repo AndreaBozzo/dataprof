@@ -236,6 +236,21 @@ impl AnalysisOptions {
         &self.group_value_bounds
     }
 
+    /// Whether a column can appear in an output that withholds sensitive values
+    /// (`value_counts`, `value_bounds`, `group_value_bounds`, `group_by`, or
+    /// `unique_keys`), so pattern tallies must run even when the `patterns`
+    /// metric pack is omitted (#1711).
+    pub fn needs_sensitivity_check(&self, column: &str) -> bool {
+        self.value_counts.contains_key(column)
+            || self.value_bounds.contains_key(column)
+            || self.group_value_bounds.contains_key(column)
+            || self.group_by.as_deref() == Some(column)
+            || self
+                .unique_keys
+                .iter()
+                .any(|group| group.iter().any(|name| name == column))
+    }
+
     /// Validate the requested value bounds and value-count caps. Missing
     /// bound columns remain a gate decision, as for a check on an older report.
     pub fn validate_value_counts_limits(&self) -> Result<(), DataProfilerError> {
