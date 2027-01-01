@@ -297,6 +297,7 @@ def test_parity_with_cli_across_all_policy_files_and_keys(
                     "max_row_count_growth": 25.0,
                     "forbid_value_changes": ["id", "category"],
                     "forbid_new_values": ["category"],
+                    "forbid_date_format_changes": ["event_date"],
                     "forbid_date_regression": ["event_date"],
                     "max_date_lag_increase": {"event_date": 2},
                     "max_unchanged_days": 5,

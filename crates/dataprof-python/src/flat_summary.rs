@@ -400,6 +400,8 @@ fn column_to_py<'py>(py: Python<'py>, col: &FlatColumn) -> PyResult<Bound<'py, P
     dict.set_item("locale_number_count", col.locale_number_count)?;
     dict.set_item("zero_padded_count", col.zero_padded_count)?;
     dict.set_item("dot_grouped_count", col.dot_grouped_count)?;
+    dict.set_item("date_formats", &col.date_formats)?;
+    dict.set_item("has_native_dates", col.has_native_dates)?;
     dict.set_item("numeric_date_count", col.numeric_date_count)?;
     dict.set_item(
         "numeric_date_form",

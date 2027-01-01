@@ -508,6 +508,8 @@ pub struct LexicalTally {
     zero_padded: usize,
     /// Numeric values written as one dot group, such as `27.977` (#433).
     dot_grouped: usize,
+    recorded_formats: std::collections::BTreeMap<&'static str, usize>,
+    pub(crate) has_native_dates: bool,
     /// Calendar days and timestamps written in compact form.
     compact_dates: usize,
     epochs: usize,
@@ -653,6 +655,9 @@ impl LexicalTally {
             LexicalClass::Date => {
                 self.inferred_dates += usize::from(inferred_date);
                 let parsed = extract_year(value).is_some();
+                let format = recorded_date_format(trimmed, date_format, parsed);
+                *self.recorded_formats.entry(format).or_default() += 1;
+                self.has_native_dates |= !written_as_text;
                 self.quality.temporal_hint_matches += usize::from(parsed);
                 // Date invalid_count uses the raw parse count even without quality.
                 if !quality {
@@ -731,6 +736,10 @@ impl LexicalTally {
         self.integers += other.integers;
         self.zero_padded += other.zero_padded;
         self.dot_grouped += other.dot_grouped;
+        for (&format, count) in &other.recorded_formats {
+            *self.recorded_formats.entry(format).or_default() += count;
+        }
+        self.has_native_dates |= other.has_native_dates;
         self.compact_dates += other.compact_dates;
         self.epochs += other.epochs;
         self.compact_epochs += other.compact_epochs;
@@ -884,6 +893,13 @@ impl LexicalTally {
     /// group (`27.977`), which a profile reports as `dot_grouped_count`.
     pub fn dot_grouped_count(&self) -> usize {
         self.dot_grouped
+    }
+
+    pub(crate) fn recorded_date_formats(&self) -> std::collections::BTreeMap<String, usize> {
+        self.recorded_formats
+            .iter()
+            .map(|(&name, &count)| (name.to_owned(), count))
+            .collect()
     }
 
     fn extend_epoch_range(&mut self, min: i64, max: i64) {
@@ -1251,6 +1267,50 @@ struct Classified {
     date_format: Option<usize>,
 }
 
+// The quality tally groups short years together and skips some spellings.
+// Keep its indices intact and name every lexical date separately here.
+fn recorded_date_format(value: &str, quality_index: Option<usize>, parsed: bool) -> &'static str {
+    match quality_index {
+        Some(0) => return "YYYY-MM-DD",
+        Some(MONTH_NAME_FORMAT) => return "month_name",
+        Some(YEAR_MONTH_FORMAT) => return "year_month",
+        Some(TWO_DIGIT_FORMAT) if value.chars().any(char::is_alphabetic) => return "month_name",
+        _ => {}
+    }
+    let short = quality_index == Some(TWO_DIGIT_FORMAT);
+    let timed = usize::from(value.contains(':'));
+    let mut parts = value.split(['-', '/', '.']);
+    let first = parts.next().expect("split yields one part");
+    let year_first = first.chars().count() == 4;
+    let names = match value.as_bytes()[first.len()] {
+        b'-' if year_first => ["YYYY-MM-DD", "YYYY-MM-DD hh:mm"],
+        b'/' if year_first => ["YYYY/MM/DD", "YYYY/MM/DD hh:mm"],
+        b'-' if short => ["NN-NN-YY", "NN-NN-YY hh:mm"],
+        b'.' if short => ["NN.NN.YY", "NN.NN.YY hh:mm"],
+        b'-' => ["NN-NN-YYYY", "NN-NN-YYYY hh:mm"],
+        b'.' => ["NN.NN.YYYY", "NN.NN.YYYY hh:mm"],
+        _ => {
+            // Once a calendar parse succeeds, only a part above twelve
+            // can force the order. Invalid dates prove neither order.
+            let exceeds_month = |part: &str| part.len() == 2 && part > "12";
+            let second = parts.next().expect("slash month or day");
+            match (
+                parsed && exceeds_month(first),
+                parsed && exceeds_month(second),
+                short,
+            ) {
+                (true, _, true) => ["DD/MM/YY", "DD/MM/YY hh:mm"],
+                (true, _, false) => ["DD/MM/YYYY", "DD/MM/YYYY hh:mm"],
+                (_, true, true) => ["MM/DD/YY", "MM/DD/YY hh:mm"],
+                (_, true, false) => ["MM/DD/YYYY", "MM/DD/YYYY hh:mm"],
+                (_, _, true) => ["NN/NN/YY", "NN/NN/YY hh:mm"],
+                (_, _, false) => ["NN/NN/YYYY", "NN/NN/YYYY hh:mm"],
+            }
+        }
+    };
+    names[timed]
+}
+
 fn classify(value: &str) -> Classified {
     if let Ok(n) = value.parse::<i64>() {
         return Classified {
@@ -1550,6 +1610,57 @@ mod tests {
         quantities.merge(&LexicalTally::from_values(&["007"]));
         assert_eq!(quantities.data_type(), DataType::String);
         assert_eq!(quantities.zero_padded_count(), 1);
+    }
+
+    #[test]
+    fn recorded_formats_cover_every_date_and_merge() {
+        let cases = [
+            ("2026-1-2", "YYYY-MM-DD"),
+            ("2026/1/2", "YYYY/MM/DD"),
+            ("1/13/2026", "MM/DD/YYYY"),
+            ("13/1/2026", "DD/MM/YYYY"),
+            ("1/2/2026", "NN/NN/YYYY"),
+            ("31/31/2026", "NN/NN/YYYY"),
+            ("13-1-2026", "NN-NN-YYYY"),
+            ("13.1.2026", "NN.NN.YYYY"),
+            ("1/13/26", "MM/DD/YY"),
+            ("13/1/26", "DD/MM/YY"),
+            ("1/2/26", "NN/NN/YY"),
+            ("13-01-26", "NN-NN-YY"),
+            ("13.01.26", "NN.NN.YY"),
+            ("13-01-26 8:30", "NN-NN-YY hh:mm"),
+            ("13.01.26 8:30", "NN.NN.YY hh:mm"),
+            ("1/13/26 8:30", "MM/DD/YY hh:mm"),
+            ("13/1/26 8:30", "DD/MM/YY hh:mm"),
+            ("1/2/26 8:30", "NN/NN/YY hh:mm"),
+            ("15-Jan-26", "month_name"),
+            ("January 15, 2026", "month_name"),
+            ("2026-01", "year_month"),
+            ("2026-01-15T10:20:30Z", "YYYY-MM-DD hh:mm"),
+            ("2026-01-15 10:20", "YYYY-MM-DD hh:mm"),
+            ("1/15/2026 8:30", "MM/DD/YYYY hh:mm"),
+            ("15/1/2026 8:30", "DD/MM/YYYY hh:mm"),
+            ("1/2/2026 8:30", "NN/NN/YYYY hh:mm"),
+            ("15-1-2026 8:30", "NN-NN-YYYY hh:mm"),
+            ("15.1.2026 8:30", "NN.NN.YYYY hh:mm"),
+            ("2026/1/15 8:30", "YYYY/MM/DD hh:mm"),
+        ];
+        let mut wrong = vec![];
+        let mut merged = LexicalTally::default();
+        for (value, name) in cases.into_iter().rev() {
+            let one = LexicalTally::from_values(&[value]);
+            if one.recorded_formats.get(name) != Some(&1) {
+                wrong.push((value, name, one.recorded_date_formats()));
+            }
+            merged.merge(&one);
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+        let whole = LexicalTally::from_values(&cases.map(|(v, _)| v));
+        assert_eq!(whole.recorded_formats, merged.recorded_formats);
+        assert_eq!(
+            whole.recorded_formats.values().sum::<usize>(),
+            whole.type_homogeneity().date
+        );
     }
 
     #[test]

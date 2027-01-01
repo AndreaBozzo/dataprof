@@ -42,6 +42,7 @@ mod csv_without_records;
 mod date_age_gate;
 mod date_column_names;
 mod date_consistency;
+mod date_format_gate;
 mod date_gap_gate;
 mod date_lag_gate;
 mod date_regression_gate;

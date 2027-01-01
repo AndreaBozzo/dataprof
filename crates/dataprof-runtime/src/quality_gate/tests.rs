@@ -113,6 +113,31 @@ fn complete_report() -> ProfileReport {
         .build()
 }
 
+#[test]
+fn ambiguous_slash_order_only_covers_the_same_year_width() {
+    let report = |format: &str| {
+        let mut report = complete_report();
+        let col = &mut report.column_profiles[0];
+        col.data_type = DataType::Date;
+        col.date_formats = Some(BTreeMap::from([(format.into(), 5)]));
+        report
+    };
+    let base = ReportSide::from_report(&report("NN/NN/YYYY"));
+    let policy = QualityPolicy::new().forbid_date_format_changes(["id"]);
+    let mut wrong = vec![];
+    for (name, want) in [
+        ("MM/DD/YYYY", Verdict::Pass),
+        ("DD/MM/YY", Verdict::Fail),
+        ("DD/MM/YYYY hh:mm", Verdict::Fail),
+    ] {
+        let result = policy.evaluate_against(&report(name), &base).unwrap();
+        if result.verdict != want {
+            wrong.push((name, result.checks));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
 fn truncated_report() -> ProfileReport {
     ReportAssembler::new(
         source(),
@@ -273,6 +298,7 @@ fn every_rule_leaves_a_check_when_there_are_no_columns() {
         max_null_count_increase_any: _,
         forbid_value_changes: _,
         forbid_new_values: _,
+        forbid_date_format_changes: _,
         forbid_date_regression: _,
         max_date_lag_increase: _,
         max_unchanged_days: _,
@@ -319,6 +345,7 @@ fn every_rule_leaves_a_check_when_there_are_no_columns() {
         new().max_null_count_increase_any(5),
         new().forbid_value_changes(["id"]),
         new().forbid_new_values(["id"]),
+        new().forbid_date_format_changes(["id"]),
         new().forbid_date_regression(["id"]),
         new().max_date_lag_increase("id", 2),
         new().max_unchanged_days(2),
@@ -368,6 +395,7 @@ fn first_run_records_every_change_rule_without_deciding_it() {
         .max_null_count_increase_any(8)
         .forbid_value_changes(["id"])
         .forbid_new_values(["id"])
+        .forbid_date_format_changes(["id"])
         .forbid_date_regression(["id"])
         .max_date_lag_increase("id", 2)
         .max_unchanged_days(2)
@@ -408,6 +436,7 @@ fn first_run_records_every_change_rule_without_deciding_it() {
             (CheckCode::ForbidValueChanges, Some("id"), None),
             (CheckCode::ForbidNewValues, Some("id"), None),
             (CheckCode::ForbidDateRegression, Some("id"), None),
+            (CheckCode::ForbidDateFormatChanges, Some("id"), None),
             (CheckCode::MaxDateLagIncrease, Some("id"), None),
             (CheckCode::MaxUnchangedDays, None, None),
             (CheckCode::MaxDistinctDrop, Some("id"), None),

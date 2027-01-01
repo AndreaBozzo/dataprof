@@ -276,6 +276,7 @@ _CHECK_POLICY_DEFAULTS: dict[str, _Any] = {
     "max_null_count_increase": None,
     "forbid_value_changes": None,
     "forbid_new_values": None,
+    "forbid_date_format_changes": None,
     "forbid_date_regression": None,
     "max_date_lag_increase": None,
     "max_unchanged_days": None,
@@ -1312,6 +1313,7 @@ class ProfileReport:
         max_null_count_increase: _Mapping[str, int] | int | None = None,
         forbid_value_changes: _Sequence[str] | None = None,
         forbid_new_values: _Sequence[str] | None = None,
+        forbid_date_format_changes: _Sequence[str] | None = None,
         forbid_date_regression: _Sequence[str] | None = None,
         max_date_lag_increase: _Mapping[str, int] | None = None,
         max_unchanged_days: int | None = None,
@@ -1582,6 +1584,8 @@ class ProfileReport:
             forbid_value_changes: Literal column names whose canonical values
                 must match the baseline. The check needs comparable fingerprints
                 from complete reads on both sides. It detects accidental changes.
+            forbid_date_format_changes: Date columns that must keep to the baseline's
+                text formats (0.17+). One value in a new format fails. Padding is ignored.
             forbid_date_regression: Literal date column names whose newest date
                 (``max_datetime``) must not move earlier than the baseline's.
                 Equal and later dates pass; an earlier date fails with the
@@ -1766,6 +1770,7 @@ class ProfileReport:
             "max_null_count_increase": max_null_count_increase,
             "forbid_value_changes": forbid_value_changes,
             "forbid_new_values": forbid_new_values,
+            "forbid_date_format_changes": forbid_date_format_changes,
             "forbid_date_regression": forbid_date_regression,
             "max_date_lag_increase": max_date_lag_increase,
             "max_unchanged_days": max_unchanged_days,

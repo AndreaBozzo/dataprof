@@ -201,7 +201,7 @@
         },
         "unexpected_values": {
           "$ref": "#/$defs/UnexpectedValuesEvidence",
-          "description": "Unexpected-value evidence for a failed `allowed_values` or\n`forbid_new_values` check (#1067)."
+          "description": "Unexpected-value evidence for a failed `allowed_values` or\n`forbid_new_values` check (#1067), or format names and counts for\n`forbid_date_format_changes` (0.17+)."
         },
         "violation_count": {
           "description": "Observed values outside this particular failed bound.",
@@ -376,6 +376,11 @@
         {
           "const": "forbid_date_regression",
           "description": "A date column's newest date must not move earlier than the baseline's.",
+          "type": "string"
+        },
+        {
+          "const": "forbid_date_format_changes",
+          "description": "No new text date format may appear in a named column (0.17+).",
           "type": "string"
         },
         {

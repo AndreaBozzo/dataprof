@@ -228,6 +228,8 @@ class ColumnProfile:
     #: the count did not run, including a report written before dataprof
     #: recorded it.
     dot_grouped_count: int | None
+    date_formats: dict[str, int] | None
+    has_native_dates: bool
     #: Numeric values matching any compact or epoch form, or None if unmeasured.
     numeric_date_count: int | None
     #: The shared reading behind the numeric_dates finding, if any.

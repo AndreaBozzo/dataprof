@@ -104,7 +104,7 @@ class QualityCheck:
     #: when no baseline column was paired.
     baseline_column: str | None = None
     #: Unexpected-value evidence carried on a failed ``allowed_values`` or
-    #: ``forbid_new_values`` check.
+    #: ``forbid_new_values`` check, or format counts for ``forbid_date_format_changes``.
     unexpected_values: dict[str, _Any] | None = None
     #: The key of the group the requirement concerns, one value per grouping
     #: column, with ``None`` for a null. ``None`` on a check about the table.
@@ -475,6 +475,7 @@ class _Policy:
                 "max_null_percentage_increase, max_null_count_increase, max_distinct_drop, "
                 "max_mean_change, "
                 "forbid_value_changes, forbid_new_values, forbid_date_regression, "
+                "forbid_date_format_changes, "
                 "max_date_lag_increase, max_unchanged_days, max_row_count_drop, "
                 "max_row_count_growth, forbid_removed_columns, forbid_added_columns, "
                 "forbid_removed in groups) needs a baseline report to compare against",

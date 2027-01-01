@@ -46,8 +46,8 @@ class _RuleCase:
             return {"max_distinct_drop": {column: 0.0}}
         if self.code == "max_mean_change":
             return {"max_mean_change": {column: 0.0}}
-        if self.code == "forbid_date_regression":
-            return {"forbid_date_regression": [column]}
+        if self.code in ("forbid_date_regression", "forbid_date_format_changes"):
+            return {self.code: [column]}
         if self.code == "max_date_lag_increase":
             return {"max_date_lag_increase": {column: 0}}
         raise AssertionError(f"unexpected rule {self.code}")
@@ -93,6 +93,15 @@ _RULES = (
         cur_name="GDP",
         base_rows="1948,10\n1949,20\n",
         cur_rows="1948,10\n1949,30\n",
+    ),
+    _RuleCase(
+        label="forbid_date_format_changes",
+        code="forbid_date_format_changes",
+        base_name="published_at",
+        cur_name="published_at",
+        base_rows="1,2026-06-01\n2,2026-06-10\n",
+        cur_rows="1,06/01/2026\n2,06/15/2026\n",
+        ref_date="2026-06-12",
     ),
     _RuleCase(
         label="forbid_date_regression",

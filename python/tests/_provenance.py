@@ -12,7 +12,8 @@ def without_native_type(columns: Any) -> Any:
     Arrow, polars and Parquet, the dtype for pandas, none for text inputs. Two
     routes over the same data declare different types by definition, so the
     field is provenance and stays outside the serialized-value parity
-    comparison. Takes a list of column mappings, or a mapping of them by name.
+    comparison. ``has_native_dates`` says the same of single values. Takes a
+    list of column mappings, or a mapping of them by name.
     """
     if isinstance(columns, dict):
         return {name: _strip(column) for name, column in columns.items()}
@@ -20,7 +21,11 @@ def without_native_type(columns: Any) -> Any:
 
 
 def _strip(column: dict[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in column.items() if key != "native_type"}
+    return {
+        key: value
+        for key, value in column.items()
+        if key not in ("native_type", "has_native_dates")
+    }
 
 
 def as_sampled(report: Any, ratio: float = 0.2) -> Any:

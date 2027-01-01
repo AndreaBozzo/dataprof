@@ -696,6 +696,31 @@ counts. Dates, statistics and timeliness checks derived from slash dates in
 0.12 reports can differ from 0.11 reports of the same data. The field is
 additive and not `required`, so stored v1 reports remain valid.
 
+## Date format counts (0.17+)
+
+Both report dialects carry `date_formats` on scalar columns. Each lexical
+date contributes once, including dates in mostly text columns. Counts sum
+to `type_homogeneity.date` regardless of the metrics requested. The empty
+map means no dates were seen. Absence means unrecorded. Only format names
+and counts appear in the map.
+
+* `YYYY-MM-DD` and `YYYY/MM/DD` cover year-first dates.
+* `MM/DD/YYYY` and `DD/MM/YYYY` require a unique calendar reading.
+  `NN/NN/YYYY` covers both readings or neither.
+* `NN-NN-YYYY` and `NN.NN.YYYY` leave day and month order open.
+* The same year-last names with `YY` cover two-digit years. Inference
+  requires two-digit days and months for short years with dots or dashes.
+* `month_name` includes `15-Jan-26`. `year_month` follows inference.
+
+A time adds ` hh:mm` regardless of precision, offset or separator.
+Padding does not change a name. Native dates contribute their rendered
+form. `has_native_dates` is present when true, including for typed values
+in columns without a declared native date type. Like `native_type`, it is
+provenance and outside the numeric equality contract: a Parquet date column
+has it, and the same dates read from CSV do not. The baseline rule
+`forbid_date_format_changes` skips such comparisons with `not_assessed`.
+Its failure samples contain format names and row counts.
+
 ## v1 additive change: `locale_number_count`
 
 Both dialects carry an optional integer `locale_number_count` on each column
@@ -2312,7 +2337,8 @@ already counted as null adds no evidence. Writers omit an empty list.
 An older Arrow-capable report without this definition is comparable on the
 shared columns outside this list. On affected columns, the null count and
 percentage increase rules, `max_distinct_drop`, `max_mean_change`,
-`forbid_value_changes` and `forbid_date_regression` return `definition_not_comparable` with
+`forbid_value_changes`, `forbid_date_format_changes` (0.17+) and
+`forbid_date_regression` return `definition_not_comparable` with
 `definition: "struct_parent_nulls"`; `max_date_lag_increase` returns that
 reason only when both reports record a date lag, and `not_in_baseline` against
 an older report without `date_lag_days`. The

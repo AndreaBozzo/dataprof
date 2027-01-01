@@ -1,0 +1,132 @@
+{
+  "analysis_settings": {
+    "columns": {
+      "selection": "all"
+    },
+    "metric_packs": [
+      "schema"
+    ],
+    "pattern_locale": "none",
+    "temporal_pairs": []
+  },
+  "column_profiles": [
+    {
+      "data_type": "Integer",
+      "dot_grouped_count": 0,
+      "fingerprint": "b809ea213e2301bb42847200a9c2f43c",
+      "locale_number_count": 0,
+      "name": "i",
+      "null_count": 0,
+      "numeric_date_count": 0,
+      "patterns": null,
+      "stats": "None",
+      "total_count": 1,
+      "type_homogeneity": {
+        "boolean": 0,
+        "date": 0,
+        "numeric": 1,
+        "text": 0
+      },
+      "unique_count": 1,
+      "unique_count_is_approximate": false,
+      "zero_padded_count": 0
+    },
+    {
+      "data_type": "Date",
+      "dot_grouped_count": 0,
+      "fingerprint": "b5883b9c270ef87c4e92c766179472a5",
+      "locale_number_count": 0,
+      "name": "v",
+      "null_count": 0,
+      "patterns": null,
+      "stats": "None",
+      "total_count": 1,
+      "type_homogeneity": {
+        "boolean": 0,
+        "date": 1,
+        "numeric": 0,
+        "text": 0
+      },
+      "unique_count": 1,
+      "unique_count_is_approximate": false,
+      "zero_padded_count": 0
+    }
+  ],
+  "content_seen": {
+    "first": "2027-01-01",
+    "last": "2027-01-01"
+  },
+  "data_source": {
+    "csv_metadata": {
+      "delimiter": ",",
+      "delimiter_detection": {
+        "delimiter": ",",
+        "header_fields": 2
+      }
+    },
+    "format": "csv",
+    "name": "csv_bytes",
+    "size_bytes": 17,
+    "type": "bytes"
+  },
+  "execution": {
+    "bytes_consumed": 17,
+    "columns_detected": 2,
+    "engine": "columnar",
+    "error_count": 0,
+    "memory_peak_mb": 22.83984375,
+    "ragged_row_count": 0,
+    "recovery_events": [],
+    "rows_processed": 1,
+    "sampling_applied": false,
+    "scan_time_ms": 9,
+    "source_exhausted": true,
+    "throughput_rows_sec": 111.11111111111111,
+    "unterminated_quote": false
+  },
+  "generator": {
+    "commit": "225a00d07be8e2245fe27a7734ec7d2d0ab313d6",
+    "dirty": false,
+    "version": "0.16.0"
+  },
+  "id": "4be3bbea-dc2b-43f5-b957-e900dbbf2384",
+  "metric_semantics": {
+    "accuracy_comparison": "exact_values",
+    "accuracy_scoring": "rules_only",
+    "column_fingerprint": "xxh3_128_sum_v1",
+    "completeness_scoring": "cell_share",
+    "date_forms": "two_digit_years",
+    "date_statistics": "every_value",
+    "decimal_separator_values": "numbers",
+    "declared_text_typing": "every_value_numeric",
+    "distinct_ratio_units": "non_null_values",
+    "json_number_reading": "literal_digits",
+    "key_column_source": "declared",
+    "key_uniqueness_units": "non_null_values",
+    "null_tokens": "common_markers",
+    "outlier_spread": "nonzero_iqr",
+    "outlier_units": "tested_values",
+    "pattern_match_count": "validated",
+    "precision_scoring": "diagnostic_literal_scale",
+    "range_rule_count": "violating_values",
+    "row_fingerprint": "xxh3_128_row_sum_v1",
+    "sampled_score_estimator": "population_weighted",
+    "shape_moments": "adjusted_sample",
+    "slash_date_consistency": "majority_order",
+    "statistic_rounding": "four_decimals_twelve_significant",
+    "struct_parent_nulls": "propagated",
+    "temporal_pair_order": "timestamp",
+    "text_length_unit": "unicode_scalar",
+    "timeliness_staleness": "declared_only",
+    "value_facts": "scan_tallies"
+  },
+  "quality_status": {
+    "state": "not_requested"
+  },
+  "row_fingerprint": "1f3b8340d3e9d4cb4b4e69487e8d0c2c",
+  "schema_version": 1,
+  "source_identity": {
+    "content_sha256": "b28e6961be6c99c6bc0bcd41a1ab028eca436d8889a5cf90c0b1dfedefb1d96a"
+  },
+  "timestamp": "2027-01-01T12:33:00.190620600+00:00"
+}

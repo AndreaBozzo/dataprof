@@ -779,6 +779,7 @@ fn a_rule_about_the_table_is_refused_inside_groups() {
         ("require_metrics", json!(["quality"])),
         ("max_quality_score_drop", json!(1)),
         ("max_dimension_score_drops", json!({"completeness": 1})),
+        ("forbid_date_format_changes", json!(["d"])),
         ("max_date_lag_increase", json!({"d": 1})),
         ("max_unchanged_days", json!(1)),
         ("require_columns", json!(["a"])),

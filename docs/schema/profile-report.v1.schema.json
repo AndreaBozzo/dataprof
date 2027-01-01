@@ -207,6 +207,18 @@
         "data_type": {
           "$ref": "#/$defs/DataType"
         },
+        "date_formats": {
+          "additionalProperties": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "description": "Counts by lexical date format (0.17+). Empty when no dates were seen,\nabsent when unrecorded. Native dates count under their rendered form.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
         "dot_grouped_count": {
           "description": "Of the values `type_homogeneity` counted as `numeric`, how many are\nwritten as one dot group: one to three digits, a dot and three digits,\nsuch as `27.977` (#433).\n\nThey read as decimals, while in a locale that groups thousands with a\ndot `27.977` is twenty-seven thousand. When every numeric value of a\n`float` column has this form, the `ambiguous_dot_grouping` finding\nnames the column, since its statistics may be a thousandth of the\nsource's values. A column whose source declared a type other than text,\nsuch as an Arrow `double`, records `Some(0)`; a pandas `object` or\n`category` column declares none. A value read from a typed array, such\nas a pandas `object` column of floats, is never counted.\n\nCounted over the same values as `type_homogeneity`, and present\nwhenever it is. `None` means the count did not run, including a report\nwritten before dataprof recorded it; `Some(0)` means none were found.",
           "format": "uint",
@@ -222,6 +234,10 @@
           "minLength": 32,
           "pattern": "^[0-9a-f]{32}$",
           "type": "string"
+        },
+        "has_native_dates": {
+          "description": "A date came from a typed scalar, including in an undeclared Python column.",
+          "type": "boolean"
         },
         "invalid_count": {
           "description": "Non-null values that failed the column type's raw validity predicate:\nnon-finite or malformed numbers on numeric columns, and values that do\nnot parse directly as calendar dates on date columns. The date predicate\nintentionally does not trim surrounding whitespace; descriptive date\nstatistics may normalize whitespace independently.\n\nFor numeric columns, `mean`/`std_dev` cover\n`total_count - null_count - invalid_count` values. For date columns,\nthis count audits the strict raw-value quality predicate. `None` means\nthe check did not run (another column type, or statistics skipped) —\nnever \"no invalid values\", which is `Some(0)`.",
@@ -2875,6 +2891,17 @@
         "data_type": {
           "$ref": "#/$defs/PythonDataType"
         },
+        "date_formats": {
+          "additionalProperties": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
         "dot_grouped_count": {
           "format": "uint",
           "minimum": 0,
@@ -2888,6 +2915,9 @@
           "minLength": 32,
           "pattern": "^[0-9a-f]{32}$",
           "type": "string"
+        },
+        "has_native_dates": {
+          "type": "boolean"
         },
         "invalid_count": {
           "format": "uint",

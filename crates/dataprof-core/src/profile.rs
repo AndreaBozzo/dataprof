@@ -184,6 +184,13 @@ pub struct ColumnProfile {
     /// written before dataprof recorded it; `Some(0)` means none were found.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dot_grouped_count: Option<usize>,
+    /// Counts by lexical date format (0.17+). Empty when no dates were seen,
+    /// absent when unrecorded. Native dates count under their rendered form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date_formats: Option<std::collections::BTreeMap<String, usize>>,
+    /// A date came from a typed scalar, including in an undeclared Python column.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_native_dates: bool,
     /// Numeric values matching any compact or epoch form, including mixed forms.
     /// Counted on string, integer and mixed lexical float columns. Absent when unmeasured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -258,6 +265,8 @@ impl ColumnProfile {
             locale_number_count: None,
             zero_padded_count: None,
             dot_grouped_count: None,
+            date_formats: None,
+            has_native_dates: false,
             numeric_date_count: None,
             numeric_date_form: None,
             pattern_values_checked: None,
@@ -1588,6 +1597,8 @@ mod tests {
             locale_number_count: None,
             zero_padded_count: None,
             dot_grouped_count: None,
+            date_formats: None,
+            has_native_dates: false,
             numeric_date_count: None,
             numeric_date_form: None,
             pattern_values_checked: None,
@@ -1654,6 +1665,8 @@ mod tests {
             locale_number_count: None,
             zero_padded_count: None,
             dot_grouped_count: None,
+            date_formats: None,
+            has_native_dates: false,
             numeric_date_count: None,
             numeric_date_form: None,
             pattern_values_checked: None,
@@ -1698,6 +1711,8 @@ mod tests {
             locale_number_count: None,
             zero_padded_count: None,
             dot_grouped_count: None,
+            date_formats: None,
+            has_native_dates: false,
             numeric_date_count: None,
             numeric_date_form: None,
             pattern_values_checked: None,

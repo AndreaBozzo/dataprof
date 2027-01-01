@@ -29,6 +29,7 @@ The workflow above includes fields added in 0.14. Choose explicit checks for the
 | Question | Profiling option or gate rule |
 |---|---|
 | Did a feed stop advancing? | `max_date_age={"published_at": 3}`; `reference_date=` fixes the profiling clock |
+| Did a date column start using a new text format? | `baseline=...`, `forbid_date_format_changes=["date"]` (0.17+) |
 | Did a date column roll back to an older extract? | `baseline=...`, `forbid_date_regression=["published_at"]` (0.15.1+) |
 | Is a period missing inside its date range? | `max_date_gap={"published_at": 1}` checks consecutive distinct days |
 | Did a numeric column leave its range or pick up a sentinel value? | `min_value={"value": 0}`, `max_value={"value": 1000}` |
