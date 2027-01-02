@@ -562,7 +562,7 @@ pub struct StreamingColumnCollection {
     group_value_bounds: BTreeMap<String, dataprof_core::ValueBounds>,
     composite_keys: crate::CompositeKeyTracker,
     groups: Option<GroupTracker<RowGroupState>>,
-    unchanged_ignore_columns: Vec<String>,
+    row_ignore_columns: Vec<String>,
     timeliness_window: TimelinessWindow,
     timeliness_clock_mode: TimelinessClockMode,
     temporal_pairs: TemporalPairTracker,
@@ -599,7 +599,7 @@ impl StreamingColumnCollection {
             group_value_bounds: BTreeMap::new(),
             composite_keys: crate::CompositeKeyTracker::default(),
             groups: None,
-            unchanged_ignore_columns: Vec::new(),
+            row_ignore_columns: Vec::new(),
             timeliness_window,
             timeliness_clock_mode,
             temporal_pairs: TemporalPairTracker::default(),
@@ -622,7 +622,7 @@ impl StreamingColumnCollection {
             .with_value_bounds(options.value_bounds())
             .with_unique_keys(options)
             .with_group_by(options)
-            .with_unchanged_ignore_columns(options.unchanged_ignore_columns())
+            .with_row_ignore_columns(options.row_ignore_columns())
             .with_timeliness(options)
     }
 
@@ -708,18 +708,18 @@ impl StreamingColumnCollection {
         self
     }
 
-    /// Exclude named columns from the whole-row fingerprint before any records
-    /// are processed (#1661).
-    pub fn with_unchanged_ignore_columns(mut self, columns: &[String]) -> Self {
+    /// Exclude named columns from whole-row measures (`duplicate_rows` and
+    /// `row_fingerprint`) before any records are processed (#1661, #1710).
+    pub fn with_row_ignore_columns(mut self, columns: &[String]) -> Self {
         let mut ignored = columns.to_vec();
         ignored.sort();
         ignored.dedup();
-        self.unchanged_ignore_columns = ignored;
+        self.row_ignore_columns = ignored;
         self
     }
 
-    fn is_unchanged_ignored(&self, column: &str) -> bool {
-        self.unchanged_ignore_columns
+    fn is_row_ignored(&self, column: &str) -> bool {
+        self.row_ignore_columns
             .binary_search_by(|name| name.as_str().cmp(column))
             .is_ok()
     }
@@ -1038,7 +1038,7 @@ impl StreamingColumnCollection {
         row_has_missing: &mut bool,
         introduced_column: &mut bool,
     ) {
-        let ignored_for_row_fp = self.is_unchanged_ignored(header);
+        let ignored_for_row = self.is_row_ignored(header);
         let stats = if let Some(stats) = self.columns.get_mut(header) {
             stats
         } else {
@@ -1050,13 +1050,15 @@ impl StreamingColumnCollection {
         };
         let observation = stats.state.observe_cell(cell);
         let present = observation.present;
-        if present.is_some() && !ignored_for_row_fp {
+        if present.is_some() && !ignored_for_row {
             self.row_cells.observe(&stats.state);
         }
         if let Some(signature) = &mut self.row_signature {
             *row_has_missing |= cell.is_missing();
             *row_has_null |= present.is_none();
-            signature.push_cell(cell, present.is_some());
+            if !ignored_for_row {
+                signature.push_cell(cell, present.is_some());
+            }
         }
         if self.composite_keys.is_enabled() {
             if cell.is_container() {
@@ -1115,7 +1117,7 @@ impl StreamingColumnCollection {
         self.row_fingerprint.clone().finish(
             self.columns
                 .iter()
-                .filter(|(name, _)| !self.is_unchanged_ignored(name))
+                .filter(|(name, _)| !self.is_row_ignored(name))
                 .map(|(_, stats)| &stats.state),
         )
     }
@@ -1220,7 +1222,7 @@ impl StreamingColumnCollection {
         };
         let row_duplicates = self.row_tracker.summary();
         let row_completeness = self.completeness_tracker.summary();
-        let ignored = &self.unchanged_ignore_columns;
+        let ignored = &self.row_ignore_columns;
         let row_fingerprint = self.row_fingerprint.finish(
             self.columns
                 .iter()
@@ -1328,8 +1330,8 @@ impl StreamingColumnCollection {
         );
         if self_rows > 0 && other_rows > 0 {
             assert_eq!(
-                self.unchanged_ignore_columns, other.unchanged_ignore_columns,
-                "cannot merge different unchanged_ignore_columns"
+                self.row_ignore_columns, other.row_ignore_columns,
+                "cannot merge different row_ignore_columns"
             );
         }
         let StreamingColumnCollection {
@@ -1351,16 +1353,16 @@ impl StreamingColumnCollection {
             group_value_bounds,
             composite_keys,
             groups,
-            unchanged_ignore_columns,
+            row_ignore_columns,
             timeliness_window,
             timeliness_clock_mode,
             temporal_pairs,
             ..
         } = other;
 
-        // The merged row hashes were made under the lists of the side with rows.
-        if self_rows == 0 && (other_rows > 0 || self.unchanged_ignore_columns.is_empty()) {
-            self.unchanged_ignore_columns = unchanged_ignore_columns;
+        // The merged row hashes and signatures were made under the lists of the side with rows.
+        if self_rows == 0 && (other_rows > 0 || self.row_ignore_columns.is_empty()) {
+            self.row_ignore_columns = row_ignore_columns;
         }
 
         if self_rows == 0 && self.columns.is_empty() && self.unique_count_exact_limits.is_empty() {
@@ -1382,10 +1384,19 @@ impl StreamingColumnCollection {
             self.semantic_hints = semantic_hints;
         }
 
-        // Signatures are positional over the record's own headers, so they
-        // only mean the same thing on both sides when both read the same
-        // columns in the same order. Captured before the orders are joined.
-        let schemas_match = self.ordered_names == ordered_names;
+        // Signatures are positional over the record's own non-ignored headers,
+        // so they only mean the same thing on both sides when both signed the
+        // same columns in the same order. Captured before the orders are joined.
+        let is_ignored = |name: &String| {
+            self.row_ignore_columns
+                .binary_search_by(|col| col.as_str().cmp(name.as_str()))
+                .is_ok()
+        };
+        let schemas_match = self
+            .ordered_names
+            .iter()
+            .filter(|name| !is_ignored(name))
+            .eq(ordered_names.iter().filter(|name| !is_ignored(name)));
 
         // Captured before the incoming columns are inserted below.
         let self_was_fresh = self_rows == 0 && self.columns.is_empty();
@@ -2150,7 +2161,7 @@ mod tests {
         let headers = vec!["id".to_string(), "meta".to_string()];
         let part = |id: &str, meta: &str| {
             let ignored = ["meta".to_string()];
-            let mut part = StreamingColumnCollection::new().with_unchanged_ignore_columns(&ignored);
+            let mut part = StreamingColumnCollection::new().with_row_ignore_columns(&ignored);
             part.process_record(&headers, [id.to_string(), meta.to_string()]);
             part
         };

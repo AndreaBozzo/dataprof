@@ -1,4 +1,4 @@
-"""Exclude named columns from the whole-row comparison for ``max_unchanged_days`` (#1661)."""
+"""Exclude named columns from every whole-row measure (#1661, #1710)."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ from dataprof._dataprof import ProfilerConfig
 from dataprof.check import __main__ as entrypoint
 
 IGNORE = ["_dlt_load_id", "_dlt_id"]
+ISSUE_IGNORE = ["_load_id", "_row_id"]
 
 
 def _dlt_rows(count: int, tag: str) -> dict[str, list[Any]]:
@@ -33,6 +34,32 @@ def _dlt_rows(count: int, tag: str) -> dict[str, list[Any]]:
         "_dlt_load_id": [f"1735{tag}.001" for _ in range(count)],
         "_dlt_id": [f"dlt_{tag}_{i:04d}" for i in range(count)],
     }
+
+
+def _issue_1710_rows(
+    unique_count: int = 200,
+    *,
+    with_loader: bool = True,
+    date_and_uuid: bool = False,
+) -> dict[str, list[Any]]:
+    ids: list[int] = []
+    amounts: list[int] = []
+    load_ids: list[str] = []
+    row_ids: list[str] = []
+    labels = ("2026-12-30", "2026-12-31") if date_and_uuid else ("load_a", "load_b")
+    for day_idx, day in enumerate(labels):
+        for i in range(unique_count):
+            ids.append(i)
+            amounts.append(i % 7)
+            load_ids.append(day)
+            row_ids.append(
+                f"00000000-0000-4000-8000-{day_idx:04d}{i:08d}"
+                if date_and_uuid
+                else f"row-{day_idx}-{i:04d}"
+            )
+    if with_loader:
+        return {"id": ids, "amount": amounts, "_load_id": load_ids, "_row_id": row_ids}
+    return {"id": ids, "amount": amounts}
 
 
 def _records(rows: dict[str, list[Any]]) -> list[dict[str, Any]]:
@@ -55,24 +82,19 @@ def _jsonl(rows: dict[str, list[Any]]) -> str:
 def _sqlite_records(rows: dict[str, list[Any]]) -> list[dict[str, Any]]:
     con = sqlite3.connect(":memory:")
     try:
-        con.execute(
-            "CREATE TABLE items (id INTEGER, city TEXT, amount INTEGER, "
-            "_dlt_load_id TEXT, _dlt_id TEXT)"
+        cols = list(rows)
+        col_defs = ", ".join(
+            f'"{name}" {"INTEGER" if rows[name] and isinstance(rows[name][0], int) else "TEXT"}'
+            for name in cols
         )
+        placeholders = ", ".join("?" for _ in cols)
+        con.execute(f"CREATE TABLE items ({col_defs})")
         con.executemany(
-            "INSERT INTO items VALUES (?, ?, ?, ?, ?)",
-            list(
-                zip(
-                    rows["id"],
-                    rows["city"],
-                    rows["amount"],
-                    rows["_dlt_load_id"],
-                    rows["_dlt_id"],
-                    strict=True,
-                )
-            ),
+            f"INSERT INTO items VALUES ({placeholders})",
+            list(zip(*rows.values(), strict=True)),
         )
-        cur = con.execute("SELECT id, city, amount, _dlt_load_id, _dlt_id FROM items")
+        select_cols = ", ".join(f'"{name}"' for name in cols)
+        cur = con.execute(f"SELECT {select_cols} FROM items")
         names = [desc[0] for desc in cur.description]
         return [dict(zip(names, row, strict=True)) for row in cur.fetchall()]
     finally:
@@ -155,6 +177,81 @@ def _routes() -> dict[str, RouteBuilder]:
     return routes
 
 
+def test_twice_loaded_table_across_every_route(tmp_path: Path) -> None:
+    with_loader = _issue_1710_rows(200, with_loader=True, date_and_uuid=False)
+    with_date_uuid = _issue_1710_rows(200, with_loader=True, date_and_uuid=True)
+    without_loader = _issue_1710_rows(200, with_loader=False)
+    wrong: list[tuple[Any, ...]] = []
+
+    for route, run in _routes().items():
+        clean = run(tmp_path, f"{route}_clean", without_loader, {})
+        plain = run(tmp_path, f"{route}_plain", with_loader, {})
+        ignored = run(
+            tmp_path,
+            f"{route}_ign",
+            with_loader,
+            {"row_ignore_columns": ["_row_id", "_load_id", "_row_id"]},
+        )
+
+        assert plain.quality is not None and plain.quality.uniqueness is not None
+        assert clean.quality is not None and clean.quality.uniqueness is not None
+        assert ignored.quality is not None and ignored.quality.uniqueness is not None
+
+        if plain.quality.uniqueness["duplicate_rows"] != 0:
+            wrong.append((route, "plain_dupes", plain.quality.uniqueness))
+        if plain.check(max_duplicate_rows=0).verdict != "pass":
+            wrong.append((route, "plain_verdict"))
+
+        if ignored.quality.uniqueness["duplicate_rows"] != 200:
+            wrong.append((route, "ign_dupes", ignored.quality.uniqueness))
+        if ignored.quality.uniqueness["rows_checked"] != 400:
+            wrong.append((route, "ign_rows_checked", ignored.quality.uniqueness))
+        if ignored.quality_score != clean.quality_score or ignored.quality_score != 87.5:
+            wrong.append((route, "score", ignored.quality_score, clean.quality_score))
+        ign_q = ignored.quality_summary()
+        clean_q = clean.quality_summary()
+        if (
+            ign_q is None
+            or clean_q is None
+            or ign_q["uniqueness"] != clean_q["uniqueness"]
+            or ign_q["uniqueness"] != 50.0
+        ):
+            wrong.append((route, "uniqueness_score", ign_q, clean_q))
+        finding_codes = {f.code for f in ignored.findings().findings}
+        if "duplicate_rows" not in finding_codes:
+            wrong.append((route, "finding_missing", finding_codes))
+        gate = ignored.check(max_duplicate_rows=0)
+        if gate.verdict != "fail" or gate.checks[0].observed != 200:
+            wrong.append((route, "gate", gate.verdict, gate.checks[0].observed))
+        if not ignored.analysis_settings or ignored.analysis_settings.get("row_ignore_columns") != [
+            "_load_id",
+            "_row_id",
+        ]:
+            wrong.append((route, "settings", ignored.analysis_settings))
+
+        # Exact #1710 date + UUID loader columns: ignored columns stay in the
+        # report (so Timeliness/Validity are assessed on them), while duplicate
+        # count, uniqueness score, finding and gate all match.
+        date_uuid_ign = run(
+            tmp_path,
+            f"{route}_du",
+            with_date_uuid,
+            {"row_ignore_columns": ISSUE_IGNORE},
+        )
+        assert date_uuid_ign.quality is not None and date_uuid_ign.quality.uniqueness is not None
+        du_q = date_uuid_ign.quality_summary()
+        if (
+            date_uuid_ign.quality.uniqueness["duplicate_rows"] != 200
+            or du_q is None
+            or du_q["uniqueness"] != 50.0
+            or "duplicate_rows" not in {f.code for f in date_uuid_ign.findings().findings}
+            or date_uuid_ign.check(max_duplicate_rows=0).verdict != "fail"
+        ):
+            wrong.append((route, "date_uuid", date_uuid_ign.quality.uniqueness, du_q))
+
+    assert not wrong, wrong
+
+
 def test_replace_load_across_every_route(tmp_path: Path) -> None:
     base_rows = _dlt_rows(500, "0001")
     replaced_rows = _dlt_rows(500, "0002")
@@ -182,10 +279,10 @@ def test_replace_load_across_every_route(tmp_path: Path) -> None:
         # With both columns ignored (unsorted + duplicate), replace load fails after 82 days.
         opts = {
             "reference_date": "2026-01-01",
-            "unchanged_ignore_columns": ["_dlt_load_id", "_dlt_id", "_dlt_load_id"],
+            "row_ignore_columns": ["_dlt_load_id", "_dlt_id", "_dlt_load_id"],
         }
         base = run(tmp_path, f"{route}_i0", base_rows, opts)
-        if not base.analysis_settings or base.analysis_settings.get("unchanged_ignore_columns") != [
+        if not base.analysis_settings or base.analysis_settings.get("row_ignore_columns") != [
             "_dlt_id",
             "_dlt_load_id",
         ]:
@@ -200,7 +297,7 @@ def test_replace_load_across_every_route(tmp_path: Path) -> None:
 
         next_opts = {
             "reference_date": "2026-03-24",
-            "unchanged_ignore_columns": IGNORE,
+            "row_ignore_columns": IGNORE,
         }
         for case, rows, expected_verdict, expected_days, carries_first in [
             ("replace_same", replaced_rows, "fail", 82, True),
@@ -243,30 +340,28 @@ def test_entry_points_and_argument_validation(tmp_path: Path) -> None:
     csv_path = tmp_path / "data.csv"
     csv_path.write_text(_csv(rows), encoding="utf-8")
 
-    via_profile = dp.profile(csv_path, unchanged_ignore_columns=IGNORE)
-    via_file = dp.profile_file(csv_path, unchanged_ignore_columns=IGNORE)
+    via_profile = dp.profile(csv_path, row_ignore_columns=IGNORE)
+    via_file = dp.profile_file(csv_path, row_ignore_columns=IGNORE)
     cols = list(IGNORE)
-    builder = dp.Profiler().unchanged_ignore_columns(cols)
+    builder = dp.Profiler().row_ignore_columns(cols)
     cols.clear()
     via_builder = builder.profile(csv_path)
-    cfg = ProfilerConfig(unchanged_ignore_columns=IGNORE)
-    assert cfg.unchanged_ignore_columns == IGNORE
+    cfg = ProfilerConfig(row_ignore_columns=IGNORE)
+    assert cfg.row_ignore_columns == IGNORE
     assert via_profile.row_fingerprint == via_file.row_fingerprint == via_builder.row_fingerprint
 
     for bad in ("_dlt_id", [123], {"_dlt_id"}):
         bad_arg: Any = bad
-        with pytest.raises(
-            TypeError, match="unchanged_ignore_columns must be a list of column names"
-        ):
-            dp.profile(rows, unchanged_ignore_columns=bad_arg)
+        with pytest.raises(TypeError, match="row_ignore_columns must be a list of column names"):
+            dp.profile(rows, row_ignore_columns=bad_arg)
     bad_str: Any = "_dlt_id"
-    with pytest.raises(TypeError, match="unchanged_ignore_columns must be a list of column names"):
-        dp.Profiler().unchanged_ignore_columns(bad_str).profile(rows)
+    with pytest.raises(TypeError, match="row_ignore_columns must be a list of column names"):
+        dp.Profiler().row_ignore_columns(bad_str).profile(rows)
 
     wrong: list[tuple[Any, ...]] = []
     for route, run in _routes().items():
         try:
-            run(tmp_path, f"{route}_missing", rows, {"unchanged_ignore_columns": ["nope"]})
+            run(tmp_path, f"{route}_missing", rows, {"row_ignore_columns": ["nope"]})
             wrong.append((route, "accepted_missing"))
         except ValueError:
             pass
@@ -275,7 +370,7 @@ def test_entry_points_and_argument_validation(tmp_path: Path) -> None:
                 tmp_path,
                 f"{route}_all",
                 rows,
-                {"unchanged_ignore_columns": list(rows)},
+                {"row_ignore_columns": list(rows)},
             )
             wrong.append((route, "accepted_all"))
         except ValueError:
@@ -283,7 +378,7 @@ def test_entry_points_and_argument_validation(tmp_path: Path) -> None:
     assert not wrong, wrong
 
 
-def test_values_nested_late_duplicates_and_scans(tmp_path: Path) -> None:
+def test_values_nested_late_duplicates_shapes_and_scans(tmp_path: Path) -> None:
     wrong: list[tuple[Any, ...]] = []
 
     # All-null, text, date, nested (JSONL + Arrow + polars), late JSONL key.
@@ -292,31 +387,31 @@ def test_values_nested_late_duplicates_and_scans(tmp_path: Path) -> None:
         format="csv",
         content_digest=False,
         reference_date="2026-01-01",
-        unchanged_ignore_columns=["meta"],
+        row_ignore_columns=["meta"],
     )
     csv_date = dp.profile(
         b"id,val,meta\n1,a,2026-01-01\n2,b,2026-01-02\n",
         format="csv",
         content_digest=False,
         reference_date="2026-02-15",
-        unchanged_ignore_columns=["meta"],
+        row_ignore_columns=["meta"],
     )
     jsonl_late_nested = dp.profile(
         b'{"id":1,"val":"a"}\n{"id":2,"val":"b","meta":{"run":2,"tags":[1,2]}}\n',
         format="jsonl",
         content_digest=False,
         reference_date="2026-02-15",
-        unchanged_ignore_columns=["meta"],
+        row_ignore_columns=["meta"],
     )
     arrow_nested = dp.profile(
         pa.table({"id": [1, 2], "val": ["a", "b"], "meta": [{"run": 1}, {"run": 2}]}),
         reference_date="2026-02-15",
-        unchanged_ignore_columns=["meta"],
+        row_ignore_columns=["meta"],
     )
     polars_nested = dp.profile(
         pl.DataFrame({"id": [1, 2], "val": ["a", "b"], "meta": [[1, 2], [3]]}),
         reference_date="2026-02-15",
-        unchanged_ignore_columns=["meta"],
+        row_ignore_columns=["meta"],
     )
     for label, rep in [
         ("date", csv_date),
@@ -329,30 +424,86 @@ def test_values_nested_late_duplicates_and_scans(tmp_path: Path) -> None:
         if rep.check(baseline=csv_null, max_unchanged_days=10).verdict != "fail":
             wrong.append((label, "verdict"))
 
-    # Duplicate rows once ignored column is excluded.
+    # Duplicate rows once ignored column is excluded:
+    # both row_fingerprint and duplicate_rows follow it.
     dup1 = dp.profile(
         {"id": [1, 1, 2], "meta": ["a", "b", "c"]},
         reference_date="2026-01-01",
-        unchanged_ignore_columns=["meta"],
+        row_ignore_columns=["meta"],
     )
     dup2 = dp.profile(
         {"id": [2, 1, 1], "meta": ["x", "y", "z"]},
         reference_date="2026-02-15",
-        unchanged_ignore_columns=["meta"],
+        row_ignore_columns=["meta"],
     )
     dup3 = dp.profile(
         {"id": [1, 2, 2], "meta": ["a", "b", "c"]},
         reference_date="2026-02-15",
-        unchanged_ignore_columns=["meta"],
+        row_ignore_columns=["meta"],
     )
     if dup1.row_fingerprint != dup2.row_fingerprint or dup1.row_fingerprint == dup3.row_fingerprint:
         wrong.append(
             ("duplicates", dup1.row_fingerprint, dup2.row_fingerprint, dup3.row_fingerprint)
         )
-    assert dup1.quality is not None
-    assert dup1.quality.uniqueness is not None
-    if dup1.quality.uniqueness["duplicate_rows"] != 0:
+    assert dup1.quality is not None and dup1.quality.uniqueness is not None
+    if dup1.quality.uniqueness["duplicate_rows"] != 1:
         wrong.append(("duplicates_metric", dup1.quality.uniqueness))
+
+    # Shapes: boundary collision, all-kept-null, completeness unchanged by ignored nulls.
+    boundary = dp.profile(
+        {"a": ["a", "a|b"], "meta": ["x1", "x2"], "b": ["b|c", "c"]},
+        row_ignore_columns=["meta"],
+    )
+    assert boundary.quality is not None and boundary.quality.uniqueness is not None
+    if boundary.quality.uniqueness["duplicate_rows"] != 0:
+        wrong.append(("boundary_collision", boundary.quality.uniqueness))
+
+    all_kept_null = dp.profile(
+        {"a": [None, None], "b": [None, None], "meta": ["x1", "x2"]},
+        row_ignore_columns=["meta"],
+    )
+    assert all_kept_null.quality is not None and all_kept_null.quality.uniqueness is not None
+    if all_kept_null.quality.uniqueness["duplicate_rows"] != 1:
+        wrong.append(("all_kept_null", all_kept_null.quality.uniqueness))
+
+    # Completeness still counts nulls in ignored columns.
+    comp_data = {"id": [1, 1, 2], "meta": ["x1", None, "x3"]}
+    comp_plain = dp.profile(comp_data)
+    comp_ign = dp.profile(comp_data, row_ignore_columns=["meta"])
+    assert comp_plain.quality is not None and comp_plain.quality.completeness is not None
+    assert comp_ign.quality is not None and comp_ign.quality.completeness is not None
+    if (
+        comp_ign.quality.completeness["complete_records_ratio"]
+        != comp_plain.quality.completeness["complete_records_ratio"]
+    ):
+        wrong.append(
+            ("completeness_moved", comp_plain.quality.completeness, comp_ign.quality.completeness)
+        )
+
+    # Exact limit boundary: 50 distinct kept rows twice (100 rows), limit=60.
+    rows_50 = _issue_1710_rows(50, with_loader=True)
+    lim_plain = dp.profile(rows_50, duplicate_rows_exact_limit=60)
+    lim_ign = dp.profile(rows_50, duplicate_rows_exact_limit=60, row_ignore_columns=ISSUE_IGNORE)
+    assert lim_plain.quality is not None and lim_plain.quality.uniqueness is not None
+    assert lim_ign.quality is not None and lim_ign.quality.uniqueness is not None
+    if (
+        not lim_plain.quality.uniqueness["duplicate_rows_approximate"]
+        or lim_ign.quality.uniqueness["duplicate_rows_approximate"]
+        or lim_ign.quality.uniqueness["duplicate_rows"] != 50
+    ):
+        wrong.append(
+            ("exact_limit_boundary", lim_plain.quality.uniqueness, lim_ign.quality.uniqueness)
+        )
+
+    # group_by with row_ignore_columns.
+    grouped = dp.profile(
+        {"region": ["EU", "EU", "US", "US"], "id": [1, 1, 2, 2], "meta": ["a", "b", "c", "d"]},
+        group_by="region",
+        row_ignore_columns=["meta"],
+    )
+    assert grouped.quality is not None and grouped.quality.uniqueness is not None
+    if grouped.quality.uniqueness["duplicate_rows"] != 2 or grouped.groups is None:
+        wrong.append(("group_by", grouped.quality.uniqueness, grouped.groups))
 
     # Projection with columns= that drops an ignored column across every route.
     rows = _dlt_rows(10, "0001")
@@ -361,7 +512,7 @@ def test_values_nested_late_duplicates_and_scans(tmp_path: Path) -> None:
             tmp_path,
             f"{route}_proj",
             rows,
-            {"columns": ["id", "city"], "unchanged_ignore_columns": IGNORE},
+            {"columns": ["id", "city"], "row_ignore_columns": IGNORE},
         )
         if list(rep.column_profiles) != ["id", "city"] or rep.row_fingerprint is not None:
             wrong.append((route, "projection", list(rep.column_profiles), rep.row_fingerprint))
@@ -372,76 +523,142 @@ def test_values_nested_late_duplicates_and_scans(tmp_path: Path) -> None:
         format="csv",
         content_digest=False,
         max_rows=5,
-        unchanged_ignore_columns=IGNORE,
+        row_ignore_columns=IGNORE,
     )
     if partial.row_fingerprint is not None:
         wrong.append(("partial", partial.row_fingerprint))
 
-    # Single thread vs multi-thread (>= 6000 cells).
-    big = _dlt_rows(1500, "0001")
+    # Single thread vs multi-thread on a large twice-loaded CSV (> 8192 rows so batches split).
+    big = _issue_1710_rows(5_000, with_loader=True)
     big_csv = _csv(big).encode()
-    t1 = dp.profile(big_csv, format="csv", threads=1, unchanged_ignore_columns=IGNORE)
-    t4 = dp.profile(big_csv, format="csv", threads=4, unchanged_ignore_columns=IGNORE)
-    t4_arrow = dp.profile(pa.table(big), threads=4, unchanged_ignore_columns=IGNORE)
-    if not t1.row_fingerprint or not (
-        t1.row_fingerprint == t4.row_fingerprint == t4_arrow.row_fingerprint
+    t1 = dp.profile(big_csv, format="csv", threads=1, row_ignore_columns=ISSUE_IGNORE)
+    t3 = dp.profile(big_csv, format="csv", threads=3, row_ignore_columns=ISSUE_IGNORE)
+    t3_arrow = dp.profile(pa.table(big), threads=3, row_ignore_columns=ISSUE_IGNORE)
+    assert t1.quality is not None and t1.quality.uniqueness is not None
+    assert t3.quality is not None and t3.quality.uniqueness is not None
+    assert t3_arrow.quality is not None and t3_arrow.quality.uniqueness is not None
+    if (
+        not t1.row_fingerprint
+        or not (t1.row_fingerprint == t3.row_fingerprint == t3_arrow.row_fingerprint)
+        or not (
+            t1.quality.uniqueness["duplicate_rows"]
+            == t3.quality.uniqueness["duplicate_rows"]
+            == t3_arrow.quality.uniqueness["duplicate_rows"]
+            == 5_000
+        )
     ):
-        wrong.append(("threads", t1.row_fingerprint, t4.row_fingerprint, t4_arrow.row_fingerprint))
+        wrong.append(
+            (
+                "threads",
+                t1.row_fingerprint,
+                t3.row_fingerprint,
+                t3_arrow.row_fingerprint,
+                t1.quality.uniqueness,
+                t3.quality.uniqueness,
+                t3_arrow.quality.uniqueness,
+            )
+        )
 
     assert not wrong, wrong
 
 
-def test_different_ignored_sets_digest_and_report_forms() -> None:
+def test_different_ignored_sets_score_drops_digest_and_report_forms() -> None:
     rows1 = _dlt_rows(5, "0001")
     rows2 = _dlt_rows(5, "0002")
     changed = _dlt_rows(5, "0002")
     changed["amount"][0] += 10
+    doubled = {k: rows1[k] + rows2[k] for k in rows1}
 
     base_none = dp.profile(rows1, reference_date="2026-01-01")
-    curr_one = dp.profile(rows2, reference_date="2026-03-24", unchanged_ignore_columns=["_dlt_id"])
-    curr_changed = dp.profile(
-        changed, reference_date="2026-03-24", unchanged_ignore_columns=["_dlt_id"]
-    )
+    curr_one = dp.profile(rows2, reference_date="2026-03-24", row_ignore_columns=["_dlt_id"])
+    curr_changed = dp.profile(changed, reference_date="2026-03-24", row_ignore_columns=["_dlt_id"])
     for label, curr in [("unchanged", curr_one), ("changed", curr_changed)]:
         res = curr.check(baseline=base_none, max_unchanged_days=30)
         (check,) = res.checks
         assert res.verdict == "inconclusive", label
         assert check.reason == {
             "reason": "setting_changed",
-            "setting": "unchanged_ignore_columns",
+            "setting": "row_ignore_columns",
         }, (label, check.reason)
+
+    # Different row_ignore_columns leave max_quality_score_drop and uniqueness drop unevaluated,
+    # while completeness drop still evaluates, and compare() flags configuration.row_ignore_columns.
+    diff_cmp = base_none.compare(curr_one)
+    assert diff_cmp["configuration"]["row_ignore_columns"] == {
+        "a": [],
+        "b": ["_dlt_id"],
+        "same": False,
+    }
+    score_res = curr_one.check(
+        baseline=base_none,
+        max_quality_score_drop=0.0,
+        max_dimension_score_drops={"uniqueness": 0.0, "completeness": 0.0},
+    )
+    by_key = {(c.code, c.dimension): c for c in score_res.checks}
+    assert by_key[("max_quality_score_drop", None)].reason == {
+        "reason": "setting_changed",
+        "setting": "row_ignore_columns",
+    }
+    assert by_key[("max_dimension_score_drop", "uniqueness")].reason == {
+        "reason": "setting_changed",
+        "setting": "row_ignore_columns",
+    }
+    assert by_key[("max_dimension_score_drop", "completeness")].status == "passed"
+
+    # Matching row_ignore_columns evaluate score drops normally.
+    base_ign = dp.profile(rows1, reference_date="2026-01-01", row_ignore_columns=IGNORE)
+    doubled_ign = dp.profile(doubled, reference_date="2026-01-02", row_ignore_columns=IGNORE)
+    same_cmp = base_ign.compare(doubled_ign)
+    assert same_cmp["configuration"]["row_ignore_columns"]["same"] is True
+    drop_res = doubled_ign.check(
+        baseline=base_ign,
+        max_quality_score_drop=0.0,
+        max_dimension_score_drops={"uniqueness": 0.0},
+    )
+    assert drop_res.verdict == "fail"
 
     # Equal content_sha256 settles unchanged even with different ignored sets.
     raw = _csv(rows1).encode()
     b_dig = dp.profile(raw, format="csv", reference_date="2026-01-01")
-    c_dig = dp.profile(
-        raw, format="csv", reference_date="2026-03-24", unchanged_ignore_columns=IGNORE
-    )
+    c_dig = dp.profile(raw, format="csv", reference_date="2026-03-24", row_ignore_columns=IGNORE)
     assert c_dig.check(baseline=b_dig, max_unchanged_days=30).verdict == "fail"
 
     # Default and empty list omit the field everywhere.
-    empty = dp.profile(rows1, reference_date="2026-01-01", unchanged_ignore_columns=[])
+    empty = dp.profile(rows1, reference_date="2026-01-01", row_ignore_columns=[])
     assert base_none.analysis_settings is not None
-    assert "unchanged_ignore_columns" not in base_none.analysis_settings
-    assert "unchanged_ignore_columns" not in json.loads(base_none.to_json())["analysis_settings"]
-    assert "unchanged_ignore_columns" not in base_none.to_dict()["analysis_settings"]
-    assert "unchanged_ignore_columns" not in base_none.compare(empty)["configuration"]
+    assert "row_ignore_columns" not in base_none.analysis_settings
+    assert "row_ignore_columns" not in json.loads(base_none.to_json())["analysis_settings"]
+    assert "row_ignore_columns" not in base_none.to_dict()["analysis_settings"]
+    assert "row_ignore_columns" not in base_none.compare(empty)["configuration"]
 
     # Round-trip canonical JSON and flat summary dict.
-    base_ign = dp.profile(rows1, reference_date="2026-01-01", unchanged_ignore_columns=IGNORE)
-    next_ign = dp.profile(rows2, reference_date="2026-03-24", unchanged_ignore_columns=IGNORE)
+    next_ign = dp.profile(rows2, reference_date="2026-03-24", row_ignore_columns=IGNORE)
     reloaded_json = dp.ProfileReport.from_json(base_ign.to_json())
     reloaded_dict = dp.ProfileReport.from_dict(base_ign.to_dict())
+    reloaded_doubled_json = dp.ProfileReport.from_json(doubled_ign.to_json())
+    reloaded_doubled_dict = dp.ProfileReport.from_dict(doubled_ign.to_dict())
     assert reloaded_json.analysis_settings is not None
     assert reloaded_dict.analysis_settings is not None
-    assert reloaded_json.analysis_settings["unchanged_ignore_columns"] == [
+    assert reloaded_json.analysis_settings["row_ignore_columns"] == [
         "_dlt_id",
         "_dlt_load_id",
     ]
-    assert reloaded_dict.analysis_settings["unchanged_ignore_columns"] == [
+    assert reloaded_dict.analysis_settings["row_ignore_columns"] == [
         "_dlt_id",
         "_dlt_load_id",
     ]
+    assert reloaded_doubled_json.check(max_duplicate_rows=0).verdict == "fail"
+    assert reloaded_doubled_dict.quality is not None
+    assert reloaded_doubled_dict.quality.uniqueness is not None
+    assert reloaded_doubled_dict.quality.uniqueness["duplicate_rows"] == 5
+    assert (
+        doubled_ign.check(
+            baseline=reloaded_dict,
+            max_quality_score_drop=0.0,
+            max_dimension_score_drops={"uniqueness": 0.0},
+        ).verdict
+        == "fail"
+    )
     assert next_ign.check(baseline=reloaded_json, max_unchanged_days=30).verdict == "fail"
     # Flat dict has no content_seen, so matching ignored sets gives
     # not_in_baseline (not setting_changed).
@@ -455,7 +672,14 @@ def test_different_ignored_sets_digest_and_report_forms() -> None:
     (legacy_check,) = next_ign.check(baseline=legacy, max_unchanged_days=30).checks
     assert legacy_check.reason == {
         "reason": "setting_changed",
-        "setting": "unchanged_ignore_columns",
+        "setting": "row_ignore_columns",
+    }
+    (legacy_u_check,) = next_ign.check(
+        baseline=legacy, max_dimension_score_drops={"uniqueness": 0.0}
+    ).checks
+    assert legacy_u_check.reason == {
+        "reason": "setting_changed",
+        "setting": "row_ignore_columns",
     }
 
 
@@ -468,11 +692,32 @@ def test_check_cli_flag(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
     changed["amount"][0] += 1
 
     flags = [
-        "--unchanged-ignore-column",
+        "--row-ignore-column",
         "_dlt_load_id",
-        "--unchanged-ignore-column",
+        "--row-ignore-column",
         "_dlt_id",
     ]
+
+    # Twice-loaded table fails --max-duplicate-rows 0 with --row-ignore-column, passes without.
+    twice_path = tmp_path / "twice.csv"
+    twice_path.write_text(_csv(_issue_1710_rows(50, with_loader=True)), encoding="utf-8")
+    assert entrypoint.main([str(twice_path), "--max-duplicate-rows", "0"]) == 0
+    capsys.readouterr()
+    assert (
+        entrypoint.main(
+            [
+                str(twice_path),
+                "--max-duplicate-rows",
+                "0",
+                "--row-ignore-column",
+                "_load_id",
+                "--row-ignore-column",
+                "_row_id",
+            ]
+        )
+        == 1
+    )
+    capsys.readouterr()
 
     def run(rows: dict[str, list[Any]], on: str, extra: list[str] | None = None) -> int:
         source.write_text(_csv(rows), encoding="utf-8")
@@ -503,7 +748,7 @@ def test_check_cli_flag(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
     assert run(changed, "2026-03-24") == 0
     assert json.loads(accepted.read_text(encoding="utf-8"))["content_seen"]["first"] == "2026-03-24"
 
-    # Starter policy derivation is unchanged and policy file rejects unchanged_ignore_columns.
+    # Starter policy derivation is unchanged and policy file rejects row_ignore_columns.
     policy_out = tmp_path / "derived.json"
     code = entrypoint.main(
         [
@@ -518,11 +763,11 @@ def test_check_cli_flag(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
     capsys.readouterr()
     assert code == 0
     derived = json.loads(policy_out.read_text(encoding="utf-8"))
-    assert "unchanged_ignore_columns" not in derived
+    assert "row_ignore_columns" not in derived
 
     bad_policy = tmp_path / "bad.json"
     bad_policy.write_text(
-        json.dumps({"max_unchanged_days": 30, "unchanged_ignore_columns": ["_dlt_id"]}),
+        json.dumps({"max_unchanged_days": 30, "row_ignore_columns": ["_dlt_id"]}),
         encoding="utf-8",
     )
     assert (

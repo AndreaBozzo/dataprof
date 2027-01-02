@@ -8676,10 +8676,12 @@ fn pack_gap(delta: &ReportDelta, dimension: Option<QualityDimension>) -> Option<
 /// The first setting a score reads that the two sides do not both record
 /// identically. The overall score reads every setting. A dimension reads the
 /// identifier hint, which retypes its columns and names the key uniqueness
-/// reads, except completeness, which counts nulls whatever the type. Accuracy
-/// also reads the positive hint, timeliness the temporal ones and its clock,
-/// and validity the locale, which ranks the detected patterns it scores. The
-/// clock is read only when `reads_clock` says the score depends on it (see
+/// reads, except completeness, which counts nulls whatever the type. Uniqueness
+/// also reads `row_ignore_columns`, which decides which columns enter
+/// `duplicate_rows` (reports without the field compare as ignoring nothing).
+/// Accuracy also reads the positive hint, timeliness the temporal ones and its
+/// clock, and validity the locale, which ranks the detected patterns it scores.
+/// The clock is read only when `reads_clock` says the score depends on it (see
 /// [`score_reads_clock`]): a side without a timeliness score records no
 /// clock, and an average without timeliness does not read one.
 fn setting_gap(
@@ -8758,6 +8760,14 @@ fn setting_gap(
                 configuration.timeliness_clock.a.as_ref(),
                 configuration.timeliness_clock.b.as_ref(),
             ),
+        ),
+        (
+            "row_ignore_columns",
+            reads(&[QualityDimension::Uniqueness]),
+            match &configuration.row_ignore_columns {
+                Some(cmp) => recorded(cmp.same),
+                None => Agreement::Same,
+            },
         ),
     ];
     settings

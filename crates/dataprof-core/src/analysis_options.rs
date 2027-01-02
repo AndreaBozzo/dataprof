@@ -59,7 +59,7 @@ pub struct AnalysisOptions {
     group_value_bounds: BTreeMap<String, crate::ValueBounds>,
     group_by: Option<String>,
     group_limit: Option<usize>,
-    unchanged_ignore_columns: Vec<String>,
+    row_ignore_columns: Vec<String>,
     null_values: NullValues,
     threads: Option<usize>,
 }
@@ -391,51 +391,51 @@ impl AnalysisOptions {
         &self.unique_keys
     }
 
-    /// Exclude the named columns from the whole-row fingerprint used by
-    /// `max_unchanged_days` (#1661).
+    /// Exclude the named columns from every whole-row measure: duplicate row
+    /// counting (`duplicate_rows`, its finding, `max_duplicate_rows`, and its
+    /// part of the score) and the whole-row fingerprint used by
+    /// `max_unchanged_days` (#1661, #1710).
     ///
     /// Stored sorted and deduplicated. Ignored columns stay in the report and
-    /// in every other rule and metric.
-    pub fn with_unchanged_ignore_columns(mut self, mut columns: Vec<String>) -> Self {
+    /// in every single-column, key, and record-completeness measure.
+    pub fn with_row_ignore_columns(mut self, mut columns: Vec<String>) -> Self {
         columns.sort();
         columns.dedup();
-        self.unchanged_ignore_columns = columns;
+        self.row_ignore_columns = columns;
         self
     }
 
-    /// Columns excluded from the whole-row fingerprint, sorted and deduplicated.
-    pub fn unchanged_ignore_columns(&self) -> &[String] {
-        &self.unchanged_ignore_columns
+    /// Columns excluded from whole-row measures, sorted and deduplicated.
+    pub fn row_ignore_columns(&self) -> &[String] {
+        &self.row_ignore_columns
     }
 
-    /// Whether `column` is excluded from the whole-row fingerprint.
-    pub fn is_unchanged_ignored(&self, column: &str) -> bool {
-        self.unchanged_ignore_columns
+    /// Whether `column` is excluded from whole-row measures.
+    pub fn is_row_ignored(&self, column: &str) -> bool {
+        self.row_ignore_columns
             .binary_search_by(|name| name.as_str().cmp(column))
             .is_ok()
     }
 
-    /// Validate `unchanged_ignore_columns` against the discovered source schema.
-    pub fn validate_unchanged_ignore_columns(
+    /// Validate `row_ignore_columns` against the discovered source schema.
+    pub fn validate_row_ignore_columns(
         &self,
         available: &[String],
     ) -> Result<(), DataProfilerError> {
-        if self.unchanged_ignore_columns.is_empty() {
+        if self.row_ignore_columns.is_empty() {
             return Ok(());
         }
-        for name in &self.unchanged_ignore_columns {
+        for name in &self.row_ignore_columns {
             if !available.contains(name) {
                 return Err(DataProfilerError::invalid_config(
-                    &format!(
-                        "unchanged_ignore_columns names column {name:?} absent from the source"
-                    ),
+                    &format!("row_ignore_columns names column {name:?} absent from the source"),
                     "Choose column names from the source schema.",
                 ));
             }
         }
-        if available.iter().all(|name| self.is_unchanged_ignored(name)) {
+        if available.iter().all(|name| self.is_row_ignored(name)) {
             return Err(DataProfilerError::invalid_config(
-                "unchanged_ignore_columns cannot ignore every column in the source",
+                "row_ignore_columns cannot ignore every column in the source",
                 "Leave at least one column in the whole-row comparison.",
             ));
         }
@@ -661,7 +661,7 @@ impl AnalysisOptions {
         self.validate_unique_keys(available)?;
         self.validate_value_counts(available)?;
         self.validate_group_by(available)?;
-        self.validate_unchanged_ignore_columns(available)?;
+        self.validate_row_ignore_columns(available)?;
         let Some(requested) = &self.columns else {
             return Ok(None);
         };

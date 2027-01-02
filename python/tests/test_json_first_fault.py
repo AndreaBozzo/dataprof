@@ -72,7 +72,7 @@ def test_invalid_utf8_names_its_line(tmp_path, policy):
         {"group_by": "a"},
         {"unique_keys": [["a"]]},
         {"value_counts": ["a"]},
-        {"unchanged_ignore_columns": ["a"]},
+        {"row_ignore_columns": ["a"]},
         {"unique_count_exact_limits": {"a": 5}},
     ],
     ids=lambda option: next(iter(option)),

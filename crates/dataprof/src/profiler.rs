@@ -90,9 +90,9 @@ pub struct ProfilerConfig {
     pub unique_keys: Vec<Vec<String>>,
     /// Maximum distinct keys retained per group.
     pub unique_keys_exact_limit: Option<usize>,
-    /// Columns excluded from the whole-row fingerprint used by
-    /// `max_unchanged_days` (#1661).
-    pub unchanged_ignore_columns: Vec<String>,
+    /// Columns excluded from whole-row measures (`duplicate_rows` and
+    /// `row_fingerprint`, #1661, #1710).
+    pub row_ignore_columns: Vec<String>,
     /// Columns whose numeric values are expected to be non-negative.
     pub positive_columns: Vec<String>,
     /// Columns that should be treated as semantic identifiers, not measures.
@@ -137,7 +137,7 @@ impl Default for ProfilerConfig {
             group_limit: None,
             unique_keys: Vec::new(),
             unique_keys_exact_limit: None,
-            unchanged_ignore_columns: Vec::new(),
+            row_ignore_columns: Vec::new(),
             positive_columns: Vec::new(),
             identifier_columns: Vec::new(),
             temporal_columns: Vec::new(),
@@ -525,12 +525,15 @@ impl Profiler {
         self
     }
 
-    /// Leave the named columns out of the whole-row fingerprint used by
-    /// `max_unchanged_days` (#1661).
+    /// Leave the named columns out of every whole-row measure: duplicate row
+    /// counting (`duplicate_rows`, its finding, `max_duplicate_rows`, and its
+    /// part of the score) and the whole-row fingerprint used by
+    /// `max_unchanged_days` (#1661, #1710).
     ///
-    /// Ignored columns stay in the report and in every other rule and metric.
-    pub fn unchanged_ignore_columns(mut self, columns: Vec<String>) -> Self {
-        self.config.unchanged_ignore_columns = columns;
+    /// Ignored columns stay in the report and in every single-column, key, and
+    /// record-completeness measure.
+    pub fn row_ignore_columns(mut self, columns: Vec<String>) -> Self {
+        self.config.row_ignore_columns = columns;
         self
     }
 
@@ -1161,7 +1164,7 @@ impl Profiler {
             .with_group_limit(self.config.group_limit)
             .with_unique_keys(self.config.unique_keys.clone())
             .with_unique_keys_exact_limit(self.config.unique_keys_exact_limit)
-            .with_unchanged_ignore_columns(self.config.unchanged_ignore_columns.clone())
+            .with_row_ignore_columns(self.config.row_ignore_columns.clone())
             .with_semantic_hints(hints)
     }
 

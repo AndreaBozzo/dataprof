@@ -138,7 +138,7 @@ dp.profile(
     group_limit=None,                # int -- maximum distinct groups retained when group_by is set (default 64, 1 to 1,024)
     unique_keys=None,                # list[list[str]] -- column groups whose repeated keys are counted (0.15+)
     unique_keys_exact_limit=None,    # int -- distinct keys kept per group (default 1,000,000, 0.15+)
-    unchanged_ignore_columns=None,   # list[str] -- columns left out of the whole-row fingerprint for max_unchanged_days (0.17+)
+    row_ignore_columns=None,         # list[str] -- columns left out of duplicate_rows and the whole-row fingerprint (0.17+)
     threads=None,                    # int -- most threads one scan uses (default: available processors, up to 8)
     source_version=None,             # str -- the caller's version of the source, recorded verbatim
     content_digest=None,             # bool | None -- SHA-256 of raw file or buffer bytes (default: on for CSV/JSON/JSONL, opt-in for Parquet)
@@ -1072,7 +1072,7 @@ keys of the document.
 | `locale_numbers` | warning | At least half of a column's text values are numbers written with a decimal comma or digit grouping (`locale_number_count`), which no numeric statistic includes. Identifier columns are exempt |
 | `ambiguous_dot_grouping` | warning | Every numeric value of a `float` column is written as one dot group, such as `27.977` (`dot_grouped_count`). The column was read as decimals; where a dot groups thousands, its statistics are a thousandth of the source's values. Real three-place decimals between 1 and 999 (`1.500` kg) raise it too: the values cannot tell the two readings apart. A column with a declared type other than text is not read |
 | `numeric_dates` | warning | Every number could be a compact day or timestamp (`compact_date`: `YYYYMMDD`, `YYYYMMDDHH`, `YYYYMMDDHHMM`, `YYYYMMDDHHMMSS`), or a Unix timestamp in 2000 through 2099 at one scale (`epoch_seconds`, `epoch_milliseconds`, `epoch_microseconds`, `epoch_nanoseconds`). Inferred compact timestamps become text. Declared integers and epochs retain numeric statistics. Columns with any value that is not a number and dense ID runs are excluded, but other IDs can match. See the [evidence rule](../schema/README.md#numeric-date-candidates-in-v1) |
-| `duplicate_rows` | warning | The source holds exact duplicate rows |
+| `duplicate_rows` | warning | The source holds exact duplicate rows. Columns a loader adds per row (such as a generated row ID or load timestamp) hide repeated rows unless named in `row_ignore_columns` (0.17+) |
 | `key_duplicates` | warning | The declared key column (the first `identifier_columns` entry the source has) holds a non-null value more than once. `repeated_values` is the key's non-null values minus its distinct values, so it sees a key repeated on rows that differ elsewhere, which `duplicate_rows` does not. Nulls are not repeats. Without a declared key the rule is listed as `not_assessed` |
 | `future_dates` | warning | Date values fall after the timeliness reference date recorded in `quality.timeliness["clock"]` |
 | `temporal_order_violations` | warning | Start dates fall after their paired end dates |
@@ -1163,7 +1163,7 @@ if not result.passed:
 | `max_null_count` | `dict[str, int] \| int` | Ceiling for a column's null count, decided on the exact count (0.13.1+). Same shape as `max_null_percentage`; `{"customer_id": 0}` means no nulls at any row count |
 | `max_invalid_percentage` | `dict[str, float]` | Ceiling for the percentage (0--100) of a column's non-null values that did not parse as its type, read from `invalid_count`: `{"votes": 5}`. Names its columns; there is no `"*"` form |
 | `max_invalid_count` | `dict[str, int]` | Ceiling for the exact count of a column's non-null values that did not parse as its type: `{"votes": 0}` means every value parsed, at any row count. Names its columns; there is no `"*"` form |
-| `max_duplicate_rows` | `int` | Ceiling for the exact duplicate-row count |
+| `max_duplicate_rows` | `int` | Ceiling for the exact duplicate-row count. Columns a loader adds per row hide repeated rows unless named in `row_ignore_columns` (0.17+; see [Leaving loader columns out of whole-row measures](#leaving-loader-columns-out-of-whole-row-measures)) |
 | `unique_columns` | `Sequence[str \| Sequence[str]]` | Columns whose non-null values must not repeat, such as a business key; whole-row duplicates miss a reused key whenever another column differs (0.14+). An ordered group such as `["country", "year"]` checks a key over several columns, profiled with `unique_keys` (0.15+) |
 | `max_date_age` | `dict[str, int]` | Days a column's newest date may lie before the timeliness reference date the report recorded, so a feed that stopped moving fails: `{"published_at": 3}`. Names its columns; there is no `"*"` form (0.14+) |
 | `max_date_gap` | `dict[str, int]` | Days the largest gap between a column's consecutive distinct dates may span, so a daily file that lost a period from its middle fails: `{"published_at": 1}` allows no missing day. Names its columns; there is no `"*"` form (0.14+) |
@@ -1210,7 +1210,11 @@ allowed, and otherwise leaves a full-source rule unevaluated on such a scan.
 
 `unique_columns=["order_id"]` (0.14+) checks a business key directly.
 `max_duplicate_rows=0` counts whole rows, so it passes a reused key whenever
-another column differs, and always when a loader adds a row id. Each named
+another column differs. When a loader adds columns such as a load timestamp or
+a random row ID to every row, those columns also hide a table loaded twice;
+name them in `row_ignore_columns` (0.17+) so `duplicate_rows`, the
+`duplicate_rows` finding, `max_duplicate_rows` and `max_unchanged_days` leave
+them out (see [Leaving loader columns out of whole-row measures](#leaving-loader-columns-out-of-whole-row-measures)). Each named
 column gets a `unique_column` check that observes its non-null values minus
 its distinct values against an allowance of zero, read from the exact
 distinct count. Nulls never repeat; pair it with
@@ -2099,27 +2103,52 @@ different ID counts as a change even if each column still has the same values.
 If only the column fingerprints match, the check is inconclusive.
 Every column the report reads takes part, so a value the loader writes on each
 run (a load id, a load timestamp, a generated row key) counts as a change, and
-a frozen table then passes. Name such columns in `unchanged_ignore_columns`
-(0.17+), or with `--unchanged-ignore-column COLUMN` on `python -m dataprof.check`:
-
-```python
-report = dp.profile(source, unchanged_ignore_columns=["_dlt_load_id", "_dlt_id"])
-```
-
-They stay in the report and in every other rule. A name the source does not have
-is an error, and so is ignoring every column. Use the same list for the baseline
-and for each new report: with different lists the check is inconclusive, unless
-the `content_sha256` values are equal. `columns=` does not replace this option:
-when nothing differs between two reports on a selection of columns, the check is
-inconclusive under the same exception. When a report compares a column that its
-baseline ignored, the days count from the baseline's last run. Read such reports
-with 0.17 or later: 0.16 does not know the option and takes a different list for
-changed content.
+a frozen table then passes. Name such columns in `row_ignore_columns` (0.17+),
+described below. `columns=` does not replace this option: when nothing differs
+between two reports on a selection of columns, the check is inconclusive unless
+their `content_sha256` values are equal.
 Row order does not count as a change, and neither does rewriting the same rows
 as different bytes. Every saved report records `content_seen`, with the `first`
 and `last` day its content was seen. `for_promotion()`, and `--promote` on the
 command line, keep `first` while the content stays the same. Days follow
 `reference_date` when the run sets it, and the UTC date otherwise.
+
+#### Leaving loader columns out of whole-row measures
+
+Loaders such as dlt, Airbyte and Fivetran add columns to every row, for example
+a load ID, a sync timestamp or a random row ID. Those columns differ on every
+load, so a table loaded twice shows zero `duplicate_rows`, passes
+`max_duplicate_rows=0`, and a frozen `replace` table passes
+`max_unchanged_days`.
+
+Name those columns in `row_ignore_columns` (0.17+), or pass
+`--row-ignore-column COLUMN` (repeatable) to `python -m dataprof.check`:
+
+```python
+report = dp.profile(
+    twice_loaded_table,
+    row_ignore_columns=["_load_id", "_row_id"],
+)
+report.quality.uniqueness["duplicate_rows"]  # 200
+report.check(max_duplicate_rows=0).verdict   # "fail"
+```
+
+Every whole-row measure leaves those columns out: `duplicate_rows` (with its
+finding, `max_duplicate_rows` and its part of the uniqueness and overall
+scores) and the whole-row fingerprint behind `max_unchanged_days`. The ignored
+columns stay in the report and in every single-column, key and completeness
+measure (`null_count`, `unique_columns`, `unique_keys`, `key_uniqueness` and
+`complete_records_ratio`).
+
+Naming a column absent from the source is an error, and so is ignoring every
+column. There is no default list. Use the same list on the baseline and on each
+new report: with different lists, `max_quality_score_drop`,
+`max_dimension_score_drops` for `"uniqueness"`, and `max_unchanged_days` (unless
+`content_sha256` matches) are inconclusive (`setting_changed` on
+`row_ignore_columns`). When a report compares a column that its baseline
+ignored, `max_unchanged_days` counts from the baseline's last run. Read reports
+with `row_ignore_columns` using 0.17 or later, since 0.16 does not know the
+field.
 
 Schedule the check on its own, reading the published file, since a refresh job
 that fails before it publishes never runs a check of its own. There is no
@@ -2381,7 +2410,7 @@ Each semantic hint flag can be repeated to supply the same hints as
 | `--temporal-column COLUMN` | `temporal_columns` | Include the column's dates in staleness checks. |
 | `--positive-column COLUMN` | `positive_columns` | Expect the column's numeric values to be non-negative. |
 | `--temporal-pair START,END` | `temporal_pairs` | Compare the columns as a start/end pair. |
-| `--unchanged-ignore-column COLUMN` | `unchanged_ignore_columns` | Leave the column out of the whole-row comparison for `--max-unchanged-days` (0.17+). |
+| `--row-ignore-column COLUMN` | `row_ignore_columns` | Leave the column out of whole-row measures (`duplicate_rows` and `--max-unchanged-days`, 0.17+). |
 
 Use CSV double quotes around a pair member that contains a comma, and pass the
 pair as one shell argument, for example `--temporal-pair '"start,date",end'` in
@@ -2933,8 +2962,10 @@ delta["reports"]["same_build"]          # True, False, or None when it cannot te
   `metric_packs` (the packs each side computed, as in `analysis_settings`),
   `temporal_pairs` (the pairs each side declared, as in
   `analysis_settings`; `same` compares the pairs with their direction, not the
-  order or repetition of a list) and `duplicate_rows_exact_limit` (from
-  `quality.metrics.uniqueness.duplicate_rows_exact_limit`). Each has `a`, `b` and `same`, which is `None` when a side did not record the
+  order or repetition of a list), `duplicate_rows_exact_limit` (from
+  `quality.metrics.uniqueness.duplicate_rows_exact_limit`) and
+  `row_ignore_columns` (present when either side ignored columns in whole-row
+  measures). Each has `a`, `b` and `same`, which is `None` when a side did not record the
   setting: weights on a summary saved before 0.12, hints on one saved before
   0.10, the locale and the selection on one saved before 0.13, the clock, the
   packs and the pairs on one saved before 0.14, the clock also with no timeliness assessment. Two rolling clocks read on different days differ. A

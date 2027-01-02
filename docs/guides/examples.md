@@ -397,7 +397,8 @@ Two rules need more than the load's own rows:
   `dp.profile(table.select("updated_on").iter_arrow(chunk_size=50_000))`.
 - **A `replace` table that stopped changing** still gets new `_dlt_load_id` and
   `_dlt_id` values on every load, so `max_unchanged_days` sees new content each
-  time and passes. Pass both names in `unchanged_ignore_columns` (0.17+), for the
+  time and passes, and a twice-loaded table hides its duplicate rows behind the
+  same columns. Pass both names in `row_ignore_columns` (0.17+), for the
   baseline and for each new report. On an older version, leave them out in the
   relation's `select(...)`. `dp.profile(columns=...)` does not replace either: a
   report on a selection of columns cannot show that the whole content stayed the

@@ -812,7 +812,7 @@ class TestNamespace:
             "group_limit",
             "unique_keys",
             "unique_keys_exact_limit",
-            "unchanged_ignore_columns",
+            "row_ignore_columns",
             "threads",
             "null_values",
             "source_version",

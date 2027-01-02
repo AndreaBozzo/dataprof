@@ -36,10 +36,10 @@ pub(crate) fn content_change(delta: &ReportDelta, sides: &Sides<&ReportSide>) ->
         return ContentChange::Unchanged;
     }
     let undecided = |reason, column| ContentChange::Undecided { reason, column };
-    if sides.a.unchanged_ignore_columns != sides.b.unchanged_ignore_columns {
+    if sides.a.row_ignore_columns != sides.b.row_ignore_columns {
         return undecided(
             NotEvaluated::SettingChanged {
-                setting: "unchanged_ignore_columns".to_string(),
+                setting: "row_ignore_columns".to_string(),
             },
             None,
         );
@@ -58,7 +58,7 @@ pub(crate) fn content_change(delta: &ReportDelta, sides: &Sides<&ReportSide>) ->
     if rows_differ || columns_differ {
         return ContentChange::Changed;
     }
-    let ignored = &sides.b.unchanged_ignore_columns;
+    let ignored = &sides.b.row_ignore_columns;
     let is_ignored = |name: &str| {
         ignored
             .binary_search_by(|column| column.as_str().cmp(name))
@@ -144,9 +144,9 @@ pub(crate) fn unchanged_since(sides: &Sides<&ReportSide>) -> Option<chrono::Naiv
     let seen = sides.a.content_seen?;
     let covered = sides
         .a
-        .unchanged_ignore_columns
+        .row_ignore_columns
         .iter()
-        .all(|name| sides.b.unchanged_ignore_columns.contains(name));
+        .all(|name| sides.b.row_ignore_columns.contains(name));
     Some(if covered { seen.first } else { seen.last })
 }
 
@@ -249,7 +249,7 @@ fn undecided_check(mut check: Check, reason: NotEvaluated, column: Option<&str>)
         return check;
     }
     check.message = match &reason {
-        NotEvaluated::SettingChanged { setting } if setting == "unchanged_ignore_columns" => {
+        NotEvaluated::SettingChanged { setting } if setting == "row_ignore_columns" => {
             "the two reports ignored different columns in the whole-row comparison"
         }
         NotEvaluated::FingerprintUnavailable { .. } => {

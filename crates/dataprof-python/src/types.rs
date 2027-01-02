@@ -2202,11 +2202,8 @@ pub(crate) fn analysis_settings_py<'py>(
         item.set_item("exact_limit", keys.exact_limit)?;
         dict.set_item("unique_keys", item)?;
     }
-    if !settings.unchanged_ignore_columns.is_empty() {
-        dict.set_item(
-            "unchanged_ignore_columns",
-            &settings.unchanged_ignore_columns,
-        )?;
+    if !settings.row_ignore_columns.is_empty() {
+        dict.set_item("row_ignore_columns", &settings.row_ignore_columns)?;
     }
     Ok(dict)
 }

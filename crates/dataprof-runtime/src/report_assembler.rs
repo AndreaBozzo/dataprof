@@ -492,7 +492,7 @@ impl ReportAssembler {
         {
             let is_ignored = |name: &str| {
                 settings
-                    .unchanged_ignore_columns
+                    .row_ignore_columns
                     .binary_search_by(|col| col.as_str().cmp(name))
                     .is_ok()
             };
