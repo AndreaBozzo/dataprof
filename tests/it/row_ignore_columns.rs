@@ -1336,6 +1336,37 @@ fn score_drop_and_compare_with_row_ignore_columns() {
         );
     }
 
+    // With no weight on uniqueness the lists do not move the overall score,
+    // so it is compared; the uniqueness score still is not.
+    let unweighted = |report: &ProfileReport| {
+        let mut report = report.clone();
+        let quality = report.quality.as_mut().unwrap();
+        quality.metrics.score_weights.uniqueness = 0.0;
+        report
+    };
+    let result = score_policy
+        .evaluate_against(
+            &unweighted(&curr_ignored),
+            &ReportSide::from_report(&unweighted(&base_plain)),
+        )
+        .unwrap();
+    for check in &result.checks {
+        let ignored_differs = matches!(
+            check.not_evaluated(),
+            Some(NotEvaluated::SettingChanged { setting, .. }) if setting == "row_ignore_columns"
+        );
+        assert_eq!(
+            ignored_differs,
+            check.dimension == Some(QualityDimension::Uniqueness),
+            "unweighted: {check:?}"
+        );
+    }
+    assert!(
+        result.checks.iter().any(|c| {
+            c.code == CheckCode::MaxQualityScoreDrop && c.status == CheckStatus::Passed
+        })
+    );
+
     // Matching row_ignore_columns evaluate score drops normally (and fail when duplicates drop uniqueness).
     let matching = score_policy
         .evaluate_against(&curr_ignored, &ReportSide::from_report(&base_ignored))

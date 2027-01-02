@@ -1857,7 +1857,9 @@ unevaluated, with one of these reasons:
   one a non-empty `temporal_pairs` reads as `setting_unrecorded`, and so does
   the locale on a report saved before 0.13, which did not record it. Timeliness, and the overall score when both
   sides assessed timeliness, also read `timeliness_clock` (0.14+), as the
-  next paragraph describes. When both reports record their `metric_packs`
+  next paragraph describes. Uniqueness, and the overall score when
+  uniqueness has weight in it on both sides, also read `row_ignore_columns`
+  (0.17+). When both reports record their `metric_packs`
   (0.14+) and only one ran the `patterns` pack, the validity score, and the
   overall score when validity is assessed on one side only, read
   `setting_changed` on `metric_packs` rather than `not_assessed`,
@@ -2142,10 +2144,10 @@ measure (`null_count`, `unique_columns`, `unique_keys`, `key_uniqueness` and
 
 Naming a column absent from the source is an error, and so is ignoring every
 column. There is no default list. Use the same list on the baseline and on each
-new report: with different lists, `max_quality_score_drop`,
-`max_dimension_score_drops` for `"uniqueness"`, and `max_unchanged_days` (unless
-`content_sha256` matches) are inconclusive (`setting_changed` on
-`row_ignore_columns`). When a report compares a column that its baseline
+new report: with different lists, `max_dimension_score_drops` for `"uniqueness"`,
+`max_quality_score_drop` when uniqueness has weight in the overall score, and
+`max_unchanged_days` (unless `content_sha256` matches) are inconclusive
+(`setting_changed` on `row_ignore_columns`). When a report compares a column that its baseline
 ignored, `max_unchanged_days` counts from the baseline's last run. Read reports
 with `row_ignore_columns` using 0.17 or later, since 0.16 does not know the
 field.

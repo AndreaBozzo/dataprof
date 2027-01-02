@@ -605,6 +605,13 @@ def test_different_ignored_sets_score_drops_digest_and_report_forms() -> None:
     }
     assert by_key[("max_dimension_score_drop", "completeness")].status == "passed"
 
+    # An overall score that does not read uniqueness is compared as usual.
+    plain = dp.profile(rows1, quality_dimensions=["completeness"])
+    ignoring = dp.profile(doubled, quality_dimensions=["completeness"], row_ignore_columns=IGNORE)
+    for base, curr in [(plain, ignoring), (ignoring, plain)]:
+        (check,) = curr.check(baseline=base, max_quality_score_drop=0.0).checks
+        assert check.status == "passed", check.reason
+
     # Matching row_ignore_columns evaluate score drops normally.
     base_ign = dp.profile(rows1, reference_date="2026-01-01", row_ignore_columns=IGNORE)
     doubled_ign = dp.profile(doubled, reference_date="2026-01-02", row_ignore_columns=IGNORE)
