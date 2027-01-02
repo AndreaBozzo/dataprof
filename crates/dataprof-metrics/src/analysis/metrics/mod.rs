@@ -121,6 +121,7 @@ pub struct MetricsRequest<'a> {
     dimensions: Option<&'a [QualityDimension]>,
     hints: Option<&'a SemanticHints>,
     row_duplicates: Option<RowDuplicateSummary>,
+    row_ignore_columns: &'a [String],
     mode: MetricsMode,
 }
 
@@ -140,6 +141,13 @@ impl<'a> MetricsRequest<'a> {
     /// Use full-stream duplicate counts in place of the sample scan when available.
     pub fn with_row_duplicates(mut self, rows: Option<RowDuplicateSummary>) -> Self {
         self.row_duplicates = rows;
+        self
+    }
+
+    /// Leave these columns out when duplicate rows are counted on the retained
+    /// values. Counts from [`Self::with_row_duplicates`] are used as given.
+    pub fn with_row_ignore_columns(mut self, columns: &'a [String]) -> Self {
+        self.row_ignore_columns = columns;
         self
     }
 
@@ -373,19 +381,31 @@ impl MetricsCalculator {
             dimensions,
             hints,
             row_duplicates,
+            row_ignore_columns,
             mode,
         } = request;
         let empty = SemanticHints::default();
         let hints = hints.unwrap_or(&empty);
         match mode {
             MetricsMode::Uniform => {
-                let metrics =
-                    self.uniform(data, column_profiles, dimensions, hints, row_duplicates)?;
+                let metrics = self.uniform(
+                    data,
+                    column_profiles,
+                    dimensions,
+                    hints,
+                    row_duplicates,
+                    row_ignore_columns,
+                )?;
                 Ok(BifurcatedResult::metrics_only(metrics))
             }
-            MetricsMode::Bifurcated => {
-                self.bifurcated(data, column_profiles, dimensions, hints, row_duplicates)
-            }
+            MetricsMode::Bifurcated => self.bifurcated(
+                data,
+                column_profiles,
+                dimensions,
+                hints,
+                row_duplicates,
+                row_ignore_columns,
+            ),
         }
     }
 
@@ -396,6 +416,7 @@ impl MetricsCalculator {
         requested_dimensions: Option<&[QualityDimension]>,
         semantic_hints: &SemanticHints,
         row_duplicates: Option<RowDuplicateSummary>,
+        row_ignore_columns: &[String],
     ) -> Result<QualityMetrics, DataProfilerError> {
         if data.is_empty() {
             return Ok(Self::default_metrics_for_empty_dataset(
@@ -457,14 +478,16 @@ impl MetricsCalculator {
             let uniqueness_total_rows = row_duplicates
                 .filter(|summary| summary.rows_checked > 0)
                 .map_or(sample_size, |summary| summary.rows_checked);
-            let u = UniquenessCalculator::new(&self.thresholds).calculate_with_context(
-                data,
-                column_profiles,
-                uniqueness_total_rows,
-                &semantic_hints.identifier_columns,
-                row_duplicates,
-                false,
-            )?;
+            let u = UniquenessCalculator::new(&self.thresholds)
+                .with_row_ignore_columns(row_ignore_columns)
+                .calculate_with_context(
+                    data,
+                    column_profiles,
+                    uniqueness_total_rows,
+                    &semantic_hints.identifier_columns,
+                    row_duplicates,
+                    false,
+                )?;
             Some(UniquenessMetrics {
                 duplicate_rows: u.duplicate_rows,
                 key_uniqueness: u.key_uniqueness,
@@ -708,6 +731,7 @@ impl MetricsCalculator {
         requested_dimensions: Option<&[QualityDimension]>,
         semantic_hints: &SemanticHints,
         row_duplicates: Option<RowDuplicateSummary>,
+        row_ignore_columns: &[String],
     ) -> Result<BifurcatedResult, DataProfilerError> {
         if data.is_empty() && column_profiles.is_empty() {
             return Ok(BifurcatedResult::metrics_only(
@@ -792,14 +816,16 @@ impl MetricsCalculator {
         };
 
         let uniqueness = if Self::is_requested(requested, QualityDimension::Uniqueness) {
-            let u = UniquenessCalculator::new(&self.thresholds).calculate_with_context(
-                data,
-                column_profiles,
-                total_rows,
-                &semantic_hints.identifier_columns,
-                row_duplicates,
-                true,
-            )?;
+            let u = UniquenessCalculator::new(&self.thresholds)
+                .with_row_ignore_columns(row_ignore_columns)
+                .calculate_with_context(
+                    data,
+                    column_profiles,
+                    total_rows,
+                    &semantic_hints.identifier_columns,
+                    row_duplicates,
+                    true,
+                )?;
             // Only claim provenance for components that carry signal:
             // key_uniqueness means nothing without an identified key column,
             // and the duplicate scan refuses misaligned per-column samples
@@ -1301,6 +1327,37 @@ mod tests {
     use super::*;
     use crate::types::DataType;
     use dataprof_core::QualityScoreWeights;
+
+    #[test]
+    fn both_modes_leave_ignored_columns_out_of_the_retained_duplicate_scan() {
+        let values = |values: [&str; 2]| values.map(str::to_string).to_vec();
+        let data = HashMap::from([
+            ("id".to_string(), values(["1", "1"])),
+            ("load".to_string(), values(["a", "b"])),
+        ]);
+        let profiles = ["id", "load"].map(|name| {
+            let mut profile = ColumnProfile::new(name, DataType::String, 2, 0);
+            profile.patterns = Some(vec![]);
+            profile
+        });
+        let ignored = ["load".to_string()];
+        for mode in [MetricsMode::Uniform, MetricsMode::Bifurcated] {
+            let duplicates = |ignored| {
+                let request = MetricsRequest::default()
+                    .with_mode(mode)
+                    .with_dimensions(Some(&[QualityDimension::Uniqueness]))
+                    .with_row_ignore_columns(ignored);
+                MetricsCalculator::for_retained_values(IsoQualityConfig::default(), None, None)
+                    .calculate(&data, &profiles, request)
+                    .unwrap()
+                    .metrics
+                    .uniqueness
+                    .unwrap()
+                    .duplicate_rows
+            };
+            assert_eq!((duplicates(&[]), duplicates(&ignored)), (0, 1), "{mode:?}");
+        }
+    }
 
     #[test]
     fn comprehensive_metrics_use_tracker_rows_for_cardinality_ratio() {

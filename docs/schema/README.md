@@ -1856,9 +1856,11 @@ limits it omits the row fingerprint.
 
 Equal source digests still establish unchanged content. Otherwise, two reports
 with different `row_ignore_columns` sets (older reports without the field
-compare as ignoring nothing) leave `max_unchanged_days`,
-`max_dimension_score_drops` for `uniqueness`, and `max_quality_score_drop` when
-uniqueness has weight in the overall score, `not_evaluated` with `setting_changed` on `row_ignore_columns`. When the ignored sets match,
+compare as ignoring nothing) leave `max_unchanged_days` `not_evaluated` with
+`setting_changed` on `row_ignore_columns`. Different sets do the same to
+`max_dimension_score_drops` for `uniqueness`, and to `max_quality_score_drop`
+when uniqueness has weight in the overall score, whether or not the source
+digests are equal. When the ignored sets match,
 `max_unchanged_days` needs comparable whole-row fingerprints to establish
 equality. Equal column fingerprints alone leave the check unevaluated.
 Reprofile older baselines to record row evidence. Like column fingerprints,

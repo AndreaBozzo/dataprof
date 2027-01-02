@@ -706,6 +706,11 @@ impl ReportAssembler {
             .with_dimensions(self.requested_dimensions.as_deref())
             .with_hints(&self.semantic_hints)
             .with_row_duplicates(self.row_duplicates)
+            .with_row_ignore_columns(
+                self.analysis_settings
+                    .as_ref()
+                    .map_or(&[], |settings| &settings.row_ignore_columns),
+            )
     }
 
     fn compute_bifurcated_quality(
@@ -963,6 +968,31 @@ mod tests {
                 .and_then(|semantics| semantics.value_facts),
             Some(dataprof_core::ValueFacts::ScanTallies)
         );
+    }
+
+    /// Without a row tracker the assembler counts duplicates on the retained
+    /// values, and reads the same ignore list the report records (#1710).
+    #[test]
+    fn retained_duplicate_rows_leave_out_the_ignored_columns() {
+        let duplicates = |ignored: &[&str]| {
+            let data = HashMap::from([
+                ("id".to_string(), vec!["1".to_string(), "1".to_string()]),
+                (
+                    "_row_id".to_string(),
+                    vec!["a".to_string(), "b".to_string()],
+                ),
+            ]);
+            let options = AnalysisOptions::default()
+                .with_row_ignore_columns(ignored.iter().map(|name| name.to_string()).collect());
+            let report = ReportAssembler::new(test_source(), ExecutionMetadata::new(2, 2, 10))
+                .with_quality_data(data)
+                .with_analysis_options(&options)
+                .build();
+            let uniqueness = report.quality.unwrap().metrics.uniqueness.unwrap();
+            (uniqueness.duplicate_rows, uniqueness.rows_checked)
+        };
+        assert_eq!(duplicates(&[]), (0, 2));
+        assert_eq!(duplicates(&["_row_id"]), (1, 2));
     }
 
     #[test]
