@@ -52,11 +52,21 @@ impl KeyUniqueness {
 /// Calculator for uniqueness dimension metrics
 pub(crate) struct UniquenessCalculator<'a> {
     thresholds: &'a IsoQualityConfig,
+    /// Columns the retained-value duplicate scan leaves out of each row.
+    row_ignore_columns: &'a [String],
 }
 
 impl<'a> UniquenessCalculator<'a> {
     pub fn new(thresholds: &'a IsoQualityConfig) -> Self {
-        Self { thresholds }
+        Self {
+            thresholds,
+            row_ignore_columns: &[],
+        }
+    }
+
+    pub fn with_row_ignore_columns(mut self, columns: &'a [String]) -> Self {
+        self.row_ignore_columns = columns;
+        self
     }
 
     /// Calculate uniqueness dimension metrics.
@@ -106,7 +116,7 @@ impl<'a> UniquenessCalculator<'a> {
                 ),
                 _ => {
                     let (duplicates, rows) =
-                        Self::count_exact_duplicate_rows(data, column_profiles)?;
+                        self.count_exact_duplicate_rows(data, column_profiles)?;
                     (duplicates, rows, false, None)
                 }
             };
@@ -198,22 +208,24 @@ impl<'a> UniquenessCalculator<'a> {
     /// misaligned columns fabricates duplicates out of unrelated values, so
     /// when alignment cannot be proven (unequal lengths, or lengths that
     /// don't match the known row count) this returns `(0, 0)` — "not
-    /// assessed" — rather than a plausible-looking wrong count.
+    /// assessed" — rather than a plausible-looking wrong count. Ignored
+    /// columns take no part: neither their values nor their lengths count, and
+    /// with no column left to compare the rows are not assessed either.
     fn count_exact_duplicate_rows(
+        &self,
         data: &HashMap<String, Vec<String>>,
         column_profiles: &[ColumnProfile],
     ) -> Result<(usize, usize), DataProfilerError> {
-        if data.is_empty() {
+        let compared: Vec<&Vec<String>> = data
+            .iter()
+            .filter(|(name, _)| !self.row_ignore_columns.contains(name))
+            .map(|(_, values)| values)
+            .collect();
+        let Some(total_rows) = compared.first().map(|values| values.len()) else {
             return Ok((0, 0));
-        }
+        };
 
-        let total_rows = data.values().next().map(|v| v.len()).ok_or_else(|| {
-            DataProfilerError::MetricsCalculationError {
-                message: "No data columns found".to_string(),
-            }
-        })?;
-
-        let aligned_lengths = data.values().all(|column| column.len() == total_rows);
+        let aligned_lengths = compared.iter().all(|column| column.len() == total_rows);
         let matches_known_row_count = match column_profiles.first() {
             Some(profile) => profile.total_count == total_rows,
             None => true,
@@ -222,16 +234,12 @@ impl<'a> UniquenessCalculator<'a> {
             return Ok((0, 0));
         }
 
-        let column_names: Vec<&String> = data.keys().collect();
-
         let mut row_signatures = HashSet::new();
         let mut duplicates = 0;
 
         for row_idx in 0..total_rows {
-            let row_signature: Vec<&String> = column_names
-                .iter()
-                .filter_map(|col_name| data.get(*col_name)?.get(row_idx))
-                .collect();
+            let row_signature: Vec<&String> =
+                compared.iter().map(|column| &column[row_idx]).collect();
 
             if !row_signatures.insert(row_signature) {
                 duplicates += 1;
@@ -582,6 +590,42 @@ mod tests {
             .expect("metrics");
         assert_eq!(metrics.duplicate_rows, 0);
         assert_eq!(metrics.rows_checked, 0);
+    }
+
+    /// An ignored column adds nothing to a row, and its missing values do not
+    /// misalign the others (#1710).
+    #[test]
+    fn ignored_columns_take_no_part_in_the_retained_duplicate_scan() {
+        let thresholds = IsoQualityConfig::default();
+        let load = ["load".to_string()];
+        let both = ["id".to_string(), "load".to_string()];
+        let id = column(&["1", "1", "2"]);
+        for (name, load_values, ignored, expected) in [
+            ("compared", column(&["a", "b", "c"]), &[][..], (0, 3)),
+            ("ignored", column(&["a", "b", "c"]), &load[..], (1, 3)),
+            (
+                "ignored, with a null",
+                column(&["a", "b"]),
+                &load[..],
+                (1, 3),
+            ),
+            ("nothing left", column(&["a", "b", "c"]), &both[..], (0, 0)),
+        ] {
+            let data = HashMap::from([
+                ("id".to_string(), id.clone()),
+                ("load".to_string(), load_values),
+            ]);
+            let profiles = [profile("id", 3, Some(2)), profile("load", 3, Some(3))];
+            let metrics = UniquenessCalculator::new(&thresholds)
+                .with_row_ignore_columns(ignored)
+                .calculate(&data, &profiles, 3, &[], None)
+                .unwrap();
+            assert_eq!(
+                (metrics.duplicate_rows, metrics.rows_checked),
+                expected,
+                "{name}"
+            );
+        }
     }
 
     #[test]

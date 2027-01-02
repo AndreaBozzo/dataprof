@@ -325,7 +325,9 @@ Measures duplication in the data.
 - `duplicate_rows` -- number of exact duplicate rows. A nested value compares
   as a value, so two objects, or two Arrow maps, with the same entries in a
   different order are equal, and a string never equals an object or array,
-  even one that spells its JSON
+  even one that spells its JSON. Columns a loader adds to every row (such as a
+  load timestamp or generated row ID) hide repeated rows unless named in
+  `row_ignore_columns` (0.17+)
 - `key_uniqueness` -- distinct values of the declared key, the first
   `identifier_columns` entry present, over its non-null values
   (`key_values_checked`); nulls are completeness's finding, and a key

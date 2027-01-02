@@ -365,6 +365,7 @@ impl BatchRowTracker {
         batch: &RecordBatch,
         classified: &[ArrayRef],
         container_markers: &[Option<&[bool]>],
+        ignored_for_row: &[bool],
     ) {
         if self.disabled {
             return;
@@ -376,6 +377,7 @@ impl BatchRowTracker {
             batch,
             classified,
             container_markers,
+            ignored_for_row,
         )
         .is_err()
         {
@@ -538,6 +540,7 @@ fn observe_batch_rows(
     batch: &RecordBatch,
     classified: &[ArrayRef],
     container_markers: &[Option<&[bool]>],
+    ignored_for_row: &[bool],
 ) -> Result<(), DataProfilerError> {
     use arrow::datatypes::DataType as ArrowDataType;
     use arrow::util::display::{ArrayFormatter, FormatOptions};
@@ -577,6 +580,9 @@ fn observe_batch_rows(
     enum FieldText<'a> {
         /// A NullArray has no validity buffer; every slot is null.
         Null,
+        /// An ignored nested column: excluded from the row signature and
+        /// never null-like when non-null.
+        IgnoredNested,
         Display {
             formatter: ArrayFormatter<'a>,
             kind: CellKind,
@@ -629,11 +635,16 @@ fn observe_batch_rows(
     let fields: Vec<FieldText> = batch
         .columns()
         .iter()
-        .map(|column| {
+        .enumerate()
+        .map(|(column_index, column)| {
+            let ignored = ignored_for_row.get(column_index).copied().unwrap_or(false);
             let logical = logical_arrow_type(column.data_type());
             match &logical {
                 ArrowDataType::Null => Ok(FieldText::Null),
                 data_type if data_type.is_nested() => {
+                    if ignored {
+                        return Ok(FieldText::IgnoredNested);
+                    }
                     // The row format takes a dictionary only of flat values, so a
                     // dictionary of nested values is encoded through its values.
                     let values = match column.data_type() {
@@ -683,17 +694,24 @@ fn observe_batch_rows(
         let mut row_has_null = false;
         let mut row_has_missing = false;
         for (column_index, (field, nulls)) in fields.iter().zip(&nulls).enumerate() {
+            let ignored = ignored_for_row.get(column_index).copied().unwrap_or(false);
             value_buffer.clear();
             let is_null = matches!(field, FieldText::Null)
                 || nulls.as_ref().is_some_and(|nulls| nulls.is_null(row_index));
             if is_null {
-                row_signature.push_missing_field();
+                if !ignored {
+                    row_signature.push_missing_field();
+                }
                 row_has_missing = true;
                 row_has_null = true;
                 continue;
             }
             match field {
                 FieldText::Null => unreachable!("handled by is_null above"),
+                FieldText::IgnoredNested => {
+                    // Non-null nested value on an ignored column: never null-like
+                    // and excluded from the row signature.
+                }
                 FieldText::Rows(rows) => {
                     push_hex(&mut value_buffer, rows.row(row_index));
                     row_signature.push_field(&value_buffer);
@@ -704,23 +722,31 @@ fn observe_batch_rows(
                     kind,
                     floats,
                 } => {
-                    write!(value_buffer, "{}", formatter.value(row_index))
-                        .map_err(row_signature_error)?;
-                    let is_container = container_markers
-                        .get(column_index)
-                        .and_then(|markers| *markers)
-                        .is_some_and(|markers| markers[row_index]);
-                    let cell = if floats.is_nan(row_index, &value_buffer) {
-                        IngestedCell::nan()
-                    } else if is_container {
-                        IngestedCell::container(&value_buffer)
-                    } else {
-                        IngestedCell::present(&value_buffer, *kind)
-                    };
                     let present = classified[column_index].is_valid(row_index);
-                    row_signature.push_cell(cell, present);
-                    row_has_missing |= cell.is_missing();
                     row_has_null |= !present;
+                    if ignored {
+                        if matches!(floats, FloatValues::Rendered) {
+                            write!(value_buffer, "{}", formatter.value(row_index))
+                                .map_err(row_signature_error)?;
+                        }
+                        row_has_missing |= floats.is_nan(row_index, &value_buffer);
+                    } else {
+                        write!(value_buffer, "{}", formatter.value(row_index))
+                            .map_err(row_signature_error)?;
+                        let is_container = container_markers
+                            .get(column_index)
+                            .and_then(|markers| *markers)
+                            .is_some_and(|markers| markers[row_index]);
+                        let cell = if floats.is_nan(row_index, &value_buffer) {
+                            IngestedCell::nan()
+                        } else if is_container {
+                            IngestedCell::container(&value_buffer)
+                        } else {
+                            IngestedCell::present(&value_buffer, *kind)
+                        };
+                        row_signature.push_cell(cell, present);
+                        row_has_missing |= cell.is_missing();
+                    }
                 }
             }
         }
@@ -1078,7 +1104,7 @@ impl RecordBatchAnalyzer {
         let row_fingerprint = self.row_fingerprint.finish(
             self.column_analyzers
                 .iter()
-                .filter(|(name, _)| !self.options.is_unchanged_ignored(name))
+                .filter(|(name, _)| !self.options.is_row_ignored(name))
                 .map(|(_, c)| &c.state),
         );
         let states = self.column_order.into_iter().map(|name| {
@@ -1124,7 +1150,7 @@ impl RecordBatchAnalyzer {
     ) -> Result<(), DataProfilerError> {
         let names: Vec<String> = schema.fields().iter().map(|f| f.name().clone()).collect();
         self.options.validate_null_values(&names)?;
-        self.options.validate_unchanged_ignore_columns(&names)?;
+        self.options.validate_row_ignore_columns(&names)?;
         self.initialize_projected_schema(schema)
     }
 
@@ -1409,10 +1435,10 @@ impl RecordBatchAnalyzer {
             ));
         }
 
-        let ignored_for_row_fp: Vec<bool> = schema
+        let ignored_for_row: Vec<bool> = schema
             .fields()
             .iter()
-            .map(|field| self.options.is_unchanged_ignored(field.name()))
+            .map(|field| self.options.is_row_ignored(field.name()))
             .collect();
         let csv_text = self.csv_text;
         let observe_column = |column_index: usize,
@@ -1420,7 +1446,7 @@ impl RecordBatchAnalyzer {
                               rows: &mut [RowCells]|
          -> Result<(), DataProfilerError> {
             let column = &classified[column_index];
-            let track_row_fp = !ignored_for_row_fp[column_index];
+            let track_row_fp = !ignored_for_row[column_index];
             if track_row_fp {
                 analyzer.state.begin_row_hashes();
             }
@@ -1469,7 +1495,7 @@ impl RecordBatchAnalyzer {
             |results, job| match job {
                 BatchJob::Alongside(work) => work(),
                 BatchJob::Rows(tracker) => {
-                    tracker.observe_batch(batch, &classified, container_markers);
+                    tracker.observe_batch(batch, &classified, container_markers, &ignored_for_row);
                 }
                 BatchJob::Column(index, analyzer) => {
                     // Jobs come in column order, so a later column's error
@@ -3096,6 +3122,7 @@ mod tests {
             &batch,
             batch.columns(),
             &[None, Some(&markers)],
+            &[],
         )
         .unwrap();
         assert_eq!(tracker.duplicate_rows(), 4);

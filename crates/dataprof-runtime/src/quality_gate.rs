@@ -6150,7 +6150,7 @@ impl QualityPolicy {
                 identifiers,
                 dimension,
                 self.timeliness_clock,
-                score_reads_clock(delta, dimension),
+                |read| score_reads(delta, dimension, read),
             )
         };
         let reason = if let Some(gap) = pack_gap(delta, dimension) {
@@ -8676,18 +8676,21 @@ fn pack_gap(delta: &ReportDelta, dimension: Option<QualityDimension>) -> Option<
 /// The first setting a score reads that the two sides do not both record
 /// identically. The overall score reads every setting. A dimension reads the
 /// identifier hint, which retypes its columns and names the key uniqueness
-/// reads, except completeness, which counts nulls whatever the type. Accuracy
-/// also reads the positive hint, timeliness the temporal ones and its clock,
-/// and validity the locale, which ranks the detected patterns it scores. The
-/// clock is read only when `reads_clock` says the score depends on it (see
-/// [`score_reads_clock`]): a side without a timeliness score records no
-/// clock, and an average without timeliness does not read one.
+/// reads, except completeness, which counts nulls whatever the type. Uniqueness
+/// also reads `row_ignore_columns`, which decides which columns enter
+/// `duplicate_rows` (reports without the field compare as ignoring nothing).
+/// Accuracy also reads the positive hint, timeliness the temporal ones and its
+/// clock, and validity the locale, which ranks the detected patterns it scores.
+/// The clock and `row_ignore_columns` are read only when `score_reads` says the
+/// score depends on their dimension (see [`score_reads`]): a side without a
+/// timeliness score records no clock, and an average without uniqueness does
+/// not move with the ignored columns.
 fn setting_gap(
     configuration: &ConfigurationComparison,
     identifiers: &Sides<Option<&[String]>>,
     dimension: Option<QualityDimension>,
     clock_rule: TimelinessClockRule,
-    reads_clock: bool,
+    score_reads: impl Fn(QualityDimension) -> bool,
 ) -> Option<NotEvaluated> {
     let hints = &configuration.semantic_hints;
     let reads = |dimensions: &[QualityDimension]| {
@@ -8752,12 +8755,20 @@ fn setting_gap(
         ),
         (
             "timeliness_clock",
-            reads_clock && reads(&[QualityDimension::Timeliness]),
+            reads(&[QualityDimension::Timeliness]) && score_reads(QualityDimension::Timeliness),
             clock_agreement(
                 clock_rule,
                 configuration.timeliness_clock.a.as_ref(),
                 configuration.timeliness_clock.b.as_ref(),
             ),
+        ),
+        (
+            "row_ignore_columns",
+            reads(&[QualityDimension::Uniqueness]) && score_reads(QualityDimension::Uniqueness),
+            match &configuration.row_ignore_columns {
+                Some(cmp) => recorded(cmp.same),
+                None => Agreement::Same,
+            },
         ),
     ];
     settings
@@ -8774,18 +8785,22 @@ fn setting_gap(
         })
 }
 
-/// Whether the score a rule reads depends on the timeliness clock: both sides
-/// carry a timeliness score and, for the overall score, timeliness carries
-/// weight in its average. A dimension weighted `0.0` still reports its score
-/// but moves no average. The overall rule compares the weights before the
-/// clock, so the evaluated report's weight stands for both sides; an
+/// Whether the score a rule reads depends on the dimension `read`: both sides
+/// carry that dimension's score and, for the overall score, it carries weight
+/// in the average. A dimension weighted `0.0` still reports its score but
+/// moves no average. The overall rule compares the weights before the other
+/// settings, so the evaluated report's weight stands for both sides; an
 /// unrecorded weight counts as one, and leaves the rule unevaluated on
 /// `score_weights` first.
-fn score_reads_clock(delta: &ReportDelta, dimension: Option<QualityDimension>) -> bool {
+fn score_reads(
+    delta: &ReportDelta,
+    dimension: Option<QualityDimension>,
+    read: QualityDimension,
+) -> bool {
     let scored = delta
         .dimensions
         .iter()
-        .find(|change| change.dimension == QualityDimension::Timeliness)
+        .find(|change| change.dimension == read)
         .is_some_and(|change| change.score.a.is_some() && change.score.b.is_some());
     let weighted = dimension.is_some()
         || delta
@@ -8793,7 +8808,7 @@ fn score_reads_clock(delta: &ReportDelta, dimension: Option<QualityDimension>) -
             .score_weights
             .b
             .as_ref()
-            .is_none_or(|weights| weights.timeliness > 0.0);
+            .is_none_or(|weights| weights.weight(read) > 0.0);
     scored && weighted
 }
 

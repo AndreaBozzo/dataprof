@@ -154,7 +154,7 @@ def profile_file(
     group_limit: int | None = None,
     unique_keys: list[list[str]] | None = None,
     unique_keys_exact_limit: int | None = None,
-    unchanged_ignore_columns: list[str] | None = None,
+    row_ignore_columns: list[str] | None = None,
     threads: int | None = None,
     null_values: _NullValuesInput | None = None,
     source_version: str | None = None,
@@ -255,9 +255,10 @@ def profile_file(
             should be recorded. Rows with every key cell null are skipped.
         unique_keys_exact_limit: Distinct keys to retain per requested group,
             defaulting to one million. Counts become lower bounds past the limit.
-        unchanged_ignore_columns: Columns to leave out of the whole-row
-            fingerprint used by ``max_unchanged_days``. Ignored columns stay in
-            the report and in every other rule and metric.
+        row_ignore_columns: Columns to leave out of whole-row measures
+            (``duplicate_rows`` and the whole-row fingerprint behind
+            ``max_unchanged_days``). Ignored columns stay in the report and in
+            every single-column, key, and record-completeness measure.
         unique_count_exact_limits: Positive distinct-count limits per named
             column, for example ``{"order_id": 2_000_000}``. A named column keeps
             XXH3-128 fingerprints in memory outside ``memory_limit_mb``.
@@ -313,7 +314,7 @@ def profile_file(
             "group_limit": group_limit,
             "unique_keys": unique_keys,
             "unique_keys_exact_limit": unique_keys_exact_limit,
-            "unchanged_ignore_columns": unchanged_ignore_columns,
+            "row_ignore_columns": row_ignore_columns,
             "threads": threads,
             "csv_skip_lines": csv_skip_lines,
         }
@@ -349,7 +350,7 @@ def profile_file(
         null_values=null_values,
         unique_keys=unique_keys,
         unique_keys_exact_limit=unique_keys_exact_limit,
-        unchanged_ignore_columns=unchanged_ignore_columns,
+        row_ignore_columns=row_ignore_columns,
         threads=threads,
         content_digest=content_digest,
         group_value_bounds=value_bounds.groups if isinstance(value_bounds, _PolicyBounds) else None,
@@ -398,7 +399,7 @@ def profile(
     group_limit: int | None = None,
     unique_keys: list[list[str]] | None = None,
     unique_keys_exact_limit: int | None = None,
-    unchanged_ignore_columns: list[str] | None = None,
+    row_ignore_columns: list[str] | None = None,
     threads: int | None = None,
     null_values: _NullValuesInput | None = None,
     source_version: str | None = None,
@@ -513,9 +514,10 @@ def profile(
             should be recorded. Rows with every key cell null are skipped.
         unique_keys_exact_limit: Distinct keys to retain per requested group,
             defaulting to one million. Counts become lower bounds past the limit.
-        unchanged_ignore_columns: Columns to leave out of the whole-row
-            fingerprint used by ``max_unchanged_days``. Ignored columns stay in
-            the report and in every other rule and metric.
+        row_ignore_columns: Columns to leave out of whole-row measures
+            (``duplicate_rows`` and the whole-row fingerprint behind
+            ``max_unchanged_days``). Ignored columns stay in the report and in
+            every single-column, key, and record-completeness measure.
         unique_count_exact_limits: Positive distinct-count limits per named
             column, for example ``{"order_id": 2_000_000}``. A named column keeps
             XXH3-128 fingerprints in memory outside ``memory_limit_mb``.
@@ -571,7 +573,7 @@ def profile(
             "group_limit": group_limit,
             "unique_keys": unique_keys,
             "unique_keys_exact_limit": unique_keys_exact_limit,
-            "unchanged_ignore_columns": unchanged_ignore_columns,
+            "row_ignore_columns": row_ignore_columns,
             "threads": threads,
             "csv_skip_lines": csv_skip_lines,
         }
@@ -616,7 +618,7 @@ def profile(
             null_values=null_values,
             unique_keys=unique_keys,
             unique_keys_exact_limit=unique_keys_exact_limit,
-            unchanged_ignore_columns=unchanged_ignore_columns,
+            row_ignore_columns=row_ignore_columns,
             threads=threads,
             content_digest=content_digest,
         )
@@ -660,7 +662,7 @@ def profile(
                 null_values,
                 unique_keys,
                 unique_keys_exact_limit,
-                unchanged_ignore_columns,
+                row_ignore_columns,
                 threads,
             )
         ):
@@ -684,7 +686,7 @@ def profile(
                 null_values=null_values,
                 unique_keys=unique_keys,
                 unique_keys_exact_limit=unique_keys_exact_limit,
-                unchanged_ignore_columns=unchanged_ignore_columns,
+                row_ignore_columns=row_ignore_columns,
                 threads=threads,
             )
         return None

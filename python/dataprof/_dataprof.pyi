@@ -62,7 +62,7 @@ class ProfilerConfig:
         group_limit: int | None = None,
         unique_keys: list[list[str]] | None = None,
         unique_keys_exact_limit: int | None = None,
-        unchanged_ignore_columns: list[str] | None = None,
+        row_ignore_columns: list[str] | None = None,
         content_digest: bool | None = None,
         encoding: str | None = None,
         *,
@@ -120,7 +120,7 @@ class ProfilerConfig:
     @property
     def unique_keys_exact_limit(self) -> int | None: ...
     @property
-    def unchanged_ignore_columns(self) -> list[str]: ...
+    def row_ignore_columns(self) -> list[str]: ...
     @property
     def jsonl_on_error(self) -> str: ...
     @property

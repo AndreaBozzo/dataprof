@@ -253,9 +253,9 @@ class Profiler:
         self._kwargs["unique_keys_exact_limit"] = limit
         return self
 
-    def unchanged_ignore_columns(self, columns: list[str]) -> Profiler:
-        """Leave named columns out of the whole-row fingerprint used by ``max_unchanged_days``."""
-        self._kwargs["unchanged_ignore_columns"] = (
+    def row_ignore_columns(self, columns: list[str]) -> Profiler:
+        """Leave named columns out of ``duplicate_rows`` and ``max_unchanged_days``."""
+        self._kwargs["row_ignore_columns"] = (
             list(columns) if isinstance(columns, (list, tuple)) else columns
         )
         return self

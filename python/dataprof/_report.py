@@ -726,9 +726,10 @@ class ProfileReport:
         both reports declare the same pairs. Absent from a report written
         before 0.14, which recorded only the columns the pairs named.
 
-        ``unchanged_ignore_columns`` lists the columns excluded from the
-        whole-row fingerprint used by ``max_unchanged_days``, sorted and
-        deduplicated. Absent when none were ignored.
+        ``row_ignore_columns`` lists the columns excluded from whole-row
+        measures (``duplicate_rows`` and the whole-row fingerprint behind
+        ``max_unchanged_days``), sorted and deduplicated. Absent when none were
+        ignored.
 
         ``None`` for a report loaded from a document written before dataprof
         recorded them: the settings are unknown, not the defaults.
@@ -2306,8 +2307,10 @@ class ProfileReport:
           each side computed, see :attr:`analysis_settings`),
           ``temporal_pairs`` (the pairs each side declared, see
           :attr:`analysis_settings`; ``same`` compares the pairs, not the
-          order or repetition of a list) and ``duplicate_rows_exact_limit``
-          (from ``quality.metrics.uniqueness.duplicate_rows_exact_limit``).
+          order or repetition of a list), ``duplicate_rows_exact_limit``
+          (from ``quality.metrics.uniqueness.duplicate_rows_exact_limit``) and
+          ``row_ignore_columns`` (when either side ignored columns in whole-row
+          measures).
           Each has ``a``, ``b`` and ``same``: ``True`` when both sides recorded
           it and agree, ``False`` when they differ, ``None`` when either did
           not record it (weights on a summary saved before 0.12, hints

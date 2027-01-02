@@ -123,17 +123,17 @@
           "$ref": "#/$defs/PatternLocale",
           "description": "The locale detected patterns were ranked with, which the validity\nscore reads."
         },
+        "row_ignore_columns": {
+          "description": "Columns excluded from whole-row measures (`duplicate_rows` and\n`row_fingerprint`), sorted and deduplicated (#1661, #1710). Absent when\nnone were ignored.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "temporal_pairs": {
           "description": "The start/end column pairs `temporal_pairs` declared, each once,\nsorted by start then end. Timeliness counts a row whose start date\nfalls after its end date in a declared pair, so two runs that pair\nthe same columns differently score timeliness differently. The\ncalculator compares each pair once whatever order the list gives, so\nthe record keeps direction and drops order and repetition. Empty when\nnone were declared; absent from a report written before 0.14, which\nrecorded only the columns the pairs named.",
           "items": {
             "$ref": "#/$defs/TemporalPair"
-          },
-          "type": "array"
-        },
-        "unchanged_ignore_columns": {
-          "description": "Columns excluded from the whole-row fingerprint used by\n`max_unchanged_days`, sorted and deduplicated (#1661). Absent when\nnone were ignored.",
-          "items": {
-            "type": "string"
           },
           "type": "array"
         },

@@ -49,7 +49,7 @@ pub struct PyProfilerConfig {
     pub(crate) group_limit: Option<usize>,
     pub(crate) unique_keys: Vec<Vec<String>>,
     pub(crate) unique_keys_exact_limit: Option<usize>,
-    pub(crate) unchanged_ignore_columns: Vec<String>,
+    pub(crate) row_ignore_columns: Vec<String>,
     pub(crate) positive_columns: Vec<String>,
     pub(crate) identifier_columns: Vec<String>,
     pub(crate) temporal_columns: Vec<String>,
@@ -108,7 +108,7 @@ impl PyProfilerConfig {
         group_limit = None,
         unique_keys = None,
         unique_keys_exact_limit = None,
-        unchanged_ignore_columns = None,
+        row_ignore_columns = None,
         content_digest = None,
         encoding = None,
         *,
@@ -148,7 +148,7 @@ impl PyProfilerConfig {
         group_limit: Option<&Bound<'_, PyAny>>,
         unique_keys: Option<Vec<Vec<String>>>,
         unique_keys_exact_limit: Option<usize>,
-        unchanged_ignore_columns: Option<Vec<String>>,
+        row_ignore_columns: Option<Vec<String>>,
         content_digest: Option<bool>,
         encoding: Option<&str>,
         null_values: Option<&Bound<'_, PyAny>>,
@@ -307,7 +307,7 @@ impl PyProfilerConfig {
             group_limit,
             unique_keys: unique_keys.unwrap_or_default(),
             unique_keys_exact_limit,
-            unchanged_ignore_columns: unchanged_ignore_columns.unwrap_or_default(),
+            row_ignore_columns: row_ignore_columns.unwrap_or_default(),
             positive_columns: positive_columns.unwrap_or_default(),
             identifier_columns: identifier_columns.unwrap_or_default(),
             temporal_columns: temporal_columns.unwrap_or_default(),
@@ -448,10 +448,11 @@ impl PyProfilerConfig {
         self.unique_keys_exact_limit
     }
 
-    /// Columns excluded from the whole-row fingerprint used by `max_unchanged_days`.
+    /// Columns excluded from whole-row measures (`duplicate_rows` and
+    /// `row_fingerprint`).
     #[getter]
-    fn unchanged_ignore_columns(&self) -> Vec<String> {
-        self.unchanged_ignore_columns.clone()
+    fn row_ignore_columns(&self) -> Vec<String> {
+        self.row_ignore_columns.clone()
     }
 
     /// Columns selected for profiling, or `None` for every column.
@@ -616,7 +617,7 @@ impl PyProfilerConfig {
             .value_bounds(self.value_bounds.clone())
             .group_value_bounds(self.group_value_bounds.clone())
             .unique_keys(self.unique_keys.clone())
-            .unchanged_ignore_columns(self.unchanged_ignore_columns.clone())
+            .row_ignore_columns(self.row_ignore_columns.clone())
     }
 
     /// The profiler for rows already in memory or streamed as Arrow batches,
